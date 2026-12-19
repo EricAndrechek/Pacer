@@ -95,7 +95,7 @@ impl Gate<'_> {
             };
             let reset = step.record.and_then(|paused| paused.left);
             let reset = reset.map(|left| UtcMs(self.io.now().0 + left * 1000));
-            self.io.rest(interval, reset);
+            self.rest(interval, reset);
         }
     }
 
@@ -133,8 +133,13 @@ impl Gate<'_> {
                     }
                 }
             }
-            self.io.rest(rules.interval, None);
+            self.rest(rules.interval, None);
         }
+    }
+
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
+        let known = &mut *self.known;
+        self.io.rest(seconds, or_at, &mut || known.has_news());
     }
 
     fn give_up(&mut self, last: Option<&Sight>, trouble: &Trouble) -> Exit {

@@ -15,6 +15,7 @@ mod rotation;
 mod say;
 mod sight;
 mod status;
+mod terminal;
 mod wait;
 mod words;
 
@@ -33,14 +34,15 @@ use sight::Sight;
 use words::{Clock, human, number};
 
 pub use options::Task;
+pub use terminal::run;
 
 /// The environment, as it was when the program started.
 #[derive(Debug, Clone, Default)]
-pub struct Env(BTreeMap<String, String>);
+struct Env(BTreeMap<String, String>);
 
 impl Env {
     /// One that is set to nothing is not set.
-    pub fn get(&self, name: &str) -> Option<&str> {
+    fn get(&self, name: &str) -> Option<&str> {
         let value = self.0.get(name).map(String::as_str);
         value.filter(|value| !value.is_empty())
     }
@@ -60,7 +62,7 @@ fn pace_folder(env: &Env) -> PathBuf {
 
 /// The end of a command, with its exit code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Exit(pub u8);
+struct Exit(u8);
 
 const GO: Exit = Exit(0);
 const MISUSED: Exit = Exit(1);
@@ -71,7 +73,7 @@ const PAUSE: Exit = Exit(10);
 const TOO_FAR: Exit = Exit(20);
 
 /// One run of one command.
-pub struct Gate<'a> {
+struct Gate<'a> {
     env: &'a Env,
     io: &'a mut dyn Io,
     known: &'a mut dyn Known,
@@ -90,7 +92,7 @@ pub struct Gate<'a> {
 }
 
 /// Answers `task`, whose words are still in `words`.
-pub fn answer(
+fn answer(
     task: Task,
     words: &mut lexopt::Parser,
     env: &Env,

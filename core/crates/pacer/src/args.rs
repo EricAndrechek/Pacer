@@ -6,12 +6,15 @@ use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_ports::Dim;
 
 use crate::Failure;
+use crate::gate::Task;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Help(&'static str),
     Version,
     Usage(UsageArgs),
+    /// One of the commands around `pacer gate`, which read the rest themselves.
+    Gate(Task, Vec<OsString>),
 }
 
 /// `pacer usage`, as it was typed. Dates are read later, when it is known what day
@@ -67,6 +70,14 @@ const HELP: &str = "\
 pacer keeps track of what coding agents use.
 
   pacer usage     tokens and cost, by day, month, model, project and more
+  pacer gate      whether there is room to go on before a rate limit; stops work
+                  in time
+  pacer status    the last answer of `pacer gate`, for many readers at once
+  pacer wait      sleeps until there is room again
+  pacer report    every limit, how full it is and when it resets
+  pacer accounts  the same by login
+  pacer safecap   at how many percent each limit makes work stop
+  pacer json      the limits, for programs
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
 
@@ -113,6 +124,10 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("usage") => usage(words),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
+            Some(word) if let Some(task) = Task::named(word) => {
+                let rest = words.raw_args().map_err(misused)?;
+                Ok(Command::Gate(task, rest.collect()))
+            }
             _ => Err(Failure::misused(format!(
                 "There is no command “{}”. `pacer --help` lists them.",
                 word.to_string_lossy()

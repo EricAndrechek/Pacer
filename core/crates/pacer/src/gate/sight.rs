@@ -139,6 +139,9 @@ impl Gate<'_> {
                 answer => break answer?,
             }
         };
+        if let Some(complaint) = self.known.complaint() {
+            self.err(&format!("pace: {complaint}"));
+        }
         let session = self.find_session();
         let whose = self.whose(&session);
         let windows = self.narrow(&limits, &whose)?;

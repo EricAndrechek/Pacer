@@ -2,7 +2,8 @@
 //! write. A recorded case stands in for all of it in the tests.
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{Unread, Window};
+use pacer_domain::gate::Unread;
+pub use pacer_engine::limits::{DefaultLogin, Limits, Login, Session};
 
 /// What Pacer knows when it is asked.
 pub trait Known {
@@ -18,35 +19,23 @@ pub trait Known {
     /// The login of a Claude Code configuration folder.
     fn profile(&mut self, folder: &str) -> Option<String>;
 
-    /// There is an answer, and no limits in it.
-    fn nothing_read(&self) -> String {
-        "pace: Pacer has read no limits here yet. Claude Code tells them with its first answer \
-         to a session, when Pacer's plugin or statusline step is installed. Proceeding ungated."
-            .to_owned()
+    /// Whether there may be more to know than at the last look.
+    fn has_news(&mut self) -> bool {
+        false
     }
+
+    /// Something went wrong that makes an answer less sure. Told once.
+    fn complaint(&mut self) -> Option<String> {
+        None
+    }
+
+    /// There is an answer, and no limits in it.
+    fn nothing_read(&self) -> String;
 
     fn no_such_account(&self, asked: &str, known: &[&str]) -> String {
         let known = known.join(", ");
         format!("pace: Unknown account \"{asked}\". Known: {known}. NOT gating.")
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Limits {
-    pub windows: Vec<Window>,
-    /// Every login that is known, with limits or without.
-    pub logins: Vec<Login>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Login {
-    pub account: String,
-    /// Empty when nobody knows.
-    pub plan: String,
-    /// The machine is signed in with it.
-    pub active: bool,
-    /// How many work with it now.
-    pub sessions: usize,
 }
 
 /// Why there are no limits to judge.
@@ -80,27 +69,6 @@ pub fn unread_word(why: Unread) -> &'static str {
     }
 }
 
-/// What is known of one session of Claude Code.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Session {
-    /// Who pays for its next request.
-    pub account: Option<String>,
-    /// Since when the machine has been on that login. `None` for a session with a
-    /// login of its own, which no switch moves.
-    pub since: Option<UtcMs>,
-    /// The models it runs now, the latest first.
-    pub models: Vec<String>,
-    /// Logins it may still use, having begun before the last one changed.
-    pub may_still_bill: Vec<String>,
-    pub may_still_bill_since: Option<UtcMs>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DefaultLogin {
-    pub account: String,
-    pub changed: UtcMs,
-}
-
 /// The terminal and the clock.
 pub trait Io {
     fn out(&mut self, text: &str);
@@ -110,8 +78,8 @@ pub trait Io {
     fn sleep(&mut self, seconds: f64);
     /// The same, but it may come back as soon as there is something new to read, and
     /// when `or_at` comes.
-    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
-        let _ = or_at;
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
+        let _ = (or_at, news);
         self.sleep(seconds as f64);
     }
 }
