@@ -49,28 +49,7 @@ pub struct Follow<'a> {
 
 /// Goes on until [`Hub::stop`].
 pub fn follow(with: &Follow, hub: &Arc<Hub>) {
-    let sources = with.agents.iter().flat_map(|agent| {
-        let sources = agent.sources.iter();
-        sources.map(|source| Source {
-            id: source_name(&agent.id, &source.id()),
-            alone: [Provider {
-                id: agent.id.clone(),
-                name: agent.name.clone(),
-                sources: vec![source.clone()],
-                pushed: vec![],
-            }],
-            watched: None,
-            complete: false,
-            due: UtcMs(i64::MIN),
-            said: None,
-        })
-    });
-    let mut following = Following {
-        with,
-        hub,
-        sources: sources.collect(),
-        trouble: false,
-    };
+    let mut following = Following::new(with, hub);
     let bell = &hub.bell;
     let mut earliest = UtcMs(i64::MIN);
     loop {
@@ -112,7 +91,32 @@ struct Source {
     said: Option<String>,
 }
 
-impl Following<'_> {
+impl<'a> Following<'a> {
+    fn new(with: &'a Follow<'a>, hub: &'a Arc<Hub>) -> Self {
+        let sources = with.agents.iter().flat_map(|agent| {
+            let sources = agent.sources.iter();
+            sources.map(|source| Source {
+                id: source_name(&agent.id, &source.id()),
+                alone: [Provider {
+                    id: agent.id.clone(),
+                    name: agent.name.clone(),
+                    sources: vec![source.clone()],
+                    pushed: vec![],
+                }],
+                watched: None,
+                complete: false,
+                due: UtcMs(i64::MIN),
+                said: None,
+            })
+        });
+        Self {
+            with,
+            hub,
+            sources: sources.collect(),
+            trouble: false,
+        }
+    }
+
     fn now(&self) -> UtcMs {
         self.hub.clock().now()
     }
@@ -271,3 +275,6 @@ impl Source {
 fn duration(ms: i64) -> Duration {
     Duration::from_millis(ms.try_into().unwrap_or(0))
 }
+
+#[cfg(test)]
+mod tests;

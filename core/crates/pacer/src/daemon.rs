@@ -1,7 +1,7 @@
 //! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
 
 use std::io::{self, ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use std::{fs, process};
@@ -136,7 +136,7 @@ fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {
     })
 }
 
-fn no_socket(path: &PathBuf, error: &io::Error) -> Failure {
+fn no_socket(path: &Path, error: &io::Error) -> Failure {
     if error.kind() == ErrorKind::InvalidInput {
         return Failure::no_answer(format!(
             "{} is too long a name for a socket. PACER_DATA_DIR can name a folder with a shorter \

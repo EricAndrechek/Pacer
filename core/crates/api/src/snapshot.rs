@@ -73,7 +73,7 @@ impl Window {
 pub struct Cost {
     #[serde(rename = "todayUSD")]
     pub today: f64,
-    /// Seven days, today included.
+    /// Today and the six days before it.
     #[serde(rename = "weekUSD")]
     pub week: f64,
     /// Since the first of the month.

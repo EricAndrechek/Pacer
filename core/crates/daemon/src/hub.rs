@@ -36,6 +36,9 @@ pub struct Hub {
     state: Mutex<State>,
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
+    /// Held for each other answer. One takes a few milliseconds, and the store keeps
+    /// megabytes for each that reads at the same time.
+    asking: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -71,6 +74,7 @@ impl Hub {
             state: Mutex::default(),
             told: Condvar::new(),
             snapshot: Mutex::new(None),
+            asking: Mutex::new(()),
         })
     }
 
@@ -149,7 +153,10 @@ impl Hub {
     pub(crate) fn reply(&self, target: &str) -> Reply {
         let reply = match target {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
-            _ => self.with(self.clock().now(), |answers| routes::reply(answers, target)),
+            _ => {
+                let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+                self.with(self.clock().now(), |answers| routes::reply(answers, target))
+            }
         };
         reply.unwrap_or_else(|error| {
             // For whoever runs it. Who asked can only try again.

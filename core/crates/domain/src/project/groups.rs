@@ -138,7 +138,7 @@ impl Groups {
         for (top, names) in rest {
             let best = names.into_iter().max_by(|a, b| {
                 let rank = |name: &ProjectId| (name.is_address(), first_seen.get(name));
-                rank(*a).cmp(&rank(*b)).then(b.cmp(a))
+                rank(a).cmp(&rank(b)).then(b.cmp(a))
             });
             if let Some(best) = best {
                 shown.entry(top).or_insert(best);
