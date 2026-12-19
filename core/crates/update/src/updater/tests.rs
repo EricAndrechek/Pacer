@@ -323,3 +323,29 @@ fn two_at_once() {
     assert_eq!(result, Err(UpdateError::AlreadyReplaced));
     machine.has_only(newer);
 }
+
+/// Found in a run of these tests: a process that another thread is starting has a copy of
+/// every open file for a moment, and a lock that was only closed lasted as long.
+#[test]
+#[allow(clippy::disallowed_methods)] // a test
+fn a_lock_is_free_at_once_while_others_start_programs() {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let machine = Machine::new();
+    let program = Program::at(machine.path()).unwrap();
+    let over = AtomicBool::new(false);
+    let busy = std::thread::scope(|threads| {
+        for _ in 0..4 {
+            threads.spawn(|| {
+                while !over.load(Relaxed) {
+                    Command::new("true").status().unwrap();
+                }
+            });
+        }
+        let taken = machine.with(&program, |updater| {
+            (0..2_000).filter(|_| updater.lock().is_err()).count()
+        });
+        over.store(true, Relaxed);
+        taken
+    });
+    assert_eq!(busy, 0);
+}

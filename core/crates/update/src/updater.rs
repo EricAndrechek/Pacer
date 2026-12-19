@@ -139,7 +139,7 @@ impl Updater<'_> {
 
     /// Saves a second download. It is not what keeps two updates apart: each has its own
     /// file until the last step, so a disk that cannot lock is no reason to stop.
-    fn lock(&self) -> Result<File, UpdateError> {
+    fn lock(&self) -> Result<Lock, UpdateError> {
         let failed = UpdateError::disk("writing in Pacer's data folder");
         fs::create_dir_all(self.data).map_err(&failed)?;
         let lock = File::options()
@@ -150,8 +150,19 @@ impl Updater<'_> {
             .map_err(&failed)?;
         match lock.try_lock() {
             Err(TryLockError::WouldBlock) => Err(UpdateError::Busy),
-            Ok(()) | Err(TryLockError::Error(_)) => Ok(lock),
+            Ok(()) | Err(TryLockError::Error(_)) => Ok(Lock(lock)),
         }
+    }
+}
+
+struct Lock(File);
+
+impl Drop for Lock {
+    /// Unlocked and not just closed. A process that another thread is starting has a copy
+    /// of every open file for a moment, and the lock would last as long: whoever looks for
+    /// an update then would be told that another one is running.
+    fn drop(&mut self) {
+        let _ = self.0.unlock(); // closing it, which comes next, does the same
     }
 }
 
