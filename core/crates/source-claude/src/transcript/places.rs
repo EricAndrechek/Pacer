@@ -4,6 +4,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use pacer_domain::AccountId;
+
 /// What decides where they are. Passed in, so that nothing here depends on who is
 /// running it.
 #[derive(Debug, Clone, Default)]
@@ -13,6 +15,9 @@ pub struct Places {
     pub config_dir: Option<OsString>,
     /// `XDG_CONFIG_HOME`.
     pub xdg_config_home: Option<OsString>,
+    /// Where programs keep what is theirs, on a system where it is known that Claude Desktop
+    /// does too. Whatever `CLAUDE_CONFIG_DIR` says: Desktop does not go by it.
+    pub apps: Option<PathBuf>,
 }
 
 /// A folder with transcripts in it.
@@ -21,6 +26,8 @@ pub struct Root {
     pub folder: PathBuf,
     /// Whether it is one project's, and not one with a folder for each.
     pub is_project: bool,
+    /// Whose all of it is, where its place says that.
+    pub account: Option<AccountId>,
 }
 
 impl Root {
@@ -28,6 +35,7 @@ impl Root {
         Self {
             folder,
             is_project: false,
+            account: None,
         }
     }
 }
@@ -63,8 +71,8 @@ pub fn linked(projects: &[PathBuf]) -> (Vec<Root>, u64) {
     for folder in found {
         if !roots.iter().any(|root| folder.starts_with(&root.folder)) {
             roots.push(Root {
-                folder,
                 is_project: true,
+                ..Root::of_projects(folder)
             });
         }
     }

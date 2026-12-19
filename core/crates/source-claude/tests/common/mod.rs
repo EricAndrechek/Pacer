@@ -17,7 +17,7 @@ use pacer_ports::{
 use pacer_source_claude::{Places, Transcripts};
 
 pub struct Machine {
-    home: PathBuf,
+    pub home: PathBuf,
     pub source: Transcripts,
     pub store: MemoryStore,
 }
@@ -35,6 +35,7 @@ impl Machine {
         let home = fs::canonicalize(home).unwrap();
         let places = Places {
             home: home.clone(),
+            apps: Some(home.join("Library/Application Support")),
             ..Places::default()
         };
         Self {
@@ -44,7 +45,7 @@ impl Machine {
         }
     }
 
-    /// A transcript's place, such as `acme/s1.jsonl`.
+    /// A transcript's place, such as `acme/s1.jsonl`. A whole path stays what it is.
     pub fn at(&self, transcript: &str) -> PathBuf {
         self.home.join(".claude/projects").join(transcript)
     }

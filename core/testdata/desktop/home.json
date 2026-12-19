@@ -1,0 +1,99 @@
+{
+"about":"A home folder with Claude Code and two Claude Desktops in it, all invented, and what Pacer counts there. The Mac app (DesktopVectorTests) and the Rust core (source-claude, tests/desktop.rs) are tested on it. The files are in the order in which they come to be, with a line for each of their lines. A row is one request.",
+"login":"11111111-1111-4111-8111-111111111111",
+"installs":["Library/Application Support/Claude","Library/Application Support/Claude-work"],
+"files":[
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000001.jsonl","what":"a session of Claude Code's own","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:01:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000001","requestId":"req-m1","cwd":"/work/acme","version":"2.1.330","entrypoint":"cli","message":{"id":"msg-m1","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":50}}}
+]},
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000002.jsonl","what":"one that Desktop ran and recorded","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:02:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000002","requestId":"req-m2","cwd":"/work/acme","version":"2.1.330","entrypoint":"claude-desktop","message":{"id":"msg-m2","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":51}}}
+]},
+{"path":"Library/Application Support/Claude/claude-code-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_2.json","what":"its record","lines":[
+{"sessionId":"local_2","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000002","cwd":"/work/acme"}
+]},
+{"path":"Library/Application Support/Claude/claude-code-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_3.json","what":"its record","lines":[
+{"sessionId":"local_3","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000003","cwd":"/work/acme"}
+]},
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000003.jsonl","what":"recorded, from before lines said who ran them","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:03:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000003","requestId":"req-m3","cwd":"/work/acme","version":"2.1.330","message":{"id":"msg-m3","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":52}}}
+]},
+{"path":"Library/Application Support/Claude/claude-code-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_4.json","what":"its record","lines":[
+{"sessionId":"local_4","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000004","cwd":"/work/acme"}
+]},
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000004.jsonl","what":"recorded, and gone on with in a terminal","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:04:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000004","requestId":"req-m4","cwd":"/work/acme","version":"2.1.330","entrypoint":"cli","message":{"id":"msg-m4","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":53}}}
+]},
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000005.jsonl","what":"one of Desktop's without a record: nobody's","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:05:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000005","requestId":"req-m5","cwd":"/work/acme","version":"2.1.330","entrypoint":"claude-desktop","message":{"id":"msg-m5","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":54}}}
+]},
+{"path":".claude/projects/-work-acme/aaaaaaaa-0000-4000-8000-000000000006.jsonl","what":"two Desktops say that it is of another account each: nobody's","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:06:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000006","requestId":"req-m6","cwd":"/work/acme","version":"2.1.330","entrypoint":"claude-desktop","message":{"id":"msg-m6","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":55}}}
+]},
+{"path":"Library/Application Support/Claude/claude-code-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_6.json","what":"its record","lines":[
+{"sessionId":"local_6","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000006","cwd":"/work/acme"}
+]},
+{"path":"Library/Application Support/Claude-work/claude-code-sessions/44444444-4444-4444-8444-444444444444/33333333-3333-4333-8333-333333333333/local_6.json","what":"its record","lines":[
+{"sessionId":"local_6","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000006","cwd":"/work/acme"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_11.json","what":"its record","lines":[
+{"sessionId":"local_11","processName":"quiet-otter","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000011"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_11/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000011.jsonl","what":"a session of an agent: an answer as it came and when it was done, and another","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:11:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000011","requestId":"req-m11a","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m11a","model":"claude-opus-4-7","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":1}}},
+{"type":"assistant","timestamp":"2026-10-01T10:11:02.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000011","requestId":"req-m11a","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m11a","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":300}}},
+{"type":"assistant","timestamp":"2026-10-01T10:11:40.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000011","requestId":"req-m11b","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m11b","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":70}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_11/audit.jsonl","what":"no transcript","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:11:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000011","requestId":"req-audit","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-audit","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":98}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_11/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000011/subagents/agent-a1.jsonl","what":"what it had another agent do","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:12:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000011","requestId":"req-m12","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m12","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":59}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/agent/local_13.json","what":"its record","lines":[
+{"sessionId":"local_13","processName":"quiet-otter","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000013"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/agent/local_13/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000013.jsonl","what":"an agent's that goes on for long is kept one folder down","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:13:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000013","requestId":"req-m13","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m13","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":56}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_14/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000014.jsonl","what":"its record is gone","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:14:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000014","requestId":"req-m14","cwd":"/sessions/quiet-otter","version":"2.1.330","message":{"id":"msg-m14","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":57}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/33333333-3333-4333-8333-333333333333/local_15.json","what":"its record","lines":[
+{"sessionId":"local_15","processName":"quiet-otter","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000015"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/33333333-3333-4333-8333-333333333333/local_15/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000015.jsonl","what":"of another account, at work in the folder that Desktop gave it","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:15:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000015","requestId":"req-m15","cwd":"/Users/sam/Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/33333333-3333-4333-8333-333333333333/local_15/outputs","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m15","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":60}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_16.json","what":"its record","lines":[
+{"sessionId":"local_16","processName":"quiet-otter","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000016"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/44444444-4444-4444-8444-444444444444/22222222-2222-4222-8222-222222222222/local_16/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000016.jsonl","what":"one that Claude Code has a copy of, from the middle of the answer","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:16:03.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000016","requestId":"req-m16","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m16","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":58}}}
+]},
+{"path":".claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000016.jsonl","what":"that copy","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:16:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000016","requestId":"req-m16","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m16","model":"claude-opus-4-7","stop_reason":null,"usage":{"input_tokens":100,"output_tokens":2}}}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/skills-plugin/22222222-2222-4222-8222-222222222222/local_17.json","what":"its record","lines":[
+{"sessionId":"local_17","processName":"quiet-otter","cliSessionId":"aaaaaaaa-0000-4000-8000-000000000017"}
+]},
+{"path":"Library/Application Support/Claude/local-agent-mode-sessions/skills-plugin/22222222-2222-4222-8222-222222222222/local_17/.claude/projects/-sessions-quiet-otter/aaaaaaaa-0000-4000-8000-000000000017.jsonl","what":"no session: not by the id of a person","lines":[
+{"type":"assistant","timestamp":"2026-10-01T10:17:00.000Z","sessionId":"aaaaaaaa-0000-4000-8000-000000000017","requestId":"req-m17","cwd":"/sessions/quiet-otter","version":"2.1.330","entrypoint":"local-agent","message":{"id":"msg-m17","model":"claude-opus-4-7","stop_reason":"end_turn","usage":{"input_tokens":100,"output_tokens":99}}}
+]}
+],
+"rows":[
+{"session":"aaaaaaaa-0000-4000-8000-000000000001","account":"11111111-1111-4111-8111-111111111111","project":"/work/acme","output":50},
+{"session":"aaaaaaaa-0000-4000-8000-000000000002","account":"22222222-2222-4222-8222-222222222222","project":"/work/acme","output":51},
+{"session":"aaaaaaaa-0000-4000-8000-000000000003","account":"22222222-2222-4222-8222-222222222222","project":"/work/acme","output":52},
+{"session":"aaaaaaaa-0000-4000-8000-000000000004","account":"22222222-2222-4222-8222-222222222222","project":"/work/acme","output":53},
+{"session":"aaaaaaaa-0000-4000-8000-000000000005","account":null,"project":"/work/acme","output":54},
+{"session":"aaaaaaaa-0000-4000-8000-000000000006","account":null,"project":"/work/acme","output":55},
+{"session":"aaaaaaaa-0000-4000-8000-000000000011","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":300},
+{"session":"aaaaaaaa-0000-4000-8000-000000000011","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":70},
+{"session":"aaaaaaaa-0000-4000-8000-000000000011","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":59},
+{"session":"aaaaaaaa-0000-4000-8000-000000000013","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":56},
+{"session":"aaaaaaaa-0000-4000-8000-000000000014","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":57},
+{"session":"aaaaaaaa-0000-4000-8000-000000000015","account":"33333333-3333-4333-8333-333333333333","project":"Claude Desktop (agent)","output":60},
+{"session":"aaaaaaaa-0000-4000-8000-000000000016","account":"22222222-2222-4222-8222-222222222222","project":"Claude Desktop (agent)","output":58}
+]
+}

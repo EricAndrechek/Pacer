@@ -35,7 +35,7 @@ use std::time::Duration;
 
 use std::os::unix::fs::MetadataExt;
 
-use pacer_domain::{MachineObservation, UtcMs, WriterId};
+use pacer_domain::{Evidence, MachineObservation, UtcMs, WriterId};
 use pacer_engine::Work;
 use pacer_platform_native::files::user;
 use pacer_platform_native::{Locations, SystemClock, ThisHost};
@@ -148,7 +148,10 @@ pub struct Heard {
 pub fn heard(views: &dyn Views, now: UtcMs) -> Option<Heard> {
     let readings = views.latest_limits(None, now).ok()?.value;
     let links = views.account_links().ok()?.value;
-    let from_sessions = links.iter().filter(|link| link.session.is_some());
+    // Not what transcripts and the notes beside them say of a session.
+    let from_sessions = links
+        .iter()
+        .filter(|link| link.evidence == Evidence::Response);
     let links = from_sessions.map(|link| Heard {
         at: link.at,
         answers_are_kept: false,

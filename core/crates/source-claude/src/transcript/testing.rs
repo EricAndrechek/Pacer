@@ -11,7 +11,7 @@ use pacer_ports::Why;
 
 use super::checkpoint::SoFar;
 use super::files::Part;
-use super::reader::Reader;
+use super::reader::{Owners, Reader};
 
 /// When every transcript here was last changed: 2026-12-01.
 pub const WRITTEN: UtcMs = UtcMs(1_796_083_200_000);
@@ -35,7 +35,7 @@ impl Beside {
 /// What the lines of one transcript say, in order.
 pub fn read(part: &Part, lines: &[&str]) -> (Vec<Fact>, Beside) {
     let writer = WriterId::new("w1");
-    let mut reader = Reader::new(&writer, part, WRITTEN, SoFar::default());
+    let mut reader = Reader::new(&writer, part, Owners::default(), WRITTEN, SoFar::default());
     for line in lines {
         reader.line(line.as_bytes());
     }
