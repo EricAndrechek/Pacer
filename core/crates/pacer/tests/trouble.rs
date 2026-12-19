@@ -171,6 +171,27 @@ fn a_store_that_is_none_is_left_alone() {
 }
 
 #[test]
+fn a_damaged_store_comes_with_what_to_do_and_that_helps() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..500));
+    assert_eq!(home.requests(), 500);
+    let store = home.data().join("store.sqlite");
+    let whole = fs::read(&store).unwrap();
+    fs::write(&store, &whole[..whole.len() / 2]).unwrap();
+
+    let advice = "Move store.sqlite out of";
+    for command in ["usage all", "doctor"] {
+        let output = home.run(command);
+        assert_eq!(output.status.code(), Some(2), "{command}");
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said).replace(['\n', ' '], "");
+        assert!(said.contains(&advice.replace(' ', "")), "{command}: {said}");
+    }
+    fs::rename(&store, home.path("damaged")).unwrap();
+    assert_eq!(home.requests(), 500);
+}
+
+#[test]
 fn a_broken_saved_price_list_is_said_and_not_used() {
     let home = Home::new();
     let one = [line("2026-03-01T12:00:00.000", "1", OPUS, "/work/acme")];

@@ -293,9 +293,10 @@ pub fn cannot_open(error: &StoreError, folder: &Path) -> Failure {
             "The store in {folder} is from a trial version of Pacer, which this one cannot read. \
              Move it away, and Pacer reads your history again."
         ),
-        StoreError::Corrupt(what) => {
-            format!("The store in {folder} cannot be used: {what}. Nothing was changed.")
-        }
+        StoreError::Corrupt(what) => format!(
+            "The store in {folder} cannot be used: {what}. Nothing was changed. {}",
+            help(error, &folder.to_string())
+        ),
         StoreError::Full | StoreError::Locked => format!(
             "The store in {folder} cannot be opened: {error}. {}",
             help(error, &folder.to_string())
@@ -317,7 +318,10 @@ pub fn help(error: &StoreError, folder: &str) -> String {
             "Close the one that has store.sqlite in {folder} open, such as a backup or a \
              database viewer."
         ),
-        StoreError::Corrupt(_) => "`pacer doctor` says what to do.".to_owned(),
+        StoreError::Corrupt(_) => format!(
+            "Move store.sqlite out of {folder}: the next command reads everything again that \
+             Claude Code still has."
+        ),
         _ => String::new(),
     }
 }

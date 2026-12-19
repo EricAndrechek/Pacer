@@ -99,6 +99,26 @@ fn a_store_that_was_only_begun_is_made_again() {
     assert!(left.all(|name| !name.starts_with("new.sqlite")));
 }
 
+/// As doctor says to do with a damaged one. The log that stayed behind was played into the
+/// new store, which then had the old checkpoints and none of the facts.
+#[test]
+fn a_store_in_the_place_of_one_that_was_moved_away_has_nothing_of_it() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let log = file::path(folder.path()).with_extension("sqlite-wal");
+    let was = std::fs::read(&log).unwrap();
+    assert!(!was.is_empty());
+    let away = folder.path().join("moved");
+    std::fs::rename(file::path(folder.path()), away).unwrap();
+
+    let new = SqliteStore::open(folder.path()).unwrap();
+    new.check().unwrap();
+    agree(&new, &MemoryStore::default(), &mut Dice::seeded(1, 600));
+    let left = folder.path().join("store.sqlite-wal.left");
+    assert_eq!(std::fs::read(left).unwrap(), was);
+    drop(store);
+}
+
 #[cfg(unix)]
 #[test]
 fn only_its_owner_can_read_it() {

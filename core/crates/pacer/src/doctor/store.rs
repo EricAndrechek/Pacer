@@ -75,10 +75,7 @@ pub fn look(here: &Here, checks: &mut Vec<Check>) -> Option<Pacer> {
     if let Err(error) = pacer.store.check() {
         checks.push(Check::todo(
             ABOUT,
-            format!(
-                "{error}. Move store.sqlite out of {data}: the next command reads everything \
-                 again that Claude Code still has."
-            ),
+            format!("{error}. {}", help(&error, &data)),
         ));
         return Some(pacer);
     }

@@ -67,7 +67,8 @@ not know. `schema` goes up only if that ever has to be broken.
   that name none.
 - **`up_to_date`**: whether everything that agents wrote was read, up to the moment the
   command was started. With a daemon, to within a second: it hears of a change from the
-  system, which can be later than the command, on a Mac more often than on Linux.
+  system, which can be later than the command. On Linux that is seldom. On a Mac it is
+  usual while lines follow each other quickly, as the system then holds them back for 0.3 s.
 - **`all_understood`**: whether this Pacer knew all of what it read about the days asked
   about. `false` when an agent has begun to say what it uses in another way: more was used
   then than is shown, and an update may be able to read it. It is the same with a daemon

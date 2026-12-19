@@ -137,6 +137,18 @@ fn make(folder: &Path, pause: &mut dyn FnMut()) -> Result<()> {
         }
         .into());
     }
+    // Somebody moved a store away and not its log. SQLite would play that into this one,
+    // which then says that everything was read and has nothing. It is kept, as it can have
+    // facts that the moved store lacks.
+    for end in ["-wal", "-shm"] {
+        let left = folder.join(format!("{FILE}{end}"));
+        match std::fs::rename(&left, folder.join(format!("{FILE}{end}.left"))) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                return Err(io("setting aside the log of another store")(error).into());
+            }
+            _ => pause(),
+        }
+    }
     std::fs::rename(new, path(folder)).map_err(io("making the store"))?;
     pause();
     // Or a power cut could take the name back. Some file systems have no such thing.
