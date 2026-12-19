@@ -29,20 +29,30 @@ use std::time::Duration;
 
 use std::os::unix::fs::MetadataExt;
 
-use pacer_domain::UtcMs;
+use pacer_domain::{MachineObservation, UtcMs, WriterId};
 use pacer_engine::Work;
 use pacer_platform_native::files::user;
-use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Views, WriterRole};
+use pacer_platform_native::{Locations, SystemClock, ThisHost};
+use pacer_ports::{Clock, Host, Views, WriterRole};
 use pacer_store_sqlite::SqliteStore;
 
-use crate::open::{INBOX, Pacer};
+use crate::open::{INBOX, Pacer, VERSION};
 use crate::{Failure, print};
 
 pub use claude::{Claude, Settings};
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
 pub use service::{NAME as SERVICE, on_path, own_path};
+
+/// What this computer is, as the store has it.
+pub fn machine() -> MachineObservation {
+    ThisHost::new(VERSION).look(&WriterId::new("pacer"), SystemClock.now())
+}
+
+/// A Linux within Windows ends with its last window, whatever systemd is told.
+pub fn is_in_windows() -> bool {
+    machine().kind.as_deref() == Some("wsl")
+}
 
 /// Where setup works.
 pub struct Here {

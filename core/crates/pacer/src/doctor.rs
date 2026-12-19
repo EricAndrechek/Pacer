@@ -20,7 +20,7 @@ use pacer_ports::Clock;
 use serde::Serialize;
 
 use crate::open::VERSION;
-use crate::setup::{Claude, Here, Record};
+use crate::setup::{Claude, Here, Record, machine};
 use crate::{Failure, print};
 
 const HELP: &str = "\
@@ -102,6 +102,8 @@ struct Report<'a> {
     schema_version: u32,
     version: &'a str,
     system: String,
+    /// `mac`, `linux`, `wsl` or `container`.
+    kind: Option<String>,
     /// The worst of the checks.
     result: State,
     checks: &'a [Check],
@@ -136,11 +138,17 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     time::look(&claude, now, &mut checks);
 
+    let machine = machine();
     let result = checks.iter().map(|check| check.state).max();
     let report = Report {
         schema_version: 1,
         version: VERSION,
-        system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        system: format!(
+            "{} {}",
+            machine.os.as_deref().unwrap_or(std::env::consts::OS),
+            machine.arch.as_deref().unwrap_or(std::env::consts::ARCH)
+        ),
+        kind: machine.kind,
         result: result
             .filter(|worst| *worst > State::Note)
             .unwrap_or(State::Ok),
@@ -166,7 +174,12 @@ const WIDTH: usize = 80;
 const INDENT: usize = 16;
 
 fn text(report: &Report) -> String {
-    let mut out = format!("pacer {} on {}\n\n", report.version, report.system);
+    let within = match report.kind.as_deref() {
+        Some("container") => ", in a container",
+        Some("wsl") => ", in WSL",
+        _ => "",
+    };
+    let mut out = format!("pacer {} on {}{within}\n\n", report.version, report.system);
     let mut last = "";
     for check in report.checks {
         let mark = match check.state {
@@ -227,7 +240,8 @@ mod tests {
         let report = Report {
             schema_version: 1,
             version: "1.2.3",
-            system: "linux x86_64".into(),
+            system: "acme 1 x86_64".into(),
+            kind: Some("container".into()),
             result: State::Todo,
             checks: &checks,
             accounts: &[],
@@ -237,7 +251,7 @@ mod tests {
         assert_eq!(
             shown,
             format!(
-                "pacer 1.2.3 on linux x86_64\n\n\
+                "pacer 1.2.3 on acme 1 x86_64, in a container\n\n\
                  ok  store       It is there.\n\
                  --              {}\n                {}\n\
                  !!  daemon      It is not running.\n                \

@@ -159,7 +159,7 @@ pub fn make(
         not_logged_in: has_service && systemd == Systemd::NotForThisUser,
         linger: has_service
             && !options.no_linger
-            && !systemd::is_in_windows()
+            && !super::is_in_windows()
             && !systemd::lingers()
             && !systemd::has_screen(),
         service,

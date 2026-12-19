@@ -8,11 +8,12 @@ use std::time::Duration;
 use pacer_engine::{State, Work};
 use pacer_platform_native::SystemWatcher;
 use pacer_platform_native::files::may_write;
-use pacer_ports::{SourceError, Watcher, WriterRole};
+use pacer_ports::{Pass, SourceError, Watcher, WriterRole};
 
 use super::Check;
 use crate::open::Pacer;
 use crate::setup::Here;
+use crate::usage::left_out;
 
 const ABOUT: &str = "store";
 
@@ -102,24 +103,76 @@ fn take_in(here: &Here, pacer: &Pacer, checks: &mut Vec<Check>) {
             "Another Pacer is taking in what is new, and it takes a while.",
         )),
         State::CaughtUp | State::Stopped => {
+            let passes = fresh.sources.iter().map(|source| source.outcome.as_ref());
+            let is_whole = |pass: &Pass| pass.skipped == 0 && pass.unread == 0;
+            let has_all = passes.flatten().all(is_whole);
             checks.push(Check::ok(
                 ABOUT,
-                format!("It is in {data}, undamaged, and has everything up to now."),
+                format!(
+                    "It is in {data}, undamaged{}.",
+                    if has_all {
+                        ", and has everything up to now"
+                    } else {
+                        ""
+                    }
+                ),
             ));
         }
     }
     for source in fresh.sources {
-        // Claude Code was never used here, which another line says.
-        if let Err(error) = source.outcome
-            && !matches!(error, SourceError::Unavailable(_))
-        {
-            checks.push(Check::todo(
+        let agent = pacer.agent_name(source.provider.as_str());
+        let agent = agent.unwrap_or(source.provider.as_str());
+        match source.outcome {
+            Ok(pass) => {
+                let notes = left_out(&pass, agent).into_iter();
+                checks.extend(notes.map(|(code, _, text)| note(code, text)));
+            }
+            // Claude Code was never used here, which another line says.
+            Err(SourceError::Unavailable(_)) => {}
+            Err(error) => checks.push(Check::todo(
                 ABOUT,
                 format!(
                     "Some of it cannot be read ({}): {error}.",
                     source.source.as_str()
                 ),
-            ));
+            )),
         }
+    }
+}
+
+/// A note of `pacer usage`, with whether the person can do something about it.
+fn note(code: &str, text: String) -> Check {
+    match code {
+        "not_opened" => Check::todo(ABOUT, text),
+        "older_than_plugin" => Check::todo("plugin", text),
+        _ => Check::note(ABOUT, text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::doctor::State::{Note, Todo};
+
+    #[test]
+    fn what_a_source_could_not_use_is_said_and_some_of_it_is_to_do() {
+        let pass = Pass {
+            skipped: 2,
+            unread: 1,
+            newer: 3,
+            uncounted: ["frobs".to_owned()].into(),
+            ..Pass::default()
+        };
+        let notes = left_out(&pass, "Agent A").into_iter();
+        let checks: Vec<_> = notes.map(|(code, _, text)| note(code, text)).collect();
+        let states: Vec<_> = checks.iter().map(|it| (it.about, it.state)).collect();
+        let expected = [
+            (ABOUT, Note),
+            (ABOUT, Todo),
+            ("plugin", Todo),
+            (ABOUT, Note),
+        ];
+        assert_eq!(states, expected);
+        assert!(checks[0].text.starts_with("2 lines of Agent A"));
     }
 }

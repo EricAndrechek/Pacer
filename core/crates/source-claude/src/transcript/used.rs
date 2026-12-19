@@ -13,6 +13,7 @@ use pacer_domain::UtcMs;
 use serde::Deserialize;
 
 use super::files::{Part, find};
+use super::places::{Root, linked};
 use super::{Places, time};
 
 /// Enough for the last answer, unless something very long came after it.
@@ -68,8 +69,12 @@ pub struct Used {
 impl Places {
     /// The last few sessions, the one used last first.
     pub fn last_used(&self) -> Vec<Used> {
-        let transcripts = find(&self.projects(), None);
-        let sessions = transcripts.iter().filter(|it| it.part == Part::Session);
+        let projects = self.projects();
+        let (linked, _) = linked(&projects);
+        let roots = projects.into_iter().map(Root::of_projects);
+        let roots: Vec<_> = roots.chain(linked).collect();
+        let found = find(&roots, None).transcripts;
+        let sessions = found.iter().filter(|it| it.part == Part::Session);
         let newest = sessions.take(FILES);
         let mut found: Vec<_> = newest.filter_map(|it| used(&it.path)).collect();
         found.sort_by_key(|used| Reverse(used.at));

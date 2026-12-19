@@ -11,7 +11,7 @@ use pacer_ports::{Store, Wake, Watcher};
 
 use super::Check;
 use crate::open::{Pacer, VERSION};
-use crate::setup::{Here, Record, SERVICE};
+use crate::setup::{Here, Record, SERVICE, is_in_windows};
 
 const ABOUT: &str = "daemon";
 const RESTART: &str = "systemctl --user restart pacer";
@@ -49,11 +49,7 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
     if service.is_loaded && !service.is_enabled {
         checks.push(Check::todo(ABOUT, "It does not start by itself.").run("pacer setup"));
     }
-    if service.is_running
-        && !systemd::is_in_windows()
-        && !systemd::has_screen()
-        && !systemd::lingers()
-    {
+    if service.is_running && !is_in_windows() && !systemd::has_screen() && !systemd::lingers() {
         checks.push(Check::note(ABOUT, "It ends when you log out.").run("loginctl enable-linger"));
     }
 }

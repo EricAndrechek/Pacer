@@ -2,11 +2,11 @@
 //! here needs more rights than the person has.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use std::{env, fs};
 
 use crate::commands::{Ended, run};
 use crate::files::user;
@@ -172,12 +172,6 @@ fn service(shown: &str) -> Service {
         restarts: number("NRestarts").unwrap_or_default(),
         needs_reload: is("NeedDaemonReload", "yes"),
     }
-}
-
-/// A Linux within Windows. It ends with its last window, whatever systemd is told.
-pub fn is_in_windows() -> bool {
-    let release = fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    release.to_ascii_lowercase().contains("microsoft")
 }
 
 #[cfg(test)]

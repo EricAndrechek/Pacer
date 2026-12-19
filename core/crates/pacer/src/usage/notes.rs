@@ -14,8 +14,9 @@ pub struct Note {
     pub behind: bool,
 }
 
-/// What a source came upon and could not use.
-fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
+/// What a source came upon and could not use: the code, whether requests may be missing,
+/// and the text.
+pub fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
     let mut notes = Vec::new();
     let some = |count: u64, one: &str, more: &str| match count {
         1 => format!("One {one}"),
