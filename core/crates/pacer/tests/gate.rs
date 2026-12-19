@@ -239,11 +239,11 @@ fn it_judges_even_where_it_cannot_write() {
 
     plugin(&home, "2-acme-opus", "s1", 99, now() + 7_200);
     let pace = home.path(".claude/pace");
-    for folder in [home.data().join("inbox"), home.data(), pace.clone()] {
+    for folder in [home.data(), pace.clone()] {
         common::writable(&folder, false);
     }
     let (exit, out, err) = said(&home.run("gate"));
-    for folder in [home.data().join("inbox"), home.data(), pace] {
+    for folder in [home.data(), pace] {
         common::writable(&folder, true);
     }
     // By what it knew before, and it says so; or by what it could read.

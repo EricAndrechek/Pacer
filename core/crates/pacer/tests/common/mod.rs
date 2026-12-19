@@ -108,7 +108,7 @@ pub fn answer(output: &Output) -> String {
     out
 }
 
-/// A folder and the files in it.
+/// A folder and all that is in it.
 #[cfg(unix)]
 pub fn writable(folder: &Path, yes: bool) {
     use std::os::unix::fs::PermissionsExt;
@@ -118,7 +118,10 @@ pub fn writable(folder: &Path, yes: bool) {
     };
     set(folder, 0o700); // to see into it
     for file in fs::read_dir(folder).into_iter().flatten().flatten() {
-        set(&file.path(), 0o600);
+        match file.file_type() {
+            Ok(kind) if kind.is_dir() => writable(&file.path(), yes),
+            _ => set(&file.path(), 0o600),
+        }
     }
     set(folder, 0o700);
 }
