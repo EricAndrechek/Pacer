@@ -105,10 +105,8 @@ impl Answers<'_> {
 
     fn account_limits(&self, account: &AccountId, all: &[LimitNow]) -> AccountLimits {
         let mut limits = AccountLimits::default();
-        let its = all.iter();
-        for LimitNow { reading, window } in
-            its.filter(|limit| limit.reading.account.as_ref() == Some(account))
-        {
+        let is_its = |limit: &&LimitNow| limit.reading.account.as_ref() == Some(account);
+        for LimitNow { reading, window } in all.iter().filter(is_its) {
             if let Some(own) = self.names.own(reading) {
                 limits.set(own, window.percent, reading.resets.map(Moment));
             }
