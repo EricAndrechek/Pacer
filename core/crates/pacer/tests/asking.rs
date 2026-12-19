@@ -5,14 +5,15 @@
 
 mod common;
 
-use std::fs;
-use std::io::{Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{Daemon, Home, many};
+use pacer_store_sqlite::SCHEMA;
 use serde_json::{Value, json};
 
 /// Something at the socket that answers every question with `answer`.
@@ -101,4 +102,38 @@ fn a_daemon_that_hangs_is_as_none() {
     assert!(start.elapsed() < Duration::from_secs(10));
     daemon.signal("-CONT");
     assert_eq!(home.requests(), 5);
+}
+
+/// Two builds of one version can keep the store in two ways, as trials do. While the daemon
+/// of the older one runs nobody else may bring it up to date.
+#[test]
+fn the_daemon_of_an_older_build_is_named_and_what_to_do_about_it() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    let daemon = Daemon::start(&home);
+    let mut about = daemon.json("/");
+    drop(daemon);
+    assert_eq!(about["storeVersion"], SCHEMA);
+    assert_eq!(home.requests(), 3);
+
+    // Where a file of SQLite's has the number that its program gives it.
+    let store = home.data().join("store.sqlite");
+    let mut store = OpenOptions::new().write(true).open(store).unwrap();
+    store.seek(SeekFrom::Start(60)).unwrap();
+    store.write_all(&(SCHEMA - 1).to_be_bytes()).unwrap();
+    drop(store);
+    about["storeVersion"] = json!(SCHEMA - 1);
+    pretend(&home, says(&about));
+
+    let output = home.command("usage").output().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(2), "{said}");
+    assert!(said.contains("is an older build of Pacer"), "{said}");
+    assert!(said.contains("`pacer setup`"), "{said}");
+    let doctor = home.command("doctor").output().unwrap();
+    let said = String::from_utf8(doctor.stdout).unwrap();
+    assert!(
+        said.contains("It is another build of this version"),
+        "{said}"
+    );
 }

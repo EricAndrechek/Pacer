@@ -82,6 +82,12 @@ first() {
   person $pacer setup --yes --background-requests >/tmp/out 2>&1 || fail 'yes to requests'
   wait_for tells_of_requests
 
+  echo '  what it has in memory, as a token, goes into no file and to no other program'
+  pid=$(user show pacer --property MainPID --value)
+  grep -q '^Max core file size  *0  *0 ' "/proc/$pid/limits" || fail 'it can leave a core file'
+  # So the kernel says it: what is in /proc of a process that nobody may look into is root's.
+  [ "$(stat -c %u "/proc/$pid/environ")" = 0 ] || fail 'other programs can read its memory'
+
   echo '  killed, it is started again'
   before=$(user show pacer --property MainPID --value)
   user kill --signal=KILL pacer
