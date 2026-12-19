@@ -35,6 +35,7 @@ pub struct Parts {
     pub limits_online: bool,
     pub prices_online: bool,
     pub automatic_updates: bool,
+    /// The other switch, for crash reports and performance.
     pub crash_reports: bool,
 }
 
@@ -138,14 +139,20 @@ pub fn events(daily: &Daily, tally: &Tally, machine: &Machine, version: &Version
     let counted = json!({
         "commands": tally.commands,
         "pauses": { "made": pauses.unwrap_or(0), "ended": tally.pauses },
-        "times_ms": times,
-        "memory_mb": tally.memory.map(|(now, _)| now),
-        "memory_most_mb": tally.memory.map(|(_, most)| most),
         "daemon_starts": tally.starts,
-        "crashes": tally.crashes,
         "models": models.len(),
     });
-    let event = |name: &str, parts: [Value; 2], usage: &Usage| {
+    // Usage and performance have a switch each, and this needs both.
+    let performance = match daily.parts.crash_reports {
+        true => json!({
+            "times_ms": times,
+            "memory_mb": tally.memory.map(|(now, _)| now),
+            "memory_most_mb": tally.memory.map(|(_, most)| most),
+            "crashes": tally.crashes,
+        }),
+        false => Value::Null,
+    };
+    let event = |name: &str, parts: [Value; 3], usage: &Usage| {
         let system = json!({
             "$lib": "pacer-core",
             "$lib_version": version.text(),
@@ -156,9 +163,8 @@ pub fn events(daily: &Daily, tally: &Tally, machine: &Machine, version: &Version
             "$geoip_disable": true,
             "version": version.text(),
         });
-        let [one, other] = parts;
-        let all = [system, json_of(machine), one, other, used(usage)];
-        let all = all.into_iter().filter_map(|part| match part {
+        let all = [system, json_of(machine), used(usage)].into_iter();
+        let all = all.chain(parts).filter_map(|part| match part {
             Value::Object(fields) => Some(fields),
             _ => None,
         });
@@ -167,10 +173,12 @@ pub fn events(daily: &Daily, tally: &Tally, machine: &Machine, version: &Version
             properties: all.flatten().collect(),
         }
     };
-    let mut events = vec![event("core_daily", [json_of(daily), counted], &all)];
+    let day = [json_of(daily), counted, performance];
+    let mut events = vec![event("core_daily", day, &all)];
     let day = daily.day.to_string();
     events.extend(models.iter().map(|of| {
-        let parts = [json!({ "day": day }), json!({ "model": of.model.0 })];
+        let model = json!({ "day": day, "model": of.model.0 });
+        let parts = [model, Value::Null, Value::Null];
         event("core_daily_model", parts, &of.usage)
     }));
     events
@@ -235,6 +243,21 @@ mod tests {
         assert_eq!(all["$process_person_profile"], false);
         assert_eq!(all["$geoip_disable"], true);
         assert_eq!(all["$ip"], Value::Null);
+    }
+
+    #[test]
+    fn performance_needs_the_other_switch_too() {
+        let mut tally = Tally::default();
+        tally.time(crate::words::Timed::of("gate"), 5);
+        let mut daily = a_daily();
+        for on in [true, false] {
+            daily.parts.crash_reports = on;
+            let all = &told(&daily, &tally)[0].properties;
+            for name in ["times_ms", "memory_mb", "memory_most_mb", "crashes"] {
+                assert_eq!(all.contains_key(name), on, "{name}");
+            }
+            assert_eq!(all["parts"]["crash_reports"], on);
+        }
     }
 
     #[test]

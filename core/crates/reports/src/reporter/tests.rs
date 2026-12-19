@@ -8,8 +8,7 @@ use pacer_ports::testing::ManualClock;
 use serde_json::Value;
 
 use super::*;
-use crate::crash::Crash;
-use crate::notes::{Note, Ran, note};
+use crate::notes::{Ran, note};
 use crate::testing::{Folder, a_crash, a_daily, a_machine, a_problem, a_version};
 use crate::words::{PauseEnd, Plan};
 
@@ -139,7 +138,8 @@ impl Place {
             post: &self.servers,
             random,
             knows: &self.known,
-            written: UtcMs(i64::MIN / 2),
+            settling_ms: SETTLING_MS,
+            written: None,
         }
     }
 

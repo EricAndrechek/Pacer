@@ -62,9 +62,14 @@ pub enum StoreWhy {
 #[serde(rename_all = "kebab-case")]
 pub enum UpdateStep {
     Download,
-    Feed,
-    Build,
-    Start,
+    FeedNotOurs,
+    FeedUnreadable,
+    FeedTooNew,
+    FeedOfAnotherChannel,
+    FeedOlder,
+    FeedExpired,
+    BuildNotOurs,
+    BuildDoesNotRun,
     Disk,
 }
 
@@ -192,13 +197,13 @@ mod tests {
     fn names_are_those_of_fields_or_are_left_out() {
         let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
         let all = names(&[
-            "limits.seven_day_saga",
+            "limits.novel_window",
             "missing requestId",
             "usage./home/alice/acme",
             "usage.alice@acme.example",
         ]);
         let problem = Problem::fields(&all).unwrap();
-        let expected = json!({ "names": ["limits.seven_day_saga", "missing requestId"] });
+        let expected = json!({ "names": ["limits.novel_window", "missing requestId"] });
         assert_eq!(Value::Object(problem.details()), expected);
         let odd = names(&["usage.alice@acme.example"]);
         assert_eq!(Problem::fields(&odd), None);

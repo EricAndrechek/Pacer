@@ -101,7 +101,7 @@ fn a_long_run_is_a_token_when_it_has_a_digit() {
     let token = "aB3dE6".repeat(10);
     assert!(scrubbed(&format!("key {token}")).contains("<redacted>"));
     for name in [
-        "five_hour_pct+icon+seven_day_opus_pct+seven_day_pct",
+        "short_pct+icon+long_opus_pct+long_pct",
         "PaceCardColumnsBodyForEachSlotConditionalContent",
     ] {
         assert_eq!(scrubbed(name), name);

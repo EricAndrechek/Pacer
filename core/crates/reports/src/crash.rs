@@ -51,8 +51,10 @@ pub fn stack(backtrace: &str) -> Vec<Function> {
         is_frame.then(|| without_hash(name.trim()))
     });
     let frames: Vec<_> = frames.collect();
-    // What comes before is who looks at the crash: the hook, and who called that.
-    let ours = frames.iter().rposition(|name| name.contains("panicking::"));
+    // What comes before is who looks at the crash: the hook, and who called that. A release
+    // has only the names of our own functions in it.
+    let looks = |name: &&str| name.contains("panicking::") || name.contains("reports::hook::");
+    let ours = frames.iter().rposition(looks);
     let frames = &frames[ours.map_or(0, |last| last + 1)..];
     let ours = frames.iter().filter_map(|name| Function::read(name));
     ours.take(DEEPEST).collect()
@@ -95,6 +97,19 @@ mod tests {
             "pacer::main",
         ];
         assert_eq!(names, expected);
+        // As a release writes it.
+        let release = "\
+   0: pacer::reports::hook::crashed
+   1: <pacer::reports::hook::watch::{closure#0} as core::ops::function::Fn>::call
+   2: <unknown>
+   3: <unknown>
+   4: pacer_daemon::follow::follow
+   5: <unknown>
+   6: pacer::main
+";
+        let found = stack(release);
+        let names: Vec<_> = found.iter().map(Function::text).collect();
+        assert_eq!(names, ["pacer_daemon::follow::follow", "pacer::main"]);
         // As a program without names writes it.
         assert!(stack("   0: <unknown>\n   1: <unknown>\n").is_empty());
         assert!(stack("disabled backtrace").is_empty());

@@ -10,8 +10,8 @@ use pacer_update::{
 };
 
 use super::{Here, automatic, not_itself, trouble};
-use crate::Failure;
 use crate::open::VERSION;
+use crate::{Failure, reports};
 
 const CHANNEL: &str = "stable";
 
@@ -40,9 +40,12 @@ pub fn install(here: &Here) -> Result<String, Failure> {
         Ok(Outcome::NotAllowed(Origin::Managed { instead })) => Err(not_itself(instead)),
         // Who asks is always allowed to.
         Ok(Outcome::NotAllowed(_)) => Err(not_itself("")),
-        Err(error) => Err(Failure::no_answer(format!(
-            "Pacer was not updated: {error}."
-        ))),
+        Err(error) => {
+            reports::update_failed(&error);
+            Err(Failure::no_answer(format!(
+                "Pacer was not updated: {error}."
+            )))
+        }
     }
 }
 
@@ -67,6 +70,9 @@ pub fn by_itself(here: &Here, store: &dyn Store) -> Looked {
         Err(UpdateError::Busy | UpdateError::AlreadyReplaced) | Ok(Outcome::NotAllowed(_)) => {}
         Err(error) => trouble::note(&here.data, now, Some(error)),
         Ok(_) => trouble::note(&here.data, now, None),
+    }
+    if let Err(error) = &outcome {
+        reports::update_failed(error);
     }
     match outcome {
         Ok(Outcome::Updated { to }) => {

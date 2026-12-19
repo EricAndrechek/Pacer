@@ -18,6 +18,7 @@ use crate::Failure;
 use crate::args::misused;
 use crate::open::{Pacer, cannot_open, locations, places};
 use crate::prices::{self, Fetched};
+use crate::reports;
 
 const HELP: &str = "\
 pacer online [limits|prices on|off]: what the daemon asks servers for, and
@@ -68,7 +69,7 @@ impl Thing {
     }
 
     /// Somebody may have turned it off, and that cannot be read: then it is.
-    fn is_on(self, store: &dyn Store) -> bool {
+    pub fn is_on(self, store: &dyn Store) -> bool {
         self.setting(store).unwrap_or(false)
     }
 }
@@ -120,11 +121,27 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
     };
     let mut look = NowAndThen::new(prices::EVERY, pacer.data.join(LOOKED), look);
     Box::new(move |hub| {
+        reports::trial_panic("errands");
         look.turn(hub);
         if finds.try_iter().next().is_some() {
             hub.look_again(); // and count anew what was used of models with another price
         }
     })
+}
+
+/// For setup, before somebody says yes to a daemon: whether that one will ask for limits,
+/// and whether for prices. Asking makes no store.
+pub fn will_ask(here: &Locations) -> [bool; 2] {
+    let on = match SqliteStore::is_in(&here.data) {
+        true => SqliteStore::open(&here.data).map_or([false; 2], |store| {
+            [Thing::Limits, Thing::Prices].map(|thing| thing.is_on(&store))
+        }),
+        false => [true; 2],
+    };
+    let logins = logins(&places(here), SystemClock.now());
+    let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
+    let has_login = logins.iter().any(|login| login.state != missing);
+    [CAN && on[0] && has_login, CAN && on[1]]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

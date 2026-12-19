@@ -1,0 +1,47 @@
+//! In the place of `reports` in a program without network code (`--no-default-features`):
+//! nothing is told, nothing is noted, and no code of it is here.
+
+use std::ffi::OsString;
+
+use pacer_domain::gate::End;
+use pacer_engine::Freshness;
+use pacer_platform_native::Locations;
+use pacer_ports::StoreError;
+
+use crate::Failure;
+use crate::open::Pacer;
+
+pub fn begin() {}
+
+pub fn end(_code: u8) {}
+
+pub fn pause_ended(_end: &End) {}
+
+pub fn store_failed(_error: &StoreError) {}
+
+#[cfg(feature = "self-update")]
+pub fn update_failed(_error: &pacer_update::UpdateError) {}
+
+pub fn trial_panic(_here: &str) {}
+
+pub fn is_told(_here: &Locations) -> bool {
+    false
+}
+
+pub fn run(_words: Vec<OsString>) -> Result<String, Failure> {
+    Ok("This Pacer was built without the code that sends anything, so it sends nothing.\n".into())
+}
+
+pub struct Telling;
+
+impl Telling {
+    pub fn start(_here: &Locations, _say: fn(&str)) -> Self {
+        Self
+    }
+
+    pub fn knows(&self, _pacer: &Pacer, _here: &Locations) {}
+
+    pub fn before(&self) {}
+
+    pub fn after(&self, _fresh: &Freshness) {}
+}

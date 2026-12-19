@@ -114,7 +114,8 @@ fn tree(root: &Path, features: &[&str]) -> Result<String, String> {
 }
 
 fn has(tree: &str, name: &str) -> bool {
-    tree.lines().any(|line| line.split(' ').next() == Some(name))
+    tree.lines()
+        .any(|line| line.split(' ').next() == Some(name))
 }
 
 fn found(tree: &str) -> Vec<&str> {

@@ -607,6 +607,7 @@ dependencies = [
  "pacer-online",
  "pacer-platform-native",
  "pacer-ports",
+ "pacer-reports",
  "pacer-source-claude",
  "pacer-store-sqlite",
  "pacer-update",

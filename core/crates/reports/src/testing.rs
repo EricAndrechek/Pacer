@@ -105,10 +105,11 @@ pub fn a_daily() -> Daily {
         parts: Parts {
             service: true,
             readings_plugin: true,
+            crash_reports: true,
             ..Parts::default()
         },
         plans: [Plan::of("Ultra")].into(),
-        sources: [Source::of("transcript"), Source::of("plugin")].into(),
+        sources: [Source::of("plugin"), Source::of("usage-endpoint")].into(),
         accounts: 1,
         sessions: 14,
         projects: 3,

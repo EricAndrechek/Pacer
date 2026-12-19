@@ -1,0 +1,401 @@
+//! `pacer telemetry`: what is told to whom, in plain words and to the letter, and two
+//! switches.
+
+use std::ffi::OsString;
+use std::fmt::Write;
+use std::path::Path;
+
+use lexopt::prelude::{Long, Short, Value, ValueExt};
+use pacer_domain::{Day, UtcMs};
+use pacer_platform_native::files::make_folder;
+use pacer_platform_native::process::random;
+use pacer_platform_native::{Locations, SystemClock};
+use pacer_ports::Clock;
+use pacer_reports::consent::Consent;
+use pacer_reports::crash::{Crash, Place};
+use pacer_reports::daily::{self, Daily};
+use pacer_reports::notes;
+use pacer_reports::posthog::{PostHog, Told};
+use pacer_reports::problem::{Noticed, Problem, StoreWhy};
+use pacer_reports::reporter::{Teller, Where, Written};
+use pacer_reports::sentry::Sentry;
+use pacer_reports::state::{Kept, Message, State, Waiting};
+use pacer_reports::words::{Command, Doing, Function, Thread, Wrong};
+use serde_json::Value as Json;
+
+use super::{addresses, day, folder, off_by_variable, teller};
+use crate::Failure;
+use crate::args::misused;
+use crate::open::locations;
+use crate::usage::zone;
+
+const HELP: &str = "\
+pacer telemetry [crashes|usage on|off]: what Pacer tells the people who make it,
+and whether it does.
+
+  crashes   crash reports and performance: what went wrong in Pacer's own code,
+            how long things take and how much memory
+  usage     usage data: once a day, how Pacer is used
+  show      prints the next message of each kind as it would be sent
+
+Without options it says how things stand. PACER_TELEMETRY=off and DO_NOT_TRACK=1
+turn both off, whatever is set here.
+";
+
+/// Two things have this name.
+const OTHER: &str = "\
+What Claude Code tells Pacer about its own requests is also called telemetry, and is
+something else: it stays on this computer. `pacer setup --help` has that.
+";
+
+const NEVER: &str = "\
+Never sent: prompts, answers, files, paths, names of projects, people or computers,
+email addresses, accounts, logins, and error texts from anywhere but Pacer.
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Thing {
+    Crashes,
+    Usage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Task {
+    Help,
+    Say,
+    Show,
+    Turn(Thing, bool),
+}
+
+/// What to print.
+pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
+    let task = read(words)?;
+    if task == Task::Help {
+        return Ok(HELP.to_owned());
+    }
+    let here = locations()?;
+    match task {
+        Task::Show => return show(&here),
+        Task::Turn(thing, on) => turn(&folder(&here), thing, on)
+            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?,
+        Task::Say | Task::Help => {}
+    }
+    Ok(says(&Standing {
+        consent: Consent::read(&folder(&here)),
+        to: addresses(),
+        variable: off_by_variable(),
+        daemon_runs: pacer_client::any_daemon(&here.data).is_some(),
+    }))
+}
+
+/// What waits is gone when this returns, also when no daemon runs.
+fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
+    make_folder(folder)?;
+    let mut consent = Consent::read(folder);
+    match thing {
+        Thing::Crashes => consent.crashes = on,
+        Thing::Usage => consent.usage = on,
+    }
+    Kept::new(folder.to_owned()).turn(consent, SystemClock.now(), random)
+}
+
+struct Standing {
+    consent: Consent,
+    to: Where,
+    variable: Option<&'static str>,
+    daemon_runs: bool,
+}
+
+/// The name of the server in an address, which is what people know.
+fn host(url: &str) -> &str {
+    let url = url.strip_prefix("https://").unwrap_or(url);
+    url.split('/').next().unwrap_or(url)
+}
+
+fn says(now: &Standing) -> String {
+    let mut out = String::new();
+    if now.to.is_nowhere() {
+        out += "This build sends nothing. It was made without an address to send to, which only \
+                the\nreleases of Pacer have.\n";
+        return out + "\n" + OTHER;
+    }
+    let word = |on: bool| if on { "on" } else { "off" };
+    let of = |to: Option<&str>| {
+        to.map_or_else(
+            || "This build has no address for it.".to_owned(),
+            |url| format!("It goes to {}.", host(url)),
+        )
+    };
+    let sentry = of(now.to.sentry.as_ref().map(|it| it.url.as_str()));
+    let posthog = of(now.to.posthog.as_ref().map(|it| it.url.as_str()));
+    let (crashes, usage) = (word(now.consent.crashes), word(now.consent.usage));
+    out += &format!(
+        "\
+Crash reports and performance: {crashes}.
+  The place in Pacer's own code where something went wrong, and problems such as a
+  store that cannot be opened, with the version and the kind of system. {sentry}
+  And how long things take and how much memory, in the message below.
+Usage data: {usage}.
+  Once a day: the version and the kind of system, which parts of Pacer are on, plans,
+  how often each command ran, tokens and costs by model, and about how many accounts,
+  projects and sessions there were. {posthog}
+
+{NEVER}"
+    );
+    if let Some(variable) = now.variable {
+        out += &format!(
+            "\n{variable} is set here and turns all of it off. The background service knows it \
+             once\n`pacer setup` has run with it. The switches above hold everywhere.\n"
+        );
+    }
+    if !now.daemon_runs && !now.consent.is_none() {
+        out += "\nOnly the background service sends anything, and none runs.\n";
+    }
+    out += "\n`pacer telemetry show` prints the next messages. `pacer telemetry crashes off` and\n\
+            `pacer telemetry usage off` turn them off.\n\n";
+    out + OTHER
+}
+
+/// For setup, before somebody says yes to a service: whether it will tell us anything.
+pub fn is_told(here: &Locations) -> bool {
+    !super::consent(&folder(here)).is_none()
+}
+
+/// The next message of each kind. Those that wait, or what there would be.
+fn show(here: &Locations) -> Result<String, Failure> {
+    let kept = Kept::new(folder(here));
+    let consent = Consent::read(&folder(here));
+    let mut state = kept.look();
+    let now = SystemClock.now();
+    // As the daemon will take them.
+    let noted = notes::look(&folder(here), state.taken);
+    for note in noted {
+        state.note(note, consent, now, random);
+    }
+    // The first message makes one.
+    let who = state.id.clone().or_else(|| pacer_reports::id::new(random));
+    let who = who.unwrap_or_default();
+    let mut teller = teller(here)
+        .ok_or_else(|| Failure::no_answer("This version cannot say its own number."))?;
+    let is_nowhere = teller.to.is_nowhere();
+    if is_nowhere {
+        teller.to = examples();
+    }
+    let mut out = String::new();
+    if is_nowhere {
+        out += "This build sends nothing. A release would send the following.\n";
+    } else if let Some(variable) = off_by_variable() {
+        let _ = writeln!(out, "Nothing of this is sent, as {variable} is set.");
+    }
+    let off = |on: bool| match on || is_nowhere {
+        true => "",
+        false => " It is off, so this is not sent.",
+    };
+    let crash = waiting(&state, |message| matches!(message, Message::Crash(_)));
+    let problem = waiting(&state, |message| matches!(message, Message::Problem(_)));
+    for (name, found, example) in [
+        ("crash", crash, Message::Crash(a_crash(now, &teller)?)),
+        (
+            "problem",
+            problem,
+            Message::Problem(a_problem(now, &teller)),
+        ),
+    ] {
+        let off = off(consent.crashes);
+        out += &match found {
+            Some(_) => format!("\nA {name} that waits to be sent.{off}\n"),
+            None => format!("\nNo {name} waits to be sent. One looks like this.{off}\n"),
+        };
+        let message = found.unwrap_or_else(|| as_if_new(example, now));
+        out += &printed(&teller, &message, &who);
+    }
+    out += &format!("\nHow Pacer is used.{}\n", off(consent.usage));
+    out += &match waiting(&state, |message| matches!(message, Message::Usage(_))) {
+        Some(message) => printed(&teller, &message, &who),
+        None => match next_day(here, &state, now) {
+            Some((day, daily)) => {
+                let events = daily::events(&daily, &state.tally, &teller.machine, &teller.version);
+                let events = events.into_iter().filter_map(|event| {
+                    let id = pacer_reports::id::new(random)?;
+                    Some(Told { id, event })
+                });
+                let message = as_if_new(Message::Usage(events.collect()), now);
+                let about = match state.is_due(day, now) {
+                    true => "The next message",
+                    false => "The next message, as far as that day has gone",
+                };
+                format!(
+                    "{about}. Every id in it is made by chance.\n{}",
+                    printed(&teller, &message, &who)
+                )
+            }
+            None => "Pacer has no store here yet, so there is nothing to say.\n".to_owned(),
+        },
+    };
+    Ok(out)
+}
+
+/// Yesterday, or today when that was told already.
+fn next_day(here: &Locations, state: &State, now: UtcMs) -> Option<(Day, Daily)> {
+    let today = zone(now).day_of(now);
+    let yesterday = Day(today.0 - 1);
+    let day = match state.has_told(yesterday) {
+        true => today,
+        false => yesterday,
+    };
+    Some((day, day::of_store(here, day)?))
+}
+
+fn waiting(state: &State, is_it: impl Fn(&Message) -> bool) -> Option<Waiting> {
+    let mut waiting = state.waiting.iter();
+    waiting.find(|waiting| is_it(&waiting.message)).cloned()
+}
+
+fn as_if_new(message: Message, now: UtcMs) -> Waiting {
+    Waiting {
+        id: pacer_reports::id::new(random).unwrap_or_default(),
+        at: now,
+        message,
+    }
+}
+
+/// Byte for byte what goes out, but for the spaces that make it readable.
+fn printed(teller: &Teller, message: &Waiting, who: &str) -> String {
+    let letter = teller.letter(message, who);
+    let Some(Written { url, body, .. }) = letter else {
+        return "This build has no address for it.\n".to_owned();
+    };
+    let mut out = format!("To {url}\n");
+    for line in String::from_utf8_lossy(&body).lines() {
+        let line: Json = serde_json::from_str(line).unwrap_or_default();
+        out += &format!("{line:#}\n");
+    }
+    out
+}
+
+/// For a build that has none.
+fn examples() -> Where {
+    Where {
+        sentry: Sentry::read("https://key@sentry.example/1"),
+        posthog: PostHog::read("token", "https://posthog.example"),
+    }
+}
+
+fn a_crash(now: UtcMs, teller: &Teller) -> Result<Crash, Failure> {
+    let functions = [
+        "<pacer_engine::catch_up::Engine>::catch_up",
+        "pacer_daemon::follow::follow",
+        "pacer::daemon::run",
+        "pacer::main",
+    ];
+    Ok(Crash {
+        at: now,
+        version: teller.version.clone(),
+        command: Command::of("daemon"),
+        thread: Thread::of("main"),
+        wrong: Wrong::of("a list ended before its index"),
+        place: Place::of("crates/engine/src/catch_up.rs", 290),
+        stack: functions.into_iter().filter_map(Function::read).collect(),
+        after: 4_000,
+    })
+}
+
+fn a_problem(now: UtcMs, teller: &Teller) -> Noticed {
+    Noticed {
+        at: now,
+        version: teller.version.clone(),
+        problem: Problem::Store {
+            why: StoreWhy::Failed,
+            doing: Doing::of("opening the store"),
+            code: Some(14),
+        },
+    }
+}
+
+fn read(words: Vec<OsString>) -> Result<Task, Failure> {
+    let mut words = lexopt::Parser::from_args(words);
+    let mut said = vec![];
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return Ok(Task::Help),
+            Value(word) => said.push(word.string().map_err(misused)?),
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+    let said: Vec<_> = said.iter().map(String::as_str).collect();
+    match said[..] {
+        [] => Ok(Task::Say),
+        ["show"] => Ok(Task::Show),
+        ["crashes", "on"] => Ok(Task::Turn(Thing::Crashes, true)),
+        ["crashes", "off"] => Ok(Task::Turn(Thing::Crashes, false)),
+        ["usage", "on"] => Ok(Task::Turn(Thing::Usage, true)),
+        ["usage", "off"] => Ok(Task::Turn(Thing::Usage, false)),
+        _ => Err(Failure::misused(
+            "`pacer telemetry` takes `crashes` or `usage` and then `on` or `off`, or `show`, or \
+             nothing.",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Task, Failure> {
+        read(line.split_whitespace().map(OsString::from).collect())
+    }
+
+    #[test]
+    fn two_switches_and_a_look() {
+        assert_eq!(parse(""), Ok(Task::Say));
+        assert_eq!(parse("show"), Ok(Task::Show));
+        assert_eq!(parse("crashes off"), Ok(Task::Turn(Thing::Crashes, false)));
+        assert_eq!(parse("usage on"), Ok(Task::Turn(Thing::Usage, true)));
+        assert_eq!(parse("--help"), Ok(Task::Help));
+        for wrong in ["off", "on", "usage", "all off", "usage off now", "--off"] {
+            assert_eq!(parse(wrong).unwrap_err().code, 1, "{wrong}");
+        }
+    }
+
+    fn standing() -> Standing {
+        Standing {
+            consent: Consent::ALL,
+            to: examples(),
+            variable: None,
+            daemon_runs: true,
+        }
+    }
+
+    #[test]
+    fn it_says_what_is_on_and_where_it_goes() {
+        let all = says(&standing());
+        assert!(all.contains("Crash reports and performance: on."), "{all}");
+        assert!(all.contains("It goes to sentry.example."), "{all}");
+        assert!(all.contains("It goes to posthog.example."), "{all}");
+        assert!(all.lines().all(|line| line.chars().count() <= 100), "{all}");
+        let off = says(&Standing {
+            consent: Consent {
+                usage: false,
+                ..Consent::ALL
+            },
+            daemon_runs: false,
+            ..standing()
+        });
+        assert!(off.contains("Usage data: off."), "{off}");
+        assert!(off.contains("none runs"), "{off}");
+        let variable = says(&Standing {
+            variable: Some("DO_NOT_TRACK"),
+            ..standing()
+        });
+        assert!(variable.contains("DO_NOT_TRACK is set here"), "{variable}");
+        let nowhere = says(&Standing {
+            to: Where::default(),
+            ..standing()
+        });
+        assert!(
+            nowhere.starts_with("This build sends nothing."),
+            "{nowhere}"
+        );
+        assert!(!nowhere.contains("on."), "{nowhere}");
+    }
+}

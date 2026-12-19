@@ -24,10 +24,12 @@ use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::Renew;
 use pacer_platform_native::Locations;
 use pacer_ports::Store;
+#[cfg(feature = "online")]
+use pacer_update::Asked;
 use pacer_update::{Origin, Program, RECEIPT};
 
 use crate::args::misused;
-use crate::{Failure, open, setup};
+use crate::{Failure, open, reports, setup};
 
 /// When the daemon last looked.
 #[cfg(feature = "self-update")]
@@ -120,6 +122,24 @@ impl Here {
         Origin::of(self.program.path(), &self.receipt)
     }
 
+    /// Whether a daemon makes newer versions come by themselves.
+    #[cfg(feature = "online")]
+    pub fn updates_itself(&self, store: &dyn Store) -> bool {
+        let set = automatic::setting(store);
+        set.is_ok_and(|set| self.origin().may_update(Asked::ByItself, set))
+    }
+
+    /// In a word: `script`, `by-hand`, `homebrew` or `package`.
+    #[cfg(feature = "online")]
+    pub fn installed_by(&self) -> &'static str {
+        match self.origin() {
+            Origin::Script => "script",
+            Origin::ByHand => "by-hand",
+            Origin::Managed { instead } if instead.contains("brew") => "homebrew",
+            Origin::Managed { .. } => "package",
+        }
+    }
+
     /// Whether another version lies where this one was started from.
     pub fn is_replaced(&self) -> bool {
         self.program.is_replaced()
@@ -131,7 +151,10 @@ impl Here {
         Renew {
             is_replaced: {
                 let here = Arc::clone(&here);
-                Box::new(move || here.is_replaced())
+                Box::new(move || {
+                    reports::trial_panic("renew");
+                    here.is_replaced()
+                })
             },
             #[cfg(feature = "self-update")]
             look: Some(pacer_daemon::NowAndThen::new(

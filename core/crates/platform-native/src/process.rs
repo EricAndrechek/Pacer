@@ -82,7 +82,8 @@ mod tests {
 
     #[test]
     fn memory_is_read_in_megabytes() {
-        let status = "Name:\tpacer\nVmPeak:\t  90000 kB\nVmHWM:\t   20481 kB\nVmRSS:\t   10240 kB\n";
+        let status =
+            "Name:\tpacer\nVmPeak:\t  90000 kB\nVmHWM:\t   20481 kB\nVmRSS:\t   10240 kB\n";
         assert_eq!(memory_in(status), Some((10, 21)));
         assert_eq!(memory_in("Name:\tpacer\n"), None);
         assert_eq!(memory().is_some(), cfg!(target_os = "linux"));

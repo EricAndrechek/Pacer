@@ -17,6 +17,7 @@ use super::say::Prospect;
 use super::sight::Sight;
 use super::words::{human, number, percent, short, stamp};
 use super::{Exit, GO, Gate, PAUSE, TOO_FAR, exit_of};
+use crate::reports;
 
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
@@ -52,6 +53,9 @@ impl Gate<'_> {
                 Err(trouble) => {
                     let step = wait.unread(self.io.now(), trouble.kind);
                     self.tell_all(&step, last.as_ref());
+                    if let Some(end) = &step.end {
+                        reports::pause_ended(end);
+                    }
                     match step.end {
                         Some(End::Unconfirmed(stop)) => {
                             self.record_unknown(
@@ -89,6 +93,7 @@ impl Gate<'_> {
                         self.record_wait(&sight, paused);
                     }
                     if let Some(end) = &step.end {
+                        reports::pause_ended(end);
                         return Ok(self.ended(&sight, end));
                     }
                     last = Some(sight);

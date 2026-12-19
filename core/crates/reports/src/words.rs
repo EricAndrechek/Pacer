@@ -47,7 +47,8 @@ words!(
 );
 words!(
     /// A part of the program that works by itself.
-    Thread: "main" "door" "errands" "guest" "renew" "reports" "signals" "watch"
+    Thread: "main" "door" "errands" "guest" "intake" "intake door" "renew" "reports" "signals"
+        "watch"
 );
 words!(
     /// What a distribution calls itself in `/etc/os-release`. Anybody can write anything
@@ -76,8 +77,8 @@ words!(
     Plan: "Enterprise" "Free" "Max" "Pro" "Team" "Ultra"
 );
 words!(
-    /// Who told something. `limits` are those that the daemon asks Anthropic for.
-    Source: "limits" "plugin" "statusline" "transcript"
+    /// Who told of a limit, by the names that the crate for Claude Code gives them.
+    Source: "claude-swap" "plugin" "plugin-usage" "statusline" "telemetry" "usage-endpoint"
 );
 words!(
     /// What becomes of a pause that somebody waits out.
@@ -341,7 +342,7 @@ mod tests {
         for fine in [
             "missing requestId",
             "missing cost-state modelUsage",
-            "limits.five_hour-utilization",
+            "limits.some_window-utilization",
             "usage.ephemeral_1h_input_tokens",
             "limits.usage-scopes",
         ] {

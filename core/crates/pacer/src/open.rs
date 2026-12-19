@@ -140,7 +140,10 @@ impl Pacer {
     fn open(what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {
         let here = locations()?;
         let store =
-            SqliteStore::open(&here.data).map_err(|error| cannot_open(&error, &here.data))?;
+            SqliteStore::open(&here.data).map_err(|error| {
+            reports::store_failed(&error);
+            cannot_open(&error, &here.data)
+        })?;
         let folder = here.data.join(INBOX);
         // Setup makes it. Until then usage is no less complete without.
         let has_inbox = what != For::Usage || folder.is_dir();

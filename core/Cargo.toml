@@ -77,6 +77,8 @@ strip = "symbols"
 # that must call the operating system directly: platform-native and statusline.
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# A release build that a test can make go wrong (`core/install/test/reports.sh`).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(pacer_trial)"] }
 
 [workspace.lints.cargo]
 # pacer-ports is listed before the first crate that uses it.

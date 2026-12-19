@@ -172,7 +172,7 @@ impl State {
         less != *self
     }
 
-    fn note(&mut self, note: Note, consent: Consent, now: UtcMs, random: Random) {
+    pub fn note(&mut self, note: Note, consent: Consent, now: UtcMs, random: Random) {
         match note {
             Note::Crash(crash) if consent.crashes => {
                 self.tally.crashes += 1;

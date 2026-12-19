@@ -15,6 +15,11 @@ mod online;
 mod open;
 mod prices;
 mod progress;
+#[cfg(feature = "online")]
+mod reports;
+#[cfg(not(feature = "online"))]
+#[path = "reports/absent.rs"]
+mod reports;
 mod safe;
 mod setup;
 mod span;
@@ -60,22 +65,20 @@ impl Failure {
 }
 
 fn main() -> ExitCode {
+    reports::begin();
     let done = args::read(lexopt::Parser::from_env()).and_then(run);
-    match done {
-        Ok(code) => ExitCode::from(code),
-        Err(failure) => {
-            // Nobody is left to tell when this fails too.
-            let _ = writeln!(
-                io::stderr(),
-                "pacer: {}",
-                safe::for_terminal(&failure.message)
-            );
-            ExitCode::from(failure.code)
-        }
-    }
+    let code = done.unwrap_or_else(|failure| {
+        // Nobody is left to tell when this fails too.
+        let message = safe::for_terminal(&failure.message);
+        let _ = writeln!(io::stderr(), "pacer: {message}");
+        failure.code
+    });
+    reports::end(code);
+    ExitCode::from(code)
 }
 
 fn run(command: Command) -> Result<u8, Failure> {
+    reports::trial_panic("command");
     if let Command::Usage(_) | Command::Gate(..) = command {
         update::after_an_update();
     }
@@ -90,6 +93,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
         Command::Update(words) => print(&update::run(words)?),
         Command::Online(words) => print(&online::run(words)?),
+        Command::Telemetry(words) => print(&reports::run(words)?),
     }
 }
 
