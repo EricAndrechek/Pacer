@@ -14,6 +14,9 @@ use super::file::{Login, Mark};
 
 /// A switcher puts a login into its place, and then writes that into its log.
 const AT_ONCE_MS: i64 = 5_000;
+/// From a moment that something was told of to one that nothing can have been told of. What
+/// follows something is told of the millisecond after it.
+const ANEW_MS: i64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -211,8 +214,9 @@ impl Seen {
     pub fn set_right(&mut self, now: UtcMs) {
         // When the last looks were nobody can say. The same login is looked at again at once.
         self.at = self.last_look(now).min(now);
-        // The store can have put back what was told of it, and takes the same thing once.
-        self.since = just_after(self.since).min(now);
+        // The store can have put back what was told of it, and what is told of the same moment
+        // again goes where that is.
+        self.since = UtcMs(self.since.0.saturating_add(ANEW_MS)).min(now);
         self.before = self.before.filter(|at| *at <= now);
         self.nobody_from = self.nobody_from.filter(|at| *at <= now);
     }
