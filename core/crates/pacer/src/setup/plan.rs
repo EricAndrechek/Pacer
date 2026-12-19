@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use pacer_daemon::Intake;
 use pacer_domain::UtcMs;
 use pacer_platform_native::files::Kept;
-use pacer_platform_native::systemd::{self, Systemd};
+use pacer_platform_native::services::{self, Manager};
 use pacer_source_claude::settings::{Plugin, Sends};
 use pacer_source_claude::{ClientVersion, Places, Used};
 
@@ -15,7 +15,9 @@ use super::environment::value_in;
 use super::options::Options;
 use super::record::{Copies, Record};
 use super::requests::{self, Apart, Listener, Requests};
-use super::service::{Found, NAME, Unit, own_path, passed_on, written};
+use super::service::{
+    Found, NAME, Unit, is_in_app, manager, other_on_path, own_path, passed_on, written,
+};
 use super::{Differs, Heard, Here, carried};
 use crate::reports;
 
@@ -34,8 +36,10 @@ pub enum Why {
 /// What is to be done about the service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Service {
-    /// Not asked for, or there is no systemd for it, which is as good.
+    /// Not asked for, or nothing here could run it, which is as good.
     None,
+    /// The Mac app that this program is in looks after it.
+    OfTheApp,
     Fine,
     /// Its file is to be written and it is to be started.
     Add(Unit),
@@ -98,7 +102,7 @@ pub struct Plan {
     /// The service reads another Claude Code than this shell does, and so does setup where
     /// the shell names none.
     pub differs: Option<Differs>,
-    /// systemd runs, and has nothing running for this person yet.
+    /// What would start it runs, and has nothing running for this person yet.
     pub not_logged_in: bool,
     pub linger: bool,
 }
@@ -155,13 +159,14 @@ pub fn make(
     };
     let mut step = why_step(options, claude, &record_or_none, now, heard);
     let step_missing = step.is_some() && carried::STEP.is_none();
-    let systemd = Systemd::find();
-    let service = service(here, options, &systemd);
+    let manager = manager();
+    let service = service(here, options, &manager);
     let has_service = service.is_to_do() || service == Service::Fine;
     let listener = match &service {
         _ if has_service || super::is_test("PACER_TEST_LISTENER") => Listener::Runs,
+        Service::OfTheApp => Listener::Unknown,
         // Somebody looks after it themselves, or setup was told not to.
-        _ if systemd != Systemd::None && has_unit(here) => Listener::Unknown,
+        _ if manager != Manager::None && has_unit(here) => Listener::Unknown,
         _ => Listener::None,
     };
     let is_asked = options.background_requests == Some(true);
@@ -221,7 +226,9 @@ pub fn make(
             && old_client.is_none()
             && claude.plugins_are_off().is_none()
             && carried::plugin(Plugin::Agents).is_some()
-            && !claude.has_plugin(Plugin::Agents),
+            && !claude.has_plugin(Plugin::Agents)
+            // It asks the first `pacer` it finds. The Mac app's has a plugin of its own for this.
+            && other_on_path().is_none(),
         obstacle: claude.plugins_are_off().cloned(),
         old_client,
         tells_nothing,
@@ -230,12 +237,12 @@ pub fn make(
         telemetry_off: asked_not_to_tell(here).filter(|_| reports::has_switch_on(&here.places)),
         kept: passed_on(&here.places).map_or_else(|_| vec![], |it| it.kept),
         differs: Differs::claude().filter(|differs| !differs.is_named_here()),
-        not_logged_in: has_service && systemd == Systemd::NotForThisUser,
+        not_logged_in: has_service && manager == Manager::NotForThisUser,
         linger: has_service
             && !options.no_linger
             && !super::is_in_windows()
-            && !systemd::lingers()
-            && !systemd::has_screen(),
+            && !services::lingers()
+            && !services::has_screen(),
         service,
     }
 }
@@ -319,9 +326,12 @@ fn has_unit(here: &Here) -> bool {
     unit.is_some_and(|unit| !matches!(unit.find(), Found::Missing))
 }
 
-fn service(here: &Here, options: Options, systemd: &Systemd) -> Service {
-    if options.no_service || *systemd == Systemd::None {
+fn service(here: &Here, options: Options, manager: &Manager) -> Service {
+    if options.no_service || *manager == Manager::None {
         return Service::None;
+    }
+    if is_in_app() {
+        return Service::OfTheApp;
     }
     let program = own_path().map_err(|error| error.to_string());
     let unit = match program.and_then(|program| Unit::new(&here.places, &program)) {
@@ -332,8 +342,8 @@ fn service(here: &Here, options: Options, systemd: &Systemd) -> Service {
     let can_change = unit.can_change();
     match (found, can_change) {
         (Found::Same, _) => {
-            let runs = match systemd {
-                Systemd::Here(user) => user.service(NAME).is_ok_and(|service| {
+            let runs = match manager {
+                Manager::Here(user) => user.service(NAME).is_ok_and(|service| {
                     service.is_running && service.is_enabled && !service.needs_reload
                 }),
                 _ => unit.is_linked(),

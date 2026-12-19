@@ -6,6 +6,7 @@
 
 pub mod limits;
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -80,9 +81,7 @@ impl Home {
             // Nobody is there: no test reaches a server, whatever login it has made up.
             .env("ALL_PROXY", NOWHERE)
             .stdin(Stdio::null());
-        if let Some(path) = std::env::var_os("PATH") {
-            command.env("PATH", path); // for git
-        }
+        command.env("PATH", path());
         command
     }
 
@@ -123,6 +122,14 @@ impl Drop for Home {
         writable(&self.0, true);
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Of who runs the tests, for git. Not where they have a Pacer themselves: it is another
+/// program than the one that is tried here, and `setup` and `doctor` say so.
+fn path() -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let folders = std::env::split_paths(&path).filter(|it| !it.join("pacer").exists());
+    std::env::join_paths(folders).unwrap()
 }
 
 /// Puts a copy of `program` at `at`, to be started there. `cp` does it, as this process must

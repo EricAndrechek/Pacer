@@ -1,7 +1,7 @@
 //! The switch: whether the daemon updates Pacer by itself.
 
 use pacer_domain::SettingScope;
-use pacer_platform_native::systemd::Systemd;
+use pacer_platform_native::services::Manager;
 use pacer_ports::{Store, StoreResult};
 use pacer_store_sqlite::SqliteStore;
 use pacer_update::{Asked, CHECK_EVERY, Origin};
@@ -59,7 +59,7 @@ pub fn is_on(here: &Here) -> Result<String, Failure> {
     let set = what_is_set(here)?;
     let daemon = match pacer_client::any_daemon(&here.data) {
         Some(_) => Daemon::Runs,
-        None if Systemd::find() == Systemd::None => Daemon::ByHand,
+        None if Manager::find() == Manager::None => Daemon::ByHand,
         None => Daemon::BySetup,
     };
     Ok(says(here.origin(), set, daemon))

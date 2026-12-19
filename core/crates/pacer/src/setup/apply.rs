@@ -9,7 +9,7 @@ use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::files::{Kept, OwnPlace, keep_to_owner, make_folder};
 use pacer_platform_native::process::Stopwatch;
-use pacer_platform_native::systemd::{self, Systemd, User};
+use pacer_platform_native::services::{self, Manager, User};
 use pacer_ports::Clock;
 use pacer_source_claude::settings::{self, Change, Plugin};
 
@@ -17,7 +17,7 @@ use super::claude::{Need, change};
 use super::plan::{Plan, Service};
 use super::record::{Record, only_one};
 use super::requests::Requests;
-use super::service::{NAME, Unit};
+use super::service::{self, NAME, Unit, manager};
 use super::trouble::why;
 use super::{Here, moment};
 use crate::{Failure, reports};
@@ -26,7 +26,7 @@ use crate::{Failure, reports};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Done {
     pub settings: Vec<(PathBuf, Kept)>,
-    /// What systemd said.
+    /// What was said when it was to be started.
     pub service: Option<String>,
     /// It was started and does not answer.
     pub silent: Option<Silent>,
@@ -85,7 +85,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
         Service::Add(_) | Service::Renew(_) | Service::Start(_)
     );
     let is_new = matches!(plan.service, Service::Add(_));
-    record.made_config |= is_new && !here.places.config.exists();
+    record.made_config |= is_new && !service::folder(&here.places).exists();
     record.write(data).map_err(cannot)?;
     moment("record");
     // Before there is a service that would tell.
@@ -118,7 +118,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     // Before the service: where nobody is logged in, this is what starts systemd's part
     // for this person.
     if plan.linger {
-        done.linger = systemd::set_linger(true).err();
+        done.linger = services::set_linger(true).err();
         if done.linger.is_none() {
             record.lingering = true;
             record.write(data).map_err(cannot)?;
@@ -127,7 +127,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     }
     match &plan.service {
         Service::Add(unit) | Service::Renew(unit) => {
-            match unit.write() {
+            match let_go(unit).and_then(|()| unit.write()) {
                 Ok(()) => start(here, unit, &mut done),
                 Err(why) => done.service = Some(why),
             }
@@ -161,9 +161,22 @@ fn note(record: &mut Record, place: &OwnPlace, change: &Change, now: UtcMs) -> u
     mode
 }
 
+/// Of the file that is there now, or ended here the next setup would not know that the old one
+/// still runs.
+fn let_go(unit: &Unit) -> Result<(), String> {
+    match manager() {
+        Manager::Here(user) => {
+            user.let_go(NAME, &unit.path)?;
+            moment("let go");
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 fn start(here: &Here, unit: &Unit, done: &mut Done) {
     match find() {
-        Systemd::Here(user) => match user.enable(NAME) {
+        Manager::Here(user) => match user.enable(NAME, &unit.path) {
             Ok(()) => done.silent = is_silent(here, &user),
             Err(why) => done.service = Some(why),
         },
@@ -174,7 +187,7 @@ fn start(here: &Here, unit: &Unit, done: &mut Done) {
     }
 }
 
-/// That systemd started it says little: one that ends at once was started too.
+/// That it was started says little: one that ends at once was started too.
 fn is_silent(here: &Here, user: &User) -> Option<Silent> {
     let since = Stopwatch::start();
     let mut ended = None;
@@ -200,13 +213,13 @@ fn is_silent(here: &Here, user: &User) -> Option<Silent> {
 }
 
 /// systemd's part for a person takes a moment to start.
-fn find() -> Systemd {
+fn find() -> Manager {
     for _ in 0..30 {
-        let found = Systemd::find();
-        if found != Systemd::NotForThisUser || !systemd::lingers() {
+        let found = manager();
+        if found != Manager::NotForThisUser || !services::lingers() {
             return found;
         }
         SystemClock.sleep(Duration::from_millis(100));
     }
-    Systemd::NotForThisUser
+    Manager::NotForThisUser
 }

@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use pacer_platform_native::services;
 use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
 
@@ -9,7 +10,7 @@ use super::claude::{Need, Obstacle};
 use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
 use super::requests::{Apart, Not, Other, Requests};
-use super::service::{LOG, NAME};
+use super::service::{NAME, log_command, other_on_path, typed_out};
 use super::{Here, apply};
 use crate::doctor::wrapped;
 use crate::update::once_a_daemon_runs;
@@ -384,7 +385,21 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             }
         }
         Service::Impossible(why) => text.part([format!("There is no background service: {why}.")]),
+        Service::OfTheApp => text.part([
+            "The background service is not added here: this program is part of an app, which looks",
+            "after it.",
+        ]),
         _ => {}
+    }
+    if let Some(other) = other_on_path() {
+        text.part([
+            format!(
+                "`pacer` is another program here, {}, and stays it.",
+                here.short(&other)
+            ),
+            "For this one, type its path wherever `pacer` is said:".into(),
+            format!("  {}", typed_out(&here.places)),
+        ]);
     }
 }
 
@@ -485,7 +500,7 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         text.part([
             how,
             "Pacer works without it. `pacer doctor` looks again, and its log is here:".into(),
-            format!("  {LOG}"),
+            format!("  {}", log_command(&here.places)),
         ]);
     }
     if let Some(why) = &done.linger {
@@ -496,8 +511,11 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
     }
     if done.at_login {
         text.part([
-            "The background service starts when you next log in: systemd has nothing running for",
-            "you yet.",
+            format!(
+                "The background service starts when you next log in: {} has nothing running",
+                services::NAME
+            ),
+            "for you yet.".into(),
         ]);
     }
     if done.is_all() {
@@ -531,9 +549,10 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
                 .push_str(" Claude Code uses it in every session that you start from now on.\n");
         }
     }
+    let pacer = typed_out(&here.places);
     text.part([
-        "  pacer usage     what was used so far",
-        "  pacer doctor    whether everything works",
+        format!("  {pacer} usage     what was used so far"),
+        format!("  {pacer} doctor    whether everything works"),
     ]);
     text.done()
 }

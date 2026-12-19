@@ -4,6 +4,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use super::service::on_path;
 use crate::Failure;
 
 /// Names the folder below which such a build may change settings and services.
@@ -20,15 +21,21 @@ pub fn check(path: &Path) -> Result<(), Failure> {
                 path.display()
             ))),
         },
-        None if cfg!(target_os = "macos") => Err(Failure::no_answer(
-            "On a Mac, the Pacer app sets itself up. This command is for Linux.",
-        )),
         None if cfg!(debug_assertions) => Err(Failure::no_answer(format!(
             "This is a build for development. It changes settings only below the folder that \
              {ONLY_IN} names."
         ))),
         None => Ok(()),
     }
+}
+
+/// Whether services may be started. systemd only looks in folders of its own, which are not
+/// below that one. launchd takes a file from anywhere, and would start it beside the programs
+/// of whoever tries a build out: so there it has to be a `launchctl` of that folder's, too.
+pub fn may_start_services() -> bool {
+    let is_kept = env::var_os(ONLY_IN).is_some_and(|folder| !folder.is_empty());
+    let is_of_folder = || on_path("launchctl").is_some_and(|it| check(&it).is_ok());
+    !cfg!(target_os = "macos") || !is_kept || is_of_folder()
 }
 
 /// The path without links, as far as it is there.
