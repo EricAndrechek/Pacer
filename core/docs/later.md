@@ -85,6 +85,9 @@ from the facts, so it can change at any time and correct what came before.
   too: somebody who signs in by hand between two of its switches is not seen. Nor is, while
   nobody looks, somebody who was there between one login and the same one again, as after a
   copy of the file was put back. When `limits-asked.json` is lost, so is the last look.
+- **A switch by a wrong clock.** claude-swap's log is believed as it is dated, so what it wrote by
+  a clock that was wrong can give the work of that time, and of the hours that the clock was off
+  by, to somebody who did not do it.
 - **A session with a login of its own**, from `CLAUDE_CODE_OAUTH_TOKEN` or with an API key, is
   counted as the ordinary login's unless the plugin hears whose it is.
 - **A session that is not heard any more** (`unheard`, as behind another base URL): its
