@@ -1,15 +1,17 @@
 //! An assistant's line as requests.
 
+use std::collections::BTreeSet;
+
 use pacer_domain::{
-    Extras, ModelId, ReportedCost, Request, RequestId, SessionId, Tokens, TurnId, Unit, UtcMs,
-    WriterId,
+    Extras, ModelId, ReportedCost, Request, RequestId, SessionId, TurnId, Unit, UtcMs, WriterId,
 };
 use serde_json::Value;
 
 use super::files::Part;
 use super::lines::fingerprint;
-use super::loose::{Count, Object, Text};
-use super::wire::{CacheWrites, Call, Line, Message, Usage};
+use super::loose::Text;
+use super::usage::{self, Call, Usage, plain};
+use super::wire::{Line, Message};
 use super::{READER, source};
 use crate::provider;
 
@@ -17,12 +19,9 @@ use crate::provider;
 /// in place of an answer. Nothing was sent and nothing was used.
 pub const NO_MODEL: &str = "<synthetic>";
 
-/// A field that has to be there, or that holds something else than it did.
+/// A field that no fact can be made without.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Unusable {
-    Missing(&'static str),
-    Changed(&'static str),
-}
+pub struct Missing(pub &'static str);
 
 /// What is known of a line from before it and around it.
 pub struct Around<'a> {
@@ -31,19 +30,32 @@ pub struct Around<'a> {
     pub turn: Option<&'a str>,
 }
 
-/// The requests a line records: one, or one for each model call when the answer
-/// took several. None for a line Claude Code made up.
-pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>, Unusable> {
-    let message = line.message.0.as_ref();
-    let message = message.ok_or(Unusable::Missing("message"))?;
+#[derive(Debug, Default)]
+pub struct Answer {
+    /// One, or one for each model call when the answer took several. None for a line
+    /// Claude Code made up.
+    pub requests: Vec<Request>,
+    /// What else was used and is not counted: names of numbers Pacer has no field for,
+    /// and of fields that hold something else than they did.
+    pub uncounted: BTreeSet<String>,
+}
+
+pub fn answer(line: &Line, raw: &[u8], around: &Around) -> Result<Answer, Missing> {
+    let message = line.message.0.get().ok_or(Missing("message"))?;
     let model = message.model.get();
-    let model = model.ok_or(Unusable::Missing("message.model"))?;
-    if model == NO_MODEL {
-        return Ok(vec![]);
+    if model == Some(NO_MODEL) {
+        return Ok(Answer::default());
     }
-    let usage = message.usage.0.as_ref();
-    let usage = usage.ok_or(Unusable::Missing("message.usage"))?;
-    let at = line.at().ok_or(Unusable::Missing("timestamp"))?;
+    let at = line.at().ok_or(Missing("timestamp"))?;
+    let has_id = line.request_id.get().or(message.id.get()).is_some();
+    let nothing = Usage::default();
+    let (usage, mut odd) = match message.usage.0.get() {
+        Some(usage) => (usage, vec![]),
+        // An id and a model are enough to know that there was a request. What it used is
+        // then unknown, which is not the same as nothing.
+        None if has_id && model.is_some() => (&nothing, vec!["usage"]),
+        None => return Err(Missing("message.usage")),
+    };
 
     let id = identify(line, message, raw, None);
     let answer = Request {
@@ -57,29 +69,23 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
         session: line.session().map(SessionId::new),
         other_sessions: line.copied_into().map(SessionId::new).into_iter().collect(),
         turn: around.turn.map(TurnId::new),
-        model: Some(ModelId::new(model)),
+        model: model.map(ModelId::new),
         folder: line.cwd.owned(),
         other_folders: vec![],
         login: None,
         client: line.version.owned(),
         finished: message.stop_reason.is_given(),
-        tokens: tokens(
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cache_read_input_tokens,
-            usage.cache_creation_input_tokens,
-            &usage.cache_creation,
-        )?,
+        tokens: usage.tokens(&mut odd),
         speed: usage.speed.owned(),
         region: usage.inference_geo.owned(),
         cost: None,
         extras: extras(line, message, usage, around.part),
     };
+    let mut uncounted = BTreeSet::new();
     let calls: Vec<&Call> = usage.calls().collect();
     let mut requests = if calls.len() > 1 || line.is_copy() && usage.is_blanked() {
-        split(&answer, &calls, |index| {
-            identify(line, message, raw, Some(index))
-        })?
+        let part = |index| identify(line, message, raw, Some(index));
+        split(&answer, &calls, part, &mut odd)
     } else {
         vec![]
     };
@@ -89,8 +95,18 @@ pub fn requests(line: &Line, raw: &[u8], around: &Around) -> Result<Vec<Request>
     }
     if let Some(last) = requests.iter_mut().find(|request| request.id == id) {
         for_the_whole_answer(last, line, usage);
+        keep_others(last, usage, &mut uncounted);
+        if !odd.is_empty()
+            && let Some(usage) = usage::as_it_was(raw)
+        {
+            last.extras.set(&provider(), "usage", usage);
+        }
     }
-    Ok(requests)
+    uncounted.extend(odd.into_iter().map(str::to_owned));
+    Ok(Answer {
+        requests,
+        uncounted,
+    })
 }
 
 /// One request for each model call. The line's own usage is that of the last call
@@ -100,7 +116,8 @@ fn split(
     answer: &Request,
     calls: &[&Call],
     part: impl Fn(u32) -> RequestId,
-) -> Result<Vec<Request>, Unusable> {
+    odd: &mut Vec<&'static str>,
+) -> Vec<Request> {
     let mut requests = Vec::with_capacity(calls.len());
     for (index, call) in (0..).zip(calls) {
         let model = match call.model.get() {
@@ -110,13 +127,7 @@ fn split(
         };
         let mut request = Request {
             model,
-            tokens: tokens(
-                call.input_tokens,
-                call.output_tokens,
-                call.cache_read_input_tokens,
-                call.cache_creation_input_tokens,
-                &call.cache_creation,
-            )?,
+            tokens: call.tokens(odd),
             ..answer.clone()
         };
         // What an only call is called is said with the line's other extras.
@@ -131,21 +142,20 @@ fn split(
         }
         requests.push(request);
     }
-    Ok(requests)
+    requests
 }
 
 /// What a line says once however many calls the answer took. Only the last call
 /// gets it, so that no sum over the calls holds it twice.
 fn for_the_whole_answer(last: &mut Request, line: &Line, usage: &Usage) {
-    // Not worth losing a request over when it is odd: it is inside the output.
-    let details = usage.output_tokens_details.0.as_ref();
+    let details = usage.output_tokens_details.0.get();
     last.tokens.thinking = details.and_then(|details| details.thinking_tokens.get());
     last.cost = line.cost_usd.0.map(|amount| ReportedCost {
         amount,
         unit: Unit::new("usd"),
         extras: Extras::default(),
     });
-    let Some(tools) = &usage.server_tool_use.0 else {
+    let Some(tools) = usage.server_tool_use.0.get() else {
         return;
     };
     let counts = [
@@ -155,6 +165,25 @@ fn for_the_whole_answer(last: &mut Request, line: &Line, usage: &Usage) {
     for (name, count) in counts {
         if let Some(count) = count.get().filter(|count| *count > 0) {
             last.extras.set(&provider(), name, count.into());
+        }
+    }
+}
+
+/// Numbers Pacer does not know are kept by their place. One that is nothing is nothing
+/// that was not counted.
+fn keep_others(last: &mut Request, usage: &Usage, uncounted: &mut BTreeSet<String>) {
+    for other in usage.others() {
+        let place = match other.call {
+            Some(call) => format!("usage.iterations.{call}.{}", other.name),
+            None => format!("usage.{}", other.name),
+        };
+        let name = plain(&place).map(|_| format!("usage.{}", other.name));
+        if name.is_some() {
+            last.extras
+                .set(&provider(), &place, other.number.clone().into());
+        }
+        if other.number.as_f64() != Some(0.0) {
+            uncounted.insert(name.unwrap_or_else(|| "usage.(not a plain name)".to_owned()));
         }
     }
 }
@@ -178,58 +207,14 @@ fn identify(line: &Line, message: &Message, raw: &[u8], part: Option<u32>) -> Re
     }
 }
 
-fn tokens(
-    input: Count,
-    output: Count,
-    cache_read: Count,
-    cache_written: Count,
-    by_kind: &Object<CacheWrites>,
-) -> Result<Tokens, Unusable> {
-    let count = |count: Count, name: &'static str| match count {
-        Count::Given(count) => Ok(Some(count)),
-        Count::NotGiven => Ok(None),
-        Count::Odd => Err(Unusable::Changed(name)),
-    };
-    let written = count(cache_written, "usage.cache_creation_input_tokens")?;
-    let (five_minutes, hour) = match &by_kind.0 {
-        Some(kinds) => (
-            count(
-                kinds.ephemeral_5m_input_tokens,
-                "usage.cache_creation.ephemeral_5m_input_tokens",
-            )?,
-            count(
-                kinds.ephemeral_1h_input_tokens,
-                "usage.cache_creation.ephemeral_1h_input_tokens",
-            )?,
-        ),
-        None => (None, None),
-    };
-    // Before Claude Code told the two kinds apart there was one, of five minutes.
-    let split = five_minutes.unwrap_or(0) > 0 || hour.unwrap_or(0) > 0;
-    let five_minutes = if split {
-        five_minutes
-    } else {
-        written.or(five_minutes)
-    };
-    Ok(Tokens {
-        input: count(input, "usage.input_tokens")?,
-        output: count(output, "usage.output_tokens")?,
-        cache_read: count(cache_read, "usage.cache_read_input_tokens")?,
-        cache_write_5m: five_minutes,
-        cache_write_1h: hour,
-        input_mixed: None,
-        thinking: None,
-    })
-}
-
 /// What else the line says about the request. No ids but those of the agent and
 /// the workflow run, so most requests of a session have the same.
 fn extras(line: &Line, message: &Message, usage: &Usage, part: &Part) -> Extras {
     let mut extras = Extras::default();
     let mut set = |name: &str, value: Value| extras.set(&provider(), name, value);
 
-    let cache_miss = message.diagnostics.0.as_ref();
-    let cache_miss = cache_miss.and_then(|d| d.cache_miss_reason.0.as_ref());
+    let cache_miss = message.diagnostics.0.get();
+    let cache_miss = cache_miss.and_then(|d| d.cache_miss_reason.0.get());
     let nothing = Text::default();
     let texts = [
         ("entrypoint", &line.entrypoint),
@@ -285,28 +270,6 @@ fn extras(line: &Line, message: &Message, usage: &Usage, part: &Part) -> Extras 
     extras
 }
 
-impl Usage<'_> {
-    /// Answers copied into a forked session have zeros here, so that nobody adds
-    /// them up again. The model call below still says what was used, which matters
-    /// once the transcript they were copied from is gone. An older copy that does
-    /// not name its original is left at zero: with the true numbers nothing would
-    /// tell the two apart, and the fork could be taken for the maker.
-    fn is_blanked(&self) -> bool {
-        let counts = [
-            self.input_tokens,
-            self.output_tokens,
-            self.cache_read_input_tokens,
-            self.cache_creation_input_tokens,
-        ];
-        counts.iter().all(|count| *count == Count::Given(0))
-    }
-
-    fn calls(&self) -> impl Iterator<Item = &Call<'_>> {
-        let calls = self.iterations.0.iter().flatten();
-        calls.filter_map(|call| call.0.as_ref())
-    }
-}
-
 impl Line<'_> {
     pub fn at(&self) -> Option<UtcMs> {
         self.timestamp.get().and_then(super::time::parse)
@@ -330,7 +293,7 @@ impl Line<'_> {
     }
 
     fn copied_from(&self) -> Option<&str> {
-        let forked_from = self.forked_from.0.as_ref();
+        let forked_from = self.forked_from.0.get();
         let made_by = self.request_session_id.get();
         made_by.or(forked_from.and_then(|from| from.session_id.get()))
     }

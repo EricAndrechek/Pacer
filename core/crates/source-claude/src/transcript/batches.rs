@@ -42,18 +42,30 @@ pub fn read(
         .iter()
         .filter_map(|known| Some((known.item.as_str(), known.state.as_deref()?)))
         .collect();
-    let news: Vec<_> = files
-        .iter()
-        .filter_map(|file| News::of(file, &known))
-        .collect();
+    let mut pass = Pass::default();
+    let mut news = Vec::new();
+    for file in files {
+        match News::of(file, &known) {
+            Look::Done(saved) => pass += saved.so_far.pass(),
+            Look::News(one) => news.push(one),
+        }
+    }
     if readers == 1 || news.len() < WORTH_SHARING {
         let mut gathered = Gathered::new(writer);
         for news in &news {
             gathered.read(news, out)?;
         }
-        return gathered.finish(out);
+        pass += gathered.finish(out)?;
+    } else {
+        pass += share(&news, readers, writer, out)?;
     }
-    share(&news, readers, writer, out)
+    Ok(pass)
+}
+
+enum Look<'a> {
+    /// Nothing was written since it was read.
+    Done(Saved),
+    News(News<'a>),
 }
 
 /// A file with something to read, and where reading it stopped.
@@ -64,20 +76,17 @@ struct News<'a> {
 }
 
 impl<'a> News<'a> {
-    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Option<Self> {
+    fn of(file: &'a Transcript, known: &HashMap<&str, &[u8]>) -> Look<'a> {
         // A name that is no text is at worst shared by two files, and each then
         // finds that the other's place is not its own.
         let item = file.path.to_string_lossy().into_owned();
         let saved = known
             .get(item.as_str())
             .and_then(|state| Saved::read(state));
-        if saved
-            .as_ref()
-            .is_some_and(|saved| saved.stamp == file.stamp)
-        {
-            return None;
+        match saved {
+            Some(saved) if saved.stamp == file.stamp => Look::Done(saved),
+            saved => Look::News(Self { file, item, saved }),
         }
-        Some(Self { file, item, saved })
     }
 }
 
@@ -105,7 +114,7 @@ fn share(news: &[News], readers: usize, writer: &WriterId, out: Out) -> Result<P
         let mut pass = Pass::default();
         for thread in threads {
             match thread.join() {
-                Ok(Ok(some)) => add(&mut pass, some),
+                Ok(Ok(some)) => pass += some,
                 Ok(Err(_)) => stopped = true,
                 Err(_) => {
                     return Err(SourceError::Failed {
@@ -135,11 +144,6 @@ fn read_some(
         gathered.read(news, &mut out)?;
     }
     gathered.finish(&mut out)
-}
-
-fn add(pass: &mut Pass, more: Pass) {
-    pass.skipped += more.skipped;
-    pass.drift.extend(more.drift);
 }
 
 /// What one reader has read and not handed over yet.
@@ -180,7 +184,7 @@ impl<'a> Gathered<'a> {
                     (true, Stamp::default())
                 }
                 Ok(Some(Found::TooLong)) => {
-                    reader.pass.skipped += 1;
+                    reader.so_far.skipped += 1;
                     (true, Stamp::default())
                 }
                 Ok(None) => (false, news.file.stamp),
@@ -205,7 +209,7 @@ impl<'a> Gathered<'a> {
                 break;
             }
         }
-        add(&mut self.pass, reader.pass);
+        self.pass += reader.pass();
         Ok(())
     }
 

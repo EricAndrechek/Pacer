@@ -1,7 +1,7 @@
 //! What an answer may be missing, and why. Nothing, most of the time.
 
 use pacer_engine::{Freshness, State};
-use pacer_ports::SourceError;
+use pacer_ports::{Pass, SourceError};
 
 use crate::open::Pacer;
 
@@ -12,6 +12,40 @@ pub struct Note {
     pub text: String,
     /// Whether requests may be missing, and not only be shown less well.
     pub behind: bool,
+}
+
+/// What a source came upon and could not use.
+fn left_out(pass: &Pass, agent: &str) -> Vec<(&'static str, bool, String)> {
+    let mut notes = Vec::new();
+    let some = |count: u64, what: &str| match count {
+        1 => format!("One {what}"),
+        _ => format!("{} {what}s", super::grouped(count)),
+    };
+    if pass.skipped > 0 {
+        let lines = some(pass.skipped, "line");
+        notes.push((
+            "not_understood",
+            true,
+            format!("{lines} of {agent} could not be understood, so requests may be missing here."),
+        ));
+    }
+    if !pass.uncounted.is_empty() {
+        let mut names: Vec<_> = pass.uncounted.iter().map(String::as_str).collect();
+        if names.len() > 3 {
+            names.truncate(3);
+            names.push("more");
+        }
+        let names = names.join(", ");
+        notes.push((
+            "uncounted",
+            false,
+            format!(
+                "{agent} reports something this Pacer does not count ({names}), so more may have \
+                 been used than is shown."
+            ),
+        ));
+    }
+    notes
 }
 
 pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note> {
@@ -35,8 +69,13 @@ pub fn notes(fresh: &Freshness, pacer: &Pacer, about_projects: bool) -> Vec<Note
         let agent = pacer.agent_name(source.provider.as_str());
         let agent = agent.unwrap_or(source.provider.as_str());
         match &source.outcome {
+            Ok(pass) => {
+                for (code, behind, text) in left_out(pass, agent) {
+                    add(code, behind, text);
+                }
+            }
             // That the store stopped it was said above.
-            Ok(_) | Err(SourceError::Stopped) => {}
+            Err(SourceError::Stopped) => {}
             Err(SourceError::Unavailable(why)) => add(
                 "nothing_to_read",
                 true,

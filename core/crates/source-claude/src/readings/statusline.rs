@@ -65,7 +65,7 @@ pub fn read(
     let input: Input = first(input)?;
     let session = input.session_id.get().map(SessionId::new);
     // Before its first answer a session has none, and that is no fault.
-    let Some(levels) = &input.rate_limits.0 else {
+    let Some(levels) = input.rate_limits.0.get() else {
         return Ok((None, vec![]));
     };
     let Some(at) = answered(&input, session.as_ref(), received, redraws) else {
@@ -76,10 +76,10 @@ pub fn read(
         from: Origin::Statusline,
         at,
     };
-    let model = input.model.0.as_ref().and_then(|model| model.id.get());
+    let model = input.model.0.get().and_then(|model| model.id.get());
     let mut readings = Vec::new();
     for (name, level) in levels {
-        let Some(level) = &level.0 else {
+        let Some(level) = level.0.get() else {
             continue;
         };
         let Some(used) = level.used_percentage.0.and_then(share) else {
@@ -111,7 +111,7 @@ fn answered(
     received: UtcMs,
     redraws: &mut Redraws,
 ) -> Option<UtcMs> {
-    let cost = input.cost.0.as_ref();
+    let cost = input.cost.0.get();
     let waited = cost.and_then(|cost| cost.total_api_duration_ms.get());
     if let (Some(session), Some(waited)) = (session, waited) {
         if redraws.0.len() >= MOST_SESSIONS {
@@ -123,7 +123,7 @@ fn answered(
             None => {}
         }
     }
-    let used = input.prompt_cache.0.as_ref().and_then(|cache| {
+    let used = input.prompt_cache.0.get().and_then(|cache| {
         let lives = match cache.ttl.get()? {
             "5m" => 5 * 60,
             "1h" => 60 * 60,

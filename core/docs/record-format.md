@@ -28,7 +28,7 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 
 ```json
 {"v":1,"t":"request","key":"request/claude-code/transcript/req_1/msg_1","provider":"claude-code","writer":"w1","source":"transcript","reader":2,"at":1766000000000,"request":"req_1","message":"msg_1","session":"s1","other_sessions":["s0"],"model":"model-a","folder":"/w/acme","client":"2.1.352","done":true,"in":3,"out":289,"cache_read":1200,"cache_5m":0,"cache_1h":40,"thinking":120,"cost":{"amount":0.0042,"unit":"usd"},"claude-code.effort":"high"}
-{"v":1,"t":"request","key":"request/claude-code/transcript//msg_7","provider":"claude-code","writer":"w1","source":"transcript","reader":2,"at":1766000000000,"known_as":"msg_7","session":"s1","model":"model-a","done":false,"in":3,"cache_read":1200,"claude-code.usage.output_tokens":"289"}
+{"v":1,"t":"request","key":"request/claude-code/transcript//msg_7","provider":"claude-code","writer":"w1","source":"transcript","reader":2,"at":1766000000000,"known_as":"msg_7","session":"s1","model":"model-a","done":false,"in":3,"cache_read":1200,"claude-code.usage":{"cache_read_input_tokens":1200,"input_tokens":3,"output_tokens":"289"}}
 {"v":1,"t":"limit","key":"limit/claude-code/account/anthropic%2Facme/week/account//plugin/29433333","provider":"claude-code","writer":"w1","at":1766000000000,"source":"plugin","account":"anthropic/acme","window":"week","window_kind":"fixed","length_ms":604800000,"scope":"account","fraction":0.46,"step":0.01,"low_by":0.01,"resets":1766300000000,"at_end":["budget","blocked"]}
 {"v":1,"t":"limit","key":"limit/other-agent/session/s7/day/model/model-b/poll/29433333","provider":"other-agent","writer":"w1","at":1766000000000,"source":"poll","session":"s7","window":"day","window_kind":"calendar","scope":"model","scope_of":"model-b","used":34.0,"total":100.0,"unit":"prompts"}
 {"v":1,"t":"session","key":"session/claude-code/s1/named/1766000000000","provider":"claude-code","writer":"w1","at":1766000000000,"session":"s1","event":"named","name":"Fix the build"}
@@ -51,7 +51,11 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   cached part is unknown) never overlap. `thinking` is inside `out`. `part` marks every
   model call but the last of an answer that took several. `other_sessions` and
   `other_folders`: where else copies of it were written down, sorted, without its own.
-  Numbers the reader could not place are under `<provider>.usage.<name>`.
+  A number about what was used that the reader had no field for, such as a new kind of
+  token, is under its name: `<provider>.usage.<name>`, with a dot for what is inside
+  something and `iterations.0.` for one of several model calls. When a kind of token it
+  knows was there in another form, that kind is absent and `<provider>.usage` has what was
+  there. Both are bounded, and hold no text longer than a name.
 - **limit**: `fraction` (1 is all of it), or `used`, `left`, `total` and `unit`. `step` is
   the source's smallest difference, `low_by` how much higher the truth may be. The key
   names whose limit it is, its `window`, `scope`, `scope_of`, `source` and the minute.

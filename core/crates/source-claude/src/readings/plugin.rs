@@ -65,7 +65,7 @@ pub fn read(
     pass: &mut Pass,
 ) -> Result<Told, Unreadable> {
     let message: Message = first(message)?;
-    let (FORM, Some(limits)) = (message.v.get().unwrap_or_default(), &message.limits.0) else {
+    let (FORM, Some(limits)) = (message.v.get().unwrap_or_default(), message.limits.0.get()) else {
         return Err(Unreadable);
     };
     let taken = message.at.get().and_then(|at| i64::try_from(at).ok());
@@ -205,7 +205,7 @@ impl<'a> Headers<'a> {
             return vec![];
         };
         let mut readings = Vec::new();
-        if let Some(scope) = &claimed.0
+        if let Some(scope) = claimed.0.get()
             && let Some(number) = scope.usage_scope.get()
         {
             if let Some(model) = model {
@@ -213,8 +213,8 @@ impl<'a> Headers<'a> {
             }
             readings.extend(self.scope(seen, number, scope, known, self.refusing));
         }
-        for (number, scope) in others.0.iter().flatten() {
-            if let Some(scope) = &scope.0 {
+        for (number, scope) in others.0.get().into_iter().flatten() {
+            if let Some(scope) = scope.0.get() {
                 // Nothing was asked of it, so nothing says whether it would refuse: it
                 // would, unless use beyond the plan is allowed.
                 let refusing = self.at_end() != [AtEnd::Budget, AtEnd::Blocked];

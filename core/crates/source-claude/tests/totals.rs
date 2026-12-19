@@ -196,7 +196,7 @@ fn only_answers_count_in_a_transcript_of_today() {
     );
     let (pass, _) = machine.catch_up(None);
     assert_eq!(pass.skipped, 0);
-    assert_eq!(pass.drift, ["new usage.fallback_credit".to_owned()].into());
+    assert_eq!((pass.uncounted, pass.drift), Default::default());
 
     assert_eq!(machine.ids(), ["r-A", "r-B", "r-C"]);
     let requests = machine.requests();

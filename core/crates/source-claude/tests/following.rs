@@ -128,6 +128,27 @@ fn a_newer_reader_reads_again_and_replaces_what_an_older_one_made() {
     assert!(batches.is_empty(), "it is read again once");
 }
 
+/// A command that reads nothing new still says what is missing in its answer.
+#[test]
+fn what_is_not_counted_is_said_until_its_transcript_is_gone() {
+    let machine = Machine::new();
+    let line = answer("r1", "10:00:00.000", 5, true);
+    let new = line.replace(r#""usage":{"#, r#""usage":{"audio_input_tokens":777,"#);
+    machine.write("acme/s1.jsonl", new);
+    machine.write("acme/s2.jsonl", "{\n");
+    let said = |machine: &Machine| {
+        let (pass, _) = machine.catch_up(None);
+        (pass.skipped, pass.uncounted)
+    };
+    let names = || ["usage.audio_input_tokens".to_owned()].into();
+    assert_eq!(said(&machine), (1, names()));
+    assert_eq!(said(&machine), (1, names()));
+    machine.append("acme/s1.jsonl", line.replace("r1", "r2"));
+    assert_eq!(said(&machine), (1, names()));
+    fs::remove_file(machine.at("acme/s1.jsonl")).unwrap();
+    assert_eq!(said(&machine), (1, [].into()));
+}
+
 #[test]
 fn a_deleted_file_is_forgotten_and_its_facts_are_not() {
     let machine = Machine::new();
@@ -230,6 +251,10 @@ fn the_facts_are_the_same_however_they_are_read() {
     }
     let (pass, _) = at_once.catch_up(None);
     assert_eq!(pass.skipped, 30);
+
+    // It is said as long as the lines are there, and not only once.
+    let (again, batches) = at_once.catch_up(None);
+    assert_eq!((again.skipped, batches.len()), (30, 0));
 
     let one_by_one = Machine::new();
     for (name, text) in files.iter().rev() {
