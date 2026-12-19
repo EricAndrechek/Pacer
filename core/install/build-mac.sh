@@ -45,6 +45,10 @@ done
 # Its own cargo and rustc, whatever others come first on PATH.
 PATH=$(dirname "$("$rustup" which cargo)"):$PATH
 export PATH
+# What takes the names out of the finished program looks for the compiler's libraries where
+# rustup does not put them. Without them there is only a warning, and a larger program.
+DYLD_FALLBACK_LIBRARY_PATH=$(rustc --print sysroot)/lib
+export DYLD_FALLBACK_LIBRARY_PATH
 
 # PROFILE PACKAGE FILE: the program of PACKAGE for each of $archs, in one FILE. One that is
 # the same already stays, or whatever has it inside would be built again.
