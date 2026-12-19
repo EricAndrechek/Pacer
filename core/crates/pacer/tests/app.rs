@@ -87,8 +87,11 @@ fn in_the_background_it_has_a_log_and_is_still_the_process_that_was_started() {
             about(&first, "args="),
             format!("{} daemon --while-stdin-open", program.display())
         );
-        // As low as what `taskpolicy -c utility` starts, where a program has 31.
-        assert!(about(&first, "pri=").parse::<u32>().unwrap() <= 20);
+        // As low as what `taskpolicy -c utility` starts, where a program has 31. Not at every
+        // moment: macOS lifts one that a more important one waits for.
+        wait_for("a low priority", || {
+            about(&first, "pri=").parse::<u32>().unwrap() <= 20
+        });
     }
 
     // For one folder there is one, and whoever starts another can tell by its exit code.
