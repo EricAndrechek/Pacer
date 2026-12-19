@@ -214,7 +214,7 @@ fn an_answer_by_another_name_is_noticed() {
     for other in [
         format!(r#"{{"type":"progress","data":{{"message":{line}}}}}"#),
         format!(r#"{{"type":"user","promptId":"p1","toolUseResult":{{"usage":{usage}}}}}"#),
-        format!(r#"{{"type":"new","usage":null,"about":"{{\"usage\":5}}"}}"#),
+        r#"{"type":"new","usage":null,"about":"{\"usage\":5}"}"#.to_owned(),
     ] {
         let (_, pass) = read(&Part::Subagent, &[&other]);
         assert!(pass.is_nothing(), "{other}");
@@ -259,7 +259,7 @@ fn what_is_missing_has_the_time_and_the_version_of_its_line() {
 
     // Broken lines do not say. The line before them does, and else the file.
     let broken = format!("{{{secret}");
-    assert_eq!(gaps(HOUR, &[broken.clone()]), [(60, None, 1)]);
+    assert_eq!(gaps(HOUR, std::slice::from_ref(&broken)), [(60, None, 1)]);
     let after = [answer(0, "r1").replace("12:00", "12:16"), broken];
     assert_eq!(gaps(HOUR, &after), [(15, None, 1)]);
     // Nor does a date that no line of this file can have.

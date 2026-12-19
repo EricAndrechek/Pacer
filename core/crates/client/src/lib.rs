@@ -19,8 +19,9 @@ const PATIENCE: Duration = Duration::from_millis(200);
 const LONGEST: u64 = 1024 * 1024;
 
 /// The daemon that keeps the store in `folder`, when it is of this `version`, so that
-/// it reads the same things in the same way. What was written a moment ago is in the store
-/// then, or the daemon does not say that it is.
+/// it reads the same things in the same way. What the system has told it of is in the store
+/// then, or the daemon does not say that it is. Of what was written within the last second it
+/// may not have heard.
 pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
     let about = about(folder, format!("/?{FRESH}"));
     about.filter(|about| about.version == version && about.store == store)
