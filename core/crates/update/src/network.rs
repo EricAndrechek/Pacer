@@ -60,6 +60,9 @@ impl Network {
             // Where a server sends us on to, too.
             .https_only(true)
             .max_redirects(5)
+            // A server may hang up on a connection that it was done with at the very moment
+            // we ask for the next thing on it. There are two things to ask for.
+            .max_idle_connections(0)
             .user_agent(format!("Pacer/{running}"))
             .timeout_connect(Some(patience.connect))
             .timeout_per_read(Some(patience.silence))
