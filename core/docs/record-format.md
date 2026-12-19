@@ -42,7 +42,7 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
 {"v":1,"t":"setting","key":"setting/gate.safe_percent/account/anthropic%2Facme","name":"gate.safe_percent","scope":"account","scope_of":"anthropic/acme","value":null,"at":1766000000000,"writer":"w1"}
 ```
 
-- **request**: `source` says who read it (`transcript`, the agent's own record; later
+- **request**: `source` says who read it (`transcript`, the agent's own record, or
   `telemetry`), and `reader` which version of that source's reader. Only a transcript sets
   `message`. Telemetry that names no `request` is dropped: the transcript has it too.
   `known_as` replaces `request` when the provider gave no id, and is made of nothing but
@@ -67,6 +67,10 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   ordinary one), belonged to `account`.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a
   new clone does.
+- **error**: without `source` it is from the agent's own record. Another source's has it, and
+  has it at the end of its key too, as both can name the same millisecond. Who asks for
+  errors gets each once: an error of another source is the agent's own about the same
+  request, or without an id the one within a second of it (`settle_errors` in `error.rs`).
 - **machine**: what it was like from `at` on, written with a store's first facts and when
   something changed. `store` tells the store's file from a copy of it: a store that was
   copied keeps its id, and what each of the two wrote since shows by this. No hardware is

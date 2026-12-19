@@ -29,6 +29,18 @@ from the facts, so it can change at any time and correct what came before.
 - `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
   and the files of `pacer mode` are obeyed.
 
+## Telemetry
+
+- **Requests that no transcript has are of no known project.** `usage --by project` shows them
+  in a row of their own. Their session usually has a folder, so they could be given the project
+  that it was in at that time.
+- **Pacer in front of somebody's own collector** (`docs/core-design.md`, "OpenTelemetry setup").
+  It needs a client for HTTPS, and a place for what their collector does not take at once.
+- **The organization.** With a full login each event names it (from the documentation; a setup
+  token does not). That would say whose a session is where no plugin runs.
+- **A refusal of a request no transcript has**: status 429 is a limit or only too fast, and what
+  tells them apart is in the words, which are not read.
+
 ## Updates
 
 - **Two builds with one version number and different rules**, such as two working copies,

@@ -67,7 +67,8 @@ command on PATH links to it.
 
 | Data | Source, in order of preference |
 | --- | --- |
-| Per-request tokens, cache tiers, cost, latency, tools, errors | OpenTelemetry push to the daemon, ~2 s after each request, `claude -p` included |
+| Per-request tokens, cache tiers, cost, errors | JSONL transcripts, within a second with the daemon |
+| Latency, and requests no transcript has (titles, summaries, sessions that keep none) | OpenTelemetry push to the daemon, about a second after each answer, `claude -p` included |
 | 5h / 7d limits, and which account | the plugin, or the statusline step (no account); usage endpoint with a full login |
 | Per-model weekly limits | the plugin; usage endpoint |
 | Other accounts' room, readings while nothing runs | usage endpoint, full login only |
@@ -112,7 +113,9 @@ Claude Code's telemetry environment variables to `settings.json`, with a
 random token in the OTLP headers so another local user cannot post. If an
 endpoint is already configured, Pacer offers to sit in front and forward
 everything unchanged, or to leave it alone. Prompt text is dropped at the
-receiver even if the user has turned prompt logging on.
+receiver even if the user has turned prompt logging on. (Built as
+[`core/docs/telemetry.md`](../core/docs/telemetry.md) says. Sitting in front is
+not built: until it is, Pacer leaves it alone.)
 
 ## Data: facts, derived data, settings
 

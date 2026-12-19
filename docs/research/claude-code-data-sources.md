@@ -17,8 +17,8 @@ reading near a safe limit.
 
 | Need | Source | Setup-token login | When it arrives |
 | --- | --- | --- | --- |
-| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | ~2 s after the request, `-p` included; whatever is left flushes at exit |
-| Tools, subagents, API errors | OpenTelemetry events | works | ~2 s |
+| Tokens and cost per request, cache tiers split | OpenTelemetry `claude_code.api_request` (OTLP push) | works | one export interval after the request (5 s, or as set), `-p` included; whatever is left flushes at exit |
+| Tools, subagents, API errors | OpenTelemetry events | works | the same |
 | 5h / 7d limits, per-model limits **and the organization id** | a Claude Code plugin (hooks module) | works, interactive, `-p` and SDK | each response |
 | 5h / 7d limits | statusline `rate_limits`; headless `rate_limit_event` | works | on each render / each response |
 | Per-model weekly limits | headless `rate_limit_event.usageScopes` | works | each response |
@@ -327,7 +327,19 @@ person's own.
   no header of theirs replaces it. So Pacer turns telemetry on only where neither the
   managed settings nor the person's name an exporter or an endpoint.
 
-What `pacer setup` writes follows from this: `pacer_source_claude::telemetry::settings`.
+What `pacer setup` writes follows from this: `core/docs/telemetry.md`.
+
+**With Pacer's daemon behind it** (2.1.353, a real session of 8 Haiku requests, beside a
+transcript): the 6 requests in both had the same id, 5 had equal tokens, and the sixth was
+interrupted (output 2 in the transcript, an estimate of 1,313 in telemetry). Two were only in
+telemetry. With `OTEL_LOGS_EXPORT_INTERVAL=1000` an event was stored 0.3 to 1.5 s after its
+answer ended, the transcript's line after 0.1 to 0.6 s. `claude -p` took as long as without
+telemetry, also with the daemon gone or another token (medians of 12: 404 ms off, 383 on, 418
+gone, 402 another token).
+
+**Older versions** name their events and the scope alike. 2.0.50 and 2.1.100 give no
+`request_id`, so nothing could be told apart from the transcript, and 2.1.200 does. Before that
+all numbers were texts.
 
 ## Hooks
 
