@@ -185,12 +185,28 @@ pub fn write(path: &Path) -> Result<Connection> {
     let db = open(path.as_os_str(), flags)?;
     // NORMAL: a crash of this program loses nothing. A power cut can lose the last
     // batches, with the checkpoints that say they were read, so they are read again.
-    // The log of a large batch is not kept at its size.
-    db.execute_batch(
-        "PRAGMA synchronous = NORMAL; PRAGMA cache_size = -16000; \
-         PRAGMA journal_size_limit = 16000000;",
-    )?;
+    // For that the log must be on the disk before the store changes. A Mac only
+    // promises that order when asked for a full sync, which the log needs rarely.
+    db.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA checkpoint_fullfsync = 1;")?;
+    expect(&db, false)?;
     Ok(db)
+}
+
+/// Sets a writer up for a lot of work, or for little, when it gives the memory back.
+///
+/// SQLite moves what is in its log into the store every so many pages of 4 kB, and
+/// waits for the disk then. In a fill the same pages change again and again, so doing
+/// that rarely halves what is written. Nothing is at risk meanwhile: a batch in the
+/// log is stored, and whoever opens the store next finds it there.
+pub fn expect(db: &Connection, much: bool) -> Result<()> {
+    db.execute_batch(if much {
+        "PRAGMA cache_size = -16000; PRAGMA wal_autocheckpoint = 16000; \
+         PRAGMA journal_size_limit = -1;"
+    } else {
+        "PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000; \
+         PRAGMA journal_size_limit = 8000000; PRAGMA shrink_memory;"
+    })?;
+    Ok(())
 }
 
 fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {

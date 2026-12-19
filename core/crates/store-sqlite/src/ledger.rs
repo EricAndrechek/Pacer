@@ -16,11 +16,17 @@ use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
 use crate::lock::WriterLock;
 use crate::records::{self, Kept};
-use crate::{subject, works};
+use crate::{file, subject, works};
+
+/// From so many facts and checkpoints on, a batch is part of a lot of work: the first
+/// fill, or what weeks brought. What agents do while Pacer watches comes by the few.
+const MANY: usize = 500;
 
 pub struct SqliteLedger {
     db: Connection,
     memory: Memory,
+    /// Whether it is set up for a lot of work.
+    much: bool,
     /// Let go of last, when the connection is closed.
     _lock: WriterLock,
 }
@@ -30,8 +36,19 @@ impl SqliteLedger {
         Self {
             db,
             memory: Memory::default(),
+            much: false,
             _lock: lock,
         }
+    }
+
+    /// Whoever holds the writer for days must not keep what a fill needed.
+    fn expect(&mut self, much: bool) -> StoreResult<()> {
+        if self.much != much {
+            file::expect(&self.db, much).map_err(|error| error.during("preparing to store"))?;
+            self.memory = Memory::default();
+            self.much = much;
+        }
+        Ok(())
     }
 
     fn transaction<T>(
@@ -67,9 +84,13 @@ impl SqliteLedger {
 }
 
 impl Drop for SqliteLedger {
-    /// Puts what is still in the log into the store, so that a copy of that one file
-    /// has everything. Waits for nobody: what a reader still needs stays in the log.
+    /// Puts a long log into the store and leaves a short one, which the next one to
+    /// open the store reads in a millisecond: a command that stored one line would
+    /// wait ten for the disk. Waits for nobody: what a reader still needs stays in it.
     fn drop(&mut self) {
+        if !self.much {
+            return;
+        }
         let _ = self.db.busy_timeout(Duration::ZERO);
         let _ = self
             .db
@@ -81,13 +102,16 @@ impl Ledger for SqliteLedger {
     fn apply(&mut self, batch: Batch, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
         batch.facts.iter().try_for_each(Fact::check)?;
         batch.settings.iter().try_for_each(SettingChange::check)?;
+        self.expect(batch.facts.len() + batch.checkpoints.len() >= MANY)?;
         self.transaction("storing a batch", derive, |writing| writing.apply(batch))
     }
 
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {
-        self.transaction("working out the totals again", derive, |writing| {
-            writing.rederive(requests)
-        })
+        let what = "working out the totals again";
+        if !self.transaction(what, derive, |writing| writing.follows())? {
+            self.expect(true)?;
+        }
+        self.transaction(what, derive, |writing| writing.rederive(requests))
     }
 
     fn checkpoints(

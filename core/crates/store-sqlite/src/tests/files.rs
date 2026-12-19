@@ -42,6 +42,15 @@ fn connect(folder: &Folder) -> Connection {
     file::write(&file::path(folder.path())).unwrap()
 }
 
+/// Puts everything into the one file, as SQLite does now and then.
+fn empty_the_log(folder: &Folder) {
+    let left = "PRAGMA wal_checkpoint(TRUNCATE)";
+    let busy: i64 = connect(folder)
+        .query_row(left, [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(busy, 0);
+}
+
 /// Found with eight commands started at once on a new folder: one in a hundred read
 /// half of a store that another was making, and took it for someone else's database.
 #[test]
@@ -136,6 +145,7 @@ fn a_folder_that_cannot_be_written_can_be_read() {
     copy(&closed, &without_shared);
     drop((ledger, right));
     drop(store);
+    empty_the_log(&closed);
     for end in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(closed.path().join(format!("store.sqlite{end}")));
     }
@@ -189,6 +199,7 @@ fn damage_is_reported_and_nothing_is_deleted() {
     let damage = |at: u64, with: &[u8]| {
         let folder = Folder::new();
         drop(filled(&folder));
+        empty_the_log(&folder);
         let path = file::path(folder.path());
         let mut file = OpenOptions::new().write(true).open(&path).unwrap();
         file.seek(SeekFrom::Start(at)).unwrap();
