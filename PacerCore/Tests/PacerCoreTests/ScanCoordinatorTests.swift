@@ -640,6 +640,15 @@ func aBudgetSurvivesAMergeAndItsUndoing(byButton: Bool) async throws {
     try store.manager().upsert(sourcePath: "/Users/test/other", canonicalPath: "/Users/test/else")
     try await settle()
     #expect(try store.budgets() == ["/Users/test/api": 5, "/Users/test/api-https": 7, "/Users/test/else": 9])
+    // And comes back, through a second merge and its undoing too.
+    try store.manager().upsert(sourcePath: "/Users/test/else", canonicalPath: "/Users/test/third")
+    try await settle()
+    try store.manager().remove(sourcePath: "/Users/test/else", rejectAutoMerge: true)
+    try await settle()
+    #expect(try store.budgets() == ["/Users/test/api": 5, "/Users/test/api-https": 7, "/Users/test/else": 9])
+    try store.manager().remove(sourcePath: "/Users/test/other", rejectAutoMerge: true)
+    try await settle()
+    #expect(try store.budgets() == ["/Users/test/api": 5, "/Users/test/api-https": 7, "/Users/test/other": 9])
 }
 
 /// Which turns a deleted alias gives back, where the store says less or more

@@ -142,4 +142,8 @@ public enum ClaudeCodeMetaKey {
     /// row per pair, deleted once the scan coordinator has moved its turns out
     /// (`SamplePersister.separateSamples`) and rebuilt their days and sessions.
     public static let separatedProjectPrefix = "separated_project:"
+
+    /// Followed by the path a merge (or its undoing) moved a budget to; the
+    /// value is the path of the project it was set for.
+    public static let budgetHomePrefix = "budget_home:"
 }

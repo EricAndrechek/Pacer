@@ -4170,10 +4170,9 @@ public final class ScanCoordinator {
     /// already has a row, that one wins. The source's color seed is then
     /// deleted, to be made again if it is ever needed; its budget is the
     /// user's, so it stays where it was: it alerts on nothing while no turn is
-    /// under that path, and is there again when the two are separated.
+    /// under that path, and is there again when the two are separated. One that
+    /// did move goes back then.
     private func reattributeUserRows(aliases: [String: String]) throws {
-        guard !aliases.isEmpty else { return }
-
         // Delete-old + insert-new rather than mutating the projectPath in
         // place: SwiftData doesn't reliably persist an in-place change to a
         // `@Attribute(.unique)` key.
@@ -4198,9 +4197,13 @@ public final class ScanCoordinator {
         let budgets = try context.fetch(FetchDescriptor<ProjectBudget>())
         var budgetPaths = Set(budgets.map(\.projectPath))
         for row in budgets {
-            let canon = ProjectPathCanonicalizer.canonicalize(row.projectPath, aliases: aliases)
+            let homeKey = ClaudeCodeMetaKey.budgetHomePrefix + row.projectPath
+            let home = try fetchMeta(homeKey) ?? row.projectPath
+            let canon = ProjectPathCanonicalizer.canonicalize(home, aliases: aliases)
             guard canon != row.projectPath else { continue }
             guard budgetPaths.insert(canon).inserted else { continue }
+            try writeMeta(ClaudeCodeMetaKey.budgetHomePrefix + canon, value: home)
+            try writeMeta(homeKey, value: row.projectPath)
             context.insert(ProjectBudget(
                 projectPath: canon,
                 dailyLimitUSD: row.dailyLimitUSD,
