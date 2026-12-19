@@ -48,7 +48,7 @@ public extension Usage {
         return rows.map { row in
             let project = row.project.flatMap { known[$0] }
             return row.asPath(id: row.project ?? Self.unknown, label: project?.name ?? Self.unknown,
-                              place: project?.path ?? project?.repository)
+                              place: project?.path ?? project?.repository, folder: project?.path)
         }
     }
 
@@ -56,7 +56,7 @@ public extension Usage {
     var folderRows: [PathUsageRow] {
         rows.map { row in
             let folder = row.folder ?? Self.unknown
-            return row.asPath(id: folder, label: pacerShortPath(folder), place: row.folder)
+            return row.asPath(id: folder, label: pacerShortPath(folder), place: row.folder, folder: row.folder)
         }
     }
 
@@ -85,11 +85,11 @@ public extension Usage {
 }
 
 private extension Usage.Row {
-    func asPath(id: String, label: String, place: String?) -> PathUsageRow {
+    func asPath(id: String, label: String, place: String?, folder: String?) -> PathUsageRow {
         let used = breakdown
         return PacerUsageRow(
             id: id, label: label, subtitle: place,
             tokens: used.tokens, costParts: used.cost, cost: costUSD ?? 0,
-            extra: PacerPathExtra(sessions: sessions))
+            extra: PacerPathExtra(sessions: sessions, path: folder))
     }
 }

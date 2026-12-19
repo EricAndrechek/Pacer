@@ -19,7 +19,6 @@ struct ProjectsRender: View {
 
     static var states: [State] {
         [
-            State(name: "light", scheme: .light, view: .init(what: .tab(inCollection: false, search: ""))),
             State(name: "narrow", width: 720, view: .init(what: .tab(inCollection: false, search: ""))),
             State(name: "collection", view: .init(what: .tab(inCollection: true, search: ""))),
             State(name: "search", view: .init(what: .tab(inCollection: false, search: "no such project"))),
@@ -59,23 +58,5 @@ struct ProjectsRender: View {
             }
         }
         .reads($tab, on: [], for: .init(account: nil, range: .ninetyDays)) { try await ProjectsTab($0, $1) }
-    }
-}
-
-/// All of a project's detail, which scrolls in the app.
-struct ProjectRender: View {
-    @State private var tab = Answer<ProjectsTab>()
-
-    var body: some View {
-        VStack(spacing: 0) {
-            if let first = tab.value?.rows.first {
-                ProjectDetailView(id: first.id, name: first.label, range: .ninetyDays)
-            }
-        }
-        .frame(height: 2100, alignment: .top)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .reads($tab, on: [], for: .init(account: UsageScope.shared.accountId, range: .ninetyDays)) {
-            try await ProjectsTab($0, $1)
-        }
     }
 }
