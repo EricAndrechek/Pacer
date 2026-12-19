@@ -314,7 +314,7 @@ fn doctor_says_how_the_service_is_and_setup_mends_it() {
 #[test]
 fn another_daemon_in_the_folder_is_said_and_where_the_log_is() {
     let mac = Mac::new();
-    let by_hand = common::Daemon::started(mac.command("daemon"), &mac.home, "");
+    let by_hand = common::Daemon::started(mac.command("daemon"), &mac.home);
     let (code, said) = mac.run(YES);
     assert_eq!(code, Some(1), "{said}");
     assert!(

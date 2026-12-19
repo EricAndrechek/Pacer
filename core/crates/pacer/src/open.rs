@@ -262,7 +262,10 @@ impl Pacer {
         let value = value.map(|value| name.settle(value)).transpose();
         let value =
             value.map_err(|why| Failure::misused(format!("Nothing was changed: {why}.")))?;
-        if self.daemon().is_some() {
+        // One that is only busy would not hear of what was written beside it.
+        let daemon = pacer_client::any_daemon(&self.data);
+        let is_ours = |it: About| it.version == VERSION && it.store == self.store.id().as_str();
+        if daemon.is_some_and(is_ours) {
             let text = value.as_ref().map(Value::to_string);
             let answer =
                 pacer_client::change(&self.data, name.word(), &name.about(), text.as_deref());
