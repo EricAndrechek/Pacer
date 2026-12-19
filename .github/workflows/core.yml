@@ -2,12 +2,18 @@ name: Core
 
 # The Rust core (core/, #682): format, lints, tests, the walls between its
 # crates, and pacer-domain for WebAssembly, which is what keeps the operating
-# system out of it. Linux only: nothing in core/ needs a Mac, and ci.yml's
-# macOS jobs skip core/. Runs on drafts too, because it is cheap and builders
-# open drafts. The price history is built into the program, so a broken one must
-# fail here.
+# system out of it. On Linux, on drafts too, because that is cheap and builders open
+# drafts. The price history is built into the program, so a broken one must fail here.
+#
+# And once on a Mac, as the program is part of Pacer.app: its tests, and the build that
+# goes into the app. There is about one Mac runner for all of Pacer, so that one waits
+# for Linux to be content, and leaves out drafts and new prices. For a draft:
+#
+#   gh workflow run core.yml --ref BRANCH
 on:
+  workflow_dispatch:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: ["core/**", "site/public/price-history.json", ".github/workflows/core.yml"]
   push:
     branches: [main]
@@ -25,6 +31,8 @@ jobs:
     name: Core (Linux)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      mac: ${{ steps.mac.outputs.needed }}
     defaults:
       run:
         working-directory: core
@@ -34,6 +42,19 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      # What a pull request changes in all, or the last commit: main gets one for each.
+      - name: Whether the Mac has something to do
+        id: mac
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          needed=true
+          [ "$DRAFT" != true ] || needed=false
+          ! git diff --quiet HEAD^ HEAD -- . ../.github/workflows/core.yml || needed=false
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || needed=true
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
 
       # rustup reads core/rust-toolchain.toml: compiler, clippy, rustfmt, wasm32.
       # No cache: a whole run without one takes 40 s (2026-12-18).
@@ -68,3 +89,36 @@ jobs:
       # With the runner's own node: the plugin has no packages.
       - name: Claude Code plugins
         run: node --test plugins/tests/*.test.mjs
+
+  mac:
+    name: Core (macOS)
+    needs: core
+    if: needs.core.outputs.mac == 'true'
+    # As release.yml and the app's own build.
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      # As it is in the app: without the updater, which Linux tests.
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: The program for Pacer.app, for both kinds of Mac
+        run: |
+          install/build-mac.sh "$RUNNER_TEMP/out"
+          pacer=$RUNNER_TEMP/out/pacer
+          "$pacer" --version
+          "$pacer" telemetry | grep -F 'This build sends nothing.'
+          { "$pacer" update 2>&1 || true; } | grep -F 'This Pacer does not update itself.'
+          echo "The program for Pacer.app: $(stat -f %z "$pacer") bytes" >>"$GITHUB_STEP_SUMMARY"
