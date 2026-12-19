@@ -35,6 +35,27 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    /// Whether it says anything of what was read or written to a cache, zero included.
+    pub(crate) fn says_input(&self) -> bool {
+        let Self {
+            input,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            input_mixed,
+            output: _,
+            thinking: _,
+        } = self;
+        let kinds = [
+            input,
+            cache_read,
+            cache_write_5m,
+            cache_write_1h,
+            input_mixed,
+        ];
+        kinds.iter().any(|kind| kind.is_some())
+    }
+
     pub(crate) fn check(&self) -> Result<(), Invalid> {
         let Self {
             input,

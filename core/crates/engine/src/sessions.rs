@@ -234,6 +234,7 @@ fn of_last(
 #[cfg(test)]
 mod tests {
     use pacer_domain::{Request, SourceId};
+    use pacer_ports::Batch;
 
     use super::*;
     use crate::Work;
@@ -316,8 +317,12 @@ mod tests {
             own.into()
         });
         machine.agents.clear();
+        let pushed = Batch {
+            facts: pushed.into(),
+            ..Batch::default()
+        };
         let work = Work {
-            pushed: &pushed,
+            pushed: &[pushed],
             ..machine.work()
         };
         machine.engine().catch_up(&work, &mut |_| {});

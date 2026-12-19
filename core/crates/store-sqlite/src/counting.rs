@@ -29,7 +29,7 @@ use crate::works::Works;
 /// `UtcMs::slot`. **Raise it when one of them answers differently**: sums made by the
 /// old rule cannot be undone by the new one, so a store with another number counts
 /// everything again ([`Writing::count_everything`]).
-pub const COUNTING: i64 = 1;
+pub const COUNTING: i64 = 2;
 
 /// This version of Pacer, as a number that the next one's is above.
 pub const PACER: i64 = part(env!("CARGO_PKG_VERSION_MAJOR")) * 1_000_000

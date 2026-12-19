@@ -228,7 +228,7 @@ impl Writing<'_> {
         Ok(counting == COUNTING && projects.is_none_or(|known| known == version) && priced)
     }
 
-    fn apply(&mut self, batch: Batch) -> Result<ChangeSet> {
+    pub fn apply(&mut self, batch: Batch) -> Result<ChangeSet> {
         if !self.follows()? {
             return Err(StoreError::RulesChanged.into());
         }

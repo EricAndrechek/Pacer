@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use pacer_domain::UtcMs;
 use pacer_ports::Secret;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -37,13 +37,33 @@ const PROFILE: &str = "user:profile";
 
 pub struct Login {
     pub token: Secret,
-    /// Names the token where it must not be written.
-    pub id: String,
+    pub mark: Mark,
     pub until: Option<UtcMs>,
     pub may_ask: bool,
     pub plan: Plan,
     /// When the file was written.
     pub since: UtcMs,
+}
+
+/// What tells a login from another, and is no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    /// Names the token where it must not be written.
+    pub id: String,
+    /// Until when Claude Code can renew it, which is as long as the sign-in lasts: a renewal
+    /// changes the token and not this. Not every version writes it down.
+    pub ends: Option<UtcMs>,
+    /// Names the plan and what the token is good for.
+    pub kind: String,
+}
+
+impl Mark {
+    /// Whether the two are of one sign-in: the same token, or one renewed. Where nothing
+    /// says when it ends, nothing says that.
+    pub fn is(&self, other: &Self) -> bool {
+        let renewed = self.ends.is_some() && self.ends == other.ends && self.kind == other.kind;
+        self.id == other.id || renewed
+    }
 }
 
 /// Why there is no login to be had from a file.
@@ -76,6 +96,7 @@ struct Content<'a> {
 struct Written<'a> {
     access_token: Text<'a>,
     expires_at: Value,
+    refresh_token_expires_at: Value,
     scopes: Value,
     subscription_type: Text<'a>,
     rate_limit_tier: Text<'a>,
@@ -84,6 +105,28 @@ struct Written<'a> {
 pub fn read(path: &Path) -> Result<Login, NoLogin> {
     let (text, since) = content(path)?;
     parse(&text, since)
+}
+
+/// When the login in a folder came there, if that can be later than when it was written: one
+/// that was copied, moved or linked there keeps its date. Also when the folder is a link, and
+/// that is another one now.
+pub fn placed(folder: &Path) -> Option<UtcMs> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let file = folder.join(FILE);
+        let link = |path: &Path| fs::symlink_metadata(path).ok().filter(|it| it.is_symlink());
+        let all = [fs::metadata(&file).ok(), link(&file), link(folder)];
+        let all = all.into_iter().flatten();
+        let dates = all.map(|it| it.ctime() * 1000 + it.ctime_nsec() / 1_000_000);
+        dates.max().map(UtcMs)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+        None
+    }
 }
 
 /// The login in Claude Code's folder.
@@ -128,9 +171,16 @@ pub fn parse(text: &[u8], since: UtcMs) -> Result<Login, NoLogin> {
     if token.len() > LONGEST_TOKEN || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
         return Err(NoLogin::Unreadable);
     }
-    let scopes = scopes(&login.scopes);
+    let mut scopes = scopes(&login.scopes);
+    scopes.sort_unstable();
+    let plan = [&login.subscription_type, &login.rate_limit_tier];
+    let plan = plan.map(|text| text.get().unwrap_or_default());
     Ok(Login {
-        id: id_of(token),
+        mark: Mark {
+            id: hash_of(token),
+            ends: expiry(&login.refresh_token_expires_at),
+            kind: hash_of(&[&plan[..], &scopes].concat().join("\n")),
+        },
         token: Secret::new(token.to_owned()),
         until: expiry(&login.expires_at),
         // One that does not say what it is good for is asked with, to find out.
@@ -144,7 +194,7 @@ pub fn parse(text: &[u8], since: UtcMs) -> Result<Login, NoLogin> {
 }
 
 /// Enough of a hash to tell a person's tokens apart, and of no use to find one.
-fn id_of(token: &str) -> String {
+pub fn hash_of(token: &str) -> String {
     let hash = Sha256::digest(token.as_bytes());
     hash.iter()
         .take(6)

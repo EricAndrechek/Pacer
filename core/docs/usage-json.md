@@ -86,7 +86,7 @@ not know. `schema` goes up only if that ever has to be broken.
 | `not_read` | `up_to_date` | An agent's files could not be read. |
 | `not_opened` | `up_to_date` | Files or folders of an agent are there and could not be opened. Tried again each time. |
 | `not_understood` | `all_understood` | Lines of an agent look like requests and do not say what was used, as far as this Pacer knows. The text says so when nearly all of them are. |
-| `uncounted` | `all_understood` | An agent reports a number about what was used that this Pacer does not count, such as a new kind of token. The request is counted without it. |
+| `uncounted` | `all_understood` | An agent reports tokens that this Pacer does not count, such as a new kind. The request is counted without them. A new number that is by its name no token, such as a time, is in `pacer doctor` and not here: nothing is missing. |
 | `older_than_plugin` | | Pacer's plugin for an agent is newer than Pacer. What it says of the limits waits for a newer Pacer, for 30 days. |
 | `prices` | | The downloaded price list cannot be used. Costs follow the one this Pacer came with. |
 | `old_prices` | | Prices may have changed since the list this Pacer counts by was checked, or a model is newer than the list. |

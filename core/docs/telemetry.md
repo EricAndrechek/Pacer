@@ -25,6 +25,15 @@ somebody turned that on for a collector of their own. Two kinds of events are re
 only numbers and the texts in one list of names (`telemetry/wire.rs`). All else is passed over
 while the message is read. An error says its status and not its words.
 
+**What is not understood is said**, in the words and the places for lines of transcripts: the notes
+of `pacer usage`, `pacer doctor`, the API and what the makers hear. A number with `tokens` in its name
+that this version does not know, one that it knows and that is missing or no whole number, and a
+request without its id. But a request of somebody's work without its id (`query_source` is `sdk`,
+`repl_main_thread` or `agent:…`) is passed over, as the transcript has it and tells for itself.
+A message is gone once it was read, so the daemon keeps this in the store as the gaps of one thing for
+each quarter of an hour in which some came, named by when the first did. No later version can make it
+good, so it stays (`deleted` in the API).
+
 ## The door
 
 `telemetry.json` in Pacer's data folder has a port and a random token, and only its owner can read

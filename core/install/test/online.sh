@@ -6,7 +6,7 @@
 #
 # FOLDER is for what is built and is kept; a `pacer` in it is not built again. IMAGES are
 # debian:13 and alpine:3.23 unless named. Takes seven minutes, all at the same time: the
-# servers allow a question every five.
+# servers allow a question every five. With MACHINE=logins-machine.sh it is that story.
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -50,7 +50,7 @@ for image; do
   until grep -q ready "$how/log"; do sleep 0.2; done
   docker run -d --name "$run-$nth-machine" --network "$run-$nth" -v "$how:/how" \
     -v "$work/pacer:/pacer:ro" -v "$work/keys:/keys:ro" -v "$here/..:/w:ro" \
-    -e HOME=/person -w / "$image" sh /w/test/online-machine.sh >/dev/null
+    -e HOME=/person -w / "$image" sh "/w/test/${MACHINE:-online-machine.sh}" >/dev/null
 done
 bad=0 nth=0
 for image; do

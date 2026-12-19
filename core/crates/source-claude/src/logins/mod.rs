@@ -20,15 +20,17 @@ mod files;
 mod kept;
 mod plan;
 mod schedule;
+mod seen;
 mod switcher;
 mod telling;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pacer_domain::UtcMs;
 
 pub use asking::{Around, Asking, Round};
 pub use file::NoLogin;
+pub use kept::{Last, Outcome};
 
 use crate::Places;
 
@@ -40,6 +42,8 @@ pub struct LoginSeen {
     pub plan: Option<String>,
     /// Until when its token is good. Claude Code renews it while it is used.
     pub until: Option<UtcMs>,
+    /// What came of the last question with it.
+    pub last: Option<Last>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +89,9 @@ fn state(login: &Result<file::Login, NoLogin>, now: UtcMs) -> LoginState {
 }
 
 /// The logins in Claude Code's own folders, as they are now. The last is the one that it
-/// uses, unless only another is there.
-pub fn logins(places: &Places, now: UtcMs) -> Vec<LoginSeen> {
+/// uses, unless only another is there. `asked` is the file that [`Asking`] keeps.
+pub fn logins(places: &Places, asked: &Path, now: UtcMs) -> Vec<LoginSeen> {
+    let kept = kept::Kept::load(asked.to_owned());
     let folders = places.folders().into_iter();
     let seen = folders.map(|folder| {
         let login = file::of_folder(&folder);
@@ -95,6 +100,7 @@ pub fn logins(places: &Places, now: UtcMs) -> Vec<LoginSeen> {
             file: folder.join(file::FILE),
             plan: readable.and_then(|login| login.plan.name()),
             until: readable.and_then(|login| login.until),
+            last: readable.and_then(|login| kept.tokens.get(&login.mark.id)?.last),
             state: state(&login, now),
         }
     });

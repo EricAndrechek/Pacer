@@ -7,10 +7,39 @@ use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use pacer_domain::{AccountId, UtcMs};
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+
+use super::schedule;
+use super::seen::{Seen, is_later};
 
 /// Tokens last for hours. After this long one is gone.
 const FORGET_MS: i64 = 30 * 24 * 3_600_000;
+
+/// What came of a question. A word of these and no other, as the file is read by whoever
+/// looks for trouble and pasted into issues: never what a server said, and never an
+/// address, which can be a proxy's with a password in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Answered,
+    /// Nobody was reached, or not safely.
+    NoNetwork,
+    /// The server does not say it, as where an organization does not allow it.
+    Refused,
+    TooOften,
+    /// The login is not accepted any more.
+    SignedOut,
+    /// The answer has a form that this version does not know.
+    NotUnderstood,
+}
+
+/// The last question with a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Last {
+    pub outcome: Outcome,
+    pub at: UtcMs,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -24,6 +53,18 @@ pub struct Token {
     pub is_over: bool,
     /// Who the server said it belongs to.
     pub account: Option<AccountId>,
+    #[serde(deserialize_with = "if_known", skip_serializing_if = "Option::is_none")]
+    pub last: Option<Last>,
+}
+
+/// Nothing for what a later version wrote: the rest of the file counts all the same.
+fn if_known<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -32,6 +73,15 @@ pub struct Kept {
     pub tokens: BTreeMap<String, Token>,
     /// The last switch that was told of: as the log has it, and when it was.
     pub switched: Option<(String, UtcMs)>,
+    /// Claude Code's own logins at the last look. The ordinary one has no name here, and
+    /// another one does not say where somebody has it: this file is pasted into issues.
+    #[serde(
+        deserialize_with = "if_known",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub own: BTreeMap<String, Seen>,
+    /// The latest that it ever was, as far as the clock can be believed.
+    pub latest: Option<UtcMs>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -45,6 +95,32 @@ impl Kept {
             file,
             ..kept.unwrap_or_default()
         }
+    }
+
+    /// See [`super::seen::Now::is_doubtful`].
+    pub fn is_doubtful(&self, now: UtcMs) -> bool {
+        self.latest.is_some_and(|latest| is_later(latest, now))
+    }
+
+    /// Brings back what lies ahead of `now`: it was written by a clock that was wrong. Says
+    /// whether there was anything, which is then to be saved.
+    pub fn set_right(&mut self, now: UtcMs) -> bool {
+        let mut is_new = false;
+        for token in self.tokens.values_mut() {
+            let was = (token.asked, token.cooling);
+            let is = schedule::set_right(token.asked, token.cooling, token.times, now);
+            (token.asked, token.cooling) = is;
+            is_new |= was != is;
+            if let Some(last) = token.last.as_mut().filter(|last| last.at > now) {
+                last.at = now;
+                is_new = true;
+            }
+        }
+        if let Some((_, at)) = self.switched.as_mut().filter(|(_, at)| *at > now) {
+            *at = now;
+            is_new = true;
+        }
+        is_new
     }
 
     pub fn save(&mut self, now: UtcMs) -> io::Result<()> {
@@ -70,7 +146,10 @@ fn replace(file: &Path, text: &[u8]) -> io::Result<()> {
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let mut new = options.open(&beside)?;
     new.write_all(text)?;
-    new.sync_all()?;
+    // The days that tests go through have thousands of these.
+    if !cfg!(test) {
+        new.sync_all()?;
+    }
     drop(new);
     fs::rename(&beside, file)
 }
@@ -80,6 +159,26 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn a_word_of_a_later_version_takes_nothing_else_away() {
+        let folder = std::env::temp_dir().join(format!("pacer-word-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("limits-asked.json");
+        let text = r#"{"tokens":{"a":{"asked":5,"last":{"outcome":"on_strike","at":5}},
+            "b":{"asked":6,"last":{"outcome":"too_often","at":6}},"c":{"asked":7}}}"#;
+        fs::write(&file, text).unwrap();
+        let kept = Kept::load(file);
+        let last = |id: &str| (kept.tokens[id].asked, kept.tokens[id].last);
+        let too_often = Last {
+            outcome: Outcome::TooOften,
+            at: UtcMs(6),
+        };
+        assert_eq!(last("a"), (Some(UtcMs(5)), None));
+        assert_eq!(last("b"), (Some(UtcMs(6)), Some(too_often)));
+        assert_eq!(last("c"), (Some(UtcMs(7)), None));
+        let _ = fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn what_is_kept_is_for_its_owner_alone_and_leaves_nothing_beside_it() {

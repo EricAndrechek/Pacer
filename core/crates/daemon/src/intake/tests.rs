@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use pacer_api::{About, WindowNames};
-use pacer_domain::{Fact, SourceId, UtcMs, WriterId, Zone};
+use pacer_domain::{SourceId, UtcMs, WriterId, Zone};
 use pacer_ports::testing::{ManualClock, MemoryStore};
-use pacer_ports::{Pass, SourceError};
+use pacer_ports::{SourceError, Told};
 
 use super::*;
 use crate::bell::MOST_PUSHED;
@@ -25,7 +25,7 @@ impl PushSource for Words {
         SourceId::new("words")
     }
 
-    fn decode(&self, message: &[u8], received: UtcMs) -> Result<(Vec<Fact>, Pass), SourceError> {
+    fn decode(&self, message: &[u8], received: UtcMs) -> Result<Told, SourceError> {
         let message = String::from_utf8_lossy(message).into_owned();
         let words: Option<Vec<String>> = serde_json::from_str(&message).ok();
         self.0.lock().unwrap().push(message);
@@ -36,7 +36,10 @@ impl PushSource for Words {
         let facts = words
             .iter()
             .map(|id| request(&WriterId::new("w"), id, received.0, None).into());
-        Ok((facts.collect(), Pass::default()))
+        Ok(Told {
+            facts: facts.collect(),
+            missed: vec![],
+        })
     }
 }
 

@@ -28,10 +28,10 @@ fn a_login_is_its_token_its_end_and_its_plan() {
     assert_eq!(read.until, Some(UtcMs(1_797_600_000_000)));
     assert!(read.may_ask);
     assert_eq!(read.plan.name().as_deref(), Some("Ultra"));
-    assert_eq!((read.since, read.id.len()), (UtcMs(7), 12));
-    assert!(read.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!((read.since, read.mark.id.len()), (UtcMs(7), 12));
+    assert!(read.mark.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
     let other = parsed(&login("sk-ant-oat01-other", "")).ok().unwrap();
-    assert_ne!(other.id, read.id);
+    assert_ne!(other.mark.id, read.mark.id);
 }
 
 #[test]

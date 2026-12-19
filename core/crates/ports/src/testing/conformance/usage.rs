@@ -1,6 +1,6 @@
 use pacer_domain::{
     AccountLink, Fact, FolderObservation, FolderState, ModelId, NanoUsd, ProjectId, Record,
-    Request, RequestId, SlotSpan, SourceId, TurnId, UsageTotal, UtcMs, WriterId, Zone,
+    Request, RequestId, SlotSpan, SourceId, Tokens, TurnId, UsageTotal, UtcMs, WriterId, Zone,
 };
 
 use super::super::FlatRules;
@@ -154,6 +154,37 @@ pub fn telemetry_stands_in_for_what_no_transcript_has(open: Open) {
     assert_eq!(sessions[1], by_name("s0", 19));
 }
 
+/// A finished line whose usage has a form that nobody knows yet. Whichever comes first, what
+/// telemetry says was read is counted, once.
+pub fn telemetry_says_what_a_line_used_that_does_not(open: Open) {
+    let mut said = pushed(START + 20, "r1", 1000);
+    said.tokens.cache_read = Some(70);
+    said.tokens.cache_write_1h = Some(30);
+    let mut odd = generate::request(START, id("r1"), 0);
+    odd.tokens = Tokens::default();
+    for order in [[&said, &odd], [&odd, &said]] {
+        let store = open();
+        for copy in order {
+            apply(&*store, batch([Fact::from(copy.clone())]));
+        }
+        let whole = usage(&*store, Filter::default(), &[Dim::Session]);
+        assert_eq!(whole, [by_name("s0", 1110)]);
+        // A later Pacer reads the line, and then it counts.
+        let known = Request {
+            reader: 2,
+            tokens: Tokens {
+                input: Some(11),
+                output: Some(1000),
+                ..Tokens::default()
+            },
+            ..odd.clone()
+        };
+        apply(&*store, batch([known.into()]));
+        let whole = usage(&*store, Filter::default(), &[Dim::Session]);
+        assert_eq!(whole, [by_name("s0", 1011)]);
+    }
+}
+
 /// Another repository was cloned into a folder. What was done there before stays where
 /// it was, also when that is found out only later.
 pub fn a_folder_has_one_project_after_another(open: Open) {
@@ -225,6 +256,43 @@ pub fn links_and_looks_learned_late_move_it(open: Open) {
         ..Filter::default()
     };
     assert_eq!(usage(&*store, elsewhere, &[]), []);
+}
+
+/// Somebody signed in, and who it was is heard later. Whatever comes first.
+pub fn who_is_not_known_gets_a_name_later(open: Open) {
+    let of = |at: i64, whose: Option<u8>| {
+        let account = whose.map(generate::account);
+        Fact::from(AccountLink {
+            account,
+            ..generate::link(at, generate::account(0), None)
+        })
+    };
+    let store = open();
+    let requests = (0..3).map(|nth| {
+        let mut request = generate::request(START + 1000 * nth, id(&format!("r{nth}")), 5);
+        request.session = None;
+        Fact::from(request)
+    });
+    apply(&*store, batch(requests));
+    apply(&*store, batch([of(START, Some(0))]));
+    let whose = || usage(&*store, Filter::default(), &[Dim::Account]);
+    assert_eq!(whose(), [by_name("anthropic/acme", 45)]);
+    apply(&*store, batch([of(START + 1000, None)]));
+    let nobody = |tokens| {
+        let (_, tokens, cost) = by_name("", tokens);
+        (vec![None], tokens, cost)
+    };
+    assert_eq!(whose(), [nobody(30), by_name("anthropic/acme", 15)]);
+    apply(&*store, batch([of(START + 2000, None)]));
+    assert_eq!(whose(), [nobody(30), by_name("anthropic/acme", 15)]);
+    // In its place, and none takes it away again.
+    for again in [Some(1), None] {
+        apply(&*store, batch([of(START + 1000, again)]));
+        let expected = ["anthropic/acme", "anthropic/globex"].map(|it| by_name(it, 15));
+        assert_eq!(whose()[0], nobody(15));
+        assert_eq!(whose()[1..], expected);
+    }
+    assert_eq!(ok(store.account_links()).value.len(), 3);
 }
 
 /// It is there to be held against the requests, whether there are any or not.

@@ -188,7 +188,10 @@ fn what_agents_send_is_stored_with_the_rest() {
         pushed.folder = None;
         Fact::from(pushed)
     };
-    let pushed = [pushed("r1"), pushed("r2")];
+    let pushed = [Batch {
+        facts: vec![pushed("r1"), pushed("r2")],
+        ..Batch::default()
+    }];
     let work = Work {
         pushed: &pushed,
         ..machine.work()

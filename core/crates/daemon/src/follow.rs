@@ -8,10 +8,14 @@ use std::time::Duration;
 use pacer_api::source_name;
 use pacer_domain::{Fact, UtcMs};
 use pacer_engine::{Engine, Freshness, SourceReport, State, Work};
-use pacer_ports::{PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
+use pacer_ports::{Batch, PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
 
 use crate::bell::MOST_PUSHED;
 use crate::hub::Hub;
+
+mod missed;
+
+use missed::Gathered;
 
 /// After a first change, for those that come with it: an agent writes several lines for
 /// one answer. Not while a command waits for it.
@@ -83,6 +87,8 @@ struct Following<'a> {
     sources: Vec<Source>,
     /// What agents sent, until it is stored.
     pushed: Vec<Fact>,
+    /// What nobody understood of that.
+    missed: Gathered,
     /// The store does not take anything. Said once.
     trouble: bool,
     /// Nobody has looked at these yet. Commands come in between.
@@ -127,6 +133,7 @@ impl<'a> Following<'a> {
             hub,
             sources: sources.collect(),
             pushed: vec![],
+            missed: Gathered::default(),
             trouble: false,
             folders_left: 0,
         }
@@ -180,8 +187,12 @@ impl<'a> Following<'a> {
         }
         self.pushed.extend(heard.pushed);
         // With a full disk it would grow for as long as that lasts.
+        let lost = self.pushed.len().saturating_sub(MOST_PUSHED);
         self.pushed.truncate(MOST_PUSHED);
-        if heard.changed.is_empty() && self.pushed.is_empty() {
+        self.hub.dropped(lost as u64);
+        let has_missed = !heard.missed.is_empty();
+        self.missed.add(now, heard.missed);
+        if heard.changed.is_empty() && self.pushed.is_empty() && !has_missed && !heard.again {
             return;
         }
         let changed: Vec<_> = heard.changed.into_iter().collect();
@@ -190,7 +201,7 @@ impl<'a> Following<'a> {
             // It may have looked before this changed.
             State::OtherCommand | State::Daemon => {
                 self.hub.bell.ring(0, Ok(&changed));
-                self.hub.bell.push(std::mem::take(&mut self.pushed));
+                self.hub.bell.again();
             }
             State::NotStored(_) => {
                 for source in &mut self.sources {
@@ -218,11 +229,19 @@ impl<'a> Following<'a> {
 
     fn take_in(&self, agents: &[Provider], changed: Option<&[PathBuf]>) -> Freshness {
         (self.with.before)();
+        let pushed = Batch {
+            facts: self.pushed.clone(),
+            gaps: self.missed.to_store(),
+            // Nobody sends it again.
+            only_copy: true,
+            ..Batch::default()
+        };
+        let is_any = !pushed.facts.is_empty() || !pushed.gaps.is_empty();
         let work = Work {
             agents,
             writer: WriterRole::Daemon,
             changed,
-            pushed: &self.pushed,
+            pushed: if is_any { &[pushed] } else { &[] },
             patience: PATIENCE,
             looking: LOOKING,
             stopping: self.hub.bell.stopping(),
@@ -242,6 +261,7 @@ impl<'a> Following<'a> {
             self.trouble = true;
         } else if fresh.state == State::CaughtUp {
             self.pushed.clear();
+            self.missed.is_stored();
             self.folders_left = fresh.folders_left;
             if self.trouble {
                 self.hub.say("What is new is stored again.");

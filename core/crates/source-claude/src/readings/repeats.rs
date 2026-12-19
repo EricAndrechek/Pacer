@@ -105,12 +105,12 @@ impl Repeats {
 
     /// Whether the session's account is another than at its last answer.
     pub fn is_new_link(&mut self, link: &AccountLink) -> bool {
-        let Some(session) = &link.session else {
+        let (Some(session), Some(account)) = (&link.session, &link.account) else {
             return true;
         };
-        let now = (link.at, link.account.clone());
+        let now = (link.at, account.clone());
         match self.accounts.insert(session.clone(), now) {
-            Some((_, before)) => before != link.account,
+            Some((_, before)) => before != *account,
             None => true,
         }
     }

@@ -73,7 +73,8 @@ pub struct Check {
 /// Lines that are in no answer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Counted {
-    /// `not_understood` and `uncounted` as in the notes of `pacer usage`, or `broken`.
+    /// `not_understood` and `uncounted` as in the notes of `pacer usage`, or what is missing
+    /// in no answer: `new_number`, or `broken`.
     pub what: &'static str,
     pub lines: u64,
     /// When the first and the last were written, to the quarter of an hour.
@@ -160,6 +161,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     updates::look(&here, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
+    limits::asked(&here, pacer, now, &mut checks);
     time::look(&claude, now, &mut checks);
 
     let machine = machine();

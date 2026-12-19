@@ -3,7 +3,9 @@
 //! right again what is true now looks older than it. What tells the two apart is which
 //! came first, and that the store knows.
 
-use crate::{FactKey, LimitReading, UtcMs};
+use std::collections::BTreeMap;
+
+use crate::{AccountLink, Extras, FactKey, LimitReading, UtcMs};
 
 /// How far into the future a date is no sign of a wrong clock: two processes, or two
 /// machines that share a folder, do not agree to the second.
@@ -54,6 +56,34 @@ pub fn put_back(
     dates
 }
 
+/// What to say besides when links were [`put_back`]. `links` have their new dates, and `last`
+/// is the latest that anything got.
+///
+/// Where a link was put it may be too early by weeks: nothing was said for so long, and
+/// whoever was there before worked on. So the one who came is known for what was said
+/// together with the link, and from then on nobody is, until somebody looks again. A session
+/// is left alone. It says whose it is with nearly all that it says.
+pub fn nobody_after(links: &[AccountLink], last: UtcMs) -> Vec<AccountLink> {
+    let mut latest = BTreeMap::new();
+    let logins = links.iter().filter(|link| link.session.is_none());
+    for link in logins {
+        let of = latest.entry((&link.provider, &link.login)).or_insert(link);
+        if (of.at, of.account.is_some()) < (link.at, link.account.is_some()) {
+            *of = link;
+        }
+    }
+    let known = latest.into_values().filter(|link| link.account.is_some());
+    let ends = known.map(|link| AccountLink {
+        at: UtcMs(last.0.saturating_add(1)),
+        account: None,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+        ..link.clone()
+    });
+    ends.collect()
+}
+
 impl LimitReading {
     /// When the window began at the earliest, by the clock of the provider that says when
     /// it ends.
@@ -65,6 +95,7 @@ impl LimitReading {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AccountId, Evidence, LoginId, ProviderId, SessionId, WriterId};
 
     const HOUR: i64 = 3_600_000;
     const NOW: UtcMs = UtcMs(1_000 * HOUR);
@@ -98,6 +129,43 @@ mod tests {
         let many = later(&[("a", 1, None), ("b", 2, None), ("c", 3, None)]);
         let at: Vec<_> = put(many, Some(UtcMs(NOW.0 - 1))).into_iter().collect();
         assert!(at.iter().all(|(_, at)| *at <= 0), "{at:?}");
+    }
+
+    #[test]
+    fn nobody_is_known_after_a_login_that_was_put_back() {
+        let link = |at: i64, whose: Option<&str>, login: Option<&str>, session: Option<&str>| {
+            let account = whose.map(|whose| AccountId::in_realm("acme", whose));
+            AccountLink {
+                provider: ProviderId::new("agent"),
+                writer: WriterId::new("w"),
+                at: UtcMs(at),
+                account,
+                session: session.map(SessionId::new),
+                login: login.map(LoginId::new),
+                evidence: Evidence::Response,
+                plan: whose.map(|_| "Small".to_owned()),
+                name: None,
+                extras: Extras::default(),
+            }
+        };
+        let links = [
+            link(5, Some("one"), None, None),
+            link(6, Some("two"), None, None),
+            link(7, Some("two"), None, Some("s1")),
+            link(3, Some("one"), Some("work"), None),
+            // Nobody was known there before, either.
+            link(3, Some("one"), Some("other"), None),
+            link(4, None, Some("other"), None),
+        ];
+        let after = nobody_after(&links, UtcMs(9));
+        assert_eq!(
+            after,
+            [
+                link(10, None, None, None),
+                link(10, None, Some("work"), None)
+            ]
+        );
+        assert_eq!(nobody_after(&[], UtcMs(9)), []);
     }
 
     /// A session's 5 hours and its week are one word, from the same login.

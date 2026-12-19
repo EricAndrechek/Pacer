@@ -212,5 +212,15 @@ fn keep(extras: &mut Extras, name: &str, value: &Value) -> bool {
     fits
 }
 
+/// Of the only form that servers send: `Fri, 18 Dec 2026 12:00:00 GMT`.
+pub fn date(text: &str) -> Option<UtcMs> {
+    const MONTHS: &str = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    let mut parts = text.split_once(", ")?.1.split(' ');
+    let (day, month, year, clock) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    let is_one = |at: &usize| month.len() == 3 && at.is_multiple_of(3);
+    let month = MONTHS.find(month).filter(is_one)? / 3 + 1;
+    time::parse(&format!("{year}-{month:02}-{day}T{clock}Z"))
+}
+
 #[cfg(test)]
 pub mod tests;

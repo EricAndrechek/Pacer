@@ -6,7 +6,7 @@ use pacer_domain::{UtcMs, Zone};
 use pacer_engine::missing::{Lines, Unknown, What, missing};
 
 use super::{Check, Counted};
-use crate::missing::{ISSUES, counted, days, unknown};
+use crate::missing::{ISSUES, counted, days, gone, unknown};
 use crate::open::Pacer;
 use crate::usage;
 
@@ -38,11 +38,17 @@ fn not_known(of: &Unknown, name: &str, zone: &Zone) -> Check {
     let what = unknown(of, name, zone);
     let code = match of.what {
         What::Lines { .. } => "not_understood",
-        What::Numbers(_) => "uncounted",
+        What::Tokens(_) => "uncounted",
+        What::Numbers(_) => "new_number",
     };
-    let check = if of.gone {
-        let then = format!("{name} has deleted that since, so it stays so.");
-        Check::note(ABOUT, format!("{what} {then}"))
+    let check = if !of.is_use() {
+        Check::note(ABOUT, what)
+    } else if of.gone {
+        let text = format!("{what} {}", gone(of));
+        match of.goes_on {
+            true => Check::todo(ABOUT, text).run("pacer update"),
+            false => Check::note(ABOUT, text),
+        }
     } else {
         let then =
             format!("A newer Pacer may. If this one is the newest, please tell us: {ISSUES}");
@@ -120,25 +126,29 @@ mod tests {
 
     #[test]
     fn what_an_update_may_mend_is_to_do() {
-        let of = |gone| Unknown {
+        let of = |gone, goes_on| Unknown {
             agent: pacer_domain::ProviderId::new("agent-a"),
-            what: What::Numbers(vec!["usage.new".to_owned()]),
+            what: What::Tokens(vec!["usage.new_tokens".to_owned()]),
             lines: lines(2, 1, 0),
             clients: vec!["3.0.0".to_owned()],
             gone,
+            goes_on,
         };
-        let check = |gone| not_known(&of(gone), "Agent A", &Zone::utc());
-        let open = check(false);
+        let check = |gone, goes_on| not_known(&of(gone, goes_on), "Agent A", &Zone::utc());
+        let open = check(false, true);
         assert_eq!(
             (open.state, &open.run[..]),
             (Todo, &["pacer update".to_owned()][..])
         );
         assert!(open.text.ends_with(&format!("please tell us: {ISSUES}")));
-        let gone = check(true);
+        assert_eq!(check(false, false).state, Todo);
+        let gone = check(true, false);
         assert_eq!((gone.state, gone.run.len()), (Note, 0));
-        assert!(
-            gone.text
-                .ends_with("has deleted that since, so it stays so.")
-        );
+        let stays = "It cannot be read again, so it stays so.";
+        assert!(gone.text.ends_with(stays), "{}", gone.text);
+        // What was is lost, and what comes need not be.
+        let goes_on = check(true, true);
+        assert_eq!((goes_on.state, goes_on.run.len()), (Todo, 1));
+        assert!(goes_on.text.contains(stays), "{}", goes_on.text);
     }
 }

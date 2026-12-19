@@ -138,24 +138,29 @@ fn each_refusal_makes_the_wait_longer_up_to_an_hour() {
 }
 
 #[test]
-fn a_clock_that_was_wrong_stops_nobody() {
-    let ahead = Lane {
-        asked: at(90_000),
-        cooling: at(9_000_000),
-        other: Some(Other {
-            asked: at(90_000),
-            answered: at(90_000),
-            next: at(9_000_000),
-        }),
-    };
+fn what_a_wrong_clock_wrote_is_as_if_it_had_been_just_now() {
     let now = UtcMs(NOW);
-    let seen = ahead.as_of(now);
-    assert_eq!((seen.asked, seen.cooling), (at(0), at(6 * 3600)));
-    let seen = Lane {
-        cooling: None,
-        ..seen
+    let right = |asked, cooling| set_right(at(asked), at(cooling), 2, now);
+    let day = 86_400;
+    assert_eq!(right(-60, 540), (at(-60), at(540)));
+    assert_eq!(right(day, day + 600), (at(0), at(600)));
+    // The clock was set after the question.
+    assert_eq!(right(-60, day), (at(-60), at(600)));
+    assert_eq!(right(day, day + day), (at(0), at(600)));
+    assert_eq!(set_right(None, None, 0, now), (None, None));
+    let wild = Some(UtcMs(i64::MAX));
+    assert_eq!(set_right(wild, wild, 0, now), (at(0), at(0)));
+
+    let other = |asked, answered, next| Other {
+        asked: at(asked),
+        answered: at(answered),
+        next: at(next),
     };
-    assert_eq!(active(&[seen], 0), wait(300));
+    let right = |it: Other| it.set_right(now);
+    assert_eq!(right(other(-60, -60, 540)), other(-60, -60, 540));
+    assert_eq!(right(other(day, day - 60, day + 600)), other(0, 0, 600));
+    assert_eq!(right(other(-60, -60, 9 * day)), other(-60, -60, day));
+    assert_eq!(right(Other::default()), Other::default());
 }
 
 /// A person's account with a few tokens, some of which a switcher asks with too.

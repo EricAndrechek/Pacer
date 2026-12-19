@@ -74,7 +74,7 @@ fn moved(ago: i64, account: &str, session: Option<&str>, evidence: Evidence) -> 
         provider: agent(),
         writer: WriterId::new("w"),
         at: UtcMs(NOON - ago * MINUTE),
-        account: AccountId::in_realm("acme.com", account),
+        account: (!account.is_empty()).then(|| AccountId::in_realm("acme.com", account)),
         session: session.map(SessionId::new),
         login: None,
         evidence,

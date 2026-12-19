@@ -250,7 +250,7 @@ impl World {
             provider: pacer_source_claude::provider(),
             writer: self.store.id().clone(),
             at: at(self.now - ago),
-            account: AccountId::in_realm("anthropic", account),
+            account: Some(AccountId::in_realm("anthropic", account)),
             session: session.map(SessionId::new),
             login: None,
             evidence: Evidence::LoginFile,

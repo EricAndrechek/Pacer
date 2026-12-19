@@ -34,16 +34,35 @@ pub fn unknown(of: &Unknown, name: &str, zone: &Zone) -> String {
                  what was used there is missing."
             )
         }
-        What::Numbers(names) => {
-            let mut some: Vec<_> = names.iter().take(NAMED).map(String::as_str).collect();
-            some.extend((names.len() > NAMED).then_some("more"));
-            format!(
-                "{writer} reports something that this Pacer does not count ({}), {days}, so more \
-                 was used than is shown.",
-                some.join(", ")
-            )
-        }
+        What::Tokens(names) => format!(
+            "{writer} reports something that this Pacer does not count ({}), {days}, so more was \
+             used than is shown.",
+            some(names)
+        ),
+        What::Numbers(names) => format!(
+            "{writer} reports numbers that this Pacer does not know ({}), {days}. By their names \
+             they are no tokens, so nothing is missing.",
+            some(names)
+        ),
     }
+}
+
+/// What follows when nothing of it can be read again. What comes next can.
+pub fn gone(of: &Unknown) -> String {
+    let stays = "It cannot be read again, so it stays so.";
+    if !of.goes_on {
+        return stays.to_owned();
+    }
+    format!(
+        "{stays} A newer Pacer may read what comes next. If this one is the newest, please tell \
+         us: {ISSUES}"
+    )
+}
+
+fn some(names: &[String]) -> String {
+    let mut some: Vec<_> = names.iter().take(NAMED).map(String::as_str).collect();
+    some.extend((names.len() > NAMED).then_some("more"));
+    some.join(", ")
 }
 
 /// How many lines, and whether they "is" or "are".
@@ -82,6 +101,7 @@ mod tests {
             },
             clients: clients.iter().map(|&client| client.to_owned()).collect(),
             gone: false,
+            goes_on: true,
         };
         unknown(&of, "Agent A", &Zone::utc())
     }
@@ -106,9 +126,14 @@ mod tests {
         );
         let names = ["a", "b", "c", "d"].map(str::to_owned);
         assert_eq!(
-            said(What::Numbers(names.into()), 1, 0, &[]),
+            said(What::Tokens(names.clone().into()), 1, 0, &[]),
             "Agent A reports something that this Pacer does not count (a, b, c, more), on \
              2026-12-18, so more was used than is shown."
+        );
+        assert_eq!(
+            said(What::Numbers(names[..1].into()), 1, 0, &["2.1.10"]),
+            "Agent A 2.1.10 reports numbers that this Pacer does not know (a), on 2026-12-18. By \
+             their names they are no tokens, so nothing is missing."
         );
     }
 }

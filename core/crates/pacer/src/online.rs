@@ -2,13 +2,14 @@
 //! prices. Only the daemon asks for either, each has a switch (`pacer online`), and a
 //! program that was built without the feature `online` has no code that could.
 
+mod asked;
 mod limits;
 
 use std::ffi::OsString;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::{Errand, Looked, NowAndThen};
-use pacer_domain::{Day, SettingScope};
+use pacer_domain::{Day, SettingScope, UtcMs};
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, Store, StoreResult, Web};
 use pacer_source_claude::{Asking, LoginSeen, LoginState, logins};
@@ -19,6 +20,8 @@ use crate::args::misused;
 use crate::open::{Pacer, cannot_open, locations, places};
 use crate::prices::{self, Fetched};
 use crate::reports;
+
+pub use asked::{ago, sentence as came_of};
 
 const HELP: &str = "\
 pacer online [limits|prices on|off]: what the daemon asks servers for, and
@@ -129,6 +132,11 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
     })
 }
 
+/// Claude Code's logins here, with what came of the last question with each.
+pub fn logins_here(here: &Locations, now: UtcMs) -> Vec<LoginSeen> {
+    logins(&places(here), &here.data.join(ASKED), now)
+}
+
 /// For setup, before somebody says yes to a daemon: whether that one will ask for limits,
 /// and whether for prices. Asking makes no store.
 pub fn will_ask(here: &Locations) -> [bool; 2] {
@@ -138,10 +146,12 @@ pub fn will_ask(here: &Locations) -> [bool; 2] {
         }),
         false => [true; 2],
     };
-    let logins = logins(&places(here), SystemClock.now());
-    let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
-    let has_login = logins.iter().any(|login| login.state != missing);
-    [CAN && on[0] && has_login, CAN && on[1]]
+    let has_login = || {
+        let logins = logins_here(here, SystemClock.now());
+        let missing = LoginState::Not(pacer_source_claude::NoLogin::Missing);
+        logins.iter().any(|login| login.state != missing)
+    };
+    [CAN && on[0] && has_login(), CAN && on[1]]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +192,12 @@ fn show() -> Result<String, Failure> {
         can: CAN,
         on,
         daemon_runs: pacer_client::any_daemon(&here.data).is_some(),
-        logins: logins(&places(&here), now),
+        // Where nobody is to ask with them they are not read.
+        logins: match CAN && on[0] {
+            true => logins_here(&here, now),
+            false => vec![],
+        },
+        now,
         prices: prices.checked(),
     }))
 }
@@ -192,6 +207,7 @@ struct Standing {
     on: [bool; 2],
     daemon_runs: bool,
     logins: Vec<LoginSeen>,
+    now: UtcMs,
     prices: Option<Day>,
 }
 
@@ -217,6 +233,9 @@ fn says(now: &Standing) -> String {
         let plan = plan.map_or_else(String::new, |plan| format!(" ({plan})"));
         let sentence = login.state.sentence();
         out += &format!("  {} {sentence}{plan}.\n", login.file.display());
+        if let Some(last) = login.last {
+            out += &format!("    {}\n", came_of(last, now.now));
+        }
     }
     out += &format!("Prices: {}.{prices}\n", word(all_prices));
     if !now.daemon_runs && now.on.contains(&true) {

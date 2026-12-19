@@ -261,7 +261,11 @@ fn switch(line: &str, zone: &Zone) -> Option<Switch> {
     let (_, numbers) = line.split_once("Switched from account ")?;
     let (_, to) = numbers.split_once(" to ")?;
     let digits = to.find(|c: char| !c.is_ascii_digit()).unwrap_or(to.len());
-    let local = format!("{}T{}Z", line.get(..10)?, line.get(11..19)?);
+    let part = line
+        .get(20..23)
+        .filter(|part| part.bytes().all(|it| it.is_ascii_digit()));
+    let part = part.unwrap_or("0");
+    let local = format!("{}T{}.{part}Z", line.get(..10)?, line.get(11..19)?);
     Some(Switch {
         at: utc(time::parse(&local)?, zone),
         to: to[..digits].parse().ok()?,

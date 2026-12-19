@@ -146,7 +146,7 @@ fn switches_are_read_in_the_time_of_the_wall() {
         told.collect::<Vec<_>>()
     };
     const HOUR: i64 = 3_600_000;
-    let (first, second) = (1_796_112_000_000, 1_797_600_600_000);
+    let (first, second) = (1_796_112_000_001, 1_797_600_600_500);
     assert_eq!(hours_east(0), [(first, 2), (second, 1)]);
     assert_eq!(hours_east(1), [(first - HOUR, 2), (second - HOUR, 1)]);
     assert_eq!(

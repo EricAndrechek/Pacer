@@ -77,7 +77,7 @@ pub struct Work<'a> {
     pub changed: Option<&'a [PathBuf]>,
     /// What agents sent by themselves. It is stored first, and until that is said to have
     /// worked whoever gives it keeps it. To store it twice changes nothing.
-    pub pushed: &'a [Fact],
+    pub pushed: &'a [Batch],
     /// How long to wait for another process that is catching up. It does the same
     /// work, so waiting is the shorter way, up to a point.
     pub patience: Duration,
@@ -266,15 +266,9 @@ impl Engine<'_> {
         fresh.news.add(&moved, oldest.then_some(UtcMs(i64::MIN)));
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
-        if !work.pushed.is_empty() {
-            let batch = Batch {
-                facts: work.pushed.to_vec(),
-                // Nobody sends it again.
-                only_copy: true,
-                ..Batch::default()
-            };
+        for batch in work.pushed {
             let noted = note(&batch.facts, &mut named);
-            let changes = ledger.apply(batch, self.rules)?;
+            let changes = ledger.apply(batch.clone(), self.rules)?;
             fresh.news.add(&changes, noted.oldest);
         }
         let mut requests = 0;

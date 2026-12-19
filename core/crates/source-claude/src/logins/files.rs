@@ -11,6 +11,7 @@ use pacer_domain::{AccountId, UtcMs, Zone};
 use super::file::{self, Login, NoLogin};
 use super::kept::Kept;
 use super::schedule::Lane;
+use super::seen::Switched;
 use super::switcher;
 use crate::Places;
 
@@ -33,7 +34,7 @@ pub struct Found<'a> {
     pub lane: Lane,
 }
 
-type Mark = Option<(Option<SystemTime>, u64, Permissions)>;
+type Looks = Option<(Option<SystemTime>, u64, Permissions, (i64, i64))>;
 
 pub struct Files {
     pub places: Places,
@@ -43,12 +44,12 @@ pub struct Files {
     pub own: Vec<(PathBuf, Result<Login, NoLogin>)>,
     pub switcher: switcher::Seen,
     /// Of everything that was looked at, to look again when something changes.
-    marks: BTreeMap<PathBuf, Mark>,
+    marks: BTreeMap<PathBuf, Looks>,
     /// One was half written, perhaps, and may look no different when it is done. It is
     /// read once more.
     pub is_unsure: bool,
-    /// Since when the ordinary login has been one whose account nobody told yet.
-    pub unnamed_since: Option<UtcMs>,
+    /// [`file::placed`], but in tests, whose clock is not the system's.
+    pub placed: fn(&Path) -> Option<UtcMs>,
 }
 
 impl Files {
@@ -60,13 +61,15 @@ impl Files {
             switcher: switcher::Seen::default(),
             marks: BTreeMap::new(),
             is_unsure: false,
-            unnamed_since: None,
+            placed: file::placed,
         }
     }
 
-    /// Reads all of them again if one changed. Says whether.
-    pub fn look(&mut self, zone: &Zone) -> bool {
-        let folders = self.places.folders();
+    /// Reads all of them again if one changed. Says whether. Claude Code's own only if they
+    /// `may_be_read`: when nobody is to be asked with them, they are nobody's business.
+    pub fn look(&mut self, may_be_read: bool, zone: &Zone) -> bool {
+        let mut folders = self.places.folders();
+        folders.retain(|_| may_be_read);
         let own = folders.iter().flat_map(|folder| {
             let files = [file::FILE, file::SEALED];
             files.map(|name| folder.join(name))
@@ -82,19 +85,24 @@ impl Files {
             return false;
         }
         self.marks = marks;
-        self.read(zone);
+        self.read(may_be_read, zone);
         let mut own = self.own.iter();
         let half = own.any(|(_, login)| matches!(login, Err(NoLogin::Unreadable)));
         self.is_unsure = changed && half;
         true
     }
 
-    pub fn read(&mut self, zone: &Zone) {
-        let before = self.ordinary().map(|login| login.id.clone());
+    pub fn read(&mut self, may_be_read: bool, zone: &Zone) {
         let folders = self.places.folders().into_iter();
+        let folders = folders.filter(|_| may_be_read);
         self.own = folders
             .map(|folder| {
-                let login = file::of_folder(&folder);
+                let mut login = file::of_folder(&folder);
+                if let Ok(login) = &mut login {
+                    login.since = login
+                        .since
+                        .max((self.placed)(&folder).unwrap_or(login.since));
+                }
                 (folder, login)
             })
             .collect();
@@ -109,17 +117,35 @@ impl Files {
         let mut theirs = self.folders.iter();
         let theirs = theirs.find_map(|folder| switcher::read(folder, zone));
         self.switcher = theirs.unwrap_or_default();
-
-        let login = self.ordinary();
-        let new = login.filter(|login| before.as_ref() != Some(&login.id));
-        if let Some(since) = new.map(|login| login.since) {
-            self.unnamed_since.get_or_insert(since);
-        }
     }
 
-    fn ordinary(&self) -> Option<&Login> {
-        let (_, login) = self.own.first()?;
-        login.as_ref().ok()
+    /// Whose `login` is, if the switcher has a copy of it.
+    pub fn account_of(&self, login: &Login) -> Option<AccountId> {
+        let mut accounts = self.switcher.accounts.iter();
+        let its = accounts.find(|it| it.login.as_ref().is_ok_and(|its| its.mark.is(&login.mark)));
+        its?.account.clone()
+    }
+
+    /// What the switcher's log says of the ordinary login, if it is the one that was put
+    /// there last. It is when the switcher's own copy says the same: somebody can have
+    /// signed in to another a second later.
+    pub fn switched(&self, login: &Login, now: UtcMs) -> Option<Switched> {
+        let mut switches = self.switcher.switches.iter();
+        let last = switches.rfind(|it| it.at <= now)?;
+        let to = self.of_number(last.to)?;
+        let is_its = to.login.as_ref().is_ok_and(|its| its.mark.is(&login.mark));
+        is_its.then(|| Switched {
+            account: to.account.clone(),
+            at: last.at,
+        })
+    }
+
+    /// A switcher's clock was as wrong as ours, and it may never write again.
+    pub fn set_right(&mut self, now: UtcMs) {
+        let accounts = self.switcher.accounts.iter_mut();
+        for shared in accounts.filter_map(|it| it.shared.as_mut()) {
+            shared.other = shared.other.set_right(now);
+        }
     }
 
     pub fn of_number(&self, number: u64) -> Option<&switcher::Account> {
@@ -128,7 +154,7 @@ impl Files {
     }
 
     /// Every token there is, each once.
-    pub fn found(&self, kept: &Kept, now: UtcMs) -> Vec<Found<'_>> {
+    pub fn found(&self, kept: &Kept) -> Vec<Found<'_>> {
         let own = self.own.iter().enumerate();
         let own = own.map(|(nth, (folder, login))| match nth {
             // The switcher asks with the login in use, wherever its own copy is.
@@ -151,25 +177,25 @@ impl Files {
                 Name::Parked(_) => by_number.and_then(|it| it.account.clone()),
                 _ => None,
             };
-            if let Some(known) = found.iter_mut().find(|known| known.id == login.id) {
+            if let Some(known) = found.iter_mut().find(|known| known.id == login.mark.id) {
                 known.names.push(name);
                 known.account = known.account.take().or(account);
                 known.lane.other = known.lane.other.or(other);
                 continue;
             }
-            let kept = kept.tokens.get(&login.id).cloned().unwrap_or_default();
+            let kept = kept.tokens.get(&login.mark.id).cloned().unwrap_or_default();
             let lane = Lane {
                 asked: kept.asked,
                 cooling: kept.cooling,
                 other,
             };
             found.push(Found {
-                id: &login.id,
+                id: &login.mark.id,
                 login,
                 names: vec![name],
                 // The server's own word.
                 account: kept.account.or(account),
-                lane: lane.as_of(now),
+                lane,
             });
         }
         found
@@ -188,8 +214,17 @@ impl Files {
     }
 }
 
-/// What changes when a file does. Who may read it counts too.
-fn mark(file: &Path) -> Mark {
+/// What changes when a file does, or when another comes in its place. Who may read it counts
+/// too.
+fn mark(file: &Path) -> Looks {
     let about = fs::metadata(file).ok()?;
-    Some((about.modified().ok(), about.len(), about.permissions()))
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        (about.ctime(), about.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let changed = (0, 0);
+    let (written, length) = (about.modified().ok(), about.len());
+    Some((written, length, about.permissions(), changed))
 }

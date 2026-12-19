@@ -29,7 +29,8 @@ pub struct NotUnderstood {
     /// Nearly every line since then is one of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nothing_since: Option<Moment>,
-    /// The agent deleted all of it since, so a newer Pacer cannot read it either.
+    /// Nothing of it can be read again, so a newer Pacer cannot read it either: the agent
+    /// deleted it since, or told it once.
     pub deleted: bool,
 }
 

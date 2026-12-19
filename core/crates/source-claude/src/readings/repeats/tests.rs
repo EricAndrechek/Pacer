@@ -153,7 +153,7 @@ fn a_clock_that_was_set_back_holds_nothing_back() {
         provider: ProviderId::new("claude-code"),
         writer: WriterId::new("w1"),
         at: UtcMs(900 * MINUTE),
-        account: AccountId::in_realm("anthropic", "acme"),
+        account: Some(AccountId::in_realm("anthropic", "acme")),
         session: session.clone(),
         login: None,
         evidence: pacer_domain::Evidence::Response,

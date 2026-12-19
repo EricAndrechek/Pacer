@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use pacer_domain::UtcMs;
 use pacer_ports::testing::MemoryStore;
 use pacer_ports::{Batch, WriterRole};
-use pacer_source_claude::NoLogin;
+use pacer_source_claude::{Last, NoLogin, Outcome};
 
 use super::*;
 
@@ -71,6 +71,10 @@ fn it_says_how_things_stand() {
         state,
         plan: plan.map(str::to_owned),
         until: None,
+        last: plan.map(|_| Last {
+            outcome: Outcome::TooOften,
+            at: UtcMs(0),
+        }),
     };
     let standing = |can, on, daemon_runs| Standing {
         can,
@@ -84,11 +88,14 @@ fn it_says_how_things_stand() {
             ),
             login("/h/.claude/l", LoginState::Usable, Some("Max 20x")),
         ],
+        now: UtcMs(4 * 60_000),
         prices: Some(Day(20_000)),
     };
     assert_eq!(
         says(&standing(true, [true, true], true)),
-        "Limits: on.\n  /h/.claude/l has a login that can ask for limits (Max 20x).\n\
+        "Limits: on.\n  /h/.claude/l has a login that can ask for limits (Max 20x).\n    \
+         Last asked 4 min ago: Anthropic was asked too often, perhaps by other programs too. \
+         Pacer waits and asks again.\n\
          Prices: on. The list here was checked on 2024-10-04.\n"
     );
     let said = says(&standing(true, [false, true], false));

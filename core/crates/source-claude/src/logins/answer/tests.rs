@@ -158,3 +158,17 @@ fn what_a_switcher_heard_is_its_word() {
     );
     assert_eq!(readings[0].source.as_str(), "claude-swap");
 }
+
+#[test]
+fn the_date_of_an_answer() {
+    let at = |text| date(text).map(|at| at.0);
+    assert_eq!(at("Fri, 18 Dec 2026 12:00:07 GMT"), Some(1_797_595_207_000));
+    let wrong = [
+        "",
+        "Fri",
+        "Fri, 18 ecJ 2026 12:00:07 GMT",
+        "Fri, 18 Dec",
+        "18 Dec 2026",
+    ];
+    assert_eq!(wrong.map(at), [None; 5]);
+}

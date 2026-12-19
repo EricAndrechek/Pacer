@@ -6,7 +6,7 @@ use pacer_engine::usage::Report;
 use pacer_engine::{Freshness, State};
 use pacer_ports::{Pass, SourceError};
 
-use crate::missing::{ISSUES, unknown};
+use crate::missing::{ISSUES, gone, unknown};
 use crate::open::{Pacer, help};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,7 @@ pub fn left_out(pass: &Pass, agent: &str) -> Vec<Note> {
 fn not_understood(of: &Unknown, agent: &str, zone: &Zone) -> Note {
     let what = unknown(of, agent, zone);
     let then = match of.gone {
-        true => format!("{agent} has deleted that since, so it stays so."),
+        true => gone(of),
         false => {
             format!("Run `pacer update`. If it is still said then, please tell us: {ISSUES}")
         }
@@ -71,7 +71,7 @@ fn not_understood(of: &Unknown, agent: &str, zone: &Zone) -> Note {
     Note {
         code: match of.what {
             What::Lines { .. } => "not_understood",
-            What::Numbers(_) => "uncounted",
+            What::Tokens(_) | What::Numbers(_) => "uncounted",
         },
         lacks: Lacks::Understanding,
         text: format!("{what} {then}"),
@@ -129,7 +129,8 @@ pub fn notes(
             )),
         }
     }
-    let unknown = missing.unknown.iter();
+    // What is missing nowhere is for `pacer doctor`.
+    let unknown = missing.unknown.iter().filter(|it| it.is_use());
     notes.extend(unknown.map(|it| not_understood(it, &name(it.agent.as_str()), zone)));
     let mut add = |code, text| {
         notes.push(Note {

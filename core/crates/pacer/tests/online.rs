@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::{Daemon, Home, OPUS, line};
 
@@ -91,8 +91,27 @@ fn a_login_goes_to_one_server_and_into_nothing_that_pacer_writes() {
     assert_eq!(first, "CONNECT api.anthropic.com:443 HTTP/1.1");
     daemon.wait_until_up_to_date();
 
-    // Once, however often somebody looks and how often it is started.
+    // Both say what came of it, and neither where the question went.
+    let unreached = "just now: no server was reached. If this computer needs a proxy";
     let mut said = String::new();
+    for words in ["online", "doctor"] {
+        let text_of = || {
+            let text = String::from_utf8(home.run(words).stdout).unwrap();
+            let text: Vec<_> = text.split_whitespace().collect();
+            text.join(" ")
+        };
+        let deadline = Instant::now() + SOON;
+        let mut text = text_of();
+        while !text.contains(unreached) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(50));
+            text = text_of();
+        }
+        assert!(text.contains(unreached), "{words}: {text}");
+        assert!(!text.contains(&address), "{words}: {text}");
+        said += &text;
+    }
+
+    // Once, however often somebody looks and how often it is started.
     for question in [
         "/",
         "/v1/snapshot",
@@ -139,6 +158,12 @@ fn a_login_goes_to_one_server_and_into_nothing_that_pacer_writes() {
     );
     for (name, bytes) in written {
         assert!(is_clean(&bytes), "{name}");
+        assert!(
+            !bytes
+                .windows(address.len())
+                .any(|part| part == address.as_bytes()),
+            "{name}"
+        );
     }
 }
 

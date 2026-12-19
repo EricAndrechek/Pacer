@@ -109,7 +109,7 @@ endpoint. Here several sessions tell, at different times, so:
 
 | Field | |
 | --- | --- |
-| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. |
+| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. No `activeAccountId` while somebody is signed in of whom nobody knows who it is; what they use is in the `unattributed` one. |
 | `accounts[].id`, `isActive`, `unattributed`, `firstSeenAt`, `lastSeenAt` | Served. |
 | `accounts[].label`, `displayName` | Served as `Account ` and the end of the id; `label` is the organization's name where that is known. Names people gave in the app are the app's. |
 | `accounts[].usage` (all eight) | Served. |
@@ -151,7 +151,7 @@ of requests that are counted otherwise:
 | `clients` | The versions of the agent that wrote them, the oldest first. Empty when they do not say. |
 | `numbers` | What the numbers are called that are not counted. Empty for whole lines. |
 | `nothingSince` | Since when nearly every line is one of them, so that nothing since then is counted. Absent otherwise. |
-| `deleted` | The agent deleted all of it since, so a newer Pacer cannot read it either. |
+| `deleted` | Nothing of it can be read again, so a newer Pacer cannot read it either: the agent deleted it since, or told it once, as by telemetry. |
 
 ### `/v1/limits/history?hours=<24>&bucket=<15m>&account=`
 
@@ -167,7 +167,7 @@ Server-sent events, one connection for as long as it is wanted.
 | Event | |
 | --- | --- |
 | `snapshot` | Served: what `/v1/snapshot` says, at once and after each change. A new line of a transcript is told within a second. |
-| `account` with `activeAccountId`, `since` | Served: another account is logged in. |
+| `account` with `activeAccountId`, `since` | Served: another account is logged in. Not sent when nobody knows any more who is. |
 | `clients` | The app's. |
 | a comment, every 20 s | Served, so that both ends notice when the other is gone. |
 

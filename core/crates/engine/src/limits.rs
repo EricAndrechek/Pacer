@@ -137,7 +137,12 @@ impl Asked<'_> {
             return Some(login.account);
         }
         let accounts: BTreeSet<_> = windows.iter().map(|window| &window.account).collect();
-        let mut accounts = accounts.into_iter();
+        let nobody_since = self.owners.nobody_since(self.here);
+        let mut accounts = accounts.into_iter().filter(|account| {
+            // Somebody signed in. It can be who is worked with since, and nobody else.
+            let is_told = self.switched_to.is_some();
+            is_told || nobody_since.is_none_or(|since| self.owners.is_used_since(account, since))
+        });
         let found = match self.switched_to {
             Some(to) => accounts.find(|account| same_login(account, to)),
             None if is_nobody_named => accounts.next(), // the empty name is the first

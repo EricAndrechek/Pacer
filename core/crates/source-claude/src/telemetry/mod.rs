@@ -14,8 +14,8 @@
 mod events;
 mod wire;
 
-use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
-use pacer_ports::{Pass, PushSource, SourceError};
+use pacer_domain::{SourceId, UtcMs, WriterId};
+use pacer_ports::{PushSource, SourceError, Told};
 
 /// The version of this reader, which every request it makes carries. A message is read
 /// once and is gone, so another version corrects nothing that is stored.
@@ -43,24 +43,30 @@ impl PushSource for Telemetry {
 
     /// `message` is one export of logs in JSON, as OTLP has it. What another program sent is
     /// no error and no fact.
-    fn decode(&self, message: &[u8], received: UtcMs) -> Result<(Vec<Fact>, Pass), SourceError> {
+    fn decode(&self, message: &[u8], received: UtcMs) -> Result<Told, SourceError> {
         let export = wire::read(message).map_err(|_| SourceError::Failed {
             what: "reading telemetry",
             code: None,
         })?;
-        let (mut facts, mut pass) = (vec![], Pass::default());
+        let mut told = Told::default();
         for (version, event) in export.events() {
             let around = events::Around {
                 writer: &self.writer,
                 version,
                 received,
             };
-            match events::fact(event, &around, &mut pass) {
-                Some(fact) => facts.push(fact),
-                None => pass.skipped += 1,
-            }
+            told.facts.extend(events::fact(event, &around));
+            told.missed.extend(events::missed(event, &around));
         }
-        Ok((facts, pass))
+        // Of many requests with the same new number one is enough, with how many they were.
+        told.missed.sort();
+        told.missed.dedup_by(|next, kept| {
+            let is_same = (&next.gap.at, &next.gap.why, &next.gap.client)
+                == (&kept.gap.at, &kept.gap.why, &kept.gap.client);
+            kept.gap.lines += if is_same { next.gap.lines } else { 0 };
+            is_same
+        });
+        Ok(told)
     }
 }
 

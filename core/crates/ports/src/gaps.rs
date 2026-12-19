@@ -68,9 +68,11 @@ pub struct Gap {
 pub struct Gaps {
     pub provider: ProviderId,
     pub source: SourceId,
-    /// The same as its [`crate::Checkpoint::item`].
+    /// The same as its [`crate::Checkpoint::item`], for a thing that is read again. Else any
+    /// name that no other of its source has.
     pub item: String,
-    /// It is no longer there, so no later version can make good what is missing.
+    /// It is no longer there, as a file that was deleted or a message that was read, so no
+    /// later version can make good what is missing.
     pub gone: bool,
     /// One for each time, reason and version.
     pub gaps: Vec<Gap>,
