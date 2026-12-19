@@ -57,6 +57,12 @@ until_it() {
   done
   echo "  ok    $what"
 }
+# it_is WHAT COMMAND…: now.
+it_is() {
+  what=$1
+  shift
+  if "$@"; then echo "  ok    $what"; else says; echo "  FAIL  $what"; exit 1; fi
+}
 answers() {
   person curl -s --unix-socket /person/.local/share/pacer/pacer.sock http://localhost/ |
     tr -d ' ' | grep -q "\"version\":\"$1\""
@@ -71,8 +77,11 @@ until_it 'a daemon of 0.1.0 runs' answers 0.1.0
 first=$(of_service MainPID)
 live 2.feed
 until_it 'a release comes, and 0.2.0 runs' answers 0.2.0
-[ "$(of_service MainPID)" != "$first" ] && [ "$(of_service NRestarts)" = 1 ] &&
-  [ "$(of_service Result)" = success ] && echo '  ok    started again once, after a good end'
+once() {
+  [ "$(of_service MainPID)" != "$first" ] && [ "$(of_service NRestarts)" = 1 ] &&
+    [ "$(of_service Result)" = success ]
+}
+it_is 'started again once, after a good end' once
 
 machine systemctl stop pacer
 machine rm -rf /person/.local
@@ -102,5 +111,6 @@ second=$(of_service MainPID)
 live 3.feed
 until_it 'a release that does not run is said' has_said '0.3.0 does not run'
 sleep 5
-[ "$(of_service MainPID)" = "$second" ] && echo '  ok    and it goes on'
+same() { [ "$(of_service MainPID)" = "$second" ]; }
+it_is 'and it goes on' same
 says | sort | uniq -c

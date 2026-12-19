@@ -475,7 +475,7 @@ files), toast notifications.
   new one. The feed supports phased rollouts, and pulling a release is an edit
   to the feed. Details: [`core/docs/update-feed.md`](../core/docs/update-feed.md).
 - **Two versions on one store** (an old daemon, a newer command) must not
-  count it again in turns. The store remembers which Pacer counted it last; an
+  count it again in turns. The store remembers the Pacer whose rules it follows; an
   older one with other rules stores nothing, says so, and only reads.
 - **On the Mac, Sparkle replaces the whole signed bundle.** The daemon runs
   Sparkle's command-line updater when no window is open, notices the new
