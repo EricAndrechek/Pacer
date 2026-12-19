@@ -32,6 +32,9 @@ from the facts, so it can change at any time and correct what came before.
   was set back looks like written by a clock that was ahead. One that was ahead, when no Pacer ran
   between its being put right and the time that it had shown: those dates look like any other.
   What was seen of the machine and of folders keeps its date, and requests follow the links.
+  And an answer in the very minute that a wrong clock gave to an earlier one of the same limit is
+  taken for a copy of that, as the minute is in a reading's key: the limit is right again with
+  the next answer.
 - **A fall that was told once,** within ten minutes of a higher level by a longer request, is
   believed when it is told again.
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate

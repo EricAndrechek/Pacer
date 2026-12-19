@@ -130,6 +130,8 @@ struct World {
     words: BTreeMap<(usize, Which), Word>,
     /// The same, whatever the clock said.
     all_words: BTreeMap<(usize, Which), Word>,
+    /// The minutes that a wrong clock gave to answers.
+    taken: BTreeSet<i64>,
     /// The models that an answer named with the number of their limit.
     named: BTreeSet<usize>,
     files: usize,
@@ -228,6 +230,7 @@ impl World {
             sessions,
             words: BTreeMap::new(),
             all_words: BTreeMap::new(),
+            taken: BTreeSet::new(),
             named: BTreeSet::new(),
             files: 0,
             is_kept: dice.is(50),
@@ -289,6 +292,14 @@ impl World {
 
     /// A session asks, and says what came of it.
     fn ask(&mut self, nth: usize, model: usize) {
+        let minute = self.here().div_euclid(MINUTE);
+        if self.taken.contains(&minute) {
+            // Two answers of one minute are one to the store (`core/docs/later.md`).
+            return;
+        }
+        if self.off != 0 {
+            self.taken.insert(minute);
+        }
         let now = self.now;
         let on = self.sessions[nth].on;
         for (which, limit) in &mut self.logins[on].limits {
