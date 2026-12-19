@@ -1,5 +1,6 @@
 import PacerClient
 import PacerCore
+import PacerUI
 import SwiftUI
 
 /// What a view holds of what it asked the daemon, filled by `.reads`.
@@ -33,8 +34,9 @@ extension View {
     ///   it asks at once. `read` gets it handed in, so that it need not capture anything.
     /// - `read` runs off the main thread. Let it return just what is drawn, worked out: an answer
     ///   equal to the one before redraws nothing.
-    /// - The day is a part of every question, as no topic tells that one ended. A question about
-    ///   the last minutes takes `PacerViewClock.minute.now` into it.
+    /// - The day is a part of every question, as no topic tells that one ended, and so are the
+    ///   colors of the models, which are in the rows that are made here. A question about the last
+    ///   minutes takes `PacerViewClock.minute.now` into it.
     /// - `least` is for what need not follow every change: while an agent works there is one each
     ///   second.
     ///
@@ -63,10 +65,13 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
         let question: Question
         let topics: Set<Topic>
         let day: String
+        let colors: UInt64
     }
 
     func body(content: Content) -> some View {
-        content.task(id: Key(question: question, topics: topics, day: PacerToday.shared.key)) {
+        let key = Key(question: question, topics: topics, day: PacerToday.shared.key,
+                      colors: PacerModelPaletteSignal.shared.generation)
+        content.task(id: key) {
             if answer.value != nil, asked != question { answer.isOfAnother = true }
             asked = question
             let reading = Reading(

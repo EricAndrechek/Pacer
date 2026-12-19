@@ -30,7 +30,7 @@ public struct History: Equatable, Sendable {
     /// Nil when nothing was used in the range.
     public var summary: PacerSummaryModel?
     public var year: Heatmap
-    /// The last twelve that something was used in.
+    /// The last twelve, less those that nothing was used in.
     public var months: [PacerChartBucket]
     public var monthsCost: Double
     /// Of the range, one row each, the oldest first.
@@ -59,13 +59,21 @@ public struct History: Equatable, Sendable {
         ], now: now)
         year = Heatmap(days: used.days, sessions: used.sessions, now: now)
         var byMonth = PacerChartBucketBuilder()
+        let firstMonth = DayKey.of(Self.firstMonth(now: now))
         for row in used.days {
-            guard let month = row.date.flatMap(PacerChartBucket.monthKey) else { continue }
+            guard let day = row.date, day >= firstMonth, let month = PacerChartBucket.monthKey(day) else { continue }
             byMonth.add(month, row.breakdown, model: row.model ?? Usage.unknown)
         }
-        months = byMonth.buckets(last: 12)
+        months = byMonth.buckets()
         monthsCost = months.reduce(0) { $0 + $1.total }
         days = ModelUsageRow.days(inRange)
+    }
+
+    /// The first day of twelve months of which this one is the last.
+    fileprivate static func firstMonth(now: Date) -> Date {
+        let calendar = Calendar.current
+        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
+        return calendar.date(byAdding: .month, value: -11, to: month) ?? now
     }
 }
 
@@ -84,13 +92,9 @@ private struct Used {
 private extension Used {
     init(_ daemon: PacerClient, only: [UsageQuestion.Part: [String]], range: TimeRange, now: Date) async throws {
         let year = Heatmap.firstDay(now: now)
-        // Twelve months with this one, from the first of the first.
-        let calendar = Calendar.current
-        let month = calendar.date(from: calendar.dateComponents([.year, .month], from: now)) ?? now
-        let months = calendar.date(byAdding: .month, value: -11, to: month) ?? year
         let since = range.since(now: now)
         // Nil is everything there ever was.
-        let longest = since.map { min($0, year, months) }
+        let longest = since.map { min($0, year, History.firstMonth(now: now)) }
         let day = { (date: Date?) in date.map { When.day(DayKey.of($0)) } }
 
         async let days = daemon.usage(.init(from: day(longest), grain: .day, by: [.model], only: only))

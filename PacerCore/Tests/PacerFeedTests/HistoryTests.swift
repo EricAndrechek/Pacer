@@ -48,8 +48,8 @@ import Testing
         #expect(summary.stats.map(\.value) == [1234.formatted(), "1", "1"])
         #expect(history.days.map(\.id) == ["2026-12-17"])
         #expect(history.year.weeks.last?[3]?.sessions == 6)
-        #expect(history.months.map(\.id) == ["2025-11", "2026-12"])
-        #expect(history.monthsCost == 12)
+        #expect(history.months.map(\.id) == ["2026-12"])
+        #expect(history.monthsCost == 5)
         #expect(history.collection == nil)
         #expect(history.collections.map(\.name) == ["Acme", "Nothing yet"])
     }
@@ -60,6 +60,8 @@ import Testing
         #expect(history.summary?.breakdown.total == 12)
         #expect(history.summary?.activity.start == "2025-11-30")
         #expect(history.days.count == 3)
+        // But no chart of twelve months reaches further back.
+        #expect(history.months.map(\.id) == ["2026-12"])
     }
 
     @Test func aCollectionIsWhatItsProjectsUsed() async throws {

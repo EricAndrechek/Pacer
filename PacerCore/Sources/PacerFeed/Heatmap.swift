@@ -52,7 +52,7 @@ public struct Heatmap: Equatable, Sendable {
         }
     }
 
-    public static let weekCount = 52
+    static let weekCount = 52
 
     /// The oldest first, and in each its seven days. Nil is a day to come.
     public var weeks: [[Day?]] = []

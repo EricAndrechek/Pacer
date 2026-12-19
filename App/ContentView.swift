@@ -53,6 +53,7 @@ struct ContentView: View {
             }
             .navigationTitle(open.title)
             .modifier(LimitsInTitle())
+            .modifier(ModelColors())
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { AccountScopeControl() }
                 // Or the two would share one capsule, and the pill is no control.
@@ -110,6 +111,20 @@ private struct LimitsInTitle: ViewModifier {
             .reads($limits, on: [.limits, .accounts], for: ShownLimits.Question(account: account, pinned: [])) {
                 try await ShownLimits($0, $1)
             }
+    }
+}
+
+/// A model that this version does not know yet gets a color from where it stands among all that
+/// were ever used, so those are asked for, but not often.
+private struct ModelColors: ViewModifier {
+    @State private var used = Answer<[String]>()
+
+    func body(content: Content) -> some View {
+        content.reads($used, on: [.usage], for: UsageQuestion(by: [.model]), atMostEvery: .seconds(600)) {
+            let models = try await $0.usage($1).rows.compactMap(\.model)
+            pacerRefreshModelPalette(observed: models)
+            return models
+        }
     }
 }
 
