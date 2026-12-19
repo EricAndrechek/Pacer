@@ -19,7 +19,9 @@ import SwiftData
 ///    `remote.origin.url` are clones of the same repo (typical case:
 ///    `git worktree add ../repo-feature-x main`). The less-recently-
 ///    active root aliases into the more-recently-active one so
-///    samples accumulate against the "current" working copy.
+///    samples accumulate against the "current" working copy. The
+///    address is compared normalised (`GitRemoteAddress`), so an ssh
+///    and an https clone match.
 ///
 /// Both writes flow through `ProjectPathAliasManager`, so the user
 /// can delete any auto-generated alias from Settings and the probe

@@ -84,6 +84,11 @@ PACER_SIGN_IDENTITY="Developer ID Application: <Your Name> (<TEAMID>)" make inst
   PACER_SIGN_IDENTITY="..." PACER_DEV_SKIP_NOTARIZE=1 make install
   ```
 
+Your build does not update itself: Pacer's update feed only serves builds its own
+team signed, and an official build would take the place of yours, with another
+data container. The About window says "Updates are off in builds made from
+source"; pull and run `make install` again instead.
+
 List your available identities with `security find-identity -v -p codesigning`.
 The widget extension additionally needs the App Group registered on your
 account (Apple Developer portal → Identifiers); if it isn't, the app still runs

@@ -83,7 +83,9 @@ final class E2EDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if E2E.exists("mirror-sparkle-log") { sparkleLog = SparkleLogMirror() }
-        updater = PacerUpdater()
+        // This app is signed ad hoc, which Pacer takes for a build made from
+        // source (`UpdateEligibility`); what is tested is a released Pacer.
+        updater = PacerUpdater(signature: { .team(UpdateEligibility.releaseTeam) })
         // No store here: nothing for the policy to wait on.
         UpdateInstallScheduler.shared.noteStoreReady()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in

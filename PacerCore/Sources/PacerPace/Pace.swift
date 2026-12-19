@@ -405,8 +405,8 @@ public enum Pace {
       --model NAME|auto|all  which per-model caps bind (account-wide windows
                              always do); default auto where
                              CLAUDE_CODE_SESSION_ID is set, else all
-      --cap N                pause at N% (default: each window's safe limit,
-                             see `safecap`)
+      --cap N                pause at N%, 0 to 100 (90 or 90%; default: each
+                             window's safe limit, see `safecap`)
       --margin N             stop N points below each window's safe limit;
                              with --cap, the lower of the two wins
       --eta DURATION         also pause when a window is projected to fill
@@ -612,7 +612,7 @@ final class PaceRun {
                 return v
             }
             switch flag {
-            case "--cap":      let v = try value(); cap = v == "safe" ? .safe : .value(v); given.insert("cap")
+            case "--cap":      let v = try value(); cap = try capValue(v); given.insert("cap")
             case "--margin":   margin = try points(try value(), flag); given.insert("margin")
             case "--interval": interval = try integer(try value(), flag); intervalSet = true
             case "--window":   window = try value(); given.insert("window")
@@ -721,6 +721,18 @@ final class PaceRun {
     private func points(_ text: String, _ name: String) throws -> Int {
         guard let v = Int(text), v >= 0 else { try die("\(name) takes a whole number of points, 0 or more, not '\(text)'") }
         return v
+    }
+
+    /// A cap: `safe`, or a percentage, with or without its `%`. Over 100 is
+    /// 100, the real limit. Anything else is refused as a bad `--margin` is,
+    /// not read as 0, which would always pause.
+    private func capValue(_ text: String) throws -> PaceRules.Cap {
+        if text == "safe" { return .safe }
+        let number = text.hasSuffix("%") ? String(text.dropLast()) : text
+        guard let v = Double(number), v.isFinite, v >= 0 else {
+            try die("--cap takes a percentage from 0 to 100, or safe, not '\(text)'")
+        }
+        return .value(v > 100 ? "100" : number)
     }
 
     /// `--resume-headroom`: whole points, or `auto` (nil) for the default.
@@ -844,7 +856,11 @@ final class PaceRun {
     private func setScope() {
         scope = []
         want = env["PACE_ACCOUNT"] ?? ""
-        if !account.isEmpty, account != "all" {
+        if account == "all" {
+            // Every login judged, from the flag as from PACE_ACCOUNT: it must
+            // not fall back to the session's or the active one.
+            want = "all"
+        } else if !account.isEmpty {
             scope = [URLQueryItem(name: "account", value: account)]
             want = account
         } else if !sessionAccount.isEmpty, !sessionMayStillBill.isEmpty {
@@ -893,6 +909,13 @@ final class PaceRun {
                     return false
                 case nil, 200:
                     break
+                case let code? where code >= 500:
+                    // Pacer failing, restarting or busy is not an answer about
+                    // the limits: tried again as silence is, and no answer
+                    // after the last try.
+                    if attempt < retries { io.sleep(TimeInterval(attempt)) }
+                    attempt += 1
+                    continue
                 case let code?:
                     fetchReason = "http"
                     httpCode = String(code)
@@ -955,7 +978,9 @@ final class PaceRun {
             if p.name == "pacer_account_info" {
                 if p.label("active") == "true" { active = p.label("account") }
             } else if p.name == "pacer_rate_limit_used_ratio" {
-                pct[slot(p)] = p.value * 100
+                // To six places: 0.57 × 100 is a hair under 57, and a reading
+                // on a `--cap` must not pass for that.
+                pct[slot(p)] = (p.value * 100 * 1_000_000).rounded() / 1_000_000
             } else if p.name == "pacer_rate_limit_live_used_ratio" {
                 // A tenth at most: undo the ratio's float error (0.426 × 100).
                 live[slot(p)] = (p.value * 1000).rounded() / 10
@@ -1018,11 +1043,20 @@ final class PaceRun {
     private var bindingRows: [PaceRow] { PaceRules.binding(rows, window: window, model: model) }
 
     /// A `--window` that matches nothing is a typo, not "no limits".
-    private func requireSelection() throws {
+    ///
+    /// `judging` is for the commands that judge by the model too: a window
+    /// that exists but binds none of this model's work would leave nothing to
+    /// judge and always say go.
+    private func requireSelection(judging: Bool = false) throws {
         if window.isEmpty || window == "all" { return }
-        if !selectedRows.isEmpty { return }
-        io.err("pace: --window '\(window)' matches no window. Available: \(rows.map(\.label).joined(separator: ", "))\n")
-        throw PaceExit(code: 1)
+        if selectedRows.isEmpty {
+            io.err("pace: --window '\(window)' matches no window. Available: \(rows.map(\.label).joined(separator: ", "))\n")
+            throw PaceExit(code: 1)
+        }
+        if judging, bindingRows.isEmpty {
+            io.err("pace: --window '\(window)' with --model '\(model)' leaves no window to judge. Available: \(rows.map(\.label).joined(separator: ", "))\n")
+            throw PaceExit(code: 1)
+        }
     }
 
     private func autoNoteText() -> String { autoNote.isEmpty ? "" : " (\(autoNote))" }
@@ -1031,10 +1065,21 @@ final class PaceRun {
     private func scopeCaveat() -> String {
         if !want.isEmpty, want != "all" { return "" }
         if allAccounts <= 1 { return "" }
-        if gateOnly {
-            return " (\(allAccounts) accounts signed in and this session could not be identified — this verdict is about the active login, which may not be the one billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        let judged = Set(rows.map(\.account)).count
+        // A profile Pacer knows is answered with its own login: nothing was guessed.
+        if scope.contains(where: { $0.name == "config_dir" }), judged <= 1 { return "" }
+        let tail = "pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        if judged > 1 {
+            // Not the active login's alone: every login's windows bind, so
+            // the most constrained decides.
+            return gateOnly
+                ? " (\(allAccounts) accounts signed in and this session could not be identified — this verdict judges every login; \(tail)"
+                : " (\(allAccounts) accounts signed in and this session could not be identified — these are every login's numbers, the most constrained deciding; \(tail)"
         }
-        return " (\(allAccounts) accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; pass --account, or run where CLAUDE_CODE_SESSION_ID is set)"
+        if gateOnly {
+            return " (\(allAccounts) accounts signed in and this session could not be identified — this verdict is about the active login, which may not be the one billing you; \(tail)"
+        }
+        return " (\(allAccounts) accounts signed in and this session could not be identified — these are the active login's numbers, which may not be the ones billing you; \(tail)"
     }
 
     private func tripReason(_ trip: PaceRules.Trip) -> String {
@@ -1046,11 +1091,15 @@ final class PaceRun {
         if trip.why == "eta" {
             return "\(trip.label) at \(PaceFormat.percent(trip.percentText))% is projected to fill in \(PaceFormat.human(trip.hitEta)) (horizon \(PaceFormat.human(eta)))"
         }
-        let on = Set(bindingRows.map(\.account)).count > 1 ? " on \(trip.account.prefix(8))" : ""
-        let at = "\(trip.label)\(on) at \(PaceFormat.percent(trip.percentText))% >= "
+        let at = "\(windowName(trip)) at \(PaceFormat.percent(trip.percentText))% >= "
         if case .value(let text) = cap, !trip.fromSafe { return at + "cap \(text)%" }
         if margin > 0 { return at + "safe limit \(trip.safe)% − \(margin)" }
         return at + "safe limit \(PaceFormat.awkNumber(trip.limit))%"
+    }
+
+    /// `5h`, or `5h on e34c1234` when more than one login is judged.
+    private func windowName(_ trip: PaceRules.Trip) -> String {
+        trip.label + (Set(bindingRows.map(\.account)).count > 1 ? " on \(trip.account.prefix(8))" : "")
     }
 
     /// What the verdict was judged against: the safe limit per window (less
@@ -1189,7 +1238,30 @@ final class PaceRun {
     /// refresh rewrites the file.
     private func callerVerdict() -> PaceStateFile {
         let file = PaceStateFile(path: statePath)
-        return verdictKey.flatMap { file.verdict(for: $0) } ?? file
+        guard let key = verdictKey else { return file }
+        let exact = file.verdict(for: key)
+        if let exact, staleness(exact) == nil { return exact }
+        // No fresh verdict under that exact name: one gated under another name
+        // for the same model answers (W3: `opus` is `claude-opus-5-5`), the
+        // most recent that is not stale. Not `auto`'s, not one that judged all
+        // models, and none this caller would refuse (another `--margin`,
+        // `--cap` or `--account`): that one was never the answer, and taken it
+        // stood in the way of gating the caller's own stale verdict again.
+        if !modelAuto, model != "auto", model != "all" {
+            let flag = account
+            let matches = file.keptVerdicts().filter { kept in
+                guard kept.key != key, kept.verdict.bare("autoModel") != "true",
+                      (kept.verdict.quoted("accountFlag") ?? "") == flag else { return false }
+                return mismatch(kept.verdict) == nil
+            }.map(\.verdict)
+            func newest(_ list: [PaceStateFile]) -> PaceStateFile? {
+                list.max { ($0.age(now: io.now()) ?? .max) > ($1.age(now: io.now()) ?? .max) }
+            }
+            if let fresh = newest(matches.filter { staleness($0) == nil }) { return fresh }
+            if let exact { return exact }
+            if let old = newest(matches) { return old }
+        }
+        return exact ?? file
     }
 
     /// The login the app wrote down, while Pacer's data still names another
@@ -1210,6 +1282,18 @@ final class PaceRun {
     private func lagNoteText() -> String {
         guard let lag = loginLag else { return "" }
         return " (the login moved to \(lag.login.prefix(8)) moments ago and Pacer's data still says \(lag.judged.prefix(8)); judged on that, re-gating within a minute)"
+    }
+
+    /// A GO judged on a reading older than `--max-age` says so: with no recent
+    /// readings there is no burn, so the old level is held to the 98% limit
+    /// and the GO is weaker than it looks. It stays a GO.
+    private func oldReadingText() -> String {
+        let old = bindingRows.compactMap { row -> String? in
+            guard let age = row.sampleAge.flatMap({ $0.isEmpty ? nil : PaceFormat.number($0) }),
+                  age > Double(maxAge) else { return nil }
+            return "the \(row.label) reading is \(PaceFormat.human(Int(age))) old"
+        }
+        return old.isEmpty ? "" : " (\(old.joined(separator: ", ")))"
     }
 
     private func goExpiry() -> PaceRules.Expiry? {
@@ -1416,45 +1500,60 @@ final class PaceRun {
     /// `Sat 6:59 AM`, or `?`, for a window resetting in `seconds`.
     private func resetClock(_ seconds: String?) -> String { PaceFormat.clock(seconds, now: io.now()) }
 
+    /// `this login`, or `login glob0002` for one this session is not known to
+    /// bill: judged on every login (`--account all`, or none could be told
+    /// apart), the full one may be another's.
+    private func pausedLogin(_ trip: PaceRules.Trip) -> String {
+        let own = [sessionAccount] + sessionMayStillBill
+        return judgedAccounts.count > 1 && !own.contains(trip.account) ? "login \(trip.account.prefix(8))" : "this login"
+    }
+
     /// What a gate-only PAUSE tells an agent: no percentages, only what to
     /// do and when room comes back.
     private func gateOnlyPause(_ trip: PaceRules.Trip) -> String {
         let at = trip.why == "eta" ? "has reached the point the gate stops at" : "is at its limit"
         let clock = resetClock(trip.resetsIn)
+        let who = pausedLogin(trip)
+        // Another window at its limit has no known reset: nothing says when
+        // this pause ends, so "it resumes then" would be a promise.
+        if trip.othersUnknownReset {
+            return "\(who) \(at) until \(clock) at the earliest; another window at its limit has no known reset. "
+                + "Checkpoint, stop, and tell the user."
+        }
         let beyond = trip.resetsIn.flatMap(PaceFormat.integer).map { $0 > maxWait } ?? false
         switch outlook {
         case .expected:
-            return "this login \(at), and the account switcher has a login with room to move to. "
+            return "\(who) \(at), and the account switcher has a login with room to move to. "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch."
         case .later:
             // Every login in the rotation spent, one sooner than this one: a
             // session told to stop here stopped for good (2026-12-15).
             let room = switcherRoom.map { "; \(roomText($0))" } ?? ""
-            return "this login \(at) until \(clock)\(room). "
+            return "\(who) \(at) until \(clock)\(room). "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes on the switch"
                 + (beyond ? "." : " or at the reset.")
         case .possible:
             if beyond {
                 // Nothing will switch on its own, and `wait` does not sleep
                 // that long: the user decides.
-                return "this login \(at) until \(clock); another login has room, and a switch to it ends the pause. "
+                return "\(who) \(at) until \(clock); another login has room, and a switch to it ends the pause. "
                     + "Checkpoint, stop, and tell the user both."
             }
-            return "this login \(at); another login has room, and a switch to it ends the pause. "
+            return "\(who) \(at); another login has room, and a switch to it ends the pause. "
                 + "Checkpoint, tell the user, then run `pacer wait` in the background: it resumes on a switch "
                 + "or when the limit resets (\(clock))."
         case .none:
             if beyond, let room = switcherRoom {
                 // Sooner than this login's reset, but further off than a
                 // wait holds for: the sooner time is the one to tell.
-                return "this login \(at) until \(clock); \(roomText(room)), later than a wait holds for. "
+                return "\(who) \(at) until \(clock); \(roomText(room)), later than a wait holds for. "
                     + "Checkpoint, stop, and tell the user when room is back."
             }
             if beyond {
-                return "this login \(at) until \(clock), longer than a wait sleeps through. "
+                return "\(who) \(at) until \(clock), longer than a wait sleeps through. "
                     + "Checkpoint, stop, and tell the user when it resets."
             }
-            return "this login \(at) until \(clock). "
+            return "\(who) \(at) until \(clock). "
                 + "Checkpoint, then run `pacer wait` in the background: it resumes then."
         }
     }
@@ -1535,16 +1634,16 @@ final class PaceRun {
             if (fetchReason ?? "off") == "off" { io.out("pace: no Pacer — proceeding ungated.\n") }
             throw PaceExit(code: offExitCode)
         }
-        try requireSelection()
+        try requireSelection(judging: true)
         catchUpWithLogin()
         guard let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta) else {
             writeState("go", note: "\(summary()) (\(capNote()))")
             if gateOnly {
                 // Go, and nothing else: a percentage here is what agents
                 // planned with (`PacingMode`).
-                io.out("pace: GO.\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\n")
+                io.out("pace: GO.\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(oldReadingText())\n")
             } else {
-                io.out("pace: GO — \(summary()) (\(capNote())).\(untilText())\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(informedHint())\n")
+                io.out("pace: GO — \(summary()) (\(capNote())).\(untilText())\(autoNoteText())\(doubtNoteText())\(scopeCaveat())\(lagNoteText())\(oldReadingText())\(informedHint())\n")
             }
             throw PaceExit(code: 0)
         }
@@ -1573,13 +1672,19 @@ final class PaceRun {
         if gateOnly {
             return "pace: PAUSE — \(gateOnlyPause(trip))\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
         }
-        return "pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
+        return "pace: PAUSE — \(tripReason(trip)), resets in \(PaceFormat.human(trip.resetsIn)) (\(PaceFormat.clock(trip.resetsIn, now: io.now()))).\(trip.othersUnknownReset ? " Another window at its limit has no known reset, so this is the earliest it ends." : "")\(autoNoteText())\(doubtNoteText())\(lagNoteText())"
     }
 
     /// Why a verdict cannot be obeyed as it stands.
     private enum Staleness {
         case missing
         case old(age: Int)
+        /// No readable time, or one more than a minute ahead of the clock (it
+        /// was set back): a verdict that cannot say how old it is stands for
+        /// nothing.
+        case undated
+        /// Dated more than a minute ahead of the clock.
+        case future
         case expired(trip: String)
         /// A GO past its `goUntil`: a window it binds was projected to reach
         /// its limit by then (#313).
@@ -1594,6 +1699,8 @@ final class PaceRun {
             switch self {
             case .missing: return "no verdict yet"
             case .old(let age): return "the verdict was \(age < 60 ? "\(age)s" : "\(age / 60)m") old"
+            case .undated: return "the verdict has no readable time"
+            case .future: return "the verdict is dated in the future"
             case .expired(let trip): return "the \(trip.isEmpty ? "window" : trip) pause had expired"
             case .spent(let until): return "the go verdict ran out at \(PaceFormat.utcClock(until))"
             case .loginMoved(let to, _): return "the login moved to \(to.prefix(8))"
@@ -1601,10 +1708,19 @@ final class PaceRun {
         }
     }
 
+    /// How far ahead of the clock a verdict's time may be (clocks differ a little).
+    private static let clockSkew = 60
+    /// How long an `unknown` stands before `status` gates again.
+    private static let unknownLife = 60
+
     private func staleness(_ state: PaceStateFile) -> Staleness? {
         guard state.exists else { return .missing }
-        guard let age = state.age(now: io.now()) else { return nil }
+        guard let age = state.age(now: io.now()) else { return .undated }
+        if age < -Self.clockSkew { return .future }
         if age > maxAge { return .old(age: age) }
+        // An `unknown` is what a failed gate leaves. Pacer may be back within
+        // the minute, so it must not hold a fan-out blind for a whole shelf life.
+        if state.quoted("status") == "unknown", age > Self.unknownLife { return .old(age: age) }
         // One small file read, no Pacer: the login the app wrote down against
         // the one the verdict was gated under. No marker, no check.
         if state.followsLogin, let marker = io.loginMarker(),
@@ -1622,8 +1738,16 @@ final class PaceRun {
         return nil
     }
 
+    /// Two model names are one model when either contains the other, ignoring
+    /// case and punctuation (`PaceRules.binds`' rule for a window's model).
+    private static func sameModel(_ a: String, _ b: String) -> Bool {
+        let x = PaceRules.normalized(a), y = PaceRules.normalized(b)
+        if x.isEmpty || y.isEmpty { return x == y }
+        return x.contains(y) || y.contains(x)
+    }
+
     /// Why this caller cannot take that verdict, or nil if it can: it is about
-    /// another model, or another margin.
+    /// another model, margin, cap or account.
     private func mismatch(_ state: PaceStateFile) -> String? {
         // `--model auto` takes a verdict gated by `auto` without asking Pacer
         // anything; otherwise the session's model is looked up to compare.
@@ -1631,14 +1755,38 @@ final class PaceRun {
         if model == "auto", !bothAuto { prepare() }
         // A verdict is only about the model it was gated for.
         let gatedModel = state.quoted("model") ?? ""
-        if !bothAuto, !model.isEmpty, model != "all", gatedModel != model {
-            return "unknown: last gate was for '\(gatedModel.isEmpty ? "every model" : gatedModel)', not '\(model)' — re-gate."
+        // Names match as `gate` matches a window's model to the one asked for
+        // (W3): the server says "Fable" where a caller says `claude-fable-5-1`.
+        // `all` is about everything, so only a verdict that judged everything
+        // answers it.
+        let gatedAll = gatedModel.isEmpty || gatedModel == "all"
+        if !bothAuto, !model.isEmpty {
+            let same = model == "all" ? gatedAll : (!gatedAll && Self.sameModel(gatedModel, model))
+            if !same {
+                return "unknown: last gate was for '\(gatedAll ? "every model" : gatedModel)', not '\(model)' — re-gate."
+            }
         }
         // So is a margin: a verdict gated at the safe limit says nothing about
         // a caller who wanted to stop three points short of it (#263).
         let gatedMargin = state.bare("margin").flatMap { Int($0) } ?? 0
         if given.contains("margin"), gatedMargin != margin {
             return "unknown: last gate was with margin \(gatedMargin), not \(margin) — re-gate."
+        }
+        // A cap likewise: a verdict gated at 85 says nothing about a caller
+        // who allows 95. Compared as numbers, so 85 is 85.0.
+        if given.contains("cap") {
+            let gatedCap = state.bare("cap").map { $0.replacingOccurrences(of: "\"", with: "") } ?? "safe"
+            let same: Bool
+            switch cap {
+            case .safe: same = gatedCap == "safe"
+            case .value(let text):
+                same = gatedCap != "safe" && Double(gatedCap) != nil && Double(gatedCap) == Double(text)
+            }
+            if !same {
+                let mine: String
+                if case .value(let text) = cap { mine = "\(text)%" } else { mine = "safe" }
+                return "unknown: last gate was with cap \(gatedCap == "safe" ? "safe" : "\(gatedCap)%"), not \(mine) — re-gate."
+            }
         }
         // And an account named outright (#343): a verdict about this
         // session's login says nothing about an account asked for by id.
@@ -1669,10 +1817,18 @@ final class PaceRun {
         }
         // A verdict has a shelf life: a crashed orchestrator's last word is a
         // snapshot of a window that has since moved.
-        let age = state.age(now: io.now())
-        if let age, age > maxAge {
-            io.out("stale: last gated \(age / 60)m ago (max \(maxAge)s) — treat as unknown and re-gate.\n")
+        switch staleness(state) {
+        case .old(let age)?:
+            io.out("stale: last gated \(age / 60)m ago (max \(state.quoted("status") == "unknown" ? min(maxAge, Self.unknownLife) : maxAge)s) — treat as unknown and re-gate.\n")
             throw PaceExit(code: 3)
+        case .undated?:
+            io.out("stale: the verdict has no readable time — treat as unknown and re-gate.\n")
+            throw PaceExit(code: 3)
+        case .future?:
+            io.out("stale: the verdict is dated in the future (the clock was set back?) — treat as unknown and re-gate.\n")
+            throw PaceExit(code: 3)
+        default:
+            break
         }
         if let refusal = mismatch(state) {
             io.out(refusal + "\n")
@@ -1715,6 +1871,9 @@ final class PaceRun {
     /// A paused verdict as a gate-only `status` says it: what to wait for,
     /// never the percentage the full note carries.
     private func gateOnlyPausedNote(_ state: PaceStateFile) -> String {
+        // A reset further off than `--max-wait` is what `gate` tells to stop
+        // for, and `status` says the same, not "wait for the reset".
+        let beyond = state.bare("resetsInSeconds").flatMap(PaceFormat.integer).map { $0 > maxWait } ?? false
         var clock = "?"
         if let stamp = state.quoted("updatedAt"), let written = PaceFormat.isoFormatter.date(from: stamp),
            let resets = state.bare("resetsInSeconds").flatMap(Double.init) {
@@ -1729,12 +1888,12 @@ final class PaceRun {
         case PaceSwitchOutlook.possible.rawValue:
             // A wait that stopped (exit 20) recorded it: its reset is beyond
             // what a wait sleeps through.
-            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+            if beyond || (state.quoted("note") ?? "").hasPrefix("manual:") {
                 return "checkpoint and stop — the limit resets \(clock); another login has room, and a switch to it ends the pause"
             }
             return "checkpoint and wait — another login has room; a switch to it, or the reset (\(clock)), ends the pause"
         default:
-            if (state.quoted("note") ?? "").hasPrefix("manual:") {
+            if beyond || (state.quoted("note") ?? "").hasPrefix("manual:") {
                 return "checkpoint and stop — the limit resets \(clock)"
             }
             return "checkpoint and wait for the reset (\(clock))"
@@ -1938,6 +2097,9 @@ final class PaceRun {
         var held = PaceRules.Anchor?.none
         if let seeded = seededAnchor() { held = seeded }
         var announced = false, overruled = false, everRead = false, fails = 0, lagAnnounced = false
+        // The first look of the silence this wait is in: nothing answered since
+        // the last reading.
+        var silentSince: Date?
         // The switcher's next room this wait last held a far-off pause for,
         // and the one it last said it was waiting for, as it printed it.
         var roomHeld: Date?, roomAnnounced: (at: Date, text: String)?
@@ -1965,12 +2127,60 @@ final class PaceRun {
         // holding) or, once due, named later: kept for `freshFor` of those
         // looks, as a stale heartbeat is.
         var lapseSince: Date?
+        // The windows at their limit at the last look.
+        var wasFull: [PaceRules.Trip] = []
+        // In a pause past `--max-wait`, another full window that resets within
+        // it, which the wait still holds to, and since when it does.
+        var sooner: PaceRules.Anchor?, soonerSince: Date?
+        // Since when this pause has had no known reset: it ends after
+        // `--max-wait` too, or it never would.
+        var undatedSince: Date?
         while true {
             refreshScope()
             if !fetchRows() {
                 // A blip is not a reset: Pacer restarts itself for updates, and
                 // "the server went away" at 95% must not read as "go ahead".
                 if everRead, (fetchReason ?? "off") != "auth" {
+                    // Only while Pacer says nothing at all, and only for a
+                    // reset this wait may sleep to: a pause with one does not
+                    // end early because Pacer went away. It keeps asking, and
+                    // the next answer decides. Judged from when the silence
+                    // began, so it never holds for longer than `--max-wait`.
+                    // Any answer without windows (signed out, a request
+                    // refused), and any other pause (a week held for a
+                    // switch), has `--max-age` below and no more: held to a
+                    // known reset too, they kept a wait for hours or days.
+                    if (fetchReason ?? "off") == "off", let anchor = held, let reset = anchor.resetsAt {
+                        let since = silentSince ?? io.now()
+                        let first = silentSince == nil
+                        silentSince = since
+                        if reset.timeIntervalSince(since) <= TimeInterval(maxWait) {
+                            if io.now() < reset {
+                                if first {
+                                    progress("pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.\n")
+                                }
+                                io.sleep(TimeInterval(interval))
+                                continue
+                            }
+                            // Another window full at the last answer may still
+                            // be: it is held for in turn, as ever.
+                            let answered = lastLook ?? since
+                            if let next = PaceRules.named(wasFull.filter({
+                                ($0.identity, $0.account) != (anchor.trip.identity, anchor.trip.account)
+                                    && answered.addingTimeInterval($0.resetSeconds) > io.now()
+                            })) {
+                                held = PaceRules.Anchor(trip: next, resetsAt: next.resetsIn.map { _ in
+                                    answered.addingTimeInterval(next.resetSeconds)
+                                })
+                                continue
+                            }
+                            // Not a GO on file: nothing confirmed the room, so `status` gates again.
+                            writeState("unknown", note: "\(anchor.trip.label) reset was due and Pacer was not answering")
+                            io.out(gateOnly ? "pace: the limit has reset and Pacer is not answering. Resume.\(rearmText)\n"
+                                   : "pace: reset — the \(anchor.trip.label) window was due to roll over and Pacer is not answering to confirm it. Resume.\(rearmText)\n")
+                            throw PaceExit(code: 0)
+                        }
+                    }
                     fails += 1
                     if fails * interval < maxAge {
                         if fails == 1 {
@@ -1987,7 +2197,8 @@ final class PaceRun {
             }
             everRead = true
             fails = 0
-            try requireSelection()
+            silentSince = nil
+            try requireSelection(judging: true)
             func noteBurns() {
                 for row in rows {
                     if let burn = PaceRules.burnRate(row) { seenBurn[Self.burnKey(row.account, row.identity)] = burn }
@@ -2015,7 +2226,10 @@ final class PaceRun {
                 continue
             }
             lagAnnounced = false
-            let trip = PaceRules.evaluate(bindingRows, cap: cap, margin: margin, horizon: eta)
+            let full = PaceRules.full(bindingRows, cap: cap, margin: margin, horizon: eta)
+            let trip = PaceRules.named(full)
+            let fullBefore = wasFull
+            wasFull = full
             let accounts = Set(rows.map(\.account))
             let nowOn = accounts.count == 1 ? accounts.first ?? "" : ""
 
@@ -2052,9 +2266,17 @@ final class PaceRun {
                 firstDue = nil
                 roomAnnounced = nil
                 lapseSince = nil
+                sooner = nil
+                soonerSince = nil
             }
             if switched || release != nil {
-                if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: current) {
+                undatedSince = nil
+                // Of the windows that were full on the login it left, the one
+                // that resets soonest is asked for room on the new one.
+                let ownReset = remaining(current).map(PaceFormat.number) ?? .infinity
+                let leaving = fullBefore.filter { $0.resetSeconds < ownReset }
+                    .min { $0.resetSeconds < $1.resetSeconds } ?? current.trip
+                if trip == nil, switched, let short = shortOfRoom(on: nowOn, leaving: leaving) {
                     // Under the limit, but every session waiting here would
                     // resume onto it at once and fill it within minutes.
                     let from = current.trip.account.prefix(8)
@@ -2129,7 +2351,9 @@ final class PaceRun {
             // clock, or by the switcher's own).
             let dueNow = rotating?.dueSince(now: now)
             var room = nextRoom(rotating, resetsIn: left, dueSince: roomDue?.since ?? dueNow)
-            if let secs = left.flatMap(PaceFormat.integer), secs > maxWait {
+            undatedSince = left == nil ? undatedSince ?? now : nil
+            let heldOut = undatedSince.map { now.timeIntervalSince($0) >= TimeInterval(maxWait) } == true
+            if let secs = heldOut ? .max : left.flatMap(PaceFormat.integer), secs > maxWait {
                 // A window that resets beyond `--max-wait` (a weekly one, and
                 // on an Ultra login every pause is weekly) used to end the
                 // wait at once with "checkpoint and stop", seconds before a
@@ -2272,6 +2496,37 @@ final class PaceRun {
                     io.sleep(TimeInterval(interval))
                     continue
                 }
+                // Another window at its limit resets within `--max-wait`. That
+                // does not end this pause, but until then the login may be
+                // switched, or a session in doubt between two logins (#357)
+                // turn out to be on the other one. Naming the sooner window,
+                // 0.9.22 waited for it and saw both; stopping here at once
+                // missed them. Never past `--max-wait` from the first such look.
+                if let kept = sooner, !judgedAccounts.contains(kept.trip.account)
+                    || PaceRules.release(kept, rows: rows, now: now, horizon: eta) != nil { sooner = nil }
+                if sooner == nil, !heldOut {
+                    let since = soonerSince ?? now
+                    let room = since.timeIntervalSince(now) + TimeInterval(maxWait)
+                    let next = full.filter {
+                        $0.resetSeconds <= room
+                            && ($0.identity, $0.account) != (current.trip.identity, current.trip.account)
+                    }.max { $0.resetSeconds < $1.resetSeconds }
+                    if let next {
+                        sooner = anchor(next)
+                        soonerSince = since
+                        progress(gateOnly
+                               ? "pace: paused — the limit resets \(PaceFormat.clock(left, now: now)), beyond --max-wait; another window at its limit resets \(PaceFormat.clock(next.resetsIn, now: now)). Holding until then…\n"
+                               : "pace: \(tripReason(shown)) and resets in \(PaceFormat.human(left)) — beyond max-wait. \(windowName(next)) is at its limit too and resets in \(PaceFormat.human(next.resetsIn)): holding until then (\(PaceFormat.clock(next.resetsIn, now: now)))…\n")
+                    }
+                }
+                if let sooner {
+                    outlook = .none
+                    writeState("paused", trip: current.trip.label, percent: current.trip.percentText, resets: left,
+                               note: "holding until \(windowName(sooner.trip)) resets (~\(PaceFormat.human(remaining(sooner)))): \(tripReason(current.trip)); resets in ~\(PaceFormat.human(left))",
+                               tripped: current.trip)
+                    io.sleep(TimeInterval(interval))
+                    continue
+                }
                 let others: PaceOtherLogins?
                 (outlook, others) = switchOutlook(resetsIn: left)
                 // Judged on this look's heartbeat above: a stop is not
@@ -2308,7 +2563,11 @@ final class PaceRun {
                 let ended = roomHeld == nil ? ""
                     : roomHoldEnded(due: roomDue, graceRanOut: graceSince != nil, rotating: rotating, others: others,
                                     resetsIn: secs)
-                if gateOnly {
+                if heldOut {
+                    let reached = gateOnly ? "a limit is reached" : tripReason(shown)
+                    io.out("pace: \(reached), and nothing says when it resets. No room in \(PaceFormat.human(maxWait)) of waiting (--max-wait). Checkpoint and stop; tell the user.\(ended)\(missed)\n")
+                    if !gateOnly { progress(informedOthers(others)) }
+                } else if gateOnly {
                     let room = outlook == .possible ? " Another login has room: a switch to it would end the pause." : ""
                     io.out("pace: the limit resets \(PaceFormat.clock(left, now: io.now())), beyond --max-wait. Checkpoint and stop; tell the user when it resets.\(room)\(ended)\(missed)\n")
                 } else {
@@ -2411,7 +2670,7 @@ final class PaceRun {
             }
             everRead = true
             fails = 0
-            try requireSelection()
+            try requireSelection(judging: true)
             catchUpWithLogin()
             // While Pacer's data still names the login just left (#531), judge
             // nothing: the old login's pause is not this session's any more,
@@ -2445,14 +2704,16 @@ final class PaceRun {
     ///
     /// Only the window that paused the wait is asked: a 5-hour pause needs
     /// 5-hour room. Five points of a weekly window is hours of work, and the
-    /// gate's own rules already judge every window.
-    private func shortOfRoom(on account: String, leaving held: PaceRules.Anchor) -> (hold: PaceRules.Anchor, why: String)? {
-        guard let row = bindingRows.first(where: { $0.account == account && $0.identity == held.trip.identity })
+    /// gate's own rules already judge every window. Of several that were full,
+    /// it is the one that resets soonest, though the pause is named for the
+    /// last: a short window is the one the waiting sessions fill in minutes.
+    private func shortOfRoom(on account: String, leaving held: PaceRules.Trip) -> (hold: PaceRules.Anchor, why: String)? {
+        guard let row = bindingRows.first(where: { $0.account == account && $0.identity == held.identity })
         else { return nil }
         let limit = PaceRules.limit(row, cap: cap, margin: margin)
         let needed = PaceRules.resumeHeadroom(
             row, fixed: resumeHeadroom,
-            oldBurn: seenBurn[Self.burnKey(held.trip.account, row.identity)])
+            oldBurn: seenBurn[Self.burnKey(held.account, row.identity)])
         guard limit - row.percent < Double(needed.points) else { return nil }
         let trip = PaceRules.Trip(
             label: row.label, percentText: row.percentText, resetsIn: row.resetsIn, why: "room",
@@ -2556,7 +2817,7 @@ final class PaceRun {
     /// columns.
     private func cmdSafecap() throws {
         guard fetchRows() else { apiOffNote(); throw PaceExit(code: offExitCode) }
-        try requireSelection()
+        try requireSelection(judging: true)
         if !autoNote.isEmpty { io.err("pace: \(autoNote)\n") }
         for row in bindingRows {
             io.out(Self.pad(row.label, 10) + " "
@@ -2677,7 +2938,16 @@ final class PaceRun {
     /// How many accounts, on what plan, with how many sessions drawing on
     /// each, and where each window stands. One read of `/metrics`.
     private func cmdAccounts() throws {
-        guard let response = get(api), !response.body.isEmpty else {
+        // A 5xx is tried again as `fetchRows` does, then it is no answer.
+        var response: PaceResponse?
+        for attempt in 1...max(1, retries) {
+            response = get(api)
+            guard let status = response?.status, status >= 500 else { break }
+            response = nil
+            if attempt < retries { io.sleep(TimeInterval(attempt)) }
+        }
+        fetchReason = "off"
+        guard let response, !response.body.isEmpty else {
             apiOffNote()
             throw PaceExit(code: offExitCode)
         }

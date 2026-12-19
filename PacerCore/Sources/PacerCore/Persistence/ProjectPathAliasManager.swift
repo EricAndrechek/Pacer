@@ -158,6 +158,7 @@ public final class ProjectPathAliasManager {
             predicate: #Predicate<ProjectPathAlias> { $0.sourcePath == s }
         )
         if let existing = try context.fetch(descriptor).first {
+            if existing.canonicalPath != c { try noteSeparation(of: existing) }
             existing.canonicalPath = c
             existing.createdAt = Date()
             // A user re-pointing an existing row (edit / merge) takes
@@ -183,16 +184,16 @@ public final class ProjectPathAliasManager {
     ///
     /// `rejectAutoMerge: true` also flags this path's `ProjectPathProbe`
     /// so the auto-aliaser won't re-create the alias on the next scan.
-    /// Pass it when deleting an *auto-generated* alias — without it the
-    /// sibling-worktree pass would silently re-merge the path the moment
-    /// its alias was gone. Harmless for manual aliases (their source
-    /// usually has no probe; if it does, blocking a future auto-merge
-    /// that wasn't happening anyway is a no-op).
+    /// Pass it whenever someone deletes an alias to keep the path separate,
+    /// a hand-made one too: without it the sibling-worktree pass silently
+    /// re-merges the path with a checkout of the same remote the moment its
+    /// alias is gone. Not for replacing an alias with another.
     public func remove(sourcePath: String, rejectAutoMerge: Bool = false) throws {
         let descriptor = FetchDescriptor<ProjectPathAlias>(
             predicate: #Predicate<ProjectPathAlias> { $0.sourcePath == sourcePath }
         )
         for row in try context.fetch(descriptor) {
+            try noteSeparation(of: row)
             context.delete(row)
         }
         if rejectAutoMerge {
@@ -204,6 +205,17 @@ public final class ProjectPathAliasManager {
             }
         }
         try context.save()
+    }
+
+    /// Leave a note for the scan coordinator, which moves the turns merged
+    /// under this alias to where they belong without it. Nothing else remembers
+    /// it once it is deleted or points elsewhere.
+    private func noteSeparation(of alias: ProjectPathAlias) throws {
+        let merged = alias.canonicalPath
+        let key = ClaudeCodeMetaKey.separatedProjectPrefix + alias.sourcePath + "\n" + merged
+        guard try context.fetchCount(FetchDescriptor<ClaudeCodeMeta>(
+            predicate: #Predicate<ClaudeCodeMeta> { $0.key == key })) == 0 else { return }
+        context.insert(ClaudeCodeMeta(key: key, value: merged))
     }
 
     /// Throws `.wouldCreateCycle` if adding `source → canonical` would
