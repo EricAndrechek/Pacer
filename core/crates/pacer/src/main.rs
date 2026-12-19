@@ -6,6 +6,8 @@
 //! sentence.
 
 mod args;
+#[allow(dead_code)]
+mod gate;
 mod open;
 mod progress;
 mod span;

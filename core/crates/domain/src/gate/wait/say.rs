@@ -127,6 +127,11 @@ pub enum Resumed {
         percent: Option<f64>,
         limit: f64,
     },
+    /// The provider takes requests again, before the window reset.
+    Accepted {
+        label: String,
+        percent: Option<f64>,
+    },
     Switched {
         from: String,
         to: String,

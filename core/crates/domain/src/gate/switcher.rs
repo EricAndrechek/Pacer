@@ -81,13 +81,13 @@ impl Heartbeat {
 
     /// It has a login to move to from all of `accounts`. One that it is on already is
     /// no switch to come.
-    pub fn expects_switch(&self, accounts: &[String]) -> bool {
+    pub fn expects_switch(&self, accounts: &[impl AsRef<str>]) -> bool {
         let other = |target: &String| !self.is_on(target) && !is_one_of(accounts, target);
         !self.holding && self.targets.iter().any(other)
     }
 
     /// It says it has left `accounts`, which the readings may not show yet.
-    pub(super) fn has_left(&self, accounts: &[String]) -> bool {
+    pub(super) fn has_left(&self, accounts: &[impl AsRef<str>]) -> bool {
         !self.active.is_empty() && !accounts.is_empty() && !is_one_of(accounts, &self.active)
     }
 
@@ -101,8 +101,10 @@ impl Heartbeat {
     }
 }
 
-fn is_one_of(accounts: &[String], account: &str) -> bool {
-    accounts.iter().any(|other| same_login(other, account))
+fn is_one_of(accounts: &[impl AsRef<str>], account: &str) -> bool {
+    accounts
+        .iter()
+        .any(|other| same_login(other.as_ref(), account))
 }
 
 /// One is the other, or the first part of it, as people and switchers shorten them.

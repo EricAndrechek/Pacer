@@ -390,6 +390,10 @@ fn resumed(stop: Stop, release: Option<Release>, windows: &[Window]) -> Resumed 
             percent,
             points,
         },
+        (Some(Release::Fell), Why::Refused) => Resumed::Accepted {
+            label: stop.label,
+            percent,
+        },
         (Some(Release::Fell), _) => Resumed::Fell {
             label: stop.label,
             percent,

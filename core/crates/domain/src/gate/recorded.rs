@@ -51,7 +51,8 @@ pub enum Stale {
     Future,
     /// By how many seconds it is old.
     Old(i64),
-    LoginMoved,
+    /// The machine is on this login now.
+    LoginMoved(String),
     /// The window it paused for has reset.
     Expired,
     /// A go that has reached its end.
@@ -87,8 +88,9 @@ impl Recorded {
         if age > self.max_age(max_age) {
             return Some(Stale::Old(age));
         }
-        if self.follows_login && login.is_some_and(|login| login != self.login) {
-            return Some(Stale::LoginMoved);
+        let moved = login.filter(|login| self.follows_login && *login != self.login);
+        if let Some(login) = moved {
+            return Some(Stale::LoginMoved(login.to_owned()));
         }
         match (self.status, self.resets_in, self.go_until) {
             (Status::Paused, Some(seconds), _) if age >= seconds => Some(Stale::Expired),
