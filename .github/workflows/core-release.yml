@@ -1,0 +1,221 @@
+name: Core release
+
+# Builds the Linux program (core/, #695), signs the update feed that names it, and puts
+# both into a DRAFT release, which only maintainers can see. It publishes nothing: no
+# tag, no feed on the site, no package. What publishing takes is in
+# core/docs/update-feed.md and is the owner's word.
+#
+# By hand only, from main only:
+#
+#   gh workflow run core-release.yml -f channel=stable
+#
+# Who sees what. `build` and `tools` run code from the repository and from crates.io, and
+# have no secrets. `sign` has the two private keys: no checkout, no compiler, no token,
+# and the one program that sees them runs where there is no network. `draft` may write
+# releases and has no keys. What one job hands to the next are artifacts, kept a day.
+#
+# The secrets CORE_UPDATE_ED25519_KEY and CORE_UPDATE_MLDSA65_KEY belong to the
+# ENVIRONMENT `core-release`, never to the repository. The environment must exist before
+# they are set, allow the branch main alone and ask the owner for approval: that is what
+# keeps them from a changed copy of this file on another branch. The `if` below only
+# saves a run. Pull requests never start this workflow.
+#
+# The pieces run on any machine with Docker: core/install/build.sh builds, and
+# core/install/test/run.sh does all of this with throwaway keys.
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Which feed it goes into"
+        default: "stable"
+      minimum:
+        description: "The oldest version that can go straight to this one (empty: any)"
+        default: ""
+      rollout_hours:
+        description: "Over how many hours machines take it by themselves (0: at once)"
+        default: "0"
+
+permissions: {}
+
+concurrency:
+  group: core-release
+  cancel-in-progress: false
+
+env:
+  # What to build. Until the `pacer` crate is there, its stand-in, which is no Pacer:
+  # change this line to `--package pacer --bin pacer --features self-update`.
+  CORE_RELEASE_CARGO: "--package pacer-update --example stand_in --features self-update"
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: linux-aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          core/install/build.sh "$TARGET" out
+          mv out/pacer "out/pacer-$TARGET"
+
+      - name: It runs on every kind of Linux, and is the version it should be
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' core/Cargo.toml | head -n 1)
+          for image in debian:13-slim alpine:3.23 fedora:43; do
+            said=$(docker run --rm --network none -v "$PWD/out:/out:ro" "$image" "/out/pacer-$TARGET" --version)
+            echo "$image: $said"
+            case "$said" in "pacer $version" | "pacer $version "*) ;; *) exit 1 ;; esac
+          done
+          file "out/pacer-$TARGET" | grep -q 'statically linked\|static-pie linked'
+          {
+            echo "**$TARGET** $version: $(stat -c %s "out/pacer-$TARGET") bytes"
+            echo
+            echo "\`$(sha256sum "out/pacer-$TARGET" | cut -d ' ' -f 1)\`"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pacer-${{ matrix.target }}
+          path: out/pacer-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 1
+
+  # The signing tool, and the feed that is out now, so that `sign` needs neither the
+  # repository nor a compiler.
+  tools:
+    name: Signing tool
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Which version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' core/Cargo.toml | head -n 1)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          CORE_RELEASE_CARGO: "--package pacer-sign"
+        run: |
+          case "$CHANNEL" in '' | *[!a-z]*) echo "::error::a channel is a word of small letters" && exit 1 ;; esac
+          core/install/build.sh linux-x86_64 out
+          mv out/pacer out/pacer-sign
+          if [ -f "site/public/updates/$CHANNEL.feed" ]; then
+            cp "site/public/updates/$CHANNEL.feed" out/now.feed
+          else
+            echo "::notice::there is no $CHANNEL feed yet; this is its first release"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: out
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign
+    needs: [build, tools]
+    permissions: {}
+    environment: core-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      MINIMUM: ${{ inputs.minimum }}
+      ROLLOUT_HOURS: ${{ inputs.rollout_hours }}
+      VERSION: ${{ needs.tools.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+
+      # The tool reads its own work back with the public keys it was built with, and
+      # writes no file if a machine would refuse it. Its container has no network, so
+      # even a crate that turned bad has nowhere to send a key.
+      - name: Sign
+        env:
+          CORE_UPDATE_ED25519_KEY: ${{ secrets.CORE_UPDATE_ED25519_KEY }}
+          CORE_UPDATE_MLDSA65_KEY: ${{ secrets.CORE_UPDATE_MLDSA65_KEY }}
+        run: |
+          chmod +x pacer-sign
+          set -- --channel "$CHANNEL" --version "$VERSION" --rollout-hours "$ROLLOUT_HOURS" \
+            --urls "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/core-v$VERSION" \
+            --build linux-x86_64=pacer-linux-x86_64 --build linux-aarch64=pacer-linux-aarch64
+          [ -z "$MINIMUM" ] || set -- "$@" --minimum "$MINIMUM"
+          [ ! -f now.feed ] || set -- "$@" --feed now.feed
+          docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+            -e CORE_UPDATE_ED25519_KEY -e CORE_UPDATE_MLDSA65_KEY \
+            alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 \
+            ./pacer-sign add "$@" --out "$CHANNEL.feed"
+
+      - name: Read it once more, without the keys
+        run: |
+          ./pacer-sign check --feed "$CHANNEL.feed" --build linux-x86_64=pacer-linux-x86_64 \
+            --build linux-aarch64=pacer-linux-aarch64 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feed
+          path: ${{ inputs.channel }}.feed
+          if-no-files-found: error
+          retention-days: 1
+
+  draft:
+    name: Draft release
+    needs: [tools, sign]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CHANNEL: ${{ inputs.channel }}
+      VERSION: ${{ needs.tools.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          merge-multiple: true
+
+      # A prerelease, because GitHub's "latest release" has to stay the Mac app's: the
+      # Homebrew cask, the download page's fallback and the delta updates read it. For
+      # the same reason the tag begins with core-, which starts no other workflow.
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="core-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::there is a release or a draft $tag already; delete the draft or raise the version" && exit 1
+          fi
+          gh release create "$tag" --draft --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "Pacer for Linux $VERSION" \
+            --notes "Draft. Not published, and no feed names it yet ($CHANNEL.feed is what would)." \
+            pacer-linux-x86_64 pacer-linux-aarch64 "$CHANNEL.feed"
