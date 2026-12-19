@@ -18,7 +18,7 @@ mod reader;
 mod refusals;
 #[cfg(test)]
 pub(crate) mod testing;
-mod time;
+pub(crate) mod time;
 mod usage;
 mod used;
 mod wire;

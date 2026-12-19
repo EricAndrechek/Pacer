@@ -124,7 +124,7 @@ One `{"type":"rate_limit_event","rate_limit_info":{…}}` per response:
 The statusline is not a per-request ledger: it renders only in interactive
 sessions and shows cumulative session figures plus the last request.
 
-## A plugin sees limits and the account, everywhere
+## A plugin sees limits, and the account unless an organization is in charge
 
 A Claude Code plugin whose `hooks/hooks.json` names a hooks module runs inside
 Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
@@ -136,6 +136,21 @@ Claude Code. Measured on 2.1.352, with the module posting to a Unix socket
   `…-usage-scopes`. The Authorization header reads `[redacted]`.
 - **`session.measure`** / `$.session.usage()`: the statusline's numbers
   (`rateLimits: [{kind, percentUsed, resetsAt}]`).
+- **Not with a Team or Enterprise login, nor with any managed setting**, even one
+  that has nothing to do with plugins; an empty managed file does not count
+  (2.1.321 and 2.1.353, 2026-12-18). There Claude Code has a built-in plugin
+  (`cc-plugin-sec-default@builtin`) that keeps the model's answers from the
+  plugins a person added: `http.fetch` is not raised for them, however the plugin
+  is loaded. Seen with invented logins of each plan, whose type is in
+  `.credentials.json`, against a stand-in for the API. The measurements
+  below, with setup tokens, found the headers on a Team login too: probably
+  because such a token does not say which plan it is for.
+- **`session.measure` is raised there all the same**, with `rateLimits`, once
+  after each answer, between the tool calls of a long turn too, and after a
+  refusal (100 %). `changed` then has `cost` or `rateLimits`. Nothing is raised
+  while a session is idle, or when it is continued. A handler that waits for its
+  file to be written had it written before `claude -p` ended, 15 times of 15 in
+  both versions.
 - **Works in** plain-text `claude -p`, interactive sessions, and the TypeScript
   and Python Agent SDKs with their default settings. The organization id matched
   Pacer's own account id (compared by hash) on a Team and an Ultra login.
@@ -164,6 +179,7 @@ What still works where (interactive and `-p` runs, 2.1.352):
 | safe mode | no | no | yes |
 | managed: `allowManagedHooksOnly` or `disableAllHooks` | no | no | yes |
 | managed: `strictKnownMarketplaces: []` | yes (not `-p`) | no | yes |
+| Team or Enterprise login, or managed settings that forbid no plugin | yes (not `-p`) | two limits, no account | yes |
 | `--bare` | runs, without limits | no | no (no subscription login) |
 
 An interactive session in an untrusted folder does not start until it is

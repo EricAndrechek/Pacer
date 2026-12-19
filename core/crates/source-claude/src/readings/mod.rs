@@ -1,7 +1,9 @@
 //! How much of the limits is used, and whose they are, as Claude Code shows it
 //! while it works. Two programs watch it and tell what they saw in its own words:
 //! the plugin, after each answer, and the statusline step, at each redraw. Both leave
-//! files in the inbox (`core/docs/inbox.md`), and [`Inbox`] takes them in.
+//! files in the inbox (`core/docs/inbox.md`), and [`Inbox`] takes them in. Where an
+//! organization keeps the answers from plugins, the plugin tells what Claude Code says of
+//! them to everybody, and that is a source of its own.
 //!
 //! What every reading here has in common:
 //!
@@ -12,8 +14,8 @@
 //! - **It is never from the future.** A clock that was wrong when it was taken must
 //!   not make it outlive the readings after it.
 //!
-//! Only the plugin hears which account answered. A statusline's readings carry their
-//! session, and find the account by it if the plugin, or anything else, ever named it.
+//! Only a plugin that sees the answers hears which account they are for. All other readings
+//! carry their session, and find the account by it if the plugin, or anything else, ever named it.
 //!
 //! **Transcripts name accounts too, and are not used for this.** `session-owner` and
 //! `bridge-session` lines say who was signed in to claude.ai when the session, or its
@@ -24,6 +26,7 @@ mod inbox;
 mod plugin;
 mod repeats;
 mod statusline;
+mod usage;
 mod windows;
 
 use pacer_domain::{AccountLink, Extras, Fact, LimitReading, SourceId, UtcMs, WriterId};
@@ -33,10 +36,16 @@ pub use inbox::Inbox;
 use repeats::Repeats;
 pub use windows::{API_WINDOWS, ApiWindow};
 
+/// The source of readings that name no account and no model's own limit, because Claude
+/// Code keeps the answers from the plugin. Doctor and setup say so.
+pub const PLUGIN_USAGE: &str = "plugin-usage";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
     Plugin,
     Statusline,
+    /// The plugin, where it does not see the answers.
+    Usage,
 }
 
 impl Origin {
@@ -44,6 +53,7 @@ impl Origin {
         SourceId::new(match self {
             Self::Plugin => "plugin",
             Self::Statusline => "statusline",
+            Self::Usage => PLUGIN_USAGE,
         })
     }
 }
@@ -63,7 +73,7 @@ enum Unused {
     Newer,
 }
 
-/// Reads messages of both kinds. There is one for all of them, as what one said need not
+/// Reads messages of every kind. There is one for all of them, as what one said need not
 /// be stored again from another.
 struct Decoder {
     writer: WriterId,
@@ -102,6 +112,7 @@ impl Decoder {
             Origin::Statusline => {
                 statusline::read(message, received, &self.writer, &mut self.redraws)
             }
+            Origin::Usage => usage::read(message, received, &self.writer),
         };
         if read == Err(Unused::Unreadable) {
             said.pass.skipped += 1;
@@ -142,7 +153,7 @@ fn first<'de, T: serde::Deserialize<'de>>(message: &'de [u8]) -> Result<T, Unuse
     values.next().and_then(Result::ok).ok_or(Unused::Unreadable)
 }
 
-/// What both sources know the same way about a reading.
+/// What all sources know the same way about a reading.
 struct Seen<'a> {
     writer: &'a WriterId,
     from: Origin,

@@ -11,7 +11,7 @@ mod transcript;
 
 use pacer_domain::ProviderId;
 
-pub use readings::{API_WINDOWS, ApiWindow, Inbox};
+pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
 pub use transcript::{ClientVersion, Places, Transcripts, Used};
 
 /// Claude Code, in every fact these sources write.

@@ -35,6 +35,7 @@ use pacer_engine::Work;
 use pacer_platform_native::files::user;
 use pacer_platform_native::{Locations, SystemClock, ThisHost};
 use pacer_ports::{Clock, Host, Views, WriterRole};
+use pacer_source_claude::PLUGIN_USAGE;
 use pacer_store_sqlite::SqliteStore;
 
 use crate::open::{INBOX, Pacer, VERSION};
@@ -43,6 +44,7 @@ use crate::{Failure, print};
 pub use claude::{Claude, Settings};
 pub use plan::{elsewhere, is_silent};
 pub use record::{Record, refresh};
+pub use say::ANSWERS_ARE_KEPT;
 pub use service::{NAME as SERVICE, on_path, own_path};
 
 /// What this computer is, as the store has it.
@@ -90,7 +92,7 @@ impl Here {
 
     /// [`heard`], with what waits in the inbox. `None` also when there is no store:
     /// asking must not make one.
-    fn heard(&self) -> Option<UtcMs> {
+    fn heard(&self) -> Option<Heard> {
         heard(self.take_in_inbox()?.as_ref(), SystemClock.now())
     }
 
@@ -112,14 +114,28 @@ impl Here {
     }
 }
 
-/// When the plugin or the step last told of an answer, with limits or without.
-pub fn heard(views: &dyn Views, now: UtcMs) -> Option<UtcMs> {
+/// The last that the plugin or the step told of an answer, with limits or without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Heard {
+    pub at: UtcMs,
+    /// Claude Code keeps the answers from the plugin ([`say::ANSWERS_ARE_KEPT`]).
+    pub answers_are_kept: bool,
+}
+
+pub fn heard(views: &dyn Views, now: UtcMs) -> Option<Heard> {
     let readings = views.latest_limits(None, now).ok()?.value;
     let links = views.account_links().ok()?.value;
     let from_sessions = links.iter().filter(|link| link.session.is_some());
-    let times = from_sessions.map(|link| link.at);
+    let links = from_sessions.map(|link| Heard {
+        at: link.at,
+        answers_are_kept: false,
+    });
     let readings = readings.iter().filter(|it| it.session.is_some());
-    times.chain(readings.map(|reading| reading.at)).max()
+    let readings = readings.map(|reading| Heard {
+        at: reading.at,
+        answers_are_kept: reading.source.as_str() == PLUGIN_USAGE,
+    });
+    links.chain(readings).max()
 }
 
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {

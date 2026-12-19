@@ -11,6 +11,9 @@ const FIXTURE = new URL('../../crates/source-claude/src/readings/tests/plugin-me
 const EXPECTED = readFileSync(FIXTURE, 'utf8')
 const { at: AT, account: ACCOUNT, limits: LIMITS, model: MODEL, session: SESSION } = JSON.parse(EXPECTED)
 const INBOX = '/data/inbox/plugin-'
+// What it sends where an organization keeps the answers from plugins.
+const USAGE = readFileSync(new URL('usage-message.json', FIXTURE), 'utf8')
+const HOUR_MS = 3_600_000
 
 function claudeCode({ inbox = true, waitUntil = true } = {}) {
   const it = { now: AT, files: {}, waited: [], env: { PACER_DATA_DIR: '/data' } }
@@ -31,19 +34,22 @@ function claudeCode({ inbox = true, waitUntil = true } = {}) {
       },
     },
   }
-  let hook
-  register((event, handler) => {
-    assert.equal(event, 'http.fetch')
-    hook = handler
-  })
+  const hooks = {}
+  register((event, handler) => (hooks[event] = handler))
+  assert.deepEqual(Object.keys(hooks), ['http.fetch', 'session.measure'])
   const headers = { date: 'x', 'request-id': 'r', 'anthropic-organization-id': ACCOUNT }
   for (const name in LIMITS) headers[`anthropic-ratelimit-${name}`] = LIMITS[name]
   /** One answer, and everything that was started for it. */
   it.answer = async (change = {}, value = {}) => {
     const answer = { value: { status: 200, headers: { ...headers, ...change }, ...value } }
     const body = `{"model":"${value.model ?? MODEL}","messages":[{"content":"a secret"}]}`
-    assert.equal(await hook(it.$, { url: 'https://example.com', init: { body } }, async () => answer), answer)
+    assert.equal(await hooks['http.fetch'](it.$, { url: 'https://example.com', init: { body } }, async () => answer), answer)
     await new Promise(done => setImmediate(done))
+  }
+  /** What Claude Code raises after each answer, and at other times. */
+  it.measure = async (rateLimits = JSON.parse(USAGE).usage, changed = ['cost']) => {
+    const measured = {}
+    assert.equal(await hooks['session.measure'](it.$, { rateLimits, changed, cost: { usd: 1 } }, async () => measured), measured)
   }
   return it
 }
@@ -164,4 +170,68 @@ test('the folder is where Pacer has it', async () => {
     await it.answer()
     assert.deepEqual(Object.keys(it.files), [`${folder}/inbox/plugin-${FIRST}`])
   }
+})
+
+test('where the answers are kept from it, it tells what every plugin may know', async () => {
+  const it = claudeCode()
+  await it.measure()
+  // Written when the event is over: nothing else keeps a `claude -p` from ending.
+  const [[path, text]] = Object.entries(it.files)
+  assert.match(path, /^\/data\/inbox\/usage-\d+-\d+\.json$/)
+  assert.equal(text, USAGE)
+  assert.equal(it.waited.length, 0)
+})
+
+test('an answer that was heard is not told a second time', async () => {
+  const it = claudeCode()
+  for (let hour = 0; hour < 3; hour++) {
+    it.now = AT + hour * HOUR_MS
+    await it.answer()
+    // A long answer is measured when all of it is there.
+    it.now += 50 * 60_000
+    await it.measure()
+  }
+  assert.ok(Object.keys(it.files).every(path => path.startsWith(INBOX)))
+  // Somebody signed in to an organization's account in the running session.
+  it.now += HOUR_MS
+  await it.measure()
+  assert.match(Object.keys(it.files).at(-1), /\/usage-/)
+})
+
+test('only what an answer brought is told, and the same only once a minute', async () => {
+  const told = async (it, ...measured) => {
+    it.files = {}
+    await it.measure(...measured)
+    return Object.keys(it.files).length === 1
+  }
+  const [level] = JSON.parse(USAGE).usage
+  const at = percentUsed => [{ ...level, percentUsed }]
+  const it = claudeCode()
+  // Before the first answer, and when something else changed.
+  for (const none of [null, []]) assert.ok(!(await told(it, none)))
+  assert.ok(!(await told(it, at(41), ['context'])))
+  assert.ok(!(await told(it, at(41), null)))
+  assert.ok(await told(it, at(42), ['rateLimits']))
+  it.now += 59_000
+  assert.ok(!(await told(it, at(42))))
+  it.now += 1_000
+  assert.ok(await told(it, at(42)))
+  // Other sessions do not write over this one's, as a rule, and their names come round again.
+  const all = claudeCode()
+  for (let n = 0; n < 5_000; n++) {
+    all.session = `${n}-session`
+    all.now = AT + n * 60_000
+    await all.measure()
+  }
+  assert.ok(Object.keys(all.files).length <= 12 * 64)
+  assert.ok(Object.keys(all.files).length > 600)
+})
+
+test('without Pacer or room it keeps quiet about that too', async () => {
+  const none = claudeCode({ inbox: false })
+  await none.measure()
+  assert.deepEqual(none.files, {})
+  const full = claudeCode()
+  full.full = true
+  await full.measure()
 })

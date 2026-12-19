@@ -291,6 +291,8 @@ fn list(folder: &Path) -> io::Result<Vec<Waiting>> {
             Origin::Plugin
         } else if name.starts_with("statusline-") {
             Origin::Statusline
+        } else if name.starts_with("usage-") {
+            Origin::Usage
         } else {
             continue;
         };

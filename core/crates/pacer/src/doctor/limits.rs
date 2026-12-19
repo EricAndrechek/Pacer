@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::Check;
 use crate::gate::short;
 use crate::open::Pacer;
-use crate::setup::{Claude, Record, heard, is_silent};
+use crate::setup::{ANSWERS_ARE_KEPT, Claude, Record, heard, is_silent};
 
 const ABOUT: &str = "limits";
 
@@ -50,13 +50,9 @@ pub fn look(
     };
     let since = record.and_then(|record| record.readings_since);
     let before = checks.len();
+    let heard = heard(pacer.store.as_ref(), now);
     if let Some(since) = since
-        && is_silent(
-            &claude.used,
-            UtcMs(since),
-            heard(pacer.store.as_ref(), now),
-            now,
-        )
+        && is_silent(&claude.used, UtcMs(since), heard, now)
         && claude.obstacles.is_empty()
     {
         checks.push(
@@ -73,6 +69,10 @@ pub fn look(
         if now.0 - account.heard_at < RECENT_MS {
             checks.push(check(account, &found.limits, now));
         }
+    }
+    let is_recent = |at: UtcMs| now.0 - at.0 < RECENT_MS;
+    if heard.is_some_and(|heard| heard.answers_are_kept && is_recent(heard.at)) {
+        checks.push(Check::note(ABOUT, ANSWERS_ARE_KEPT.join(" ")));
     }
     if checks.len() == before {
         let is_waiting = since.is_some_and(|since| {
