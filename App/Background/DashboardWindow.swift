@@ -249,6 +249,8 @@ final class DashboardWindow {
     }
 
     private static func suppress(_ window: NSWindow) {
+        // A menu is there because the run opened it.
+        if window.level == .popUpMenu { return }
         // The README run photographs the window and its sheets.
         if ScreenshotMode.showsWindow, MainWindowPlacement.isDashboard(window) || window.isSheet { return }
         window.close()

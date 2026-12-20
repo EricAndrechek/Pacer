@@ -98,6 +98,8 @@ Whatever a picture depends on stands still (#154, #166):
 - **The menu is as large as what it has when it opens,** so it is opened once before its picture.
 - **A menu that was opened from a task had no number beside "Today".** It keeps its caller until it closes, a task runs on the main
   queue, and no answer gets through while that is kept. The run loop opens it.
+- **The menu then was open and not on the screen.** A run that shows no window closes whatever comes up (`DashboardWindow.suppress`),
+  and that had waited for the main queue too. It leaves menus alone now, and the helper fails where no menu is open.
 - **Moving the runner's own display aside turned the text in the status item upside down.** It mirrors the added one instead.
 
 ## Widgets (`bin/widgetkit-sim-shots.sh`)
