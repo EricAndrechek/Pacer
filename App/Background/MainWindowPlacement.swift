@@ -31,7 +31,7 @@ import PacerCore
 ///
 /// **The hold was anchored to process launch.** Re-asserting our frame for
 /// three seconds after launch only covers a window that SwiftUI restores
-/// immediately. The window that comes back through `reopenIfPreviouslyOpen`
+/// immediately. The window that comes back through `openIfWantedAtLaunch`
 /// cannot appear before launch + 1.5s and often lands after the three
 /// seconds are up — so on exactly the relaunch this feature exists for
 /// (install an update, app restarts), nothing re-asserted the frame and
@@ -117,7 +117,7 @@ enum MainWindowPlacement {
         // than waiting for the sweep a runloop turn later, which is a turn
         // with the window on screen at SwiftUI's frame.
         guard let window = dashboardWindow else { return }
-        guard wasOpenWhenQuit else {
+        guard isWantedAtLaunch else {
             // SwiftUI's `Window` scene materializes its window on every
             // launch, unconditionally — verified here: the scene registers
             // its NSWindow before `applicationDidFinishLaunching` finishes,
@@ -127,7 +127,7 @@ enum MainWindowPlacement {
             // you closed before you shut down.
             //
             // So the open/closed half of the window's state is restored by
-            // hand, the same way its frame is. `reopenIfPreviouslyOpen` is
+            // hand, the same way its frame is. `openIfWantedAtLaunch` is
             // the other half and never fires in practice, because SwiftUI
             // always beats it to the window; it stays as the safety net for
             // a macOS release where the scene does not.
@@ -179,7 +179,7 @@ enum MainWindowPlacement {
 
     /// The dashboard scene telling us which `NSWindow` is actually hers.
     ///
-    /// Called from `DashboardWindowRegistrar`, mounted in the scene's view
+    /// Called from `WindowRegistrar`, mounted in the scene's view
     /// tree, so this is exact by construction and lands the moment the
     /// content view is put into a window — earlier than any of AppKit's
     /// visibility notifications, which is the point.
@@ -226,11 +226,8 @@ enum MainWindowPlacement {
         let after = closedAtLaunchAt.map {
             " \(String(format: "%.1f", Date().timeIntervalSince($0))) s after the launch closed it"
         } ?? ""
-        Task { @MainActor in
-            let origin = await AppLaunch.origin
-            Log.write("Placement", "the dashboard closed at launch is showing again\(after) — \(asked);"
-                      + " launch: \(origin == .login ? "the login item" : "an open by hand")")
-        }
+        Log.write("Placement", "the dashboard closed at launch is showing again\(after) — \(asked);"
+                  + " launch: \(AppLaunch.origin.rawValue)")
     }
 
     /// The dashboard is closing or being ordered out: its showing ends, so the
@@ -317,7 +314,10 @@ enum MainWindowPlacement {
     /// accident of one function's layout, and if it ever flips the failure
     /// is silent and the dashboard decides it was open when it was not.
     /// Snapshotting on first write is order-independent.
-    static var wasOpenWhenQuit: Bool { wasOpenAtStart ?? wasOpen }
+    private static var wasOpenWhenQuit: Bool { wasOpenAtStart ?? wasOpen }
+
+    /// Whether the launch shows it: as it was, or because a person opened Pacer, who wants to see it.
+    private static var isWantedAtLaunch: Bool { wasOpenWhenQuit || AppLaunch.origin == .person }
 
     // MARK: - Applying
 
@@ -553,16 +553,17 @@ enum MainWindowPlacement {
         Log.write("Placement", "offscreen rescue: centered at \(fmt(window.frame))")
     }
 
-    /// Bring the dashboard back if it was open when we were last quit,
-    /// without stealing focus.
+    /// Bring the dashboard to the screen if this launch should show it
+    /// and SwiftUI did not, as at login on macOS 27. It takes nobody's focus
+    /// unless a person opened Pacer (`DashboardWindow.wasMade`).
     ///
     /// `LSUIElement` + a SwiftUI `Window` scene gives no AppDelegate-reachable
     /// API to materialize the window (`openWindow(id:)` is view-only), so this
     /// uses the same trick the menu-bar path does — reopening our own bundle
     /// triggers `applicationShouldHandleReopen` — but with `activates = false`
     /// so it does not pull the user out of whatever they are in.
-    static func reopenIfPreviouslyOpen() {
-        guard wasOpenWhenQuit else { return }
+    static func openIfWantedAtLaunch() {
+        guard isWantedAtLaunch else { return }
         // Deferred: asking AppKit to reopen us *during* our own launch is a
         // no-op — the reopen path only fires for an app it considers already
         // running. Waiting for launch to finish is what makes it take.
@@ -570,7 +571,7 @@ enum MainWindowPlacement {
             MainActor.assumeIsolated {
                 guard !NSApp.windows.contains(where: { isDashboard($0) && $0.isVisible })
                 else { return }
-                Log.write("Placement", "reopening the dashboard it was quit with")
+                Log.write("Placement", "opening the dashboard, as SwiftUI did not")
                 reopenInBackground()
             }
         }

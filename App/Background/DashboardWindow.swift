@@ -59,21 +59,30 @@ final class DashboardWindow {
     /// the Dock it may not come to the front, and its window stays behind what is open
     /// (docs/research/macos-background-agent.md).
     private static func bringToFront(_ window: NSWindow) {
-        NSApp.setActivationPolicy(.regular)
+        goIntoDock()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    /// Somebody asked for the window, and it has to be made first.
-    private static func waitForWindow() {
+    /// Somebody asked for the window, or opened Pacer, and it has to be made first.
+    static func waitForWindow() {
         askedAt = .now
-        // Not only with the window: when both happen at once, macOS 15 leaves the menus of the app
-        // that was in front in the menu bar.
+        goIntoDock()
+    }
+
+    /// Becomes one of the apps in the Dock, which have menus.
+    ///
+    /// A press on a notice can make it active before. macOS 15 then leaves the menus of the app that
+    /// was in front in the menu bar, so that one takes the front once more.
+    private static func goIntoDock() {
+        guard NSApp.activationPolicy() != .regular else { return }
+        if NSApp.isActive { NSWorkspace.shared.menuBarOwningApplication?.activate() }
         NSApp.setActivationPolicy(.regular)
     }
 
-    /// `window` was made, which is not yet on the screen. Only one that somebody waits for comes to
-    /// the front: macOS makes it also at launch, and after an update.
+    /// `window` was made, the dashboard or the one that sets Pacer up, and is not yet on the screen.
+    /// Only one that somebody waits for comes to the front: it is made also at login, and after an
+    /// update.
     static func wasMade(_ window: NSWindow) {
         guard isAwaited else { return }
         // SwiftUI orders it in first.
@@ -258,12 +267,10 @@ final class DashboardWindow {
             // and the front belongs to what the person works in.
             let front = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
             NSApp.setActivationPolicy(policy)
-            if policy == .regular, let front, let setup = SetupWindow.unanswered {
+            if policy == .regular, front != nil, let setup = SetupWindow.unanswered {
                 // Nothing goes on before it is answered, so it is not left behind what else is open.
-                // Without the keyboard, which somebody may be typing on, unless they have opened
-                // Pacer in the Finder. `activate()` is refused at this point (macOS 27).
+                // Without the keyboard, which somebody may be typing on.
                 setup.orderFrontRegardless()
-                if front.bundleIdentifier == "com.apple.finder" { NSApp.activate(ignoringOtherApps: true) }
             } else if policy == .regular, let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 front.activate()
                 Log.write("Placement", "promoted to .regular without taking the front from "

@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Tells `MainWindowPlacement` which `NSWindow` belongs to the dashboard
-/// scene, the moment the scene's content is put into one.
+/// Says which `NSWindow` a scene got, the moment the scene's content is put into one.
 ///
-/// Everything else in the app identifies the dashboard by guessing —
+/// `MainWindowPlacement` is told of the dashboard's. Everything else in the app
+/// identifies the dashboard by guessing —
 /// "can become main and isn't a panel" — and that guess is wrong for
 /// Settings, the About box, and Sparkle's update alert, each of which
 /// then got treated as the window whose position we restore and record.
@@ -14,18 +14,27 @@ import SwiftUI
 /// is ordered on screen, which is earlier than any AppKit visibility
 /// notification — so the restore can happen before the user sees the
 /// window in the wrong place rather than after.
-struct DashboardWindowRegistrar: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView { RegistrarView() }
+struct WindowRegistrar: NSViewRepresentable {
+    let wasMade: @MainActor (NSWindow) -> Void
+
+    func makeNSView(context: Context) -> NSView { RegistrarView(wasMade) }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
 
     private final class RegistrarView: NSView {
+        private let wasMade: @MainActor (NSWindow) -> Void
+
+        init(_ wasMade: @escaping @MainActor (NSWindow) -> Void) {
+            self.wasMade = wasMade
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("not from a nib") }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window else { return }
-            MainActor.assumeIsolated {
-                MainWindowPlacement.register(window)
-            }
+            if let window { wasMade(window) }
         }
     }
 }

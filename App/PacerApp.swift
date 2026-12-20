@@ -53,7 +53,7 @@ struct PacerApp: App {
             ContentView()
                 // Hands the placement code this scene's real NSWindow, so
                 // it stops having to guess which window is the dashboard.
-                .background(DashboardWindowRegistrar())
+                .background(WindowRegistrar(wasMade: MainWindowPlacement.register))
         }
         // A diagnostic run is a second process beside the owner's Pacer, and SwiftUI opens this
         // window at launch, exactly over the owner's. Closing it then is a flash on his screen at
@@ -198,7 +198,9 @@ struct PacerApp: App {
             .commandsRemoved()
 
         // At the first launch, and from Settings. Never left open from the last time.
-        Window("Set Up Pacer", id: SetupWindow.id) { SetupWindow() }
+        Window("Set Up Pacer", id: SetupWindow.id) {
+            SetupWindow().background(WindowRegistrar(wasMade: DashboardWindow.wasMade))
+        }
             .windowStyle(.hiddenTitleBar)
             .windowResizability(.contentSize)
             .defaultPosition(.center)

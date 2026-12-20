@@ -83,8 +83,6 @@ final class UpdateInstallScheduler {
     /// The install in progress was the policy's, not someone's click: the
     /// telemetry outcome says which.
     @ObservationIgnored private(set) var installingByPolicy = false
-    /// Sparkle is about to relaunch Pacer (any install, the dialog's too).
-    @ObservationIgnored private(set) var isRelaunchingForUpdate = false
 
     @ObservationIgnored private let launchedAt = Date()
     @ObservationIgnored private var lastResignedActive: Date?
@@ -272,8 +270,12 @@ final class UpdateInstallScheduler {
         if !schedule.needsTimer { stopTimer() }
     }
 
+    /// Sparkle is about to relaunch Pacer (any install, the dialog's too). It
+    /// comes back as it was: in front only for somebody who pressed the button
+    /// and still has the dashboard in front of them.
     func noteRelaunching() {
-        isRelaunchingForUpdate = true
+        guard !installingByPolicy, NSApp.isActive, MainWindowPlacement.wasOpen else { return }
+        LaunchOrigin.comesBackToFront()
     }
 
     /// "Restart to Update" / "Update to … — Restart" (`UpdateStatus.installNow`):

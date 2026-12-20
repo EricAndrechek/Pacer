@@ -43,7 +43,10 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
-        AppLaunch.captureOrigin()
+        if !LaunchMode.isDiagnosticRun {
+            AppLaunch.captureOrigin()
+            if AppLaunch.origin == .person { DashboardWindow.waitForWindow() }
+        }
         // A tapped widget opens a `pacer://` address. Taken here, SwiftUI's scenes do not get it,
         // and it is in place for the one that started the app.
         NSAppleEventManager.shared().setEventHandler(
@@ -72,7 +75,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
 
         MainWindowPlacement.noteLaunch()
         // Else the window that sets Pacer up comes first, and opens the other.
-        if !SetupWindow.isAtLaunch { MainWindowPlacement.reopenIfPreviouslyOpen() }
+        if !SetupWindow.isAtLaunch { MainWindowPlacement.openIfWantedAtLaunch() }
         dashboard.follow()
         statusItem.follow()
         HotkeyManager.shared.register { [dashboard] in dashboard.toggle() }
@@ -84,7 +87,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         EngineSwitches.shared.bring()
         CheckInSender.shared.start()
         AppLaunch.record()
-        Task { AnalyticsUsage.shared.appLaunched(loginOrigin: await AppLaunch.origin) }
+        AnalyticsUsage.shared.appLaunched(AppLaunch.origin)
         // Not on this thread: it asks another process, which has taken seconds (PACER-N).
         Task.detached(priority: .utility) { LoginItemController.reconcileAtLaunch() }
         // The app can have been moved, or be another one now.
