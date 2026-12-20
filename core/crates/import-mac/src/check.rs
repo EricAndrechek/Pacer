@@ -19,7 +19,7 @@ use crate::error::Result;
 use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
-use crate::set_up;
+use crate::set_up::{self, TokenPlace};
 
 use days::Days;
 use readings::Readings;
@@ -71,7 +71,13 @@ impl Check {
 }
 
 /// `zone` is the one whose days the app counted in. `store` must have its totals by `rules`.
-pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone) -> Result<Check> {
+pub fn check(
+    old: &OldStore,
+    store: &dyn Store,
+    rules: &dyn Deriver,
+    zone: &Zone,
+    token: &dyn TokenPlace,
+) -> Result<Check> {
     let before = Days::here(store)?;
     let here = store.account_links()?.value;
     let links = links(old, store, &here)?;
@@ -87,7 +93,7 @@ pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver, zone: &Zone
         folders: looks(old, store)?,
         cost: cost::check(old, store, zone)?,
         whose,
-        settings: set_up::check(old, store, rules)?,
+        settings: set_up::check(old, store, rules, token)?,
         projects,
     })
 }

@@ -1,13 +1,15 @@
 //! What the app kept in its preferences and not in its store: the alerts for limits and for
-//! days. A property list in Apple's binary form, beside the store.
+//! days, and its local API. A property list in Apple's binary form, beside the store.
 //!
 //! **Logins are in that file too.** So only a value whose name is asked for is ever looked
-//! at, and of the others not even what kind they are.
+//! at, and of the others not even what kind they are. One that is asked for is a secret, the
+//! token of the API, and that is kept as one.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use pacer_ports::Secret;
 use pacer_source_claude::mac::ALERTS_OF_WINDOWS;
 
 /// Below the folder that the store is in.
@@ -22,8 +24,12 @@ pub const RESET: &str = "pacer.notifications.reset";
 pub const EARLY_RESET: &str = "pacer.notifications.globalReset";
 pub const DAY_SUMMARY: &str = "pacer.notifications.dailySummary";
 pub const DAY_SUMMARY_HOUR: &str = "pacer.notifications.dailySummaryHour";
+pub const API: &str = "pacer.api.enabled";
+pub const API_PORT: &str = "pacer.api.port";
+pub const API_ADDRESS: &str = "pacer.api.bindHost";
+pub const API_TOKEN: &str = "pacer.api.token";
 
-const ASKED: [&str; 8] = [
+const ASKED: [&str; 12] = [
     ALERTS_OF_WINDOWS[0].0,
     ALERTS_OF_WINDOWS[1].0,
     DAY_COST,
@@ -32,18 +38,39 @@ const ASKED: [&str; 8] = [
     EARLY_RESET,
     DAY_SUMMARY,
     DAY_SUMMARY_HOUR,
+    API,
+    API_PORT,
+    API_ADDRESS,
+    API_TOKEN,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-enum Word {
+pub enum Word {
     Flag(bool),
     Number(f64),
     Text(String),
 }
 
 /// What is there under the names above. What is not was never changed in the app.
-#[derive(Debug, Default, PartialEq)]
-pub struct Preferences(BTreeMap<&'static str, Word>);
+#[derive(Default)]
+pub struct Preferences {
+    words: BTreeMap<&'static str, Word>,
+    /// Never among the others, which can be printed.
+    api_token: Option<Secret>,
+}
+
+impl From<BTreeMap<&'static str, Word>> for Preferences {
+    fn from(mut words: BTreeMap<&'static str, Word>) -> Self {
+        let api_token = match words.remove(API_TOKEN) {
+            // The app was as good as without one where it was empty.
+            Some(Word::Text(token)) if !token.trim().is_empty() => {
+                Some(Secret::new(token.trim().to_owned()))
+            }
+            _ => None,
+        };
+        Self { words, api_token }
+    }
+}
 
 impl Preferences {
     /// Those beside the store at `file`. `None` where there are none that can be read: a
@@ -53,27 +80,37 @@ impl Preferences {
         if fs::metadata(&path).ok()?.len() > MOST {
             return None;
         }
-        Some(Self(List::of(&fs::read(path).ok()?)?.words()?))
+        Some(List::of(&fs::read(path).ok()?)?.words()?.into())
+    }
+
+    pub fn api_token(&self) -> Option<&Secret> {
+        self.api_token.as_ref()
     }
 
     pub fn flag(&self, name: &str) -> Option<bool> {
-        match self.0.get(name)? {
+        match self.words.get(name)? {
             Word::Flag(flag) => Some(*flag),
-            // As `defaults write` leaves it when nobody says `-bool`.
             Word::Number(number) => Some(*number != 0.0),
-            Word::Text(_) => None,
+            // `defaults write` makes a text of it when nobody says `-bool`, and the app took it.
+            Word::Text(text) => match text.to_ascii_lowercase().as_str() {
+                "yes" | "true" | "1" => Some(true),
+                "no" | "false" | "0" => Some(false),
+                _ => None,
+            },
         }
     }
 
     pub fn number(&self, name: &str) -> Option<f64> {
-        match self.0.get(name)? {
+        match self.words.get(name)? {
             Word::Number(number) => Some(*number),
-            Word::Flag(_) | Word::Text(_) => None,
+            // As with a flag.
+            Word::Text(text) => text.trim().parse().ok().filter(|it: &f64| it.is_finite()),
+            Word::Flag(_) => None,
         }
     }
 
     pub fn text(&self, name: &str) -> Option<&str> {
-        match self.0.get(name)? {
+        match self.words.get(name)? {
             Word::Text(text) => Some(text),
             Word::Flag(_) | Word::Number(_) => None,
         }
@@ -212,15 +249,23 @@ fn whole(bytes: &[u8]) -> Option<usize> {
     usize::try_from(number).ok()
 }
 
+/// Preferences that say this.
+#[cfg(test)]
+pub fn said<const N: usize>(words: [(&'static str, Word); N]) -> Preferences {
+    BTreeMap::from(words).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TOKEN: &str = "an-invented-token";
 
     /// As macOS made it, with more in it than is asked for.
     const FILE: &[u8] = include_bytes!("../../../testdata/mac-store/preferences.plist");
 
     fn read(bytes: &[u8]) -> Option<Preferences> {
-        List::of(bytes)?.words().map(Preferences)
+        List::of(bytes)?.words().map(Preferences::from)
     }
 
     #[test]
@@ -234,8 +279,13 @@ mod tests {
         assert_eq!(found.flag(EARLY_RESET), Some(false));
         assert_eq!(found.flag(DAY_SUMMARY), Some(false));
         assert_eq!(found.number(DAY_SUMMARY_HOUR), Some(20.0));
-        assert_eq!(found.0.len(), ASKED.len());
-        assert!(!format!("{found:?}").contains("not-a-secret"));
+        assert_eq!(found.flag(API), Some(true));
+        assert_eq!(found.number(API_PORT), Some(7300.0));
+        assert_eq!(found.text(API_ADDRESS), Some("192.0.2.7"));
+        assert!(found.api_token().is_some_and(|it| it.expose() == TOKEN));
+        assert_eq!(found.words.len() + 1, ASKED.len());
+        let shown = format!("{:?}", found.words);
+        assert!(!shown.contains("not-a-secret") && !shown.contains(TOKEN));
         // Another kind than it should be is as if it was not there.
         assert_eq!(found.number(RESET), None);
         assert_eq!(found.flag(ALERTS_OF_WINDOWS[1].0), None);
@@ -244,17 +294,34 @@ mod tests {
     #[test]
     fn a_broken_file_is_none_or_says_less() {
         for length in 0..FILE.len() {
-            assert_eq!(read(&FILE[..length]), None, "{length}");
+            assert!(read(&FILE[..length]).is_none(), "{length}");
         }
-        assert_eq!(read(b"<?xml version=\"1.0\"?><plist/>"), None);
+        assert!(read(b"<?xml version=\"1.0\"?><plist/>").is_none());
         let whole = read(FILE).unwrap();
         for at in 0..FILE.len() {
             for letter in [0, 0x0f, 0x7f, 0xff] {
                 let mut broken = FILE.to_vec();
                 broken[at] = letter;
                 let found = read(&broken).unwrap_or_default();
-                assert!(found.0.len() <= whole.0.len(), "{at}");
+                assert!(found.words.len() <= whole.words.len(), "{at}");
             }
+        }
+    }
+
+    /// `defaults write <domain> pacer.api.port 8080`
+    #[test]
+    fn a_value_that_was_written_as_a_text_counts() {
+        let said = |text: &str| said([(API, Word::Text(text.to_owned()))]);
+        for (text, flag, number) in [
+            ("YES", Some(true), None),
+            ("false", Some(false), None),
+            ("1", Some(true), Some(1.0)),
+            ("8080", None, Some(8080.0)),
+            ("nan", None, None),
+            ("", None, None),
+        ] {
+            assert_eq!(said(text).flag(API), flag, "{text}");
+            assert_eq!(said(text).number(API), number, "{text}");
         }
     }
 }

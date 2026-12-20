@@ -110,7 +110,7 @@ pub const ACCOUNTS: Table = Table {
     name: "ZACCOUNT",
     entity: "Account",
     needed: &[],
-    more: &["ZID", "ZORGANIZATIONNAME"],
+    more: &["ZID", "ZORGANIZATIONNAME", "ZDISPLAYNAME"],
 };
 pub const PLANS: Table = Table {
     name: "ZZ002ACCOUNTPLANEVENT",

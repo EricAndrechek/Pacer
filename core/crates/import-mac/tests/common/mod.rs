@@ -3,19 +3,20 @@
 // Each file of tests uses a part of this, and a helper that fails is a failed test.
 #![allow(dead_code, clippy::unwrap_used)]
 
-use std::fs;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::{fs, io};
 
 use pacer_domain::{
     Cost, Fact, FolderObservation, LimitReading, ModelId, PROJECT_RULES, ProjectId, ProviderId,
     Record, Request, UtcMs, WriterId, Zone, projects_of,
 };
 use pacer_import_mac::{
-    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, check, set_up, take_in,
+    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, TokenPlace, check, set_up, take_in,
 };
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Cursor, Deriver, Store, UsageSource, Views, WriterRole};
+use pacer_ports::{Batch, Cursor, Deriver, Secret, Store, UsageSource, Views, WriterRole};
 use pacer_source_claude::{Places, Transcripts};
 use rusqlite::Connection;
 
@@ -54,9 +55,48 @@ impl Deriver for Rules {
     }
 }
 
+/// The token in `preferences.plist`.
+pub const TOKEN: &str = "an-invented-token";
+
+/// Where this Pacer has the token of its API.
+#[derive(Default)]
+pub struct Token {
+    pub is: RefCell<Option<String>>,
+    pub is_closed: Cell<bool>,
+}
+
+impl Token {
+    pub fn is(&self, token: Option<&str>) -> bool {
+        self.is.borrow().as_deref() == token
+    }
+
+    pub fn set(&self, token: Option<&str>) {
+        self.is.replace(token.map(str::to_owned));
+    }
+}
+
+impl TokenPlace for Token {
+    fn read(&self) -> Result<Option<Secret>, String> {
+        Ok(self.is.borrow().clone().map(Secret::new))
+    }
+
+    fn takes(&self, _: &Secret) -> bool {
+        true
+    }
+
+    fn put(&self, token: &Secret) -> io::Result<()> {
+        if self.is_closed.get() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        self.set(Some(token.expose()));
+        Ok(())
+    }
+}
+
 pub struct Mac {
     home: PathBuf,
     pub store: MemoryStore,
+    pub token: Token,
 }
 
 impl Mac {
@@ -85,6 +125,7 @@ impl Mac {
         let mac = Self {
             home: fs::canonicalize(home).unwrap(),
             store: MemoryStore::with_id(WriterId::new("this-mac")),
+            token: Token::default(),
         };
         mac.change(include_str!("../../../../testdata/mac-store/store.sql"));
         let preferences = mac.preferences();
@@ -110,6 +151,13 @@ impl Mac {
             .unwrap()
             .execute_batch(sql)
             .unwrap();
+    }
+
+    /// What another program has in the home folder.
+    pub fn file_at_home(&self, name: &str, text: &str) {
+        let path = self.home.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
     }
 
     pub fn old(&self) -> OldStore {
@@ -158,6 +206,7 @@ impl Mac {
             store: &self.store,
             ledger: &mut *ledger,
             rules: &Rules::default(),
+            token: &self.token,
             at_once,
         };
         let mut left = batches;
@@ -169,14 +218,19 @@ impl Mac {
     }
 
     pub fn set_up(&self) -> SetUp {
+        self.try_to_set_up().unwrap()
+    }
+
+    pub fn try_to_set_up(&self) -> Result<SetUp, Error> {
         let mut ledger = self.store.writer(WriterRole::Command).unwrap();
         let mut target = Target {
             store: &self.store,
             ledger: &mut *ledger,
             rules: &Rules::default(),
+            token: &self.token,
             at_once: AT_ONCE,
         };
-        set_up(&self.old(), &mut target).unwrap()
+        set_up(&self.old(), &mut target)
     }
 
     /// After what somebody set up is here too, as the command does it.
@@ -186,7 +240,8 @@ impl Mac {
     }
 
     pub fn check_as_it_is(&self) -> Check {
-        check(&self.old(), &self.store, &Rules::default(), &Zone::utc()).unwrap()
+        let (old, rules) = (self.old(), Rules::default());
+        check(&old, &self.store, &rules, &Zone::utc(), &self.token).unwrap()
     }
 
     pub fn facts(&self) -> Vec<Fact> {

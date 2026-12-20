@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value};
+use pacer_daemon::TokenFile;
 use pacer_engine::{Freshness, NEVER, State, Work};
 use pacer_import_mac::{AT_ONCE, Error, OldStore, Step, Target, check, set_up, take_in};
 use pacer_platform_native::SystemClock;
@@ -17,8 +18,10 @@ use crate::usage::{grouped, zone};
 use crate::{Failure, print};
 
 mod answer;
+mod token;
 
 use answer::{answer, counted};
+use token::InFile;
 
 const HELP: &str = "\
 pacer import mac-store [FILE]: takes in what only the Mac app's old store knows
@@ -27,8 +30,10 @@ any more, and checks that all of it arrived.
 That is requests whose transcripts are gone, how full the limits were, who was
 logged in, and where folders had their repositories. Transcripts are read
 first, and what they say counts. And what you set up in the app: projects that
-are one, colors, budgets, collections and alerts. What was set here stays.
-Alerts are not switched on by it, as the app still has them.
+are one, colors, budgets, collections, alerts, what you call your accounts, and
+the local API with its token. What was set here stays. Alerts are not switched
+on by it, as the app still has them, and the API answers here once the app has
+left its port.
 
 FILE is the store, if it is not where the app has it. It has to be from this
 computer. It is only read, and stays where it is.
@@ -63,6 +68,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         OldStore::open(&file, &locations()?.home).map_err(|error| cannot_read(&error, &file))?;
     let pacer = Pacer::for_usage()?;
     let failed = |error| not_stored(&error, &pacer, &file);
+    let token = InFile(TokenFile::of(&pacer.data));
 
     // The folders are looked at later, as there will be more of them then.
     let fresh = pacer.catch_up(&work(&pacer, Duration::ZERO));
@@ -73,7 +79,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     }
     let taken = {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
-        let mut target = target(&pacer, &mut *ledger);
+        let mut target = target(&pacer, &mut *ledger, &token);
         let mut shown = Shown::new(&SystemClock);
         let taken = take_in(&old, &mut target, &mut |step, rows| {
             shown.say(|| format!("{}: {} rows so far…", name(step), grouped(rows)));
@@ -86,23 +92,24 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     look_at_folders(&pacer)?;
     let set_up = {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
-        set_up(&old, &mut target(&pacer, &mut *ledger)).map_err(failed)?
+        set_up(&old, &mut target(&pacer, &mut *ledger, &token)).map_err(failed)?
     };
     let zone = zone(SystemClock.now());
     let check = {
         let mut shown = Shown::new(&SystemClock);
         shown.begin("Comparing with the old store…");
-        check(&old, pacer.store.as_ref(), pacer.rules(), &zone).map_err(failed)?
+        check(&old, pacer.store.as_ref(), pacer.rules(), &zone, &token).map_err(failed)?
     };
     print(&answer(&old, &taken, &set_up, &check))?;
     Ok(if check.holds() { 0 } else { DOES_NOT_HOLD })
 }
 
-fn target<'a>(pacer: &'a Pacer, ledger: &'a mut dyn Ledger) -> Target<'a> {
+fn target<'a>(pacer: &'a Pacer, ledger: &'a mut dyn Ledger, token: &'a InFile) -> Target<'a> {
     Target {
         store: pacer.store.as_ref(),
         ledger,
         rules: pacer.rules(),
+        token,
         at_once: AT_ONCE,
     }
 }
@@ -202,6 +209,9 @@ fn not_stored(error: &Error, pacer: &Pacer, file: &Path) -> Failure {
         Error::Store(error) => Failure::no_answer(format!(
             "Not everything was stored: {error}. {} Run it again, and it goes on from there.",
             help(error, &pacer.data.display().to_string())
+        )),
+        error @ Error::Token(_) => Failure::no_answer(format!(
+            "All that was used is here now, but not what you set up: {error}. Run it again."
         )),
         error => cannot_read(error, file),
     }
