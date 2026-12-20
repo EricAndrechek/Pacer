@@ -9,6 +9,8 @@ public struct SetupAnswer: Decodable, Sendable, Equatable {
     public let command: Command?
     public let limits: Switch
     public let agents: Switch
+    /// Whether Claude Code tells of each request it makes. Nil from an older program.
+    public let requests: Requests?
     /// Whether a statusline has Pacer's step in front of it. Nil from an older program.
     public let statuslineStep: Bool?
     public let changes: [Change]
@@ -29,6 +31,45 @@ public struct SetupAnswer: Decodable, Sendable, Equatable {
         public let on: Bool
         /// What keeps it from working, or would.
         public let trouble: String?
+    }
+
+    /// What has Claude Code tell the engine of its requests, which is telemetry.
+    public struct Requests: Decodable, Sendable, Equatable {
+        public let on: Bool
+        /// Nil also where they are off and nothing speaks against them.
+        public let why: Why?
+
+        /// Why they are off.
+        public enum Why: Sendable, Equatable {
+            /// Somebody set telemetry up for something else, or turned it off. Without a `path` it is
+            /// the program's own environment that has the variable.
+            case other(name: String, path: String?)
+            /// Nobody would listen.
+            case noService
+            /// This Claude Code does not say which request it was.
+            case old
+            /// The person said no.
+            case declined
+            /// In a sentence.
+            case trouble(String)
+        }
+
+        private enum Key: CodingKey { case on, why, name, path, trouble }
+
+        public init(from decoder: any Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            on = try fields.decode(Bool.self, forKey: .on)
+            let word = try fields.decodeIfPresent(String.self, forKey: .why)
+            let trouble = try fields.decodeIfPresent(String.self, forKey: .trouble)
+            why = switch word {
+            case "other": .other(name: try fields.decodeIfPresent(String.self, forKey: .name) ?? "OTEL_*",
+                                 path: try fields.decodeIfPresent(String.self, forKey: .path))
+            case "no-service": .noService
+            case "old": .old
+            case "declined": .declined
+            default: (trouble ?? word).map(Why.trouble)
+            }
+        }
     }
 
     /// To one settings file of Claude Code's.
