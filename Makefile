@@ -149,8 +149,8 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh
 
-screenshots: verify  ## README screenshots: real window, synthetic data. CI → docs/screenshots; locally APPROVED=1 → screenshots/preview (captures the screen invisibly — see bin/dev-screenshots.sh).
-	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
+screenshots:  ## The README's pictures, into docs/screenshots. Only on a runner of GitHub's: gh workflow run screenshots.yml --ref <branch> (docs/screenshots.md). Here: render-live STILL=1.
+	@bin/dev-screenshots.sh
 
 app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
 	@bin/dev-seed-packages.sh

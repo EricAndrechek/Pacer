@@ -1,24 +1,20 @@
-// Pins a process's wall clock for the README screenshot run (#154).
+// Holds a program's wall clock at one moment, for the pictures of the README (#154).
 //
-// Seeded data and every clock label in the screenshots are built from "now",
-// so a run at a different hour drew different pictures and every PR's
-// screenshot commit was mostly noise. The app reads the clock in a few hundred
-// places (views, formatters, the forecast engine); threading an injectable
-// clock through all of them would be the widest change in the codebase and
-// one missed call would bring the noise back. This pins it from outside
-// instead, for the screenshot process only.
+// What the app and the engine show is worked out from "now", so a run at
+// another hour drew other pictures, and the pictures' commit in every PR was
+// mostly noise. Both read the clock in a few hundred places, and one missed
+// call of a clock given to all of them would bring the noise back. So this
+// holds it from outside, and only for the runs that ask for it.
 //
-// Inserted with DYLD_INSERT_LIBRARIES by bin/dev-screenshots.sh, which works
-// because `make verify` builds without signing, so without hardened runtime.
-// Never linked into anything that ships.
+// Put under the program with DYLD_INSERT_LIBRARIES (bin/fixed-clock.sh), which
+// works because `make verify` and `make vendor` build without hardened
+// runtime. Never linked into anything that ships.
 //
 // The wall clock reads PACER_FIXED_NOW (Unix seconds) for the whole run. It
-// does not advance: a run that let it advance drew each scene however many
-// seconds after the seed the scene happened to take ("read 11s ago" in one
-// run, "15s ago" in the next), and moved the pace readings and the charts'
-// "now" with it. Timers, sleeps and dispatch deadlines run on the monotonic
-// clocks, which are left alone; waits written against the wall clock would
-// never end, so screenshot mode keeps its deadlines on the monotonic clock.
+// does not advance: where it did, each picture was of however many seconds the
+// ones before it took ("read 11s ago" in one run, "15s ago" in the next).
+// Timers, sleeps and dispatch deadlines run on the monotonic clocks, which are
+// left alone. Waits by the wall clock never end, so `ReadmePictures` has none.
 // The time zone is pinned separately, with TZ.
 //
 // Build: clang -dynamiclib -O2 -framework CoreFoundation -o libfixedclock.dylib fixed-clock.c

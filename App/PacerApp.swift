@@ -7,7 +7,7 @@ struct PacerApp: App {
     @NSApplicationDelegateAdaptor(PacerAppDelegate.self) private var appDelegate
 
     /// A diagnostic run shows no window, except the one for the README, which photographs it.
-    private static let hasNoWindow = LaunchMode.isDiagnosticRun && !ScreenshotMode.capturesRealWindow
+    private static let hasNoWindow = LaunchMode.isDiagnosticRun && !ScreenshotMode.showsWindow
 
     /// Sparkle 2.x updater. `init()` starts the on-launch check + 6h
     /// recurrence using the SUFeedURL declared in Info.plist. Owned

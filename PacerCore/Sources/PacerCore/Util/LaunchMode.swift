@@ -58,8 +58,8 @@ public enum LaunchMode: String, CaseIterable, Sendable {
     public static let environmentNamespace = "PACER_"
 
     /// A variable a diagnostic run may carry that the user's Pacer must not:
-    /// Pacer's namespace, what `bin/dev-screenshots.sh` sets beside it to pin
-    /// the clock (`DYLD_INSERT_LIBRARIES` with `bin/fixed-clock.c`, and `TZ`),
+    /// Pacer's namespace, what `bin/fixed-clock.sh` prints beside it to pin
+    /// the clock (`DYLD_INSERT_LIBRARIES`, and `TZ`),
     /// and `CLAUDE_CONFIG_DIR`, which the engine that Pacer starts would
     /// inherit, to count only what is there. A Pacer opened from the Dock has none of these. `LaunchModeEnvironmentTests` checks
     /// every Pacer variable the sources read and every variable the scripts

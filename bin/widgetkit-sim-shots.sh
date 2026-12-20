@@ -12,7 +12,7 @@
 # sets when you run a widget extension's scheme — `_XCWidgetKind`,
 # `_XCWidgetFamily` (small / medium / large), `_XCWidgetDefaultView` — and
 # `open --env` sets it for us. The build is compiled with
-# PACER_WIDGET_FIXTURES (the workflow sets it), so the extension holds only the
+# PACER_WIDGET_FIXTURES (bin/dev-screenshots.sh sets it), so the extension holds only the
 # README's widgets, each the real widget view over `WidgetFixtures`
 # (`ReadmeShotWidget`).
 set -u

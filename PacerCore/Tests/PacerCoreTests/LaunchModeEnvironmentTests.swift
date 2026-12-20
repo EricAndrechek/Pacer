@@ -70,18 +70,21 @@ struct LaunchModeEnvironmentTests {
 
     /// The variables each script sets on the command that starts a run
     /// (`VAR=value \` lines, and `VAR=value …/MacOS/Pacer`), not the
-    /// script's own (`APP=…`, `X=…; \`).
+    /// script's own (`APP=…`, `X=…; \`), and those that `bin/fixed-clock.sh`
+    /// prints for it (`"VAR=$value"`).
     @Test("every variable a script sets before starting a run is removed")
     func everyScriptVariableRemoved() throws {
-        let scripts = ["bin/dev-render-live.sh", "bin/dev-screenshots.sh", "bin/verify-menubar-tooltip.sh", "Makefile"]
+        let scripts = ["bin/dev-render-live.sh", "bin/dev-screenshots.sh", "bin/fixed-clock.sh",
+                       "bin/verify-menubar-tooltip.sh", "Makefile"]
         var found: Set<String> = []
         let continued = try NSRegularExpression(pattern: #"^[ \t]*@?([A-Z_][A-Z0-9_]*)=('[^']*'|"[^"]*"|[^\s;]*)[ \t]+\\$"#,
                                                 options: .anchorsMatchLines)
         let inline = try NSRegularExpression(pattern: #"\b([A-Z_][A-Z0-9_]*)=('[^']*'|"[^"]*"|[^\s$();]+)[ \t]+(?=[^\n]*MacOS/Pacer\b)"#)
+        let printed = try NSRegularExpression(pattern: #""([A-Z_][A-Z0-9_]*)=\$"#)
         for script in scripts {
             let text = try String(contentsOf: Self.repo.appendingPathComponent(script), encoding: .utf8)
             let range = NSRange(text.startIndex..., in: text)
-            for regex in [continued, inline] {
+            for regex in [continued, inline, printed] {
                 for match in regex.matches(in: text, range: range) {
                     found.insert(String(text[Range(match.range(at: 1), in: text)!]))
                 }

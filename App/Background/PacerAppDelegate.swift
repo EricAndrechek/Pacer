@@ -90,22 +90,21 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
     private func runDiagnostic() {
         NSApp.setActivationPolicy(DiagnosticLaunchHandoff.launchPolicy)
         // macOS refuses it later.
-        if ScreenshotMode.activatesForCapture { NSApp.activate() }
+        if ScreenshotMode.showsWindow { NSApp.activate() }
         DashboardWindow.suppress()
         CoreFeed.shared.start()
         Task {
+            var isWhole = true
             if LaunchMode.isActive(.tooltipSelfTest) {
                 await MenuBarTooltipSelfTest.run()
             } else if LaunchMode.isActive(.liveRender) {
                 await LiveRenderMode.run()
             } else {
-                // lint:allow stderr-write diagnostic mode only: for the terminal that started the run
-                FileHandle.standardError.write(Data("[Pacer] the README's pictures are not drawn yet\n".utf8))
-                exit(3)
+                isWhole = await ReadmePictures.run(statusItem)
             }
             // An open that came meanwhile has to get where it belongs.
             await handoff?.finishBeforeExit()
-            exit(0)
+            exit(isWhole ? 0 : 1)
         }
     }
 
