@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A daemon of its own with an invented history, to draw the app's views against.
 
-    bin/dev-invented.py FOLDER [--days N] [--busy | --still] [--unpriced]
+    bin/dev-invented.py FOLDER [--days N] [--busy | --still] [--unpriced] [--into-home]
 
 Writes into FOLDER a home with transcripts and limits of three invented accounts that end now,
 starts Vendor/pacerd/pacerd (`make vendor`) on it, and prints the socket to give to the app as
@@ -17,6 +17,10 @@ for another one.
 With --still the history ends at the moment of the README's pictures, in their time zone, and the
 daemon's clock stands there (bin/fixed-clock.sh): the same FOLDER gives the same picture every time.
 `make render-live STILL=1` draws with the same clock.
+
+With --into-home nothing is started: the history is written into the home of whoever runs it
+(`~/.claude/projects`, `~/code`) and the command ends. For a disposable Mac only, which is what
+bin/update-from-release.sh has; FOLDER takes the rest of what the daemon would have read.
 
 With --busy a session goes on working, for measuring: an answer every two seconds, and every
 twenty a reading of its limits.
@@ -311,10 +315,19 @@ def main() -> int:
     ends.add_argument("--busy", action="store_true")
     ends.add_argument("--still", action="store_true")
     asked.add_argument("--unpriced", action="store_true")
+    asked.add_argument("--into-home", action="store_true")
     asked = asked.parse_args()
     if asked.unpriced:
         MODELS["claude-nimbus-1"] = (1, 5, 25)
     folder = asked.folder.resolve()
+    if asked.into_home:
+        # A disposable Mac's own home, for programs that read it as people's are read.
+        history = History(folder, time.time())
+        history.home = Path.home()
+        history.write(asked.days)
+        print(f"{history.answers} invented answers in {history.home}", flush=True)
+        return 0
+
     socket = folder / "data" / "pacer.sock"
     if len(str(socket)) > 103:
         return print(f"too long for a socket: {socket}", file=sys.stderr) or 1
