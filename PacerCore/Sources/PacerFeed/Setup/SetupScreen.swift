@@ -23,7 +23,7 @@ public struct SetupChoices: Equatable, Sendable {
     public static func after09(notices: Bool, command: Bool, agents: Bool) -> SetupChoices {
         var choices = usual
         choices[.notices] = notices
-        choices[.command] = command || agents
+        choices[.command] = command
         choices[.agents] = agents
         return choices
     }
@@ -224,7 +224,6 @@ private extension SetupScreen.Row {
             }
         case .agents where choices[.agents]:
             if let isSaid = found.program?.agents.trouble { return trouble(isSaid) }
-            if !choices[.command], found.command?.isThere != true { return trouble("Agents need the pacer command for it.") }
             return Self(part, about(part, found), mark, hasChanges: part == partWithChanges(choices, found))
         case .notices where choices[.notices] && found.notices == .refused:
             return trouble(isRefused)
@@ -273,7 +272,6 @@ private extension SetupScreen.Row {
             }
         case .agents:
             if let isSaid = found.program?.agents.trouble { return asks(isSaid, .tryAgain(part)) }
-            if found.command?.isThere != true { return asks("Agents need the pacer command for it.", .tryAgain(.command)) }
             if let file = found.program?.byHand.first { return asks(isByHand(file), .showChanges) }
             return Self(part, "From your next Claude Code session on.", mark)
         }

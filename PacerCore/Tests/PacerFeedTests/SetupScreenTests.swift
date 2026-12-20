@@ -61,10 +61,17 @@ struct SetupScreenTests {
         #expect(command.detail == "Another pacer is at /usr/local/bin/pacer. It stays.")
     }
 
-    @Test("Agents that wait need the command")
-    func agentsNeedTheCommand() {
-        let screen = SetupScreen(stage: .choosing, choices: .init([.agents]), found: found)
-        #expect(row(.agents, screen).needsYou)
+    /// The plugin starts Pacer by a link of the app's own (`ProgramLink`), so nobody has to give
+    /// a password for a command that they do not want.
+    @Test("Agents wait also where no terminal has the command")
+    func agentsDoNotNeedTheCommand() throws {
+        var found = found
+        for command in [CommandLink.State.off, .taken(path: "/usr/local/bin/pacer")] {
+            found.command = command
+            #expect(!row(.agents, SetupScreen(stage: .choosing, choices: .init([.agents]), found: found)).needsYou)
+        }
+        found.program = try setupAnswer(agents: (true, nil))
+        #expect(!row(.agents, SetupScreen(stage: .done, choices: .init([.agents]), found: found)).needsYou)
     }
 
     @Test("While it works, what is done, what it is at and what comes next")
@@ -114,7 +121,7 @@ struct SetupScreenTests {
     @Test("Somebody who had 0.9 gets what they had switched on")
     func after09() {
         let choices = SetupChoices.after09(notices: false, command: false, agents: true)
-        #expect(choices == SetupChoices([.background, .limits, .command, .agents]))
+        #expect(choices == SetupChoices([.background, .limits, .agents]))
         #expect(SetupChoices.after09(notices: true, command: false, agents: false)
                 == SetupChoices([.background, .limits, .notices]))
     }

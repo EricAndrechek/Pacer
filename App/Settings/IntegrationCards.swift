@@ -16,7 +16,7 @@ struct ClaudeSkillCard: View {
 
     var body: some View {
         let line = sample ?? found
-        PacerCard("Claude Code skill", content: {
+        PacerCard("Agents at a limit", content: {
             VStack(alignment: .leading, spacing: 14) {
                 StatusLine(color: line?.color ?? .secondary, text: line?.text ?? "Checking…")
                 if line?.hasOldCopy == true {
