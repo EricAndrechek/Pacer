@@ -285,7 +285,8 @@ fn one_more_than_can_be_there_is_answered_at_once() {
     // Whether they have shown their token already cannot be seen from here.
     while world.dropped() == 0 {
         let mut line = world.connect();
-        line.write_all(head.as_bytes()).unwrap();
+        // The one too many may be gone before it has said a word.
+        let _ = line.write_all(head.as_bytes());
         begun.push(line);
     }
     let dropped = world.dropped();
