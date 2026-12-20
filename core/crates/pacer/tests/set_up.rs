@@ -137,6 +137,7 @@ fn what_somebody_calls_an_account_goes_before_every_other_name() {
     let resets = world.now + HOUR;
     world.answer("s1", "acme-0001", 10, resets, &json!({}));
     world.answer("s2", "acme-0002", 20, resets, &json!({}));
+    world.home.transcript("acme/s1.jsonl", &many(0..1));
     let daemon = Daemon::start(&world.home);
     daemon.wait_until_up_to_date();
     let names = || {
