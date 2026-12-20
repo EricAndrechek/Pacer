@@ -7,20 +7,26 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, ProjectId, SettingChange, UtcMs};
-use pacer_import_mac::{Kind, Left};
+use pacer_domain::{AccountId, Fact, ProjectId, SettingChange, UtcMs};
+use pacer_import_mac::{Error, Kind, Left};
 use pacer_ports::{Batch, Store, Views, WriterRole};
 use serde_json::{Value, json};
 
-use common::{DAY, Mac, NOON, Rules};
+use common::{DAY, Mac, NOON, Rules, TOKEN};
 
 const APP: &str = "git:git.example.com/acme/app";
 const SITE: &str = "folder:this-mac:/work/globex/site";
 
 fn project(id: &str) -> ProjectId {
     ProjectId::new(id)
+}
+
+/// Of the app's account with this id.
+fn name_of(account: &str) -> SettingName {
+    SettingName::AccountName(AccountId::in_realm("anthropic", account))
 }
 
 /// Everything that was ever said in this store, by name.
@@ -83,9 +89,12 @@ fn everything_has_a_setting_here() {
             (Kind::Budget, 2),
             (Kind::Collection, 2),
             (Kind::Folders, 2),
+            (Kind::Name, 2),
             (Kind::Limit, 2),
             (Kind::Rule, 3),
             (Kind::Alert, 4),
+            (Kind::Port, 1),
+            (Kind::Token, 1),
         ]
     );
     assert_eq!(done.otherwise, 0);
@@ -159,16 +168,24 @@ fn everything_has_a_setting_here() {
             SettingName::AlertDaySummary,
             json!({"on": false, "hour": 20}),
         ),
+        (name_of("acme"), json!({"name": "the big one"})),
+        (name_of("globex"), json!({"name": "the other one"})),
+        (
+            SettingName::ApiPort,
+            json!({"on": true, "port": 7300, "address": "192.0.2.7"}),
+        ),
     ] {
         assert_eq!(value(&mac, &name), Some(expected), "{}", name.key());
     }
     // The app still says its alerts itself. And nobody has to say what holds anyway.
-    assert_eq!(said(&mac).len(), 17);
+    assert_eq!(said(&mac).len(), 20);
+    assert!(mac.token.is(Some(TOKEN)));
 
     let check = mac.check_as_it_is();
     assert!(check.holds(), "{check:#?}");
-    // The pair needs no word any more: they are one.
-    assert_eq!(check.settings.there, 17);
+    // The pair needs no word any more: they are one. And the token is in none of them.
+    assert_eq!(check.settings.there, 21);
+    assert!(!format!("{:?}", said(&mac)).contains(TOKEN));
 }
 
 #[test]
@@ -383,7 +400,125 @@ fn a_store_without_its_preferences_is_taken_as_it_is() {
     assert!(!mac.old().has_preferences());
     mac.take_in();
     let done = mac.set_up();
-    assert_eq!(done.stored.get(&Kind::Alert), None);
+    for kind in [Kind::Alert, Kind::Port, Kind::Token] {
+        assert_eq!(done.stored.get(&kind), None);
+    }
     assert_eq!(done.stored[&Kind::Limit], 1);
+    assert!(mac.token.is(None));
+    assert!(mac.check_as_it_is().holds());
+}
+
+/// The app had one name for each account, whoever gave it.
+#[test]
+fn only_what_somebody_called_an_account_is_its_name() {
+    let mac = Mac::new();
+    mac.change(
+        "INSERT INTO ZACCOUNT (Z_PK, ZID, ZORGANIZATIONID, ZDISPLAYNAME, ZEMAILADDRESS) VALUES \
+         (3, 'initech', 'initech', 'Claude account (max)', 'alex@initech.example'), \
+         (4, 'hooli', 'hooli', 'Account ooli', NULL), \
+         (5, 'umbrella', 'umbrella', 'Account 5', NULL), \
+         (6, 'stark', 'stark', '', NULL), \
+         (7, 'wayne', 'wayne', NULL, NULL), \
+         (8, 'default', NULL, 'somebody', NULL), \
+         (9, 'soylent', 'soylent', 'green', NULL);",
+    );
+    // What it would be told by is not in the store: the switcher's own list is.
+    let roster = r#"{"accounts": {
+        "1": {"organizationUuid": "soylent", "alias": "green"},
+        "2": {"organizationUuid": "acme", "alias": "work"},
+        "3": {"organizationUuid": "globex", "organizationName": "the other one"}}}"#;
+    mac.file_at_home(".claude-swap-backup/sequence.json", roster);
+    mac.take_in();
+    let done = mac.set_up();
+    assert_eq!(done.stored[&Kind::Name], 3);
+    assert_eq!(done.left[&Left::OfTheSwitcher], 1);
+    // Of one that no server had named there is no account here.
+    assert_eq!(done.left[&Left::Unreadable], 1);
+    let names: Vec<_> = ["acme", "globex", "umbrella"]
+        .map(|id| value(&mac, &name_of(id)).unwrap()["name"].clone())
+        .into();
+    assert_eq!(names, ["the big one", "the other one", "Account 5"]);
+    assert!(mac.check_as_it_is().holds());
+}
+
+/// Of one that the app has changed since, what it has now. Of one that somebody gave here,
+/// that, whenever it was, and also that it was taken back.
+#[test]
+fn a_name_that_was_given_here_stays() {
+    let mac = Mac::new();
+    mac.take_in();
+    mac.set_up();
+    assert_eq!(said(&mac)[&name_of("acme").key()].at, UtcMs(0));
+    mac.change("UPDATE ZACCOUNT SET ZDISPLAYNAME = ZDISPLAYNAME || '!'");
+    assert_eq!(mac.check_as_it_is().settings.missing, 2);
+    let mine = Some(json!({"name": "mine"}));
+    say(&mac, &name_of("acme"), mine.clone(), UtcMs(NOON));
+    let done = mac.set_up();
+    assert_eq!((done.stored, done.otherwise), ([(Kind::Name, 1)].into(), 1));
+    assert_eq!(value(&mac, &name_of("acme")), mine);
+    let other = value(&mac, &name_of("globex"));
+    assert_eq!(other, Some(json!({"name": "the other one!"})));
+    say(&mac, &name_of("globex"), None, UtcMs(NOON));
+    assert_eq!(mac.set_up().otherwise, 2);
+    assert_eq!(value(&mac, &name_of("globex")), None);
+    assert!(mac.check_as_it_is().holds());
+}
+
+/// The token is in a file that does not say who wrote it.
+#[test]
+fn the_token_comes_with_the_port_and_only_once() {
+    let mac = Mac::new();
+    mac.take_in();
+    let missing = mac.check_as_it_is().settings.missing;
+    let without_token = |mac: &Mac| {
+        let done = mac.set_up();
+        assert_eq!(done.stored.get(&Kind::Token), None);
+        assert!(mac.check_as_it_is().holds());
+        done
+    };
+
+    // One that is there stays, and the port is as in the app all the same.
+    let mine = Mac::new();
+    mine.take_in();
+    mine.token.set(Some("mine"));
+    assert_eq!(mine.check_as_it_is().settings.missing, missing - 1);
+    let done = without_token(&mine);
+    assert_eq!((done.stored[&Kind::Port], done.otherwise), (1, 1));
+    assert!(mine.token.is(Some("mine")));
+
+    // Where a run was ended between the two.
+    mac.token.set(Some(TOKEN));
+    let done = without_token(&mac);
+    assert_eq!((done.stored[&Kind::Port], done.otherwise), (1, 0));
+    assert_eq!(without_token(&mac).stored, BTreeMap::new());
+
+    // Taken away here, or never wanted.
+    mac.token.set(None);
+    assert_eq!(without_token(&mac).left[&Left::Token], 1);
+    assert!(mac.token.is(None));
+    let open = Mac::new();
+    open.take_in();
+    let port = json!({"port": 7400});
+    say(&open, &SettingName::ApiPort, Some(port), UtcMs(NOON));
+    let done = without_token(&open);
+    assert_eq!((done.otherwise, done.left[&Left::Token]), (1, 1));
+    assert!(open.token.is(None));
+    say(&open, &SettingName::ApiPort, None, UtcMs(NOON + 1));
+    assert_eq!(without_token(&open).left.get(&Left::Token), None);
+}
+
+/// With the port and no token it would be open to everybody.
+#[test]
+fn a_port_without_its_token_is_not_set() {
+    let mac = Mac::new();
+    mac.take_in();
+    mac.token.is_closed.set(true);
+    let error = mac.try_to_set_up().unwrap_err();
+    assert_eq!(error, Error::Token(ErrorKind::PermissionDenied));
+    assert!(!error.to_string().contains(TOKEN));
+    assert_eq!(value(&mac, &SettingName::ApiPort), None);
+    assert!(!mac.check_as_it_is().holds());
+    mac.token.is_closed.set(false);
+    assert_eq!(mac.set_up().stored[&Kind::Token], 1);
     assert!(mac.check_as_it_is().holds());
 }

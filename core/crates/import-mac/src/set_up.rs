@@ -4,7 +4,9 @@
 //! app's is stored only where nobody said anything, or where an earlier import did and the
 //! app was changed since.
 
+mod accounts;
 mod alerts;
+mod api;
 mod collections;
 mod projects;
 
@@ -12,17 +14,20 @@ use std::collections::BTreeMap;
 
 use pacer_domain::settings::SettingName;
 use pacer_domain::{SettingChange, UtcMs};
-use pacer_ports::{Batch, Deriver, Store};
+use pacer_ports::{Batch, Deriver, Secret, Store};
 use serde_json::Value;
 
 use crate::check::Held;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::old::OldStore;
 use crate::projects::Here;
 use crate::take_in::Target;
 use crate::{is_marked, mark};
 
+use api::Token;
 use projects::Projects;
+
+pub use api::TokenPlace;
 
 /// When something was said of which the app did not keep when: before any other word, also
 /// one that comes from another machine later.
@@ -37,10 +42,16 @@ pub enum Kind {
     Budget,
     Collection,
     Folders,
+    /// What somebody calls an account.
+    Name,
     Limit,
     Rule,
     /// The day's cost, the day's summary, a reset.
     Alert,
+    /// Of the local API.
+    Port,
+    /// Of the local API. No setting, but as much somebody's choice.
+    Token,
 }
 
 impl Kind {
@@ -51,8 +62,10 @@ impl Kind {
             SettingName::ProjectBudget(_) => Self::Budget,
             SettingName::Collection(_) => Self::Collection,
             SettingName::CollectionFolders(_) => Self::Folders,
+            SettingName::AccountName(_) => Self::Name,
             SettingName::AlertLimit { .. } => Self::Limit,
             SettingName::AlertRule(_) => Self::Rule,
+            SettingName::ApiPort => Self::Port,
             _ => Self::Alert,
         }
     }
@@ -68,6 +81,12 @@ pub enum Left {
     /// A project whose work is also in what the app had as another one. To make it one would
     /// make those two one.
     InAnothers,
+    /// A name that an account switcher gave an account, and nobody in the app.
+    OfTheSwitcher,
+    /// The local API, as here it cannot be at such an address or have such a token.
+    Api,
+    /// The token of the local API, which is open here without one.
+    Token,
     /// It does not say enough, or something that cannot be.
     Unreadable,
 }
@@ -104,12 +123,14 @@ impl Wish {
 
 /// Everything that the app has, each setting once.
 #[derive(Default)]
-struct Wishes {
+struct Wishes<'a> {
     all: BTreeMap<SettingName, Wish>,
+    /// Of the local API, where that is on and has one.
+    token: Option<&'a Secret>,
     left: BTreeMap<Left, u64>,
 }
 
-impl Wishes {
+impl<'a> Wishes<'a> {
     /// Of two for one setting the later one counts.
     fn add(&mut self, mut wish: Wish) {
         match wish.name.settle(&wish.value) {
@@ -126,7 +147,12 @@ impl Wishes {
         *self.left.entry(why).or_default() += 1;
     }
 
-    fn read(old: &OldStore, store: &dyn Store, rules: &dyn Deriver) -> Result<Self> {
+    fn read(
+        old: &'a OldStore,
+        store: &dyn Store,
+        rules: &dyn Deriver,
+        token: &dyn TokenPlace,
+    ) -> Result<Self> {
         let mut wishes = Self::default();
         let mut here = Here::read(store, rules)?;
         let mut projects = Projects::new(old, &mut here)?;
@@ -135,7 +161,11 @@ impl Wishes {
         projects.colors(old, &mut wishes)?;
         projects.budgets(old, &mut wishes)?;
         collections::collections(old, &projects, &mut wishes)?;
+        accounts::names(old, &mut wishes)?;
         alerts::alerts(old, &mut wishes)?;
+        if let Some(preferences) = &old.preferences {
+            api::api(preferences, token, &mut wishes);
+        }
         Ok(wishes)
     }
 }
@@ -178,12 +208,26 @@ impl Said {
 /// Stores what the app has that nobody has said here. The requests have to be in the store,
 /// and their folders looked at: before that nobody knows which projects there are.
 pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
-    let wishes = Wishes::read(old, into.store, into.rules)?;
+    let wishes = Wishes::read(old, into.store, into.rules, into.token)?;
     let said = Said::read(into.store)?;
+    let token = Token::of(&wishes, &said, into.token);
     let mut done = SetUp {
         left: wishes.left,
         ..SetUp::default()
     };
+    match token {
+        // Before the port is set: a daemon opens that at once, and for everybody where there
+        // is no token.
+        Token::Put(token) => {
+            into.token
+                .put(token)
+                .map_err(|it| Error::Token(it.kind()))?;
+            done.stored.insert(Kind::Token, 1);
+        }
+        Token::Holds => {}
+        Token::Otherwise => done.otherwise += 1,
+        Token::Without => *done.left.entry(Left::Token).or_default() += 1,
+    }
     let mut settings = vec![];
     for (name, wish) in wishes.all {
         match said.fate(&wish) {
@@ -212,16 +256,22 @@ pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
     Ok(done)
 }
 
-/// The settings that the app has. Missing is one that neither holds here nor was said
-/// otherwise, and a pair of projects that are still two.
-pub fn check(old: &OldStore, store: &dyn Store, rules: &dyn Deriver) -> Result<Held> {
-    let wishes = Wishes::read(old, store, rules)?;
+/// The settings that the app has, and the token of its API. Missing is one that neither holds
+/// here nor was said otherwise, and a pair of projects that are still two.
+pub fn check(
+    old: &OldStore,
+    store: &dyn Store,
+    rules: &dyn Deriver,
+    token: &dyn TokenPlace,
+) -> Result<Held> {
+    let wishes = Wishes::read(old, store, rules, token)?;
     let said = Said::read(store)?;
+    let is_token_missing = matches!(Token::of(&wishes, &said, token), Token::Put(_));
     let missing = wishes.all.values();
     let missing = missing.filter(|wish| matches!(said.fate(wish), Fate::Store(_)));
     Ok(Held {
-        there: wishes.all.len() as u64,
-        missing: missing.count() as u64,
+        there: wishes.all.len() as u64 + u64::from(wishes.token.is_some()),
+        missing: missing.count() as u64 + u64::from(is_token_missing),
         wrong: 0,
     })
 }

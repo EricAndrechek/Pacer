@@ -129,8 +129,9 @@ fn it_sets_up_what_was_set_up_in_the_app() {
     home.text(&format!("config set alert.rule/r1 {mine}"));
     let said = home.text("import mac-store");
     let expected = "Set up as in the app: 1 pair of projects, 1 color, 2 budgets, 2 collections, \
-                    2 lists of a collection's folders, 2 limits with alerts, 2 rules for \
-                    alerts, 4 alerts for days or resets.";
+                    2 lists of a collection's folders, 2 accounts that you named, 2 limits with \
+                    alerts, 2 rules for alerts, 4 alerts for days or resets, 1 port of the local \
+                    API, 1 token of the local API.";
     assert!(said.contains(expected), "{said}");
     assert!(
         said.contains("  1 that somebody set otherwise here, which counts\n"),
@@ -145,6 +146,50 @@ fn it_sets_up_what_was_set_up_in_the_app() {
     let again = home.text("import mac-store");
     assert!(!again.contains("Set up as in the app"), "{again}");
     assert_eq!(home.text("config"), config);
+}
+
+/// Where `pacer config token` has it, for nobody else to read, and in no answer.
+#[test]
+fn the_token_of_the_api_is_in_its_file_and_nowhere_else() {
+    const TOKEN: &str = "an-invented-token";
+    let home = home("");
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let file = home.data().join("api-token");
+    for _ in 0..2 {
+        let output = home.run("import mac-store");
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert_eq!(output.status.code(), Some(0), "{said}");
+        let set = daemon.json("/v1/settings/api.port").to_string();
+        assert!(set.contains("192.0.2.7"), "{set}");
+        for told in [said, set, home.text("config"), home.text("config token")] {
+            assert!(!told.contains(TOKEN), "{told}");
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), TOKEN);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+    // Every other file of Pacer's, the store with it. The token is found in its own.
+    let mut with = vec![];
+    for entry in fs::read_dir(home.data()).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read(&path).unwrap_or_default(); // a folder or a socket
+        if text.windows(TOKEN.len()).any(|it| it == TOKEN.as_bytes()) {
+            with.push(path);
+        }
+    }
+    assert_eq!(with, [file]);
+
+    // What somebody took away stays away, and is told.
+    home.text("config token remove");
+    let said = home.text("import mac-store");
+    assert!(said.contains("which is open here without one"), "{said}");
+    assert!(!home.data().join("api-token").exists());
 }
 
 #[test]
@@ -209,6 +254,9 @@ fn the_daemon_says_how_an_import_went() {
         import.get("doing").is_none() && import.get("trouble").is_none(),
         "{import}"
     );
+    // By what somebody called them in the app.
+    let accounts = &daemon.json("/v1/accounts")["accounts"];
+    assert_eq!(accounts[0]["label"], "the big one", "{accounts}");
 
     // One that was killed: it neither ended nor runs.
     let half = r#"{"version":"1.0.0","began":1772798400000,"doing":"Requests"}"#;

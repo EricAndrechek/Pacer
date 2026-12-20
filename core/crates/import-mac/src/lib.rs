@@ -28,7 +28,7 @@ pub use check::{Check, Cost, Held, Landed, Requests, Whose, check};
 pub use error::Error;
 pub use old::OldStore;
 pub use requests::Why;
-pub use set_up::{Kind, Left, SetUp, set_up};
+pub use set_up::{Kind, Left, SetUp, TokenPlace, set_up};
 pub use take_in::{AT_ONCE, Step, TakenIn, Target, Took, take_in};
 
 use pacer_domain::{Extras, ProviderId};
