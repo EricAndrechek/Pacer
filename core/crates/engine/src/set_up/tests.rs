@@ -309,3 +309,30 @@ fn what_another_computer_or_a_newer_pacer_said_is_not_for_here() {
     assert_eq!(world.collections(), []);
     assert_eq!(world.color(ACME), None);
 }
+
+#[test]
+fn a_project_has_the_state_that_its_folder_was_in_last() {
+    let world = World::new();
+    let notes = world.folder("/w/notes");
+    let states = || {
+        let known = world.known();
+        let word = |id: &str| known.state(id).map(|state| state.as_str().to_owned());
+        [ACME, GLOBEX, &notes].map(|id| word(id).unwrap_or_default())
+    };
+    assert_eq!(states(), ["repository", "repository", "plain"]);
+    let disk = &world.machine.disk;
+    disk.there.lock().unwrap().remove("/w/globex/app");
+    disk.there.lock().unwrap().remove("/w/notes");
+    world.machine.later(25 * HOUR);
+    world.engine().catch_up(&world.machine.work(), &mut |_| {});
+    assert_eq!(states(), ["repository", "gone", "gone"]);
+    // In many folders, so in none.
+    let agents = world
+        .known()
+        .projects
+        .all()
+        .keys()
+        .find(|it| it.is_of_agents())
+        .cloned();
+    assert_eq!(world.known().state(agents.unwrap().as_str()), None);
+}

@@ -32,6 +32,7 @@ pub enum Command {
     Projects(Vec<OsString>),
     Config(Vec<OsString>),
     Telemetry(Vec<OsString>),
+    Import(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -126,6 +127,7 @@ pacer keeps track of what coding agents use.
   pacer config    everything that can be set: budgets, alerts, collections
   pacer feedback  tells Pacer's makers what is wrong with it
   pacer update    looks for a newer version and installs it
+  pacer import    takes in what the Mac app kept before it used this program
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
   pacer           alone is `pacer report`, once there is something to report
@@ -220,6 +222,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
                  pauses agents at a limit, after showing what it changes, and `pacer doctor` says \
                  whether it works.",
             )),
+            Some("import") => Ok(Command::Import(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {

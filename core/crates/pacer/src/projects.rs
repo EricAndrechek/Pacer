@@ -49,7 +49,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     match task {
         Task::Help => Ok(HELP.to_owned()),
         Task::List { json } => {
-            let all = pacer.answers(|answers| answers.projects())?;
+            let all = pacer.answers(|answers| answers.projects(None))?;
             Ok(if json {
                 to_json(&all) + "\n"
             } else {
