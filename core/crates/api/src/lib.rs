@@ -28,7 +28,8 @@ mod window;
 pub use about::{About, FRESH, Port, SOCKET, Telemetry, source_name};
 pub use accounts::{Account, AccountLimits, AccountUsage, Accounts, UNATTRIBUTED, public_id};
 pub use asked::{
-    Asked, Each, LimitReadings, ProjectIs, ReadingRow, SessionIs, UsedRow, When, WindowIs, write,
+    Asked, Each, LimitReadings, ProjectIs, ReadingRow, SessionIs, SubfolderIs, UsedRow, When,
+    WindowIs, write,
 };
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};

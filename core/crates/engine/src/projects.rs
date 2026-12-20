@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::settings::is_in;
-use pacer_domain::{FolderObservation, ProjectId, Projects, projects_of};
+use pacer_domain::{FolderObservation, FolderState, ProjectId, Projects, UtcMs, projects_of};
 use pacer_ports::{Dim, FolderLooks, Store, StoreResult};
 
 use crate::set_up::choices;
@@ -24,6 +24,8 @@ struct Here {
     folder: String,
     /// That one, and where copies of it are.
     all: BTreeSet<String>,
+    /// What `folder` was found to be, where anybody could tell.
+    state: Option<FolderState>,
 }
 
 impl KnownProjects {
@@ -77,6 +79,11 @@ impl KnownProjects {
     pub fn folder(&self, id: &str) -> Option<&str> {
         let here = self.here.get(&ProjectId::new(id))?;
         Some(&here.folder)
+    }
+
+    /// What was at that folder when somebody looked last.
+    pub fn state(&self, id: &str) -> Option<&FolderState> {
+        self.here.get(&ProjectId::new(id))?.state.as_ref()
     }
 
     /// The projects that are in one of these folders of this computer, or in one like a
@@ -143,7 +150,18 @@ fn here<'f>(
     projects: &Projects,
 ) -> BTreeMap<ProjectId, Here> {
     let mut found = BTreeMap::new();
+    let mut states: BTreeMap<&str, (UtcMs, FolderState)> = BTreeMap::new();
     for folder in folders {
+        if let Some(look) = folder.looks.last() {
+            let (place, state) = match &look.repository {
+                // It stands, also around a folder in it that is gone.
+                Some(repository) => (&repository.main, FolderState::Repository),
+                None => (&look.folder, look.state.clone()),
+            };
+            let told = (look.at, state);
+            let known = states.entry(place).or_insert_with(|| told.clone());
+            *known = told.max(known.clone());
+        }
         let looks: Vec<_> = folder.looks.iter().collect();
         // What is there now. Where a project was before another took its place is no help.
         let Some((_, id)) = projects_of(&folder.writer, &folder.folder, &looks).pop() else {
@@ -169,6 +187,7 @@ fn here<'f>(
             let here = Here {
                 folder: place.to_owned(),
                 all: BTreeSet::new(),
+                state: None,
             };
             (order, here)
         });
@@ -178,6 +197,9 @@ fn here<'f>(
             here.folder = place.to_owned();
         }
     }
-    let found = found.into_iter();
-    found.map(|(id, (_, here))| (id, here)).collect()
+    let found = found.into_iter().map(|(id, (_, mut here))| {
+        here.state = states.remove(&*here.folder).map(|(_, state)| state);
+        (id, here)
+    });
+    found.collect()
 }

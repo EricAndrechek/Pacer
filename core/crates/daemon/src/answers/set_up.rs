@@ -1,5 +1,7 @@
 //! What people set up, and what it comes to.
 
+use std::collections::BTreeSet;
+
 use pacer_api::{
     AllProjects, Budget, Collection, Collections, MaybeOne, Moment, OneSetting, Pair, Project,
     ProjectIs, SCHEMA_VERSION, Setting, Settings, public_id, usd,
@@ -131,14 +133,20 @@ impl Answers<'_> {
             .map_err(|why| format!("{why}\n")))
     }
 
-    /// `/v1/projects`
-    pub fn projects(&self) -> StoreResult<AllProjects> {
+    /// `/v1/projects`, or only those that are `inside` a folder of this computer, or in one
+    /// like that pattern.
+    pub fn projects(&self, inside: Option<&str>) -> StoreResult<AllProjects> {
         let revision = self.store.revision()?.0;
         let known = self.keep.projects(self.store, None)?;
+        let inside: Option<BTreeSet<_>> =
+            inside.map(|folder| known.inside(&[folder.to_owned()]).collect());
         let set_up = SetUp::read(self.store)?;
         let mut budgets = set_up.budgets(self.store, &known, self.zone, self.today())?;
         let mut projects = Vec::new();
         for (id, project) in known.projects.all() {
+            if inside.as_ref().is_some_and(|inside| !inside.contains(id)) {
+                continue;
+            }
             let names = project.names.iter().filter(|name| *name != id);
             let budget = budgets.extract_if(.., |it| it.project == *id).next();
             projects.push(Project {
@@ -148,6 +156,7 @@ impl Answers<'_> {
                     path: known.folder(id.as_str()).map(str::to_owned),
                     repository: known.address(id.as_str()).map(str::to_owned),
                 },
+                state: known.state(id.as_str()).map(|it| it.as_str().to_owned()),
                 also: names.map(ProjectId::to_string).collect(),
                 hex: set_up.color(&known, id).map(str::to_owned),
                 budget: budget.map(|it| budget_of(&it)),
@@ -159,19 +168,44 @@ impl Answers<'_> {
             one: choice.pair.one,
             said_at: Moment(choice.at),
         });
+        let pairs: Vec<_> = pairs.collect();
         let suggestions = known.projects.suggestions().iter().map(|two| MaybeOne {
             project: two.project.to_string(),
             other: two.other.to_string(),
             why: two.why.to_string(),
         });
+        let suggestions: Vec<_> = suggestions.collect();
+        let named = known.folded().into_keys().map(|id| id.to_string());
+        let named = named.chain(
+            pairs
+                .iter()
+                .flat_map(|it| [it.project.clone(), it.other.clone()]),
+        );
+        let others: BTreeSet<_> = named.filter(|id| !known.has(id)).collect();
         Ok(AllProjects {
             schema_version: SCHEMA_VERSION,
             generated_at: Moment(self.now),
             revision,
             projects,
-            pairs: pairs.collect(),
-            suggestions: suggestions.collect(),
+            others: others.iter().map(|id| self.part_of_another(id)).collect(),
+            pairs,
+            suggestions,
         })
+    }
+
+    /// What to show for an id that is no project of its own.
+    fn part_of_another(&self, id: &str) -> ProjectIs {
+        let project = ProjectId::new(id);
+        let place = project.place();
+        let is_here = project
+            .on_machine()
+            .is_some_and(|(writer, _)| writer == self.store.id().as_str());
+        ProjectIs {
+            id: id.to_owned(),
+            name: place.rsplit(['/', '\\']).next().unwrap_or(place).to_owned(),
+            path: is_here.then(|| place.to_owned()),
+            repository: project.is_address().then(|| place.to_owned()),
+        }
     }
 
     /// `/v1/collections`
