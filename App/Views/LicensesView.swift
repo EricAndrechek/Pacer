@@ -31,13 +31,13 @@ enum LicensesWindow {
 
 struct LicensesView: View {
     var body: some View {
-        Notices().frame(minWidth: 520, minHeight: 360)
+        NoticesText().frame(minWidth: 520, minHeight: 360)
     }
 }
 
 /// An `NSTextView`: the texts are 130 kB, which SwiftUI's `Text` would lay out in full. They are
 /// read once for each window, and not whenever something redraws it.
-private struct Notices: NSViewRepresentable {
+private struct NoticesText: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         if let view = scroll.documentView as? NSTextView {
