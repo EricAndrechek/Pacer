@@ -16,7 +16,8 @@ use pacer_daemon::{
 };
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{
-    SystemClock, SystemNotifier, SystemWatcher, background, files, open_app, signals,
+    SystemClock, SystemNotifier, SystemWatcher, background, files, hear_presses_during, open_app,
+    signals,
 };
 use pacer_ports::{Clock, Store};
 
@@ -138,19 +139,22 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         ));
     }
 
-    follow(
-        &Follow {
-            engine: pacer.engine(),
-            agents: &pacer.agents,
-            watcher: &SystemWatcher,
-            before: &|| {
-                pacer.renew_prices();
-                telling.before();
+    let following = hear_presses_during("follow", || {
+        follow(
+            &Follow {
+                engine: pacer.engine(),
+                agents: &pacer.agents,
+                watcher: &SystemWatcher,
+                before: &|| {
+                    pacer.renew_prices();
+                    telling.before();
+                },
+                after: &|fresh| telling.after(fresh),
             },
-            after: &|fresh| telling.after(fresh),
-        },
-        &hub,
-    );
+            &hub,
+        );
+    });
+    following.map_err(|error| cannot("A thread cannot be started", &error))?;
     socket.remove();
     Ok(0)
 }
