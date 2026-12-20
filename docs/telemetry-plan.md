@@ -85,7 +85,7 @@ and once more after an update (`checkin.reason` is `day` or `version`). PostHog 
 | --- | --- |
 | `checkin.day`, `checkin.reason`, `build.config` | |
 | `install.first_seen`, `install.age_days` | the day of the first launch, kept since 0.8.2 |
-| `lifecycle.restarts`, `.unclean_exits`, `.launches_login`, `.launches_manual` | since the last check-in |
+| `lifecycle.restarts`, `.unclean_exits`, `.launches_login`, `.launches_manual` | since the last check-in. `login`: opened by macOS at login, also as one that was open before; `manual`: every other launch, an update's too |
 | `lifecycle.uptime_hours`, `.login_item`, `.sparkle_last_check_hours`, `.update_result`, `.update_result_hours`, `.update_version`, `.update_error`, `.update_delta` | as in "Lifecycle" below |
 | `env.macos`, `.model`, `.model_name`, `.ram_gb`, `.timezone_utc_offset_hours`, `.free_disk_gb_bucket`, `.has_dot_claude`, `.has_config_claude`, `.claude_config_dir_set` | |
 | `env.language`, `.region`, `.currency`, `.measurement`, `.hour_cycle`, `.app_language` | "Locale and language" |

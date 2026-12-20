@@ -83,13 +83,23 @@ launchctl setenv PACER_TELEMETRY off
 start() {
     taskpolicy -c utility tart run --no-graphics --no-audio --no-clipboard --dir "pacer:$SHARE" "$VM" >"$WORK/run.log" 2>&1 &
     RUN=$!
+    at_desktop
+}
+at_desktop() { # at_desktop [start before]: somebody is logged in, as the Dock is there
     for _ in $(seq 1 120); do
         kill -0 "$RUN" 2>/dev/null || { cat "$WORK/run.log"; exit 1; }
-        # The Dock: somebody is logged in.
-        if inside 'pgrep -xq Dock' 2>/dev/null; then inside "$settle"; return; fi
+        if inside "pgrep -xq Dock && [ \"\$(sysctl -n kern.bootsessionuuid)\" != '${1:-}' ]" 2>/dev/null; then inside "$settle"; return; fi
         sleep 2
     done
     echo "the machine does not get to its desktop"; exit 1
+}
+# As a person restarts it. Where it is only switched off, and never was restarted properly before, macOS
+# opens again whatever it noted last, also what was quit since.
+restart() {
+    local before; before=$(inside 'sysctl -n kern.bootsessionuuid')
+    inside '(osascript -e "tell application \"loginwindow\" to «event aevtrrst»" &) >/dev/null 2>&1
+        sleep 3; /tmp/vm/press UserNotificationCenter Allow; sleep 3; /tmp/vm/press loginwindow Restart' || true
+    at_desktop "$before"
 }
 # macOS asks about the first one, so it comes after what looks for questions.
 picture() {
@@ -295,13 +305,8 @@ for was in open closed; do
     check 3 "opened by its icon it is in front with its window, which was $was" "$L in_front Pacer && ! /tmp/vm/shown Pacer"
     picture "3-opened-by-its-icon-$was"
 done
-# The machine is switched off and not shut down, and macOS then opens again what it noted last. It does
-# not note the end of a Pacer without its place in the Dock, so this one has its window open.
-inside "$L quit; defaults write com.apple.loginwindow TALLogoutSavesState -bool false; sleep 5" || true
-inside sync
-tart stop "$VM" --timeout 60 >/dev/null 2>&1 || true
-wait "$RUN" 2>/dev/null || true
-start
+inside "$L /tmp/vm/press Pacer AXCloseButton; sleep 1; quit" || true
+restart
 until_true 60 "$L healthz | grep -q ^ok" || true
 check 3 "after a restart the engine runs, and Pacer is closed" "$L healthz | grep ^ok && ! pgrep -xl Pacer"
 
