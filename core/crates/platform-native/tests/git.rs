@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use pacer_domain::{FolderObservation, FolderState, ProviderId, Repository, UtcMs, WriterId};
-use pacer_platform_native::git::GitFolders;
+use pacer_platform_native::git::{GitFolders, branch};
 use pacer_ports::Folders;
 
 const URL: &str = "https://user:hunter2@git.example/acme/app.git";
@@ -491,4 +491,21 @@ fn the_environment_cannot_point_at_another_repository() {
     let seen = fs::read_to_string(here.root.join("app/commits")).unwrap();
     assert_eq!(seen, here.found("app").first_commits.join(" "));
     assert_ne!(seen, here.found("other").first_commits.join(" "));
+}
+
+#[test]
+fn the_branch_is_that_of_the_worktree_one_is_in() {
+    let place = Scratch::new();
+    place.folder("app/src").git("app", "init");
+    let of = |name: &str| branch(Path::new(&place.path(name)));
+    // Before the first commit too.
+    assert_eq!(of("app/src").as_deref(), Some("main"));
+    place.git("app", "commit --allow-empty -m first");
+    place.git("app", "worktree add -b fix/limits ../beside");
+    assert_eq!(of("beside").as_deref(), Some("fix/limits"));
+    assert_eq!(of("app").as_deref(), Some("main"));
+    place.git("beside", "checkout --detach");
+    assert_eq!(of("beside").as_deref(), Some("HEAD"));
+    assert_eq!(of("home"), None);
+    assert_eq!(of("nowhere"), None);
 }

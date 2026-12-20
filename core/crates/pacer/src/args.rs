@@ -19,6 +19,12 @@ pub enum Command {
     Usage(UsageArgs),
     /// One of the commands around `pacer gate`, which read the rest themselves.
     Gate(Task, Vec<OsString>),
+    /// These two as well.
+    Mode(Vec<OsString>),
+    Feedback(Vec<OsString>),
+    Sessions(SessionsArgs),
+    /// Nothing at all was typed.
+    Nothing,
     Daemon(DaemonArgs),
     /// Reads the rest itself.
     Update(Vec<OsString>),
@@ -40,6 +46,13 @@ pub struct DaemonArgs {
 
 /// [`DaemonArgs::in_background`], as it is typed.
 pub const IN_BACKGROUND: &str = "in-background";
+
+/// `pacer sessions`
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionsArgs {
+    /// The start of its id.
+    pub account: Option<String>,
+}
 
 /// `pacer usage`, as it was typed. Dates are read later, when it is known what day
 /// it is.
@@ -90,7 +103,7 @@ impl By {
     }
 }
 
-const HELP: &str = "\
+pub const HELP: &str = "\
 pacer keeps track of what coding agents use.
 
   pacer setup     connects Pacer to Claude Code, after showing what it changes
@@ -103,15 +116,19 @@ pacer keeps track of what coding agents use.
   pacer wait      sleeps until there is room again
   pacer report    every limit, how full it is and when it resets
   pacer accounts  the same by login
+  pacer sessions  the sessions of the last hour: their login, project and branch
   pacer safecap   at how many percent each limit makes work stop
   pacer json      the limits, for programs
+  pacer mode      whether agents in a session see how much of a limit is used
   pacer daemon    reads what is new as it comes, and answers other programs
   pacer online    what the daemon asks servers for, and whether it does
   pacer telemetry what it tells Pacer's makers, and whether it does
   pacer config    everything that can be set: budgets, alerts, collections
+  pacer feedback  tells Pacer's makers what is wrong with it
   pacer update    looks for a newer version and installs it
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
+  pacer           alone is `pacer report`, once there is something to report
 
 It reads what Claude Code leaves on this computer and keeps it in a store of its
 own. Nothing has to be running. Only the daemon uses the network by itself:
@@ -170,9 +187,19 @@ How Pacer.app starts it, as nothing else there can say so:
                      nothing else of Pacer's
 ";
 
+const SESSIONS_HELP: &str = "\
+pacer sessions: the sessions that were used in the last hour, the last one
+first. Each line has: active (within the last five minutes) or recent, the
+login that it uses, its project with the branch that is checked out there now,
+its model, the project's folder and where its repository comes from.
+
+  --account ID       only this login's; the start of its id will do
+";
+
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
     match words.next().map_err(misused)? {
-        None | Some(Short('h') | Long("help")) => Ok(Command::Help(HELP)),
+        None => Ok(Command::Nothing),
+        Some(Short('h') | Long("help")) => Ok(Command::Help(HELP)),
         Some(Short('V') | Long("version")) => Ok(Command::Version),
         Some(Value(word)) => match word.to_str() {
             Some("usage") => usage(words),
@@ -184,6 +211,15 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("projects") => Ok(Command::Projects(rest(words)?)),
             Some("config") => Ok(Command::Config(rest(words)?)),
             Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),
+            Some("mode") => Ok(Command::Mode(rest(words)?)),
+            Some("feedback") => Ok(Command::Feedback(rest(words)?)),
+            Some("sessions") => sessions(words),
+            // Of 0.9, whose skill named it.
+            Some("plugin") => Err(Failure::misused(
+                "There is no `pacer plugin` any more. `pacer setup --agents` adds the plugin that \
+                 pauses agents at a limit, after showing what it changes, and `pacer doctor` says \
+                 whether it works.",
+            )),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {
@@ -216,6 +252,18 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
         }
     }
     Ok(Command::Daemon(asked))
+}
+
+fn sessions(mut words: lexopt::Parser) -> Result<Command, Failure> {
+    let mut asked = SessionsArgs::default();
+    while let Some(word) = words.next().map_err(misused)? {
+        match word {
+            Short('h') | Long("help") => return Ok(Command::Help(SESSIONS_HELP)),
+            Long("account") => once(&mut asked.account, "--account", words.value())?,
+            other => return Err(misused(other.unexpected())),
+        }
+    }
+    Ok(Command::Sessions(asked))
 }
 
 fn usage(mut words: lexopt::Parser) -> Result<Command, Failure> {
@@ -382,6 +430,9 @@ mod tests {
             "usage --top many",
             "usage --top 5 --json",
             "usage --json=yes",
+            "sessions now",
+            "sessions --account",
+            "plugin status",
             "daemon now",
             "daemon --port 7223",
             "daemon --widget-file",
@@ -394,12 +445,13 @@ mod tests {
 
     #[test]
     fn help_and_version() {
-        assert_eq!(parse(""), Ok(Command::Help(HELP)));
+        assert_eq!(parse(""), Ok(Command::Nothing));
         assert_eq!(parse("--help"), Ok(Command::Help(HELP)));
+        assert_eq!(parse("sessions -h"), Ok(Command::Help(SESSIONS_HELP)));
         assert_eq!(parse("usage 7d --help"), Ok(Command::Help(USAGE_HELP)));
         assert_eq!(parse("-V"), Ok(Command::Version));
         assert_eq!(parse("daemon -h"), Ok(Command::Help(DAEMON_HELP)));
-        for line in [HELP, USAGE_HELP, DAEMON_HELP]
+        for line in [HELP, USAGE_HELP, DAEMON_HELP, SESSIONS_HELP]
             .into_iter()
             .flat_map(str::lines)
         {

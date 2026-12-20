@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::crash::Crash;
+use crate::feedback::Feedback;
 use crate::problem::Noticed;
 use crate::words::{Command, PauseEnd};
 
@@ -24,6 +25,7 @@ const MOST: u64 = 96 * 1024;
 pub enum Note {
     Crash(Crash),
     Problem(Noticed),
+    Feedback(Feedback),
     Ran(Ran),
     Pause(PauseEnd),
 }
@@ -40,7 +42,7 @@ pub struct Ran {
 impl Note {
     /// Under the switch for crashes, and not the one for usage.
     pub fn is_of_crashes(&self) -> bool {
-        matches!(self, Self::Crash(_) | Self::Problem(_))
+        matches!(self, Self::Crash(_) | Self::Problem(_) | Self::Feedback(_))
     }
 }
 

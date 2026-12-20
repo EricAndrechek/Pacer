@@ -1,6 +1,7 @@
 //! The commands as people and scripts start them: the screen, the clock, and what the
 //! store knows.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -16,10 +17,11 @@ use pacer_platform_native::{Locations, local_zone};
 use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
 
 use super::known::{Io, Known, Trouble};
-use super::{Env, Task, answer, rotation};
+use super::{Env, Exit, Task, answer, rotation, state_file};
 use crate::clock::clock;
 use crate::online::login_at;
 use crate::open::{Pacer, locations};
+use crate::{Failure, reports};
 
 /// How often a wait looks whether there is anything new. Looking costs two small reads.
 const GLANCE: i64 = 2_000;
@@ -27,7 +29,7 @@ const GLANCE: i64 = 2_000;
 const MOMENT: i64 = 1_000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
-pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
+pub fn run(task: Task, words: Vec<OsString>) -> u8 {
     if let Ok(places) = Locations::find()
         && let Err(refused) = crate::open::root_in_the_home_of_another(&places)
     {
@@ -39,10 +41,7 @@ pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
         );
         return 2;
     }
-    let all = std::env::vars_os();
-    let texts =
-        all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
-    let env: Env = texts.collect();
+    let env = variables();
     let clock = clock();
     let UtcMs(now) = clock.now();
     // No window that can be slept to resets later.
@@ -51,6 +50,32 @@ pub fn run(task: Task, words: Vec<std::ffi::OsString>) -> u8 {
     let mut known = FromStore::new(clock.clone(), env.clone(), None);
     let mut io = Screen { clock };
     answer(task, &mut words, &env, &mut io, &mut known, &zone).0
+}
+
+/// `pacer mode`
+pub fn mode(words: &[OsString]) -> Result<u8, Failure> {
+    // It writes in that home too.
+    locations()?;
+    let mut io = Screen { clock: clock() };
+    let Exit(code) = super::mode::answer(words, &variables(), &mut io);
+    Ok(code)
+}
+
+/// `pacer feedback`
+pub fn feedback(words: &[OsString]) -> Result<u8, Failure> {
+    locations()?;
+    let env = variables();
+    let file = state_file(None, &env);
+    let mut io = Screen { clock: clock() };
+    let pass_on = &reports::feedback;
+    let Exit(code) = super::feedback::answer(words, &env, &mut io, &file, pass_on);
+    Ok(code)
+}
+
+fn variables() -> Env {
+    let all = std::env::vars_os();
+    all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
 }
 
 struct Screen {
