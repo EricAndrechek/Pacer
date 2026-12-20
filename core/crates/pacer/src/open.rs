@@ -36,9 +36,17 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// A number that is larger in a later build: the app's script has one compiled in, as several
 /// of the app's versions can have one of this program's.
 pub fn build() -> Option<u64> {
-    let tried = reports::trial("BUILD");
+    let tried = trial("BUILD");
     let built = tried.as_deref().or(option_env!("PACER_BUILD"));
     built?.parse().ok()
+}
+
+/// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
+/// for it is missing.
+pub fn trial(name: &str) -> Option<String> {
+    let is_one = cfg!(any(debug_assertions, pacer_trial));
+    let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
+    value.ok()
 }
 
 /// While a daemon reads a long history for the first time, a command that wants all of
