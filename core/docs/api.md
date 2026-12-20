@@ -101,8 +101,8 @@ that is logged in.
 
 `dataSource.trouble` is about the account asked for, else the one that is logged in. Sessions on
 this computer tell of limits too, so it matters only once `lastSampleAt` is old. It has `why`, and
-`nextTryAt` where it is known when the server is asked again. Of an account with several logins
-it is there when none of them gets an answer.
+where the server is left alone for a while, `nextTryAt`, before which it is not asked again. Of an
+account with several logins it is there when none of them gets an answer.
 
 | `why` | |
 | --- | --- |

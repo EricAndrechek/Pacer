@@ -275,12 +275,12 @@ fn what_keeps_the_server_from_saying_it_is_known() {
     let unreached = Hindrance::Unanswered(Outcome::NoNetwork, again);
     assert_eq!(of(&world, None), Some(Some(unreached)));
     world.server.is_of(TOKEN, "acme");
-    world.run(10 * MINUTE);
+    world.run(11 * MINUTE);
     assert_eq!(of(&world, None), None);
     assert_eq!(of(&world, Some("acme")), Some(None));
 
     world.server.refuses(TOKEN, 429);
-    world.run(6 * MINUTE);
+    world.run(10 * MINUTE);
     let Some(Some(Hindrance::Unanswered(Outcome::TooOften, Some(next)))) = of(&world, Some("acme"))
     else {
         panic!("{:?}", of(&world, Some("acme")));
