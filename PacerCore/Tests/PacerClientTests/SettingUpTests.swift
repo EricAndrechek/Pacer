@@ -14,6 +14,15 @@ import Testing
         return (PacerClient(socket: daemon.socket), daemon)
     }
 
+    @Test func aNameInOneText() {
+        let one = SettingName(key: "alerts.muted_until/claude-code/anthropic%2Facme%251/week")
+        #expect(one == .alertsMutedUntil(agent: "claude-code", account: "anthropic/acme%1", limit: "week"))
+        // Where nobody knows whose the limit is.
+        #expect(SettingName(key: "alerts.muted_until/claude-code//week")?.about == ["claude-code", "", "week"])
+        #expect(SettingName(key: "alerts.on") == .alertsOn)
+        #expect(SettingName(key: "") == nil && SettingName(key: "alerts.on/%z") == nil)
+    }
+
     @Test func allOfThem() async throws {
         let (client, daemon) = try client(of: "settings.json")
         defer { daemon.stop() }

@@ -17,6 +17,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
     private lazy var statusItem = StatusItem(actions: .init(
         openPacer: { [dashboard] in dashboard.show(from: .menu) },
         openSettings: { [dashboard] in dashboard.show(.settings, from: .settings) }))
+    /// Kept here, as macOS does not.
+    private lazy var notices = NoticesInFront { [dashboard] in dashboard.show(from: .notification) }
 
     /// In a diagnostic run only: whatever macOS wants opened is for the user's Pacer.
     private lazy var handoff = DiagnosticLaunchHandoff.makeCoordinator()
@@ -61,7 +63,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Log.write("Lifecycle", "launched")
         if LaunchMode.isDiagnosticRun { return runDiagnostic() }
 
-        UNUserNotificationCenter.current().delegate = NoticesInFront.shared
+        UNUserNotificationCenter.current().delegate = notices
         Task { await Engine.keepCounting() }
         Engine.lookAfter()
         CoreFeed.shared.start()
