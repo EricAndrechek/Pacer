@@ -129,7 +129,8 @@ jobs:
         if: success() || failure()
         run: |
           set -o pipefail
-          xcodebuild \
+          log="$RUNNER_TEMP/xcodebuild.log"
+          if ! xcodebuild \
             -project Pacer.xcodeproj \
             -scheme Pacer \
             -configuration Debug \
@@ -137,5 +138,10 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build \
-            | (xcbeautify --renderer github-actions || cat)
+            build 2>&1 | tee "$log" \
+            | (xcbeautify --renderer github-actions || cat); then
+            # It leaves out what it does not know, as a compiler that crashed.
+            echo "::group::What xcodebuild itself said, around each error"
+            grep -nE -B2 -A40 'error:|Stack dump|^The following build commands failed' "$log" | tail -400
+            exit 1
+          fi

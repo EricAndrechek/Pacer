@@ -135,7 +135,7 @@ import Testing
             Self.reading("seven_day", "12 14:00", 90, resets: "12 15:00"),
             Self.reading("seven_day", "12 16:00", 1, resets: resets),
             // The server says it some seconds differently each time.
-            #"{"window":"seven_day","at":"2026-10-12T16:20:00Z","usedPercent":5,"resetsAt":"2026-10-19T14:59:59.7Z"}"#,
+            #"{"window":"seven_day","at":"2026-10-12T16:20:00Z","usedPercent":5,"resetsAt":"2026-10-19T14:59:58Z"}"#,
             Self.reading("seven_day", "15 19:55", 40, resets: resets),
         ])
         #expect(asked.questions.filter { $0.hasPrefix("/v1/limits/readings") } == [
