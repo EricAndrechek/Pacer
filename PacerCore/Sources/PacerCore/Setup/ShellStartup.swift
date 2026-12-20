@@ -30,14 +30,22 @@ public struct ShellStartup: Sendable {
         self.init(home: home, files: files)
     }
 
-    /// One file has a line, not a comment, that holds `.local/bin`. If in doubt, no.
+    /// One file has a line, not a comment, with the folder in it. If in doubt, no.
     public var looksInLocalBin: Bool {
         files.contains { readable($0)?.contains(where: Self.isPathLine) == true }
     }
 
+    /// The folder itself, or the `env` beside the programs that uv's installer reads in to put it
+    /// on the PATH. A line that only starts a program there (`eval "$(~/.local/bin/mise activate)"`)
+    /// says nothing of the PATH.
     private static func isPathLine(_ line: Substring) -> Bool {
         let text = line.drop { $0 == " " || $0 == "\t" }
-        return !text.hasPrefix("#") && text.contains(".local/bin")
+        guard !text.hasPrefix("#") else { return false }
+        return text.components(separatedBy: ".local/bin").dropFirst().contains { after in
+            let isOfAName = { (c: Character) in c.isLetter || c.isNumber || "._-".contains(c) }
+            guard after.hasPrefix("/") else { return !(after.first.map(isOfAName) ?? false) }
+            return ["", "env", "env.fish"].contains(String(after.dropFirst().prefix(while: isOfAName)))
+        }
     }
 
     private func readable(_ file: URL) -> [Substring]? {

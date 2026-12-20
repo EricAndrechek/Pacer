@@ -196,6 +196,8 @@ import Testing
     @Test(arguments: [
         ("a comment is no PATH", "  # export PATH=$HOME/.local/bin:$PATH\n"),
         ("another folder", "export PATH=$HOME/bin:$PATH\n"),
+        ("a folder that only begins so", "export PATH=$HOME/.local/bin-old:$PATH\n"),
+        ("a program that is started there", "eval \"$(~/.local/bin/mise activate zsh)\"\nalias g=~/.local/bin/gate\n"),
     ])
     func withoutAnyLineThatHoldsItThePasswordIsAsked(_ why: String, _ text: String) throws {
         let link = try link()
@@ -205,6 +207,17 @@ import Testing
         try write(text, to: ".zshrc")
         #expect(link.place == link.shared, Comment(rawValue: why))
         #expect(link.needsPassword)
+    }
+
+    @Test(arguments: [
+        "path=(\n  ~/.local/bin\n  $path\n)\n",
+        "export PATH=\"$HOME/.local/bin/:$PATH\"\n",
+        ". \"$HOME/.local/bin/env\"\n",
+        "~/.local/bin/mise activate; PATH=~/.local/bin:$PATH\n",
+    ])
+    func theWaysItIsPutOnThePath(_ text: String) throws {
+        try write(text, to: ".zshrc")
+        #expect(ShellStartup(home: home, files: [home.appending(path: ".zshrc")]).looksInLocalBin)
     }
 
     @Test func withoutTheFolderOrWithAFileThatIsTooBigItIsNotUsed() throws {
