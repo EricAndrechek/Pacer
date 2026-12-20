@@ -5,9 +5,10 @@
 //! what a command does, only at once and without being asked: with no daemon every
 //! command still catches up for itself.
 //!
-//! Threads that wait, and no async runtime. There are eight at rest, one more where the API has
+//! Threads that wait, and no async runtime. There are nine at rest, one more where the API has
 //! a port, one where telemetry comes in and one where the Mac's widgets are drawn
-//! ([`keep_widgets`]), and one for each connection, of which this computer has a handful.
+//! ([`keep_widgets`]), and one for each connection, of which this computer has a handful. One of
+//! them tells somebody what there is to tell ([`say_alerts`]).
 //!
 //! [`follow`] takes in, on the thread it is called on. [`Server`] answers, on others: at the
 //! socket always, and at a port where somebody set one ([`keep_port`]).
@@ -16,6 +17,7 @@
 //! [`run_errands`] asks servers, as far as they may be asked, and sends what it hears the
 //! same way. [`renew`] ends it all when there is a newer Pacer.
 
+mod alerts;
 pub mod answers;
 mod bell;
 mod door;
@@ -38,10 +40,11 @@ mod testing;
 mod token;
 mod widgets;
 
+pub use alerts::{Alerting, say_alerts};
 pub use door::{Door, OnlyOne, only_one};
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
 pub use follow::{Follow, follow};
-pub use hub::{Hub, Parts};
+pub use hub::{Hub, OnDisk, Parts};
 pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use port::keep_port;

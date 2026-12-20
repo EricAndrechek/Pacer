@@ -11,6 +11,8 @@ mod config;
 mod daemon;
 mod doctor;
 mod gate;
+mod import;
+mod imported;
 mod missing;
 mod online;
 mod open;
@@ -99,6 +101,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Projects(words) => print(&projects::run(words)?),
         Command::Config(words) => print(&config::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),
+        Command::Import(words) => imported::run(words),
     }
 }
 

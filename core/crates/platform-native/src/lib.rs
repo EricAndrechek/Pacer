@@ -15,6 +15,7 @@ pub mod keychain;
 #[cfg(unix)]
 pub mod launchd;
 mod locations;
+mod notices;
 pub mod process;
 mod programs;
 #[cfg(unix)]
@@ -28,6 +29,7 @@ mod zone;
 pub use clock::SystemClock;
 pub use host::ThisHost;
 pub use locations::{Locations, Unclear};
+pub use notices::{SystemNotifier, open_app};
 pub use programs::{ask, version_of};
 pub use watch::SystemWatcher;
 pub use zone::local_zone;

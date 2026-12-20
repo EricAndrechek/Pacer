@@ -1,14 +1,19 @@
 //! What the thread that takes things in and those that answer have in common.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{About, Changed, Changes, Port, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_api::{
+    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, Snapshot, StoreNow,
+    Telemetry, Transcripts, WindowNames, seconds_between,
+};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, UtcMs, Zone};
-use pacer_engine::{self as engine, Current, Freshness, News};
-use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic};
+use pacer_engine::{self as engine, Current, Engine, Freshness, News};
+use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
 use serde_json::Value;
 
 use crate::answers::Answers;
@@ -24,6 +29,9 @@ const FRESH_MS: i64 = 60 * 1000;
 /// For what was just written to be in the store, before a command is told that it may
 /// answer from that. A command that hears nothing in this time looks for itself.
 const HURRY: Duration = Duration::from_millis(100);
+
+/// Somebody waits for what they set, and a command that writes is soon done.
+pub(crate) const TO_SET: Duration = Duration::from_secs(10);
 
 /// For [`crate::keep_port`] to do as a setting says. Longer than that takes, also where the
 /// old door has to be closed first.
@@ -44,6 +52,19 @@ pub struct Parts {
     pub say: Box<dyn Fn(&str) + Send + Sync>,
 }
 
+/// Looks at them, and at what takes longer only once everything is read: until then it is asked
+/// every second.
+pub type LookOnDisk = Box<dyn Fn(bool) -> OnDisk + Send + Sync>;
+
+/// What only files say, for `/v1/store`.
+#[derive(Debug, Default)]
+pub struct OnDisk {
+    /// The store with what belongs to it.
+    pub bytes: u64,
+    pub transcripts: Option<Transcripts>,
+    pub import: Option<Import>,
+}
+
 pub struct Hub {
     parts: Parts,
     pub bell: Bell,
@@ -51,6 +72,7 @@ pub struct Hub {
     state: Mutex<State>,
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
+    on_disk: OnceLock<LookOnDisk>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -78,7 +100,12 @@ struct State {
     changed: BTreeMap<Changed, Revision>,
     up_to_date: Vec<String>,
     folders_left: usize,
+    /// Everything that was there when this daemon began was looked at.
+    read_all: bool,
+    /// Until then.
+    reading: Option<Reading>,
     telemetry: Option<Telemetry>,
+    notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
     /// followed.
     port: Port,
@@ -109,8 +136,8 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
         Topic::Accounts => &[Changed::Accounts],
         // A project of another machine can be called by that one's name.
         Topic::Machines => &[Changed::Projects],
-        // Somebody may have said that two projects are one.
-        Topic::Settings => &[Changed::Settings, Changed::Projects],
+        // Somebody may have said that two projects are one, or what they call an account.
+        Topic::Settings => &[Changed::Settings, Changed::Projects, Changed::Accounts],
         Topic::Gaps => &[Changed::Gaps],
         // Every request names its folder. It is news once that was looked at.
         Topic::Folders => &[],
@@ -130,6 +157,7 @@ impl Hub {
             state: Mutex::default(),
             told: Condvar::new(),
             snapshot: Mutex::new(None),
+            on_disk: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -204,6 +232,50 @@ impl Hub {
         }
     }
 
+    /// Everything was looked at once, so that what comes from now on is news.
+    pub(crate) fn has_read_all(&self) {
+        let mut state = self.state();
+        if !state.read_all {
+            state.read_all = true;
+            state.reading = None;
+            state.times.news += 1;
+            self.told.notify_all();
+        }
+    }
+
+    pub(crate) fn read_all(&self) -> bool {
+        self.state().read_all
+    }
+
+    /// How far the first look is, which is no news to anybody but who asks.
+    pub(crate) fn is_reading(&self, reading: Reading) {
+        let mut state = self.state();
+        if !state.read_all {
+            state.reading = Some(reading);
+        }
+    }
+
+    /// Who knows what the store takes on the disk. Said once, before anybody asks.
+    pub fn on_disk(&self, look: LookOnDisk) {
+        let _ = self.on_disk.set(look);
+    }
+
+    pub(crate) fn store_now(&self) -> StoreNow {
+        let is_read = self.state().read_all;
+        let on_disk = self.on_disk.get().map(|look| look(is_read));
+        let on_disk = on_disk.unwrap_or_default();
+        let state = self.state();
+        StoreNow {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.clock().now()),
+            bytes: on_disk.bytes,
+            transcripts: on_disk.transcripts,
+            is_read: state.read_all,
+            reading: state.reading,
+            import: on_disk.import,
+        }
+    }
+
     /// What answers of revision `since` can be wrong about by now: everything, when that is
     /// not known.
     pub(crate) fn changes_since(&self, since: Option<Revision>) -> Changes {
@@ -225,6 +297,11 @@ impl Hub {
     /// Writes down how it stands with telemetry, which is no news to anybody.
     pub(crate) fn telemetry(&self, change: impl FnOnce(&mut Option<Telemetry>)) {
         change(&mut self.state().telemetry);
+    }
+
+    /// Writes down whether notices are shown here, as [`About::notices`] has it.
+    pub(crate) fn notices(&self, word: Option<&'static str>) {
+        self.state().notices = word.map(Into::into);
     }
 
     /// So many messages are lost, as more came than could be stored.
@@ -326,6 +403,7 @@ impl Hub {
             up_to_date: state.up_to_date.clone(),
             folders_left: state.folders_left,
             telemetry: state.telemetry.clone(),
+            notices: state.notices.clone(),
             port,
             ..self.parts.about.clone()
         }
@@ -393,11 +471,39 @@ impl Hub {
         Reply::not_yet()
     }
 
+    /// Has the thread that writes do `what`. What became of it comes here, or nothing when
+    /// all is over.
+    pub(crate) fn want<T: Send + 'static>(
+        &self,
+        what: impl FnOnce(&Engine, &Hub) -> StoreResult<T> + Send + 'static,
+    ) -> Receiver<StoreResult<T>> {
+        let (answer, told) = sync_channel(1);
+        self.bell.want(Box::new(move |engine, hub| {
+            // Nobody may be waiting any more.
+            let _ = answer.send(what(engine, hub));
+        }));
+        told
+    }
+
+    pub(crate) fn want_set(
+        &self,
+        name: SettingName,
+        value: Option<Value>,
+    ) -> Receiver<StoreResult<()>> {
+        self.want(move |engine, hub| {
+            let (value, stopping) = (value.as_ref(), hub.bell.stopping());
+            let news = engine.change(&name, value, WriterRole::Daemon, TO_SET, stopping)?;
+            // First, so that whoever asked finds it in every answer from now on.
+            hub.announce(&news);
+            Ok(())
+        })
+    }
+
     /// Sets `name`, or takes back with `None` what was said of it. It is in the store and in
     /// every answer when this returns, or nothing was changed and there is something to say.
     pub(crate) fn change(&self, name: SettingName, value: Option<Value>) -> Result<(), Reply> {
-        match self.bell.want(name, value).recv() {
-            Ok(Ok(_)) => Ok(()),
+        match self.want_set(name, value).recv() {
+            Ok(Ok(())) => Ok(()),
             Ok(Err(StoreError::Invalid(why))) => Err(Reply::text(400, format!("{why}\n"))),
             Ok(Err(error)) => {
                 self.say(&format!("A setting was not changed: {error}."));

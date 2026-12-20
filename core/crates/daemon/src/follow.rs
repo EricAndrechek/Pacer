@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pacer_api::source_name;
+use pacer_api::{Reading, source_name};
 use pacer_domain::{Fact, UtcMs};
-use pacer_engine::{Engine, Freshness, SourceReport, State, Work};
-use pacer_ports::{Batch, PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
+use pacer_engine::{Engine, Freshness, Progress, SourceReport, State, Work};
+use pacer_ports::{Batch, PlatformError, Portion, Provider, Wake, WatchGuard, Watcher, WriterRole};
 
 use crate::bell::MOST_PUSHED;
 use crate::hub::Hub;
@@ -46,9 +46,6 @@ const LOOKING: Duration = Duration::from_secs(2);
 /// What a command is taking in at this moment is in the store when it is done.
 const PATIENCE: Duration = Duration::from_millis(300);
 
-/// Somebody waits for what they set, and a command that writes is soon done.
-const TO_SET: Duration = Duration::from_secs(10);
-
 /// What there is to take in, and with what.
 pub struct Follow<'a> {
     pub engine: Engine<'a>,
@@ -67,7 +64,7 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
     let bell = &hub.bell;
     let mut earliest = UtcMs(i64::MIN);
     loop {
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         following.look();
         bell.wait(duration(
             following.due().0.saturating_sub(following.now().0),
@@ -114,6 +111,8 @@ struct Source {
     /// Everything that was there at the last look is in the store. What could not be read
     /// was not, and a command finds out and says so by looking for itself.
     complete: bool,
+    /// All of it was looked at once.
+    was_read: bool,
     /// When to look at everything again.
     due: UtcMs,
     /// What was last said about it, so that it is said once.
@@ -134,6 +133,7 @@ impl<'a> Following<'a> {
                 }],
                 watched: None,
                 complete: false,
+                was_read: false,
                 due: UtcMs(i64::MIN),
                 said: None,
             })
@@ -159,18 +159,9 @@ impl<'a> Following<'a> {
     }
 
     /// Only one thread writes, so what people set up is written here too, before all else.
-    fn set_what_is_wanted(&self) {
+    fn do_what_is_wanted(&self) {
         for wanted in self.hub.bell.take_wanted() {
-            let (name, value) = (&wanted.name, wanted.value.as_ref());
-            let stopping = self.hub.bell.stopping();
-            let engine = &self.with.engine;
-            let news = engine.change(name, value, WriterRole::Daemon, TO_SET, stopping);
-            // First, so that whoever asked finds it in every answer from now on.
-            if let Ok(news) = &news {
-                self.hub.announce(news);
-            }
-            // Nobody may be waiting any more.
-            let _ = wanted.answer.send(news);
+            wanted(&self.with.engine, self.hub);
         }
     }
 
@@ -191,8 +182,12 @@ impl<'a> Following<'a> {
             // The first look at a long history does not tell what the others take.
             let took = if source.complete { took } else { 0 };
             source.complete = is_complete;
+            source.was_read |= fresh.state == State::CaughtUp;
             source.due = UtcMs(now.0 + source.next_look(&fresh.state, took));
             self.tell(&fresh);
+        }
+        if self.sources.iter().all(|source| source.was_read) {
+            self.hub.has_read_all();
         }
     }
 
@@ -272,7 +267,15 @@ impl<'a> Following<'a> {
             looking: LOOKING,
             stopping: self.hub.bell.pausing(),
         };
-        let fresh = self.with.engine.catch_up(&work, &mut |_| {});
+        let fresh = self.with.engine.catch_up(&work, &mut |progress| {
+            if let Progress::Reading {
+                files: Some(Portion { files, of }),
+                ..
+            } = progress
+            {
+                self.hub.is_reading(Reading { files, of });
+            }
+        });
         (self.with.after)(&fresh);
         fresh
     }

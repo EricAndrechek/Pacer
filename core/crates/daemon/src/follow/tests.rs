@@ -78,6 +78,7 @@ impl UsageSource for Folder {
         }
         out(Batch {
             facts: self.facts.lock().unwrap().clone(),
+            portion: Some(Portion { files: 1, of: 1 }),
             ..Batch::default()
         })?;
         Ok(Pass {
@@ -251,6 +252,24 @@ fn what_changes_is_taken_in_and_told() {
         assert_eq!(world.folder.asked(), [None]);
     });
     assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn how_far_the_first_look_is_is_said_until_it_is_done() {
+    let world = World::new();
+    let now = || world.hub.store_now();
+    assert!(!now().is_read && now().reading.is_none());
+    let half = Reading { files: 3, of: 10 };
+    let hub = Arc::clone(&world.hub);
+    *world.folder.meanwhile.lock().unwrap() = Some(Box::new(move || hub.is_reading(half)));
+    world.hub.is_reading(Reading { files: 1, of: 10 });
+    assert_eq!(now().reading, Some(Reading { files: 1, of: 10 }));
+    world.follow(|following| following.look());
+    assert!(now().is_read);
+    assert_eq!(now().reading, None);
+    // What comes later is no history to wait for.
+    world.hub.is_reading(half);
+    assert_eq!(now().reading, None);
 }
 
 #[test]
@@ -625,27 +644,28 @@ fn what_somebody_sets_is_in_every_answer_once_they_hear_of_it() {
     world.follow(|following| {
         following.look();
         let revision = world.store.revision().unwrap();
-        let told = world.hub.bell.want(name.clone(), Some(true.into()));
+        let told = world.hub.want_set(name.clone(), Some(true.into()));
         assert!(told.try_recv().is_err());
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         told.try_recv().unwrap().unwrap();
         assert!(is_on(&world, &name) && !world.hub.bell.is_pausing());
         let topics = world.hub.changes_since(Some(revision)).topics;
-        // Two projects may have been made one.
-        assert_eq!(topics, [Changed::Projects, Changed::Settings]);
+        // Two projects may have been made one, and an account may have another name.
+        let changed = [Changed::Accounts, Changed::Projects, Changed::Settings];
+        assert_eq!(topics, changed);
         // Nothing of it is waiting to be taken in.
         assert_eq!(world.hub.bell.waiting_since(), None);
 
         // Either it is done, or whoever asked hears that it is not.
         let busy = world.store.writer(WriterRole::Command).unwrap();
-        let told = world.hub.bell.want(name.clone(), None);
-        following.set_what_is_wanted();
+        let told = world.hub.want_set(name.clone(), None);
+        following.do_what_is_wanted();
         assert!(told.try_recv().unwrap().is_err());
         drop(busy);
         assert!(is_on(&world, &name));
-        let told = world.hub.bell.want(name.clone(), None);
+        let told = world.hub.want_set(name.clone(), None);
         world.hub.stop();
-        assert!(told.recv().is_err() && world.hub.bell.want(name, None).recv().is_err());
+        assert!(told.recv().is_err() && world.hub.want_set(name, None).recv().is_err());
     });
 }
 
@@ -656,19 +676,19 @@ fn whoever_sets_something_does_not_wait_for_a_long_history() {
     let name = SettingName::AlertsOn;
     let wants = |world: &World| {
         let (hub, name) = (Arc::clone(&world.hub), name.clone());
-        let wants = move || drop(hub.bell.want(name, Some(true.into())));
+        let wants = move || drop(hub.want_set(name, Some(true.into())));
         *world.folder.meanwhile.lock().unwrap() = Some(Box::new(wants));
     };
     world.follow(|following| {
         wants(&world);
         following.look();
-        assert!(!world.is_up_to_date());
+        assert!(!world.is_up_to_date() && !world.hub.read_all());
         assert_eq!(world.output(), 0);
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         assert!(is_on(&world, &name));
         // And goes on at once.
         following.look();
-        assert!(world.is_up_to_date());
+        assert!(world.is_up_to_date() && world.hub.read_all());
         assert_eq!(world.output(), 5);
 
         wants(&world);
@@ -676,7 +696,7 @@ fn whoever_sets_something_does_not_wait_for_a_long_history() {
         world.change();
         following.take_changes();
         assert!(world.hub.bell.waiting_since().is_some());
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         following.take_changes();
         assert_eq!(world.output(), 10);
         assert_eq!(world.hub.bell.waiting_since(), None);

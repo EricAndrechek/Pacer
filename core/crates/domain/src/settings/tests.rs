@@ -17,7 +17,7 @@ fn examples() -> Vec<(SettingName, SettingChange, &'static str)> {
 #[test]
 fn the_page_shows_settings_as_they_are_stored() {
     let examples = examples();
-    assert_eq!(examples.len(), 15);
+    assert_eq!(examples.len(), 16);
     for (name, change, line) in examples {
         let value = change.value.unwrap();
         let value = name
@@ -40,7 +40,7 @@ fn names() -> Vec<SettingName> {
 fn the_page_has_every_name() {
     let page = include_str!("../../../../docs/settings.md");
     let words: std::collections::BTreeSet<_> = names().iter().map(SettingName::word).collect();
-    assert_eq!(words.len(), 18);
+    assert_eq!(words.len(), 19);
     for word in words {
         let is_there = [format!("`{word}`"), format!("`{word}/")];
         assert!(is_there.iter().any(|it| page.contains(it)), "{word}");

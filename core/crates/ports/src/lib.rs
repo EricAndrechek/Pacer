@@ -34,13 +34,13 @@ pub use folder::Folders;
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
-    OnChange, Permission, PlatformError, Secret, WatchGuard, Watcher,
+    OnChange, OnPressed, Permission, PlatformError, Pressed, Secret, WatchGuard, Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
-    Ledger, Readings, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary, Store,
-    StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Ledger, Portion, Readings, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary,
+    Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 pub use web::{Letter, NetworkError, Post, Question, Reply, Web};
 

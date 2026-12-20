@@ -5,8 +5,10 @@
 //! one without somebody having seen it and said yes, or having said `--yes`. What it
 //! does is kept in a record (`record`) and can be taken back (`remove`).
 //!
-//! `plan` looks and decides, `say` shows it, `apply` does it.
+//! `plan` looks and decides, `say` shows it (`answer` to a program), `apply` does it.
 
+mod alerts;
+mod answer;
 mod apply;
 pub mod carried;
 mod claude;
@@ -38,7 +40,7 @@ use std::os::unix::fs::MetadataExt;
 use pacer_domain::{Evidence, MachineObservation, UtcMs, WriterId};
 use pacer_engine::Work;
 use pacer_platform_native::files::user;
-use pacer_platform_native::{Locations, SystemClock, ThisHost};
+use pacer_platform_native::{Locations, SystemClock, ThisHost, background};
 use pacer_ports::{Clock, Host, Views, WriterRole};
 use pacer_source_claude::PLUGIN_USAGE;
 use pacer_store_sqlite::SqliteStore;
@@ -173,6 +175,11 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some(options) = options::read(words)? else {
         return print(&options::help());
     };
+    if options.alerts == Some(true) && is_in_app() {
+        // macOS asks in the name of the app, which it knows by the path of the program, and a
+        // shell has a link to it. If that cannot be done it is said with the alerts.
+        let _ = background::by_its_real_path();
+    }
     // First, as what other commands say of root has a way out that setup does not have.
     is_own(&crate::open::find_places()?.home)?;
     let here = find_with_its_service()?;
@@ -195,16 +202,16 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
              `pacer setup --downgrade` puts the older ones back on purpose."
         )));
     }
+    if options.json {
+        return answer::run(&here, options, record.as_ref());
+    }
     let plan = find(&here, options, record.as_ref());
     let will_ask = plan.can_offer_agents && !options.yes && is_at_terminal();
     let left = if plan.is_empty() {
-        let before = record.as_ref().is_some_and(|it| it.requests_declined);
-        if plan.requests_declined != before {
-            let declined = plan.requests_declined;
-            remember(&here.data, |record| record.requests_declined = declined);
-        }
+        note_declined(&here, &plan, record.as_ref());
         print(&say::fine(&here, &plan))?;
-        u8::from(plan.leaves_work()) * 2
+        let left = u8::from(plan.leaves_work()) * 2;
+        left.max(say_of_alerts(options.alerts.map(alerts::turn))?)
     } else {
         print(&say::plan(&here, &plan, will_ask).done())?;
         match agreed(options.yes, say::ASK)? {
@@ -220,18 +227,31 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
                 return Ok(2);
             }
         }
+        // Before the rest: that ends with a daemon, which then goes by it from the start.
+        let alerts = options.alerts.map(alerts::turn);
         let done = apply::apply(&here, &plan, SystemClock.now())?;
         print(&format!("\n{}", say::done(&here, &plan, &done)))?;
+        let left = say_of_alerts(alerts)?;
         match done.silent {
             // For a script, which would go on as if all were well.
             Some(_) => 1,
-            None => u8::from(!done.is_all() || plan.leaves_work()) * 2,
+            None if done.is_all() && !plan.leaves_work() => left,
+            None => 2,
         }
     };
     if will_ask {
         offer_agents(&here, options)?;
     }
     Ok(left)
+}
+
+/// The exit code for it alone.
+fn say_of_alerts(told: Option<alerts::Told>) -> Result<u8, Failure> {
+    let Some(told) = told else {
+        return Ok(0);
+    };
+    print(&told.text)?;
+    Ok(u8::from(!told.is_all) * 2)
 }
 
 /// Where setup works: where this shell says, and in what it does not say, where the service
@@ -352,6 +372,17 @@ fn agreed(yes: bool, question: &str) -> Result<Answer, Failure> {
     } else {
         Answer::No
     })
+}
+
+/// Of a setup that has nothing else to do.
+fn note_declined(here: &Here, plan: &plan::Plan, record: Option<&Record>) {
+    let before = record.map(|it| (it.requests_declined, it.limits_declined));
+    let wanted = (plan.requests_declined, plan.limits_declined);
+    if before.unwrap_or_default() != wanted {
+        remember(&here.data, |record| {
+            (record.requests_declined, record.limits_declined) = wanted;
+        });
+    }
 }
 
 /// So that nothing is offered twice. What was shown as the plan is shown each time setup is

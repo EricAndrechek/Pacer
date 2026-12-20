@@ -234,3 +234,37 @@ fn a_full_one_stops_whom_it_counts() {
     told.learn([numbered(1, 97.0, NUMBER).into()]);
     assert_eq!(stopped(&told), [0, 0, 0, 0]);
 }
+
+/// What somebody said of it under one of its names holds under the other.
+#[test]
+fn it_goes_by_its_number_and_by_its_name() {
+    let is_also = |world: &World, name: &str| {
+        let all = limits_now(&world.0.store, UtcMs(NOON)).unwrap();
+        let its = |it: &&LimitNow| it.window.account == "acme";
+        let its = all.iter().filter(its);
+        its.map(|it| it.is_also(name)).collect::<Vec<_>>()
+    };
+    let (number, name) = (format!("week_of_model|{NUMBER}|"), "week_of_model|Saga|");
+    // Nobody has seen which model it is, and it can be no other.
+    let told = world(&[numbered(9, 5.0, NUMBER), named(2, 6.0, "Saga")]);
+    assert_eq!(is_also(&told, &number), [true]);
+    // It was seen once, on whatever account, and now nobody numbers it.
+    let seen = LimitReading {
+        label: Some("model-saga-5".into()),
+        ..ends(-100, of("globex", numbered(60 * 24 * 20, 5.0, NUMBER)))
+    };
+    let told = world(&[seen.clone(), named(2, 6.0, "Saga"), named(2, 6.0, "Epic")]);
+    assert_eq!(is_also(&told, &number), [false, true]);
+    assert_eq!(is_also(&told, "week|264d05e766ec|"), [false, false]);
+    // Or nobody names it.
+    let told = world(&[seen, numbered(2, 6.0, NUMBER)]);
+    assert_eq!(is_also(&told, name), [true]);
+    for other in [
+        "week_of_model|Epic|",
+        "week_of_model|5|",
+        "week_of_model",
+        "week_of_model||Saga",
+    ] {
+        assert_eq!(is_also(&told, other), [false], "{other}");
+    }
+}

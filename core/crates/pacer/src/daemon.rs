@@ -2,18 +2,21 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use std::{fs, process, thread};
 
-use pacer_api::{About, SOCKET};
+use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
-    Door, Follow, GLANCE, Hub, Parts, Server, TokenFile, endpoints, follow, keep_port,
-    keep_widgets, only_one, renew, run_errands, take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, OnDisk, Parts, Server, TokenFile, endpoints, follow,
+    keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
-use pacer_platform_native::{SystemClock, SystemWatcher, background, files, signals};
+use pacer_platform_native::{
+    SystemClock, SystemNotifier, SystemWatcher, background, files, open_app, signals,
+};
 use pacer_ports::{Clock, Store};
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
@@ -21,7 +24,7 @@ use crate::open::{Pacer, VERSION, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
-use crate::{Failure, online, parts, usage};
+use crate::{Failure, imported, online, parts, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -74,6 +77,15 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         say: Box::new(say),
     });
 
+    let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
+    hub.on_disk(Box::new(move |is_read| OnDisk {
+        bytes: store_bytes(&folder),
+        transcripts: is_read.then(|| {
+            let (files, bytes) = transcripts.on_disk();
+            Transcripts { files, bytes }
+        }),
+        import: imported::last(&folder),
+    }));
     let _ = answering.set(Arc::clone(&hub));
     let door = Door::socket(&socket).map_err(|error| no_socket(&socket, &error))?;
     let opened = Server::new(&hub).answer_at(door);
@@ -90,6 +102,16 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
             let what = "The widgets' file is not kept, as a thread cannot be started";
             say(&cannot(what, &error).message);
         }
+    }
+
+    let alerting = Alerting {
+        notifier: Arc::new(SystemNotifier::default()),
+        open: Box::new(open_app),
+        every: alerts_every(),
+    };
+    if let Err(error) = say_alerts(alerting, &hub) {
+        let what = "Nobody is told of limits, as a thread cannot be started";
+        say(&cannot(what, &error).message);
     }
 
     if let Err(error) = take_telemetry(&pacer.data, &pacer.agents, &hub) {
@@ -159,6 +181,8 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60);
 const PORT_AGAIN: Duration = Duration::from_secs(10);
 /// The app has no widget drawn again any sooner than this after the last time.
 const WIDGETS_EVERY: Duration = Duration::from_secs(15);
+/// Somebody who is told of a limit a few seconds later has missed nothing.
+const ALERTS_EVERY: Duration = Duration::from_secs(5);
 
 fn look_again() -> Duration {
     unless_tested(LOOK_AGAIN, "PACER_TEST_LOOK_AGAIN_MS")
@@ -170,6 +194,10 @@ fn port_again() -> Duration {
 
 fn widgets_every() -> Duration {
     unless_tested(WIDGETS_EVERY, "PACER_TEST_WIDGETS_EVERY_MS")
+}
+
+fn alerts_every() -> Duration {
+    unless_tested(ALERTS_EVERY, "PACER_TEST_ALERTS_EVERY_MS")
 }
 
 /// `usual`, but in a build for tests what `variable` says, so that none has to wait so long.
@@ -254,6 +282,13 @@ fn end_when_asked(
 fn say(sentence: &str) {
     // Nobody may be reading it any more.
     let _ = writeln!(io::stderr(), "{sentence}");
+}
+
+/// The store with what SQLite keeps beside it.
+fn store_bytes(data: &Path) -> u64 {
+    let files = ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm"];
+    let blocks = files.map(|name| fs::metadata(data.join(name)).map_or(0, |file| file.blocks()));
+    blocks.iter().sum::<u64>() * 512
 }
 
 fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {

@@ -5,6 +5,7 @@
 //! their ids, as `pacer accounts` does, files by their place in the home folder, and
 //! nothing is quoted that Pacer did not write.
 
+mod alerts;
 mod claude;
 mod daemon;
 mod keychain;
@@ -170,6 +171,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     limits::asked(&here, pacer, now, &mut checks);
+    alerts::look(&here, pacer, &mut checks);
     time::look(&claude, now, &mut checks);
     if let Some(other) = other_on_path() {
         checks.insert(0, not_in_path(&here, &other));

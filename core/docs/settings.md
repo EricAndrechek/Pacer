@@ -62,7 +62,8 @@ Without one a client has a colour of its own making for each project.
 ```
 
 One of the two amounts, or both. A day is the calendar's, a week is today and the six days before
-it. The budget is used up when as much as it was spent.
+it. The budget is used up when as much as it was spent, and an [alert](#alerts) says that once a day
+for each of the two.
 
 ## Collections
 
@@ -93,10 +94,36 @@ One with a `*` or `?` in it is a pattern for the whole of a project's folder: `*
 `/`, `?` one such character, `**` anything, and `**/` any number of folders or none. Folders are
 whole paths: `~` means something to a shell only.
 
+## Accounts
+
+### `account.name/<account>`
+
+```json
+{"name":"account.name/anthropic%2Facme","scope":"everywhere","value":{"name":"Work"},"at":1766000000000,"writer":"w1"}
+```
+
+What the person calls an account. Every answer that names one uses it, whatever a login, an
+organization or an account switcher calls it. Without one it is what those say, and where they say
+nothing, `Account ` and the end of its id.
+
 ## Alerts
 
 An alert is said once for each limit and account until the limit resets, or once a day. Whether a
 computer says any is its own matter (`alerts.on`); what there is to say holds everywhere.
+
+`crates/alerts` judges what there is to say, and the daemon has the system show it, after each write
+that can matter (`crates/daemon/src/alerts.rs`):
+
+- **Nothing is said of what was before.** When a limit, a day or a project is first seen, that only
+  says where it stands. So the first start, a history that is read in and turning alerts on are
+  silent, and so is a limit that was full and reset again while the computer slept.
+- **What was said is kept** in the store, in a place that no answer and no export has, and is written
+  before the notice is shown: a daemon that starts again says nothing twice, at worst once too little.
+  Turning alerts off forgets it, and takes away the notices that can still be seen.
+- **A notice goes** when its limit resets, also if nothing else happens then.
+- **An early reset** is said once lower levels are believed (`gate::believe`, ten minutes) and have
+  stayed for four more, of the account that is in use. It says whose doing it seems to be: the
+  provider's where other accounts fell too, somebody's own where only this one did.
 
 ### `alert.limit/<agent>/<limit>`: how full a limit is
 
@@ -108,6 +135,11 @@ computer says any is its own matter (`alerts.on`); what there is to say holds ev
 for one that counts one model. It is for that limit of every account. `at` can be empty, which is
 as good as off. **Where nothing was said**, a limit that counts everything has `[75]` and one that
 counts only some models nothing. One whose limit is gone waits for it to come back.
+
+A limit that the provider only numbered is another one by name once its name is known (`week|Saga|`
+for `week|model-7|`). What was said of either holds for it: first what is said of the name that it
+is shown by, else what was said last of another one. It is the same with `alerts.muted_until`, and
+what the person was told under the number is not told again under the name.
 
 ### `alert.rule/<id>`: a rule of somebody's own
 
@@ -149,9 +181,11 @@ How full a limit is has one place, `alert.limit`, so that no two can disagree.
 ```
 
 On this computer. `alerts.on` is whether it says any alert at all: off where nothing was said, as a
-system asks the person first. The other is “mute until reset”, the button of an alert: nothing is
+system asks the person first. `pacer setup --alerts` does that and turns them on
+([setup](setup.md#alerts)). The other is “mute until reset”, the button of an alert: nothing is
 said of that limit of that account before the moment. One that is over means nothing, and the next
-mute takes its place. The account's part is empty where nobody knows whose the limit is.
+mute takes its place; a limit that is reset before the moment takes its mute with it. The account's
+part is empty where nobody knows whose the limit is.
 
 ## Switches
 

@@ -74,6 +74,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     record.bring_copies(data).map_err(cannot)?;
     make_folder(&here.inbox().join("taken")).map_err(cannot)?;
     record.requests_declined = plan.requests_declined;
+    record.limits_declined = plan.limits_declined;
     for (_, _, need) in &plan.settings {
         if let Need::Change { place, change, .. } = need {
             note(&mut record, place, change, now);

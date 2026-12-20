@@ -10,7 +10,12 @@ use crate::Failure;
 #[allow(clippy::struct_excessive_bools)] // each is one word of the command
 pub struct Options {
     pub yes: bool,
+    /// The answer is for a program, which asks the person itself.
+    pub json: bool,
     pub remove: bool,
+    /// The plugin that hears the limits. `None` leaves it to what was said before, and has it
+    /// where nothing was.
+    pub limits: Option<bool>,
     /// The plugin that pauses work. `None` leaves it as it is.
     pub agents: Option<bool>,
     /// `None` leaves it to what Pacer sees.
@@ -18,6 +23,8 @@ pub struct Options {
     /// Whether Claude Code tells Pacer of each request. `None` leaves it to what was said
     /// before.
     pub background_requests: Option<bool>,
+    /// Whether Pacer says by itself that a limit fills. `None` leaves it as it is.
+    pub alerts: Option<bool>,
     pub no_service: bool,
     pub no_linger: bool,
     /// Put back copies and a service of an older version than the ones that are there.
@@ -60,8 +67,13 @@ the background where the system can do that. It shows what it would change and
 asks once. Running it again changes nothing that is right already.
 
   --yes             changes it without asking, for scripts that set up computers
+  --json            says what there is and what it would change as JSON, and
+                    changes nothing. With --yes it does it and says how it went.
+                    core/docs/setup.md in Pacer's repository has the fields.
   --remove          puts everything back as it was. Your history stays.
 
+  --no-limits       leaves out the plugin that tells Pacer of your limits, or
+                    turns it off again. --limits has it again.
   --agents          also pauses Claude before a limit: a second plugin tells the
                     agent to commit and stop, and starts it again when there is
                     room. Setup asks about it once. Without a yes it is off.
@@ -75,6 +87,9 @@ asks once. Running it again changes nothing that is right already.
                     Claude Code makes for titles and summaries, and how long
                     answers took. It tells the background service of them, by
                     OpenTelemetry. --background-requests has it again.
+  --alerts          also tells you when a limit fills, and what else you want to
+                    know (`pacer config`). On a Mac, macOS asks you first.
+  --no-alerts       turns that off again
   --no-service      adds no background service. Every command then takes in what
                     is new before it answers.
   --no-linger       does not ask systemd to run the service while you are logged
@@ -92,13 +107,18 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
         match word {
             Short('h') | Long("help") => return Ok(None),
             Short('y') | Long("yes") => options.yes = true,
+            Long("json") => options.json = true,
             Long("remove") => options.remove = true,
+            Long("limits") => options.limits = Some(true),
+            Long("no-limits") => options.limits = Some(false),
             Long("agents") => options.agents = Some(true),
             Long("no-agents") => options.agents = Some(false),
             Long("statusline") => options.statusline = Some(true),
             Long("no-statusline") => options.statusline = Some(false),
             Long("background-requests") => options.background_requests = Some(true),
             Long("no-background-requests") => options.background_requests = Some(false),
+            Long("alerts") => options.alerts = Some(true),
+            Long("no-alerts") => options.alerts = Some(false),
             Long("no-service") => options.no_service = true,
             Long("no-linger") => options.no_linger = true,
             Long("downgrade") => options.downgrade = true,
@@ -113,6 +133,12 @@ pub fn read(words: Vec<OsString>) -> Result<Option<Options>, Failure> {
     if options.remove && options != only_remove {
         return Err(Failure::misused(
             "--remove takes everything back, so no other option but --yes goes with it.",
+        ));
+    }
+    // Whether it may show any is a question of the system's, with an answer to wait for.
+    if options.json && options.alerts.is_some() {
+        return Err(Failure::misused(
+            "--json is about Claude Code and Pacer's own files, so --alerts does not go with it.",
         ));
     }
     Ok(Some(options))
@@ -134,23 +160,36 @@ mod tests {
     fn options_are_read() {
         assert_eq!(options(""), Ok(Some(Options::default())));
         assert_eq!(options("--yes --help"), Ok(None));
-        let all =
-            "--yes --agents --no-statusline --no-background-requests --no-service --no-linger";
+        let on = options("--alerts --no-limits").unwrap().unwrap();
+        assert_eq!((on.alerts, on.limits), (Some(true), Some(false)));
+        let all = "--yes --json --limits --agents --no-statusline --no-background-requests --no-service \
+                   --no-linger";
         let all = options(all);
         assert_eq!(
             all,
             Ok(Some(Options {
                 yes: true,
+                json: true,
                 remove: false,
+                limits: Some(true),
                 agents: Some(true),
                 statusline: Some(false),
                 background_requests: Some(false),
+                alerts: None,
                 no_service: true,
                 no_linger: true,
                 downgrade: false,
             }))
         );
-        for line in ["--frob", "now", "--yes=no", "--remove --agents"] {
+        for line in [
+            "--frob",
+            "now",
+            "--yes=no",
+            "--remove --agents",
+            "--remove --no-alerts",
+            "--remove --json",
+            "--json --alerts",
+        ] {
             assert_eq!(options(line).expect_err(line).code, 1, "{line}");
         }
         assert!(help().lines().all(|line| line.chars().count() <= 80));

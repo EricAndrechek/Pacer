@@ -16,7 +16,10 @@ use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work};
 use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
-use pacer_ports::{Clock, Provider, Store, StoreError, StoreResult, UsageSource, Wake, WriterRole};
+use pacer_ports::{
+    Clock, Ledger, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Wake,
+    WriterRole,
+};
 use pacer_source_claude::{API_WINDOWS, Inbox, Places, Telemetry, Transcripts};
 use pacer_store_sqlite::{SCHEMA, SqliteStore};
 use serde_json::Value;
@@ -34,6 +37,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// it would wait for minutes. It says that some is missing instead.
 const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);
 
+/// To store what another Pacer kept somebody waits this many times this long for whoever
+/// writes.
+const TRIES: u32 = 100;
+const BETWEEN: Duration = Duration::from_millis(100);
 /// For whoever writes at this moment, before a setting is stored.
 const PATIENCE_TO_SET: Duration = Duration::from_secs(10);
 
@@ -120,6 +127,8 @@ pub struct Pacer {
     /// Where what Claude Code shows of the limits is left for Pacer. One of the sources
     /// above, unless there is no such folder yet and nobody waits for it.
     pub inbox: Arc<Inbox>,
+    /// The same as one of the sources above, for what only it can say.
+    pub transcripts: Arc<Transcripts>,
     rules: Rules,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
@@ -181,11 +190,9 @@ impl Pacer {
         if has_inbox {
             sources.push(inbox.clone());
         }
+        let transcripts = Arc::new(Transcripts::new(places(&here), store.id().clone()));
         if what != For::Limits {
-            sources.push(Arc::new(Transcripts::new(
-                places(&here),
-                store.id().clone(),
-            )));
+            sources.push(transcripts.clone());
         }
         let claude = Provider {
             id: pacer_source_claude::provider(),
@@ -199,6 +206,7 @@ impl Pacer {
             store: Arc::new(store),
             agents: vec![claude],
             inbox,
+            transcripts,
             rules,
             clock,
             folders: GitFolders::default(),
@@ -253,6 +261,25 @@ impl Pacer {
         let work = Work { patience, ..*work };
         self.engine()
             .catch_up(&work, &mut |progress| shown.update(progress))
+    }
+
+    /// The right to store something, with every total up to date.
+    pub fn ledger(&self) -> StoreResult<Box<dyn Ledger + '_>> {
+        let mut tries = 0;
+        let mut ledger = loop {
+            match self.store.writer(WriterRole::Command) {
+                Err(StoreError::Busy(_)) if tries < TRIES => self.clock.sleep(BETWEEN),
+                answer => break answer?,
+            }
+            tries += 1;
+        };
+        while ledger.rederive(&self.rules, usize::MAX)? == Rederive::More {}
+        Ok(ledger)
+    }
+
+    /// What the totals follow.
+    pub fn rules(&self) -> &Rules {
+        &self.rules
     }
 
     /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one

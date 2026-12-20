@@ -14,6 +14,7 @@ pub mod limits;
 mod machine;
 pub mod missing;
 mod projects;
+mod remember;
 mod rules;
 mod sessions;
 mod set_up;

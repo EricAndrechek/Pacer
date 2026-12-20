@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SessionEventKind, SessionId, SourceId, UtcMs};
 use pacer_ports::{
-    Batch, ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Provider, Rederive, Revision,
-    SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake, WriterRole,
+    Batch, ChangeSet, Clock, Deriver, Folders, Host, Ledger, Pass, Portion, Provider, Rederive,
+    Revision, SourceError, Stop, Store, StoreError, StoreResult, Topic, UsageSource, Wake,
+    WriterRole,
 };
 
 use crate::folders::Looked;
@@ -101,8 +102,11 @@ pub enum Progress {
     Waiting,
     /// The prices or the project rules changed since the totals were made.
     CountingAnew,
-    /// This many requests were read so far.
-    Reading { requests: usize },
+    /// This many requests were read so far, and of these files of one source so many.
+    Reading {
+        requests: usize,
+        files: Option<Portion>,
+    },
     /// This many folders are to be looked at.
     Looking { folders: usize },
 }
@@ -300,13 +304,21 @@ impl Engine<'_> {
                     continue;
                 }
                 let from = ledger.checkpoints(&source.id(), changed)?;
+                let mut finished = 0;
                 let outcome = source.catch_up(changed, &from, &mut |batch| {
                     if work.is_stopping() {
                         return Err(Stop);
                     }
                     let noted = note(&batch.facts, &mut named);
                     requests += noted.requests;
-                    progress(Progress::Reading { requests });
+                    let files = batch.portion.map(|portion| {
+                        finished += portion.files;
+                        Portion {
+                            files: finished,
+                            ..portion
+                        }
+                    });
+                    progress(Progress::Reading { requests, files });
                     match ledger.apply(batch, self.rules) {
                         Ok(changes) => {
                             fresh.news.add(&changes, noted.oldest);

@@ -69,13 +69,13 @@ impl Answers<'_> {
         for (id, heard) in &known.heard {
             let used = usage.remove(&Some(id.to_string()));
             let (active_sessions, recent_sessions) = sessions.remove(id).unwrap_or_default();
-            let name = fallback_name(id);
+            let given = known.named.get(id).cloned();
             let described = known.described.get(id).cloned().unwrap_or_default();
             let word = |name: &str| described.words.get(name).cloned();
             accounts.push(Account {
                 id: public_id(id).to_owned(),
-                label: described.name.clone().unwrap_or_else(|| name.clone()),
-                display_name: name,
+                label: label(Some(id), &known),
+                display_name: given.unwrap_or_else(|| fallback_name(public_id(id))),
                 subscription_type: word("subscription_type"),
                 rate_limit_tier: word("rate_limit_tier"),
                 organization_name: described.name,
@@ -112,7 +112,10 @@ impl Answers<'_> {
     fn account_limits(&self, account: &AccountId, all: &[LimitNow]) -> AccountLimits {
         let mut limits = AccountLimits::default();
         let is_its = |limit: &&LimitNow| limit.reading.account.as_ref() == Some(account);
-        for LimitNow { reading, window } in all.iter().filter(is_its) {
+        for LimitNow {
+            reading, window, ..
+        } in all.iter().filter(is_its)
+        {
             if let Some(own) = self.names.own(reading) {
                 limits.set(own, window.percent, reading.resets.map(Moment));
             }
@@ -127,13 +130,12 @@ pub(super) fn label(account: Option<&AccountId>, known: &KnownAccounts) -> Strin
     let Some(id) = account else {
         return "Unattributed".to_owned();
     };
-    let name = known.described.get(id).and_then(|it| it.name.clone());
-    name.unwrap_or_else(|| fallback_name(id))
+    let name = known.name(id).map(str::to_owned);
+    name.unwrap_or_else(|| fallback_name(public_id(id)))
 }
 
-/// As the app calls an account that nobody has named.
-fn fallback_name(id: &AccountId) -> String {
-    let id = public_id(id);
+/// As the app calls an account that nobody has named, by its [`public_id`].
+pub(super) fn fallback_name(id: &str) -> String {
     let last: Vec<_> = id.chars().rev().take(4).collect();
     let last: String = last.into_iter().rev().collect();
     format!("Account {last}")
