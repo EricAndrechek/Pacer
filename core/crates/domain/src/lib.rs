@@ -45,7 +45,8 @@ pub use limit::{
 };
 pub use machine::{MachineObservation, StoreFile};
 pub use project::{
-    PROJECT_RULES, Project, ProjectChoice, ProjectPair, Projects, Suggestion, Why, projects_of,
+    Inside, PROJECT_RULES, Project, ProjectChoice, ProjectPair, Projects, Suggestion, Why,
+    projects_of,
 };
 pub use record::{FORMAT_VERSION, Record, RecordError, read_record, write_record};
 pub use request::{ReportedCost, Request, RequestId, TRANSCRIPT, settle};

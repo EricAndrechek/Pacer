@@ -11,5 +11,7 @@
   "setting.json": "/v1/settings/alert.rule/r1",
   "setting-nobody-said.json": "/v1/settings/alert.limit/claude-code/five_hour%7CLarge%7C",
   "projects.json": "/v1/projects",
+  "projects-in-a-folder.json": "/v1/projects?inside=/work/*/site",
+  "usage-of-subfolders.json": "/v1/usage?by=subfolder,project",
   "collections.json": "/v1/collections"
 }

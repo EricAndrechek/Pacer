@@ -1,0 +1,75 @@
+{
+  "allUnderstood": true,
+  "by": [
+    "subfolder",
+    "project"
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "grain": "all",
+  "projects": [
+    {
+      "id": "folder:w1:/work/acme/site",
+      "name": "site",
+      "path": "/work/acme/site"
+    },
+    {
+      "id": "folder:w1:/work/globex/api",
+      "name": "api",
+      "path": "/work/globex/api"
+    }
+  ],
+  "revision": 1,
+  "rows": [
+    {
+      "cacheCreation1h": 125000,
+      "cacheCreation5m": 7100,
+      "cacheRead": 2468300,
+      "cost": {
+        "cacheCreation1h": 1,
+        "cacheCreation5m": 0.080125,
+        "cacheRead": 0.49415,
+        "input": 0.005812,
+        "output": 0.4173
+      },
+      "costUSD": 1.997387,
+      "firstAt": "2026-09-28T16:00:00Z",
+      "input": 1718,
+      "lastAt": "2026-10-15T19:58:00Z",
+      "output": 20510,
+      "project": "folder:w1:/work/acme/site",
+      "requests": 9,
+      "sessions": 4,
+      "subfolder": "",
+      "unpriced": 1
+    },
+    {
+      "cacheCreation1h": 3500,
+      "cacheCreation5m": 4000,
+      "cacheRead": 167000,
+      "cost": {
+        "cacheCreation1h": 0.014,
+        "cacheCreation5m": 0.01,
+        "cacheRead": 0.0167,
+        "input": 0.001644,
+        "output": 0.03
+      },
+      "costUSD": 0.072344,
+      "firstAt": "2026-10-09T15:00:00Z",
+      "input": 822,
+      "lastAt": "2026-10-15T19:20:00Z",
+      "output": 3000,
+      "project": "folder:w1:/work/globex/api",
+      "requests": 3,
+      "sessions": 2,
+      "subfolder": "",
+      "unpriced": 0
+    }
+  ],
+  "schemaVersion": 1,
+  "subfolders": [
+    {
+      "id": "",
+      "path": "/work/acme/site"
+    }
+  ]
+}
