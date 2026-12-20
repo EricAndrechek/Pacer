@@ -46,11 +46,15 @@ const PRESSED_OPEN: &str = "pacer.open";
 #[derive(Debug, Default)]
 pub struct SystemNotifier(());
 
+/// What the app knows by that a person wants it, who is to have it in front (`NoticeURL` in
+/// Swift). The app alone could have been opened by a script.
+const PRESSED: &str = "pacer://notice";
+
 /// Brings the app up that this program is in, with its window.
 pub fn open_app() {
     if let Some((app, _)) = app() {
         // It only asks the system to, and that takes no time to speak of.
-        let words = [app.as_os_str()];
+        let words = [OsStr::new("-a"), app.as_os_str(), OsStr::new(PRESSED)];
         let _ = commands::run(OsStr::new("/usr/bin/open"), &words, &[], PATIENCE);
     }
 }
