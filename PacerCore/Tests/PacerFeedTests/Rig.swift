@@ -43,6 +43,8 @@ final class Rig {
         var asleep = false
     }
 
+    static let engine = CoreFeed.Engine.answering(EngineBuild(version: "1.2.3", build: 7))
+
     /// `answer` is to everything that is not the stream or the version.
     init(patience: Duration = .seconds(60), _ answer: @escaping @Sendable (FakeDaemon.Request) -> Void = { _ in }) {
         let changes = Changes()
@@ -50,7 +52,7 @@ final class Rig {
         daemon = FakeDaemon { request in
             switch request.path {
             case let path where path.hasPrefix("/v1/changes"): changes.listen(request)
-            case "/healthz": request.answer(body: "ok 1.2.3\n")
+            case "/": request.answer(body: #"{"name":"pacer","version":"1.2.3","build":7,"schemaVersion":1}"#)
             default: answer(request)
             }
         }
@@ -62,7 +64,7 @@ final class Rig {
 
     func start() async {
         feed.start()
-        _ = await until { self.feed.engine == .answering(version: "1.2.3") }
+        _ = await until { self.feed.engine == Self.engine }
     }
 
     func sleep() {

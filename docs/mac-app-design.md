@@ -28,7 +28,11 @@ and what was used in between is caught up on. The same happens where the person 
 item off in System Settings.
 
 **One version.** App and daemon come in one bundle. The daemon ends itself when its own file was
-replaced, and macOS, or the app, starts the new one.
+replaced, and macOS, or the app, starts the new one, so there is nothing to ask and no button for it.
+Another Pacer's engine, of `pacer setup` or of a second copy of the app, can hold the data folder
+and be older: then the app talks to that one, and the line above every tab says so and what to do
+(`OlderEngine`). Version and build tell which is older; the build is when `core/` was last changed
+(`bin/build-pacerd.sh`), as two engines of one version can differ.
 
 ## How the app gets its data
 

@@ -17,12 +17,6 @@ public struct PacerClient: Sendable {
         self.socket = socket
     }
 
-    /// The version of the daemon that answers, or nil from one that does not say.
-    public func version() async throws -> String? {
-        let words = String(decoding: try await ask(HTTPRequest(path: "/healthz")), as: UTF8.self).split { $0.isWhitespace }
-        return words.count > 1 ? String(words[1]) : nil
-    }
-
     public func about() async throws -> About {
         try await answer("/")
     }

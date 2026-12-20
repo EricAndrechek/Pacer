@@ -28,6 +28,13 @@ esac
 read -r _ jobs <<<"$("$REPO_ROOT/bin/build-env.sh" xcode-jobs)" || true
 [ -z "${jobs:-}" ] || export CARGO_BUILD_JOBS="$jobs"
 
+# Which of two engines of one version is the newer one, for an app that finds another one at its
+# socket (`OlderEngine`): when core/ was last changed, in seconds since 1970. What is not committed
+# does not count, and a folder without git says nothing.
+PACER_BUILD="$(git -C "$REPO_ROOT" log -1 --format=%ct -- core 2>/dev/null || true)"
+export PACER_BUILD
+[ -n "$PACER_BUILD" ] || unset PACER_BUILD
+
 if [ "${PACER_ENGINE_QUICK:-}" = 1 ]; then
   export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 fi
