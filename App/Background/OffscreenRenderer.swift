@@ -28,6 +28,9 @@ enum OffscreenRenderer {
             .preferredColorScheme(scheme)
 
         let hosting = NSHostingView(rootView: AnyView(inner))
+        // Before it is laid out for the first time, not with the window: the labels of a chart's axes
+        // keep the colors they began with, and were white on white on a Mac in dark mode.
+        hosting.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         hosting.frame = NSRect(x: 0, y: 0, width: 5000, height: 5000)
         hosting.layoutSubtreeIfNeeded()
         let fit = hosting.fittingSize
@@ -102,9 +105,6 @@ enum OffscreenRenderer {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        // The labels of a chart's axes take the app's, not the window's: white on white where the
-        // Mac is dark and the picture light.
-        NSApp.appearance = window.appearance
         window.contentView = hosting
         window.orderFrontRegardless()
         return window
