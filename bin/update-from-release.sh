@@ -101,10 +101,11 @@ how="not yet"
 
 limited() {
     # limited <seconds> <command...>: ends the command, and says so, after that long. There is no
-    # `timeout` here. The command's own status otherwise.
+    # `timeout` here. The command's own status otherwise. The watcher sleeps by the second so that no
+    # `sleep` is left holding the step's output open.
     local seconds="$1" pid watcher status; shift
     "$@" & pid=$!
-    ( sleep "${seconds}"; kill "${pid}" 2>/dev/null ) & watcher=$!
+    ( for _ in $(seq 1 "${seconds}"); do sleep 1; kill -0 "${pid}" 2>/dev/null || exit 0; done; kill "${pid}" 2>/dev/null ) & watcher=$!
     wait "${pid}"; status=$?
     kill "${watcher}" 2>/dev/null; wait "${watcher}" 2>/dev/null
     [ "${status}" -lt 128 ] || echo "(ended after ${seconds} s)" >&2
@@ -115,7 +116,7 @@ pids_of() { pgrep -x "$1" || true; }
 
 stop_programs() {
     local pid name
-    osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
+    limited 15 osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
     sleep 3
     launchctl bootout "gui/$(id -u)/${ENGINE_LABEL}" >/dev/null 2>&1 || true
     for name in Pacer pacerd PacerWidgets; do
@@ -144,25 +145,34 @@ tails() {
     cat "${WORK}/server.log" 2>/dev/null || true
 }
 
+tidy() {
+    # tidy <what> <command...>: one thing taken away, named, and given 30 s.
+    local what="$1"; shift
+    echo "  - ${what}"
+    limited 30 "$@" >/dev/null 2>&1
+}
+
 cleanup() {
     local status=$?
     trap - EXIT
     set +e
     if [ "${failures}" != 0 ] || [ "${status}" != 0 ]; then tails; fi
     say "taking away what this made"
-    if [ -n "${server_pid}" ]; then kill "${server_pid}" 2>/dev/null; wait "${server_pid}" 2>/dev/null; fi
-    stop_programs
+    if [ -n "${server_pid}" ]; then tidy "the feed server" kill "${server_pid}"; fi
+    tidy "the programs" stop_programs
     if [ -n "${hosts_saved}" ] && [ -f "${hosts_saved}" ]; then
-        sudo -n cp "${hosts_saved}" /etc/hosts && sudo -n dscacheutil -flushcache
+        tidy "/etc/hosts" sudo -n cp "${hosts_saved}" /etc/hosts
+        tidy "the name cache" sudo -n dscacheutil -flushcache
     fi
-    if [ -n "${cert_trusted}" ]; then sudo -n security remove-trusted-cert -d "${cert_trusted}" >/dev/null 2>&1; fi
-    launchctl unsetenv PACER_TELEMETRY; launchctl unsetenv DO_NOT_TRACK
-    hdiutil detach "${WORK}/mnt-old" -force >/dev/null 2>&1
-    rm -rf "${APP}" "${GROUP_DIR}" "${HOME}/.claude" "${HOME}/code" "${HOME}/.claude-swap-backup" \
+    if [ -n "${cert_trusted}" ]; then tidy "the trusted certificate" sudo -n security remove-trusted-cert -d "${cert_trusted}"; fi
+    tidy "telemetry setting" launchctl unsetenv PACER_TELEMETRY
+    tidy "the old DMG's mount" hdiutil detach "${WORK}/mnt-old" -force
+    tidy "the app and its data" rm -rf "${APP}" "${GROUP_DIR}" "${HOME}/.claude" "${HOME}/code" "${HOME}/.claude-swap-backup" \
         "${HOME}/Library/Application Support/pacer-core" "${HOME}/Library/Logs/Pacer" \
         "${HOME}/Library/Caches/${BUNDLE_ID}" "${HOME}/Library/Preferences/${BUNDLE_ID}.plist"
-    defaults delete "${BUNDLE_ID}" >/dev/null 2>&1
-    rm -rf "${WORK}"
+    tidy "its defaults" defaults delete "${BUNDLE_ID}"
+    tidy "the work folder" rm -rf "${WORK}"
+    echo "  taken away"
     exit "${status}"
 }
 trap cleanup EXIT
