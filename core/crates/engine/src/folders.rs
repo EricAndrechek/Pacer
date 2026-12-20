@@ -116,6 +116,16 @@ fn is_due(due: i64, now: i64) -> bool {
 }
 
 impl Engine<'_> {
+    /// Has every folder that was never looked at be due with the next work, whoever does it. For
+    /// whoever stored requests by themselves: nothing else tells that they name new folders.
+    pub fn look_soon(&self, ledger: &mut dyn Ledger) -> StoreResult<()> {
+        let batch = Batch {
+            checkpoints: vec![checkpoint(NEXT, i64::MIN)],
+            ..Batch::default()
+        };
+        ledger.apply(batch, self.rules).map(drop)
+    }
+
     /// Looks at the folders that are due, for about as long as `most`, and returns
     /// how many are left.
     pub(crate) fn look_at_folders(
