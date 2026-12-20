@@ -51,7 +51,7 @@ impl Answers<'_> {
             all.iter()
                 .filter(|it| it.reading.account.as_ref() == account)
         };
-        let readings = now().map(|limit| &limit.reading);
+        let readings = now().map(|limit| self.last_said(limit));
         if let Some(newest) = readings.max_by_key(|reading| reading.at) {
             source.source = Some(newest.source.to_string());
             source.last_sample_at = Some(Moment(newest.at));
@@ -89,10 +89,42 @@ impl Answers<'_> {
             short_burn_percent_per_hour: window.ten_minutes,
             reading_coverage_seconds: window.read_for,
             will_hit_limit: false,
-            sampled_at: Moment(reading.at),
+            sampled_at: Moment(self.last_said(limit).at),
             sample_age_seconds: 0,
         };
         window.at(self.now)
+    }
+
+    /// What was said last of `limit`, also where that was the same again: then nobody stores
+    /// it, and how full the limit is and how fast it fills are the same with it. Only when it
+    /// was read is not.
+    pub(super) fn last_said<'l>(&'l self, limit: &'l LimitNow) -> &'l LimitReading {
+        let LimitNow {
+            reading, window, ..
+        } = limit;
+        let is_its = |said: &&LimitReading| {
+            let is_this = said.provider == reading.provider && said.window == reading.window;
+            let identity = said.identity();
+            let is_this = is_this && (identity == reading.identity() || limit.is_also(&identity));
+            // Of one without a name it is only known that a session stays with it.
+            let is_the_logins = match &said.account {
+                Some(_) => said.account == reading.account,
+                None => said.session.is_some() && said.session == reading.session,
+            };
+            let is_open = match (said.resets, reading.resets) {
+                (said, Some(resets)) => same_cycle(said, resets, window.length_ms),
+                (None, None) => true,
+                (Some(_), None) => false,
+            };
+            // A little lower is the same level from before the last answer was counted.
+            let lower_by = window.percent - percent(said.amount.used_fraction().unwrap_or(-1.0));
+            let by_at_most = percent(said.step.unwrap_or(0.0) + said.low_by.unwrap_or(0.0));
+            let is_level = (0.0..=by_at_most).contains(&lower_by);
+            (said.at <= self.now && said.at > reading.at)
+                && (is_this && is_the_logins && is_open && is_level)
+        };
+        let said = self.said_again.iter().filter(is_its);
+        said.max_by_key(|said| said.at).unwrap_or(reading)
     }
 
     /// `/v1/limits`. To work them out takes as long for one account as for all of them, so
@@ -214,7 +246,96 @@ fn bucket_seconds(asked: Option<&str>) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use pacer_api::WindowNames;
+    use pacer_domain::{Fact, WriterId, Zone};
+    use pacer_ports::testing::{FlatRules, MemoryStore};
+    use pacer_ports::{Batch, Store, WriterRole};
+    use serde_json::{Value, json};
+
     use super::*;
+    use crate::{Keep, LimitsOnline};
+
+    const NOW: i64 = 1_772_884_800_000;
+    const MINUTE: i64 = 60_000;
+    const WEEK: i64 = 7 * 24 * HOUR * 1000;
+
+    /// A reading of Acme's week, at 40 percent and some minutes ago, but for what is `other`.
+    fn week(minutes_ago: i64, other: &Value) -> LimitReading {
+        let mut reading = json!({
+            "provider": "agent-a", "writer": "w1", "source": "plugin", "window_kind": "fixed",
+            "at": NOW - minutes_ago * MINUTE, "account": "maker/acme", "window": "week",
+            "scope": "account", "fraction": 0.4, "step": 0.01, "length_ms": WEEK,
+            "resets": NOW + 50 * HOUR * 1000,
+        });
+        let other = other.as_object().unwrap().clone();
+        reading.as_object_mut().unwrap().extend(other);
+        serde_json::from_value(reading).unwrap()
+    }
+
+    /// How many minutes ago `stored` was read, as every answer says it.
+    fn minutes_ago(stored: LimitReading, said_again: &[LimitReading]) -> i64 {
+        let store = MemoryStore::with_id(WriterId::new("w1"));
+        let facts = vec![Fact::Limit(stored)];
+        let batch = Batch {
+            facts,
+            ..Batch::default()
+        };
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+        drop(ledger);
+        let answers = Answers {
+            store: &store,
+            names: &WindowNames::new([]),
+            keep: &Keep::default(),
+            zone: &Zone::utc(),
+            now: UtcMs(NOW),
+            lag: None,
+            online: &LimitsOnline::default(),
+            said_again,
+            version: "0",
+        };
+        let all = answers.all_limits().unwrap();
+        let [one] = &all.accounts[..] else {
+            panic!("{all:?}")
+        };
+        let window = &one.limits.scoped[0];
+        assert_eq!(window.used_percent, 40.0);
+        window.sample_age_seconds / 60
+    }
+
+    #[test]
+    fn a_limit_was_read_when_it_was_said_last() {
+        let same = json!({});
+        let stored = || week(9, &same);
+        assert_eq!(minutes_ago(stored(), &[]), 9);
+        assert_eq!(minutes_ago(stored(), &[week(5, &same), week(2, &same)]), 2);
+        // Another source says so, and a little less, as before the last answer was counted.
+        let source = json!({ "source": "oauth", "fraction": 0.39 });
+        assert_eq!(minutes_ago(stored(), &[week(2, &source)]), 2);
+        // The servers give one moment a little differently each time.
+        let resets = json!({ "resets": NOW + 50 * HOUR * 1000 + 400 });
+        assert_eq!(minutes_ago(stored(), &[week(2, &resets)]), 2);
+
+        for other in [
+            json!({ "account": "maker/globex" }),
+            json!({ "account": null, "session": "s1" }),
+            json!({ "window": "month" }),
+            json!({ "scope": "model", "scope_of": "a" }),
+            json!({ "fraction": 0.3 }),
+            json!({ "fraction": 0.5 }),
+            json!({ "resets": NOW - 100 * HOUR * 1000 }),
+            json!({ "at": NOW + MINUTE }),
+            json!({ "at": NOW - 20 * MINUTE }),
+        ] {
+            assert_eq!(minutes_ago(stored(), &[week(2, &other)]), 9, "{other}");
+        }
+
+        // Nobody has a name for this one, and its session stays with it.
+        let nameless = |session: &str| json!({ "account": null, "session": session });
+        let stored = || week(9, &nameless("s1"));
+        assert_eq!(minutes_ago(stored(), &[week(2, &nameless("s1"))]), 2);
+        assert_eq!(minutes_ago(stored(), &[week(2, &nameless("s2"))]), 9);
+    }
 
     #[test]
     fn a_bucket_is_seconds_minutes_or_hours() {

@@ -186,6 +186,7 @@ enum MainWindowPlacement {
     static func register(_ window: NSWindow) {
         claim(window)
         adopt(window)
+        DashboardWindow.wasMade(window)
     }
 
     /// Make `window` the dashboard, forgetting everything about a previous

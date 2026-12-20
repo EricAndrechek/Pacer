@@ -29,7 +29,6 @@ mod wire;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 use std::{fs, io, thread};
 
 use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
@@ -49,9 +48,6 @@ pub(crate) use usage::plain;
 /// even where that counted more. What is right does not change.
 pub const READER: u32 = 3;
 pub use used::{ClientVersion, Used};
-
-/// How often to look for a place to read when there is none yet.
-const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// Reading is mostly parsing, so it goes as fast as there are cores. Half of them,
 /// and no more than this, leave the machine to the person using it.
@@ -132,7 +128,7 @@ impl UsageSource for Transcripts {
         // Not one for each of their sessions: a new one would be other folders to watch.
         folders.extend(self.desktop().agents());
         if folders.is_empty() {
-            return Wake::Every(LOOK_AGAIN);
+            return Wake::NotYet;
         }
         Wake::Changes(folders)
     }

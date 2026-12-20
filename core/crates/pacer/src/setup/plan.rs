@@ -16,7 +16,8 @@ use super::options::Options;
 use super::record::{Copies, Record};
 use super::requests::{self, Listener, Requests};
 use super::service::{
-    Found, NAME, Unit, is_in_app, manager, other_on_path, own_path, passed_on, written,
+    Found, NAME, Unit, is_in_app, is_kept_by_app, manager, other_on_path, own_path, passed_on,
+    written,
 };
 use super::{Differs, Heard, Here, carried};
 use crate::reports;
@@ -38,8 +39,10 @@ pub enum Why {
 pub enum Service {
     /// Not asked for, or nothing here could run it, which is as good.
     None,
-    /// The Mac app that this program is in looks after it.
+    /// The Mac app has one, be this program in it or not.
     OfTheApp,
+    /// It has, and so the one of an earlier setup is started for nothing. It goes.
+    InVain(Unit),
     Fine,
     /// Its file is to be written and it is to be started.
     Add(Unit),
@@ -55,6 +58,10 @@ pub enum Service {
 
 impl Service {
     fn is_to_do(&self) -> bool {
+        self.is_to_run() || matches!(self, Self::InVain(_))
+    }
+
+    pub fn is_to_run(&self) -> bool {
         matches!(self, Self::Add(_) | Self::Renew(_) | Self::Start(_))
     }
 }
@@ -175,7 +182,7 @@ pub fn make(
     let step_missing = step.is_some() && carried::STEP.is_none();
     let manager = manager();
     let service = service(here, options, &manager);
-    let has_service = service.is_to_do() || service == Service::Fine;
+    let has_service = service.is_to_run() || service == Service::Fine;
     let listener = match &service {
         _ if has_service || super::is_test("PACER_TEST_LISTENER") => Listener::Runs,
         Service::OfTheApp => Listener::Unknown,
@@ -358,6 +365,12 @@ fn service(here: &Here, options: Options, manager: &Manager) -> Service {
     };
     let found = unit.find();
     let can_change = unit.can_change();
+    if is_kept_by_app(&here.data, manager) {
+        return match (found, can_change) {
+            (Found::Same | Found::Old, Ok(())) => Service::InVain(unit),
+            _ => Service::OfTheApp,
+        };
+    }
     match (found, can_change) {
         (Found::Same, _) => {
             let runs = match manager {

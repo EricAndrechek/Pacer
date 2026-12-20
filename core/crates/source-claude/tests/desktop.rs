@@ -156,7 +156,7 @@ fn the_same_rows_as_the_mac_app() {
 #[test]
 fn what_is_watched_is_where_sessions_of_agents_come_to_be() {
     let machine = Machine::new();
-    assert!(matches!(machine.source.wake(), Wake::Every(_)));
+    assert_eq!(machine.source.wake(), Wake::NotYet);
     let agents = machine.home.join(APP).join("local-agent-mode-sessions");
     let session = agents.join(format!("{PERSON}/{ACME}/local_1"));
     let transcript = session.join(".claude/projects/-sessions-x/a1.jsonl");

@@ -29,7 +29,7 @@ mod zone;
 pub use clock::SystemClock;
 pub use host::ThisHost;
 pub use locations::{Locations, Unclear};
-pub use notices::{SystemNotifier, open_app};
+pub use notices::{SystemNotifier, hear_presses_during, open_app};
 pub use programs::{ask, version_of};
 pub use watch::SystemWatcher;
 pub use zone::local_zone;

@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{About, FRESH, SOCKET, setting_path};
+use serde_json::Value;
 
 /// The daemon answers this from memory, at most after a tenth of a second for what is just
 /// coming in. When it does not, finding out for oneself is the shorter way.
@@ -37,6 +38,51 @@ pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
 /// The daemon that runs for `folder`, of whatever version it is. Not for what has to be quick.
 pub fn any_daemon(folder: &Path) -> Option<About> {
     about(folder, "/".to_owned(), PATIENCE_TO_LOOK)
+}
+
+/// How long ago a limit was read, as the daemon knows it. One that did not move is not stored
+/// again, so the store alone can only tell when it was read first at that level, or some
+/// minutes after that.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastRead {
+    /// By its public id. `None` where nobody knows whose the limit is.
+    pub account: Option<String>,
+    pub identity: String,
+    pub used_percent: f64,
+    pub seconds_ago: i64,
+}
+
+/// Of every limit, from the daemon that keeps the store in `folder`. Nothing without one.
+pub fn last_read(folder: &Path) -> Vec<LastRead> {
+    let asked = request("GET", "/v1/limits", "");
+    let answer = exchange(&folder.join(SOCKET), asked, PATIENCE);
+    let answer = answer.filter(|(status, _)| *status == 200);
+    let answer = answer.and_then(|(_, answer)| serde_json::from_str(&answer).ok());
+    answer.map_or(vec![], |answer| each_read(&answer))
+}
+
+fn each_read(answer: &Value) -> Vec<LastRead> {
+    let accounts = answer["accounts"].as_array().into_iter().flatten();
+    let windows = accounts.flat_map(|one| {
+        let account = one["account"].as_str();
+        // Those that every plan has are there by name, and the others in a list.
+        let limits = one["limits"].as_object();
+        let limits = limits.into_iter().flat_map(|limits| limits.values());
+        let windows = limits.flat_map(|limit| match limit {
+            Value::Array(scoped) => scoped.as_slice(),
+            own => std::slice::from_ref(own),
+        });
+        windows.map(move |window| (account, window))
+    });
+    let read = windows.filter_map(|(account, window)| {
+        Some(LastRead {
+            account: account.map(str::to_owned),
+            identity: window["identity"].as_str()?.to_owned(),
+            used_percent: window["usedPercent"].as_f64()?,
+            seconds_ago: window["sampleAgeSeconds"].as_i64()?,
+        })
+    });
+    read.collect()
 }
 
 /// Has the daemon write down a setting, or take back with `None` what was said of it, so that
@@ -101,4 +147,73 @@ fn ask(socket: &Path, request: &str) -> io::Result<String> {
 #[cfg(not(unix))]
 fn ask(_: &Path, _: &str) -> io::Result<String> {
     Err(io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_api::{AllLimits, Limits, LimitsOfOne, Moment, Window};
+    use pacer_domain::UtcMs;
+
+    use super::*;
+
+    #[test]
+    fn it_reads_what_the_daemon_says_of_the_limits() {
+        let now = UtcMs(1_000_000);
+        let window = |identity: &str, used_percent, seconds_ago: i64| {
+            let window = Window {
+                identity: identity.to_owned(),
+                label: String::new(),
+                group: String::new(),
+                length_seconds: None,
+                is_active: None,
+                severity: None,
+                used_percent,
+                resets_at: None,
+                resets_in_seconds: None,
+                recent_burn_percent_per_hour: None,
+                short_burn_percent_per_hour: None,
+                reading_coverage_seconds: None,
+                will_hit_limit: false,
+                sampled_at: Moment(UtcMs(now.0 - seconds_ago * 1000)),
+                sample_age_seconds: 0,
+            };
+            window.at(now)
+        };
+        let limits = |own, scoped: Vec<_>| Limits {
+            own: [("sessionLimit", own)].into(),
+            scoped,
+        };
+        let of = |account: Option<&str>, limits| LimitsOfOne {
+            account: account.map(str::to_owned),
+            limits,
+            trouble: None,
+        };
+        let all = AllLimits {
+            generated_at: Moment(now),
+            revision: 1,
+            accounts: vec![
+                of(
+                    Some("acme"),
+                    limits(window("short", 12.5, 3), vec![window("long|a|", 40.0, 200)]),
+                ),
+                of(None, limits(window("short", 1.0, 0), vec![])),
+            ],
+        };
+        let answer: Value = serde_json::from_str(&pacer_api::to_json(&all)).unwrap();
+        let read = |account: Option<&str>, identity: &str, used_percent, seconds_ago| LastRead {
+            account: account.map(str::to_owned),
+            identity: identity.to_owned(),
+            used_percent,
+            seconds_ago,
+        };
+        assert_eq!(
+            each_read(&answer),
+            [
+                read(Some("acme"), "long|a|", 40.0, 200),
+                read(Some("acme"), "short", 12.5, 3),
+                read(None, "short", 1.0, 0),
+            ]
+        );
+        assert_eq!(each_read(&Value::Null), []);
+    }
 }

@@ -2,7 +2,10 @@
 //! what the person allowed it. The daemon is in `Pacer.app/Contents/MacOS`, so it is all of
 //! that (`docs/research/macos-background-agent.md`).
 
+mod main_queue;
+
 use std::ffi::{OsStr, c_void};
+use std::io;
 use std::path::PathBuf;
 use std::ptr::{self, NonNull};
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -11,8 +14,8 @@ use std::time::Duration;
 use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, DefinedClass, define_class, msg_send};
-use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString, NSURL};
+use objc2::{AnyThread, ClassType, DefinedClass, define_class, msg_send};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString, NSURL};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationAction, UNNotificationActionIcon, UNNotificationActionOptions,
@@ -21,6 +24,8 @@ use objc2_user_notifications::{
     UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
+use pacer_domain::UtcMs;
+use pacer_domain::settings::SettingName;
 use pacer_ports::{Notice, Notifier, OnPressed, Permission, PlatformError, Pressed};
 
 use super::MUTE;
@@ -39,27 +44,46 @@ const WITH_MUTE: &str = "pacer.window";
 const PLAIN: &str = "pacer.alert";
 const PRESSED_MUTE: &str = "pacer.mute";
 const PRESSED_OPEN: &str = "pacer.open";
+/// The setting that a notice's button sets, and its value.
+const MUTES: &str = "pacer.mutes";
+const UNTIL: &str = "pacer.until";
 
 #[derive(Debug, Default)]
 pub struct SystemNotifier(());
 
+/// What the app knows by that a person wants it, who is to have it in front (`NoticeURL` in
+/// Swift). The app alone could have been opened by a script.
+const PRESSED: &str = "pacer://notice";
+
 /// Brings the app up that this program is in, with its window.
 pub fn open_app() {
-    if let Some(app) = app() {
+    if let Some((app, _)) = app() {
         // It only asks the system to, and that takes no time to speak of.
-        let words = [app.as_os_str()];
+        let words = [OsStr::new("-a"), app.as_os_str(), OsStr::new(PRESSED)];
         let _ = commands::run(OsStr::new("/usr/bin/open"), &words, &[], PATIENCE);
     }
 }
 
-/// The folder of the app that this program is in.
-fn app() -> Option<PathBuf> {
-    let bundle = NSBundle::mainBundle();
-    bundle.bundleIdentifier()?;
+/// Does `work`, on a thread called `name` where this program is in an app: what was pressed on
+/// a notice is told to the main thread alone, which has to be free for it.
+pub fn hear_presses_during<T: Send>(name: &str, work: impl FnOnce() -> T + Send) -> io::Result<T> {
+    match app() {
+        Some(_) => main_queue::serve_during(name, work),
+        None => Ok(work()),
+    }
+}
+
+/// The folder of the app that this program is in, and the identifier of that.
+fn app() -> Option<(PathBuf, Retained<NSString>)> {
+    // None where the app was taken away before anybody asked, which `NSBundle::mainBundle`
+    // takes for a mistake and panics over.
+    // SAFETY: it takes nothing, and returns a bundle or null.
+    let bundle: Option<Retained<NSBundle>> = unsafe { msg_send![NSBundle::class(), mainBundle] };
+    let bundle = bundle?;
+    let id = bundle.bundleIdentifier()?;
     let path = PathBuf::from(bundle.bundlePath().to_string());
-    path.extension()
-        .is_some_and(|it| it == "app")
-        .then_some(path)
+    let is_app = path.extension().is_some_and(|it| it == "app");
+    is_app.then_some((path, id))
 }
 
 #[link(name = "CoreServices", kind = "framework")]
@@ -86,11 +110,10 @@ fn apps_called(id: &NSString) -> Vec<PathBuf> {
 /// The system ends a program that asks for this and that it does not know as part of an app,
 /// with an exception that nobody can catch. So everything is made sure of before.
 fn center() -> Result<Retained<UNUserNotificationCenter>, PlatformError> {
-    let app = app().ok_or(PlatformError::Unavailable(
+    let (app, id) = app().ok_or(PlatformError::Unavailable(
         "a Mac shows notices only of an app, and this program is in none",
     ))?;
-    let id = NSBundle::mainBundle().bundleIdentifier();
-    let known = id.map_or(vec![], |id| apps_called(&id));
+    let known = apps_called(&id);
     // The same folder can have several paths.
     let app = app.canonicalize();
     let is_it = |it: &PathBuf| matches!((&app, it.canonicalize()), (Ok(a), Ok(b)) if *a == b);
@@ -154,7 +177,14 @@ impl Notifier for SystemNotifier {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notice.title));
         content.setBody(&NSString::from_str(&notice.body));
-        let category = if notice.can_mute { WITH_MUTE } else { PLAIN };
+        let category = match &notice.mute {
+            Some(mute) => {
+                // SAFETY: texts alone, which a property list can have.
+                unsafe { content.setUserInfo(&for_the_app(mute)) };
+                WITH_MUTE
+            }
+            None => PLAIN,
+        };
         content.setCategoryIdentifier(&NSString::from_str(category));
         if notice.is_quiet {
             content.setInterruptionLevel(UNNotificationInterruptionLevel::Passive);
@@ -191,6 +221,17 @@ impl Notifier for SystemNotifier {
         let listener = Box::leak(Box::new(Listener::new(pressed)));
         center.setDelegate(Some(ProtocolObject::from_ref(&**listener)));
     }
+}
+
+/// What the button sets, for the app: macOS 15 tells that alone of the press while it runs
+/// (`NoticePress` in Swift).
+fn for_the_app((name, until): &(SettingName, UtcMs)) -> Retained<NSDictionary> {
+    let (name, until) = (name.key(), until.0.to_string());
+    let words = [name, until].map(|it| NSString::from_str(&it));
+    let keys = [MUTES, UNTIL].map(NSString::from_str);
+    let texts = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &words);
+    // SAFETY: every dictionary of texts is one of objects.
+    unsafe { Retained::cast_unchecked(texts) }
 }
 
 /// The buttons that notices have, for the app's own too: whoever says it last says it for
@@ -298,6 +339,16 @@ mod tests {
         for refused in refused {
             assert!(matches!(refused, Err(PlatformError::Unavailable(_))));
         }
+    }
+
+    #[test]
+    fn the_app_is_told_what_the_button_sets() {
+        let told = for_the_app(&(SettingName::AlertsOn, UtcMs(1_766_300_000_000)));
+        let text = |key: &str| {
+            let text = told.objectForKey(&NSString::from_str(key)).unwrap();
+            text.downcast::<NSString>().unwrap().to_string()
+        };
+        assert_eq!([text(MUTES), text(UNTIL)], ["alerts.on", "1766300000000"]);
     }
 
     #[test]

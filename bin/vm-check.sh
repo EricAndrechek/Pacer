@@ -29,10 +29,12 @@ What it does:
 
    0  clones IMAGE, starts it (4 CPUs, 8 GB, low priority), closes its way out, turns telemetry off
       and writes an invented history into it
-   1  copies the app there, opens it and answers "Set Up", without the two switches that macOS asks a
-      person about: one notice, one row in Login Items, the engine runs as launchd's with a low
-      priority and answers
+   1  copies the app there, opens it and answers "Set Up", without the command, for which macOS wants
+      a password, and allows its notices: macOS says once that Pacer can run in the background, one
+      row in Login Items, the engine runs as launchd's with a low priority and answers
    2  the widgets' file is written and macOS asks nothing
+      a limit fills: "Open Pacer" on the notice brings the closed window to the front, and with "Mute
+      until reset" nothing more is said of that limit
    3  after a restart the engine runs before anybody opens Pacer
    4  with "Keep counting in the background" off the app runs the engine itself, which ends within a
       second when the app quits and when it is killed
@@ -69,9 +71,11 @@ mkdir -p "$PICTURES" "$SHARE"
 # ---- The machine
 
 inside() { tart exec "$VM" /bin/bash -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; $1"; }
-# With every start: what the checks need, no reports, and no way out.
+# With every start: what the checks need, no reports, and no way out. Its network is switched off and
+# not only closed, as that lasts over the restart: what runs at login is there before this is.
 settle='cp -R "/Volumes/My Shared Files/pacer/vm" /tmp/vm
-sudo pfctl -Ef /tmp/vm/pf.conf 2>/dev/null
+networksetup -listallnetworkservices | sed "1d; s/^[*]//" | while read -r service; do
+    sudo networksetup -setnetworkserviceenabled "$service" off; done
 launchctl setenv PACER_TELEMETRY off
 ! curl -s -m 4 -o /dev/null https://1.1.1.1 || { echo "the machine still gets out"; exit 1; }'
 start() {
@@ -116,34 +120,37 @@ cp "$ROOT/bin/dev-invented.py" "$SHARE/vm/"
 pack() { tar -C "$(dirname "$1")" --no-mac-metadata -cf "$SHARE/$2.tar" "$(basename "$1")"; }
 pack "$APP" first
 [ -z "$NEWER" ] || pack "$NEWER" newer
-cat >"$SHARE/vm/pf.conf" <<'EOF'
-set skip on lo0
-pass out quick on en0 proto udp from any port 68 to any port 67
-block return out quick on en0 all
-EOF
 cat >"$SHARE/vm/press.swift" <<'EOF'
 // press <process> <label> [on|off]: the button or menu item that is called so, through Accessibility,
-// or the switch, which ends with 0 once it is as wanted. For the virtual Mac only.
+// also one that a notice has or a window's AXCloseButton, or the switch, which ends with 0 once it is
+// as wanted. For the virtual Mac only.
 import AppKit
 func value(_ e: AXUIElement, _ name: String) -> AnyObject? {
     var v: AnyObject?
     return AXUIElementCopyAttributeValue(e, name as CFString, &v) == .success ? v : nil
 }
-func found(in e: AXUIElement, _ label: String, _ depth: Int = 0) -> AXUIElement? {
+/// The buttons of a notice are actions of the whole notice, as "Name:Open Pacer\nTarget:…".
+func action(of e: AXUIElement, _ label: String) -> String? {
+    var names: CFArray?
+    AXUIElementCopyActionNames(e, &names)
+    return (names as? [String])?.first { $0.hasPrefix("Name:\(label)\n") }
+}
+func found(in e: AXUIElement, _ label: String, _ depth: Int = 0) -> (AXUIElement, String)? {
     let roles = ["AXButton", "AXMenuItem", "AXCheckBox", "AXSwitch"]
     if let role = value(e, kAXRoleAttribute) as? String, roles.contains(role),
-       [kAXTitleAttribute, kAXDescriptionAttribute].contains(where: { value(e, $0) as? String == label }) { return e }
+       [kAXTitleAttribute, kAXDescriptionAttribute, kAXSubroleAttribute].contains(where: { value(e, $0) as? String == label }) { return (e, kAXPressAction) }
+    if let action = action(of: e, label) { return (e, action) }
     guard depth < 60 else { return nil }
     return (value(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).lazy.compactMap { found(in: $0, label, depth + 1) }.first
 }
 let said = CommandLine.arguments
 let there = NSWorkspace.shared.runningApplications.filter { $0.executableURL?.lastPathComponent == said[1] }
-guard let it = there.lazy.compactMap({ found(in: AXUIElementCreateApplication($0.processIdentifier), said[2]) }).first else { exit(1) }
-guard said.count > 3 else { exit(AXUIElementPerformAction(it, kAXPressAction as CFString) == .success ? 0 : 1) }
+guard let (it, action) = there.lazy.compactMap({ found(in: AXUIElementCreateApplication($0.processIdentifier), said[2]) }).first else { exit(1) }
+guard said.count > 3 else { exit(AXUIElementPerformAction(it, action as CFString) == .success ? 0 : 1) }
 let wanted = said[3] == "on" ? 1 : 0
 func isAsWanted() -> Bool { value(it, kAXValueAttribute) as? Int == wanted }
 if isAsWanted() { exit(0) }
-AXUIElementPerformAction(it, kAXPressAction as CFString)
+AXUIElementPerformAction(it, action as CFString)
 for _ in 0 ..< 20 where !isAsWanted() { usleep(100_000) }
 exit(isAsWanted() ? 0 : 1)
 EOF
@@ -160,6 +167,8 @@ for tool in press asked; do
     xcrun swiftc -O -target arm64-apple-macos15.0 "$SHARE/vm/$tool.swift" -o "$SHARE/vm/$tool"
 done
 cat >"$SHARE/vm/history.py" <<'EOF'
+# Writes an invented history. history.py <percent>: so much of the first account's five hours is used
+# now, as the plugin in Claude Code would say it.
 import importlib.util, shutil, sys, time
 from pathlib import Path
 here = Path(__file__).parent
@@ -168,7 +177,14 @@ invented = importlib.util.module_from_spec(spec); sys.modules["invented"] = inve
 spec.loader.exec_module(invented)
 history = invented.History(here / "invented", time.time())
 history.home = Path.home()
-history.write(45)
+if len(sys.argv) == 1:
+    history.write(45)
+else:
+    history.data = history.home / "Library/Application Support/pacer-core"
+    account, window = next(iter(history.windows.items()))
+    window.add(history.now, 0, False)
+    window.used[0] = window.caps[0] * int(sys.argv[1]) / 100
+    history.reading(history.now, history.session(900, account), invented.OPUS)
 EOF
 cat >"$SHARE/vm/lib.sh" <<'EOF'
 # What the checks ask. Read in by each.
@@ -187,6 +203,13 @@ notice() { # when macOS last said that Pacer can run in the background
 }
 # The engine in macOS's own list of what runs in the background, under the app that brought it.
 rows() { sudo sfltool dumpbtm | grep -cE '^ *Identifier: [0-9]+\.com\.ericandrechek\.pacer\.engine$'; }
+muted() { curl -s -m 5 --unix-socket "$SOCKET" http://localhost/v1/settings | grep -q '"alerts.muted_until"'; }
+knows() { # knows <percent>: the engine has that reading
+    curl -s -m 5 --unix-socket "$SOCKET" http://localhost/v1/limits | grep -qE "\"usedPercent\" ?: ?$1(\.0)?,?"; }
+often() { # a notice at each of three percentages, of which the checks need one after the other
+    curl -s -m 5 --unix-socket "$SOCKET" -X PUT -d '{"at":[75,85,95],"on":true}' \
+        http://localhost/v1/settings/alert.limit/claude-code/five_hour | grep -q '"on"'; }
+in_front() { lsappinfo info "$(lsappinfo front)" | head -1 | grep -q "^\"$1\""; }
 gone_within() { # gone_within <hundredths of a second> <pid>
     for _ in $(seq 1 "$1"); do kill -0 "$2" 2>/dev/null || return 0; sleep 0.01; done; return 1
 }
@@ -203,10 +226,10 @@ inside 'python3 /tmp/vm/history.py'
 # ---- The checks
 
 inside 'tar -C /Applications -xf "/Volumes/My Shared Files/pacer/first.tar" && open -a /Applications/Pacer.app'
-# Without the two that macOS asks a person about.
-until_true 30 '/tmp/vm/press Pacer "Notify me near a limit" off' || say 1 1 "its first launch asks to be set up"
-until_true 10 '/tmp/vm/press Pacer "Add the pacer command" off' || true
+# Without the command: macOS asks a person for the password.
+until_true 30 '/tmp/vm/press Pacer "Add the pacer command" off' || say 1 1 "its first launch asks to be set up"
 inside '/tmp/vm/press Pacer "Set Up"' || true
+until_true 30 '/tmp/vm/press NotificationCenter Allow' || say 1 1 "macOS asks whether Pacer may send notices"
 until_true 40 "$L [ \"\$(launchd state)\" = running ] && healthz | grep -q ^ok" || true
 was=$(inside "$L healthz" || true)
 check 1 "launchd runs the engine, which answers: $was" "$L [ \"\$(launchd state)\" = running ] && healthz | grep -q ^ok"
@@ -222,8 +245,28 @@ else say 2 1 "the widgets' file is there"; fi
 check 2 "macOS asks nothing" /tmp/vm/asked
 picture 2-set-up
 
-# macOS is not to open again what was open, and takes a moment to notice that it is closed.
-inside 'osascript -e "quit app id \"com.ericandrechek.pacer\""
+# The dashboard closed and the Finder's window in front, then a limit that fills.
+until_true 10 '/tmp/vm/press Pacer "Open Pacer"' || true
+until_true 10 '/tmp/vm/press Pacer AXCloseButton' || true
+inside "$L often; open /System/Applications/Utilities; python3 /tmp/vm/history.py 40"
+# Of the first reading that it ever sees of a limit the engine says nothing, so it has to have seen it.
+until_true 60 "$L knows 40" || say 2 1 "the engine takes what the plugin says"
+inside 'sleep 5; python3 /tmp/vm/history.py 80'
+if until_true 30 '/tmp/vm/press NotificationCenter "Open Pacer"' && until_true 10 "$L in_front Pacer"; then
+    say 2 0 "a notice near the limit, and what it opens is in front"
+else say 2 1 "a notice near the limit, and what it opens is in front"; fi
+picture 2-opened-by-a-notice
+inside 'python3 /tmp/vm/history.py 90'
+until_true 30 '/tmp/vm/press NotificationCenter "Mute until reset"' || true
+if until_true 5 "$L muted"; then say 2 0 "\"Mute until reset\" mutes the limit"; else say 2 1 "\"Mute until reset\" mutes the limit"; fi
+inside 'python3 /tmp/vm/history.py 97'
+if until_true 10 '/tmp/vm/press NotificationCenter "Mute until reset"'; then say 2 1 "and nothing more is said of it"
+else say 2 0 "and nothing more is said of it"; fi
+
+# macOS is not to open again what was open, and takes a moment to notice that it is closed. Of a Pacer
+# that is quit without a window, and so without its place in the Dock, it does not notice.
+inside 'open -a /Applications/Pacer.app; sleep 3
+    osascript -e "quit app id \"com.ericandrechek.pacer\""
     defaults write com.apple.loginwindow TALLogoutSavesState -bool false
     sleep 5' || true
 until_true 10 '! pgrep -xq Pacer' || true

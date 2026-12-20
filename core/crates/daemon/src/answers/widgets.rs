@@ -218,7 +218,7 @@ impl Answers<'_> {
                 length_seconds: window.length_ms / 1000,
                 used_percent: window.percent,
                 resets_at: reading.resets.map(Moment),
-                sampled_at: Moment(reading.at),
+                sampled_at: Moment(self.last_said(limit).at),
                 points,
             };
             windows.push(((place.is_none(), place), window));

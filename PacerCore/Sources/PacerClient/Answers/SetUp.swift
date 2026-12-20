@@ -12,6 +12,13 @@ public struct SettingName: Hashable, Sendable {
         self.about = about
     }
 
+    /// As the engine writes it in one text: each part after a `/`, with what is special in it quoted.
+    public init?(key: String) {
+        let parts = key.split(separator: "/", omittingEmptySubsequences: false).map { String($0).removingPercentEncoding }
+        guard let word = parts.first ?? nil, !word.isEmpty, !parts.contains(nil) else { return nil }
+        self.init(word, about: parts.dropFirst().compactMap { $0 })
+    }
+
     /// What people said of two projects. It does not matter which one comes first.
     public static func projectPair(_ one: String, _ other: String) -> Self { .init("project.pair", about: [one, other]) }
     public static func projectColor(_ project: String) -> Self { .init("project.color", about: [project]) }

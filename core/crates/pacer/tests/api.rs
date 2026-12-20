@@ -36,6 +36,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         keep: &Keep::default(),
         lag: None,
         online: &LimitsOnline::default(),
+        said_again: &[],
         version: "0",
         zone: &Zone::utc(),
         now: ms(&history.now),

@@ -6,7 +6,6 @@ use std::fmt;
 use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use pacer_domain::{Fact, ProviderId, SourceId, UtcMs};
 
@@ -72,7 +71,9 @@ pub struct Told {
 pub enum Wake {
     /// When something under these folders changes.
     Changes(Vec<PathBuf>),
-    Every(Duration),
+    /// There is no such folder yet. Nobody tells when there is one, so whoever waits for it
+    /// asks this again every few seconds: to find out takes no time to speak of.
+    NotYet,
 }
 
 /// What one look could not use. What an answer is missing, such as a line of a transcript,

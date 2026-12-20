@@ -72,7 +72,8 @@ It was given a plist and a place when the agent was registered, and goes on with
 | Moved, or installed again | the engine ends within 5 s; after the app is opened one answers within about 11 s |
 | Thrown away | it ends within 5 s |
 | Opened from its disk image | nothing is registered, and the app runs the engine |
-| Beside the service of `pacer setup` | the second one ends with 1 and is tried again every 10 s, until the first is gone |
+| Beside the service of `pacer setup` | the second one ends with 1 and is tried again every 10 s, until the first is gone. So `pacer setup` leaves its service out where the app's runs in the same folder, and says so |
+| Waiting, while nothing happens | 0.02 s of processor time in 120 s for the whole engine (27), nothing of it on the main thread, which waits in its run loop. 0.00 s in 60 s on 15 |
 | Writes into the App Group | no question on 15, 26 or 27, at the first start and after an update |
 
 ## Notices
@@ -80,8 +81,14 @@ It was given a plist and a place when the agent was registered, and goes on with
 - macOS asks **the app in front** whether a notice of that bundle is shown, whichever of its
   programs posted it. Without `userNotificationCenter(_:willPresent:)` in the app, what the daemon
   posts goes to Notification Centre without a banner while Pacer is in front.
-- **A press on it goes to the program that posted it**, which has to serve its main queue to
-  get it.
+- **Who is told of a press depends on the version.** macOS 27 tells the program that posted the
+  notice, also while the app runs. macOS 15 tells the app while that runs, and the engine only when
+  it does not. So both answer: the engine puts what its "Mute until reset" sets into the notice, and
+  the app sets that. Not tried on 26.
+- Whoever is told gets it on the main queue, and has to serve that. `pacerd` in an app has a run loop
+  on its main thread for it.
+- A press that opens Pacer is `pacer://notice` from the engine, so that the app knows that somebody
+  asked for its window.
 - The permission question stays until it is answered, and its small x counts as a refusal.
   Afterwards only System Settings can allow it.
 
@@ -91,6 +98,19 @@ For an `LSUIElement` app that was opened by a double click in the Finder: `NSApp
 a moment later, and `NSRunningApplication.current.activate()` are all refused, and its window stays
 behind what is open. `orderFrontRegardless()` puts the window on top, but the app is not active.
 What works is `.regular`, `makeKeyAndOrderFront(nil)` and then `NSApp.activate(ignoringOtherApps: true)`.
+
+`DashboardWindow` does that when somebody asked for the window: the menu, the shortcut, a widget, a
+notice. Pressed with Pacer in front, behind, without a window and quit, a notice brought the dashboard
+in front of the Finder's window on 15.7 and 27.3. Three things are left:
+
+- Opened anew by its icon after it was quit, its dashboard stays behind what is open, on 15 and 27: the
+  app cannot tell that from a launch that nobody asked for.
+- On 15, after a press that has to start Pacer, its window is in front but the menu bar keeps the menus
+  of the app before it. A window that is made in a running Pacer has Pacer's, as
+  it goes into the Dock when it is asked for, and not when the window is there.
+- Quit while its window is closed, the app is opened by macOS at the next login (27.3), also with
+  "Reopen windows" off. Without its place in the Dock macOS does not notice that it was quit. Quit with
+  its window open, it stays closed.
 
 ## The administrator's password on macOS 27
 

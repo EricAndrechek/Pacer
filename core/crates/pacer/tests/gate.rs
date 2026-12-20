@@ -32,10 +32,15 @@ fn home() -> Home {
 
 /// What the plugin passes on of an answer that just came.
 fn plugin(home: &Home, name: &str, session: &str, percent: i64, resets: i64) {
+    plugin_ago(home, 0, name, session, percent, resets);
+}
+
+/// The same of one that came so many seconds ago.
+fn plugin_ago(home: &Home, ago: i64, name: &str, session: &str, percent: i64, resets: i64) {
     let week = now() + 3 * DAY;
     let message = json!({
         "v": 1,
-        "at": now() * 1000,
+        "at": (now() - ago) * 1000,
         "session": session,
         "client": "2.1.353",
         "account": "acme",
@@ -310,6 +315,61 @@ fn gates(home: &Home, percent: i64) {
                 assert!(is_it.iter().any(|it| out.contains(it)), "{percent}: {out}");
             });
         }
+    });
+}
+
+/// It is stored every few minutes at most, and nobody has to think that Pacer looked away.
+#[test]
+fn a_limit_that_did_not_move_was_read_when_it_was_said_last() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    let mut command = home.command("daemon --widget-file ~/widgets.json");
+    command.env("PACER_TEST_WIDGETS_EVERY_MS", "20");
+    let daemon = Daemon::started(command, &home);
+    daemon.wait_until_up_to_date();
+    let resets = now() + 7_200;
+    let ages = || {
+        let gate: Value = serde_json::from_slice(&home.run("json").stdout).unwrap();
+        let api = daemon.json("/v1/snapshot");
+        let of_api = api["limits"].as_object().unwrap().values();
+        let of_api = of_api.map(|it| &it["sampleAgeSeconds"]);
+        let of_gate = gate["windows"].as_array().unwrap().iter();
+        let of_gate = of_gate.map(|it| &it["sampleAgeSeconds"]);
+        let all = of_api
+            .chain(of_gate)
+            .chain([&api["dataSource"]["ageSeconds"]]);
+        let all: Vec<_> = all.filter_map(Value::as_i64).collect();
+        assert_eq!(all.len(), 5, "two windows each, {api:#}");
+        all
+    };
+    let revision = || daemon.json("/v1/limits")["revision"].as_u64().unwrap();
+    let is_read = || daemon.json("/v1/snapshot")["dataSource"]["ageSeconds"].is_i64();
+
+    plugin_ago(&home, 200, "1-acme-opus", "s1", 40, resets);
+    wait_for("the first reading", is_read);
+    assert!(
+        ages().iter().all(|age| (200..260).contains(age)),
+        "{:?}",
+        ages()
+    );
+    let before = revision();
+
+    plugin(&home, "2-acme-opus", "s1", 40, resets);
+    wait_for("the second reading", || ages()[0] < 100);
+    assert!(ages().iter().all(|age| *age < 100), "{:?}", ages());
+    assert_eq!(revision(), before, "it is stored once");
+
+    // One that moved is as old as it is, and what it did before that is not younger.
+    plugin(&home, "3-acme-opus", "s1", 41, resets);
+    wait_for("the third reading", || revision() > before);
+    assert!(ages().iter().all(|age| *age < 100), "{:?}", ages());
+    // The widgets' file is written for that, and says the same.
+    let file = home.path("widgets.json");
+    wait_for("the widgets' file", || {
+        let text = fs::read_to_string(&file).unwrap_or_default();
+        let file: Value = serde_json::from_str(&text).unwrap_or_default();
+        let windows = &file["accounts"][0]["windows"];
+        windows[0]["usedPercent"] == 41 && windows[0]["sampledAt"] == windows[1]["sampledAt"]
     });
 }
 

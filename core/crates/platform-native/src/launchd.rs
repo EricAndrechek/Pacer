@@ -204,7 +204,6 @@ fn service(shown: &str, is_off: bool) -> Service {
         trouble: trouble.map(str::to_owned),
         ended_with: code.filter(|_| signal.is_none()),
         is_given_up: false,
-        restarts: number("runs").unwrap_or_default().saturating_sub(1),
         needs_reload: false,
     }
 }
@@ -262,7 +261,6 @@ gui/501/com.example.one = {
                 trouble: None,
                 ended_with: Some(0),
                 is_given_up: false,
-                restarts: 2,
                 needs_reload: false,
             }
         );
@@ -280,7 +278,7 @@ gui/501/com.example.one = {
             let shown = format!("x = {{\n\tstate = spawn scheduled\n\truns = 1\n\t{line}\n}}\n");
             let service = service(&shown, false);
             assert!(service.is_loaded && !service.is_running, "{line}");
-            assert_eq!((service.process, service.restarts), (None, 0), "{line}");
+            assert_eq!(service.process, None, "{line}");
             (service.trouble, service.ended_with)
         };
         let code = Some("exit-code".to_owned());

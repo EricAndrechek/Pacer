@@ -170,6 +170,17 @@ struct AnalyticsMappingTests {
         #expect(e.properties["kind"] == .string("other"))
     }
 
+    @Test("a pressed notice is what the engine opens, and no widget's tap")
+    func noticeURL() throws {
+        let engine = URL(fileURLWithPath: #filePath)
+            .appending(path: "../../../../core/crates/platform-native/src/notices/mac.rs").standardizedFileURL
+        #expect(try String(contentsOf: engine, encoding: .utf8).contains("\"\(NoticeURL.address)\""))
+        let url = try #require(URL(string: NoticeURL.address))
+        #expect(NoticeURL.isIt(url) && WidgetTapURL.parse(url) == nil)
+        let tap = try #require(WidgetTapURL.make(kind: WidgetKinds.paceGauges, family: "systemSmall"))
+        #expect(!NoticeURL.isIt(tap))
+    }
+
     @Test("refresh counts are timeline grants only, in the day")
     func refreshCounts() {
         let at = Date(timeIntervalSince1970: 1_790_000_000)

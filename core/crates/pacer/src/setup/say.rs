@@ -10,7 +10,7 @@ use super::claude::{Need, Obstacle};
 use super::environment::without_private;
 use super::plan::{Plan, Service, Why};
 use super::requests::{Not, Other, Requests};
-use super::service::{NAME, log_command, other_on_path, typed_out};
+use super::service::{NAME, is_in_app, log_command, other_on_path, typed_out};
 use super::{Here, apply};
 use crate::doctor::wrapped;
 use crate::update::once_a_daemon_runs;
@@ -18,7 +18,7 @@ use crate::update::once_a_daemon_runs;
 mod removing;
 mod sending;
 
-pub use removing::{NOT_SET_UP, remove, removed};
+pub use removing::{not_set_up, remove, removed};
 use sending::sending;
 
 /// Why a limit is missing, and which. The statusline has no more to tell.
@@ -91,6 +91,13 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
         Service::Start(_) => text.part([&format!(
             "  Start the background service, {NAME}, now and at every login"
         )]),
+        Service::InVain(unit) => text.part([
+            &format!(
+                "  Take the background service away, {}",
+                here.short(&unit.path)
+            ),
+            "    Pacer.app counts in the background already, and only one of the two can.",
+        ]),
         _ => {}
     }
     if plan.linger {
@@ -388,9 +395,13 @@ fn notes(here: &Here, plan: &Plan, text: &mut Text) {
             }
         }
         Service::Impossible(why) => text.part([format!("There is no background service: {why}.")]),
-        Service::OfTheApp => text.part([
+        Service::OfTheApp if is_in_app() => text.part([
             "The background service is not added here: this program is part of an app, which looks",
             "after it.",
+        ]),
+        Service::OfTheApp => text.part([
+            "The background service is not added here: Pacer.app counts in the background already,",
+            "and only one can.",
         ]),
         _ => {}
     }
@@ -489,9 +500,13 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
         ]);
     }
     if let Some(why) = &done.service {
+        let (what, else_) = match plan.service {
+            Service::InVain(_) => ("removed", "It does no harm."),
+            _ => ("started", "Pacer works without it."),
+        };
         text.part([
-            format!("The background service could not be started: {why}."),
-            "Pacer works without it. `pacer setup` tries again.".into(),
+            format!("The background service could not be {what}: {why}."),
+            format!("{else_} `pacer setup` tries again."),
         ]);
     }
     if let Some(how) = &done.silent {
