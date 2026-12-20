@@ -9,6 +9,8 @@ public struct SetupAnswer: Decodable, Sendable, Equatable {
     public let command: Command?
     public let limits: Switch
     public let agents: Switch
+    /// Whether a statusline has Pacer's step in front of it. Nil from an older program.
+    public let statuslineStep: Bool?
     public let changes: [Change]
     public let byHand: [ByHand]
     /// The folder that Pacer's own files would be written to. Nil where they are there.
