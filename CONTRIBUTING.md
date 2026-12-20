@@ -17,13 +17,14 @@ screenshot is worth a thousand words for UI issues.
 
 ## Development setup
 
-Requirements: macOS 15+, Xcode 16+, and [`xcodegen`](https://github.com/yonaskolb/XcodeGen)
-(`brew install xcodegen`). The Xcode project is generated from `project.yml`, so
-you never edit `.xcodeproj` directly.
+Requirements: macOS 15+, Xcode 26+ (16 compiles it too, with the old look),
+[`xcodegen`](https://github.com/yonaskolb/XcodeGen) (`brew install xcodegen`), and
+Rust from [rustup](https://rustup.rs) for the engine, `core/`. The Xcode project is
+generated from `project.yml`, so you never edit `.xcodeproj` directly.
 
 ```sh
-make verify       # fast compile-only check (no signing, no install)
-make test         # PacerCore unit + ground-truth tests
+make verify       # compile-only check, engine included (no signing, no install)
+make test         # the Swift package's tests (the engine's: core/README.md)
 make install      # build + sign + notarize + install to /Applications, relaunch
 make screenshots APPROVED=1  # local preview of the README screenshots (see below)
 make help         # all targets
@@ -33,17 +34,14 @@ make help         # all targets
 
 The README screenshots are rendered in CI by the **README screenshots**
 workflow when a PR is marked ready for review; it commits the new PNGs onto that
-PR's branch. It runs the app in a capture mode
-(`PACER_SCREENSHOT_MODE=1`, `App/Background/ScreenshotMode.swift`) over an
-**in-memory** store seeded with synthetic usage: window scenes are the app's
-real window captured through the window server, everything else is rendered
-from the views. **Run it after any meaningful UI change** so the README images
-don't drift from the app. `make screenshots APPROVED=1` renders a local preview
-into `screenshots/preview/` — see [`docs/screenshots.md`](docs/screenshots.md).
+PR's branch. It runs the app on an invented history, so nobody's numbers are in
+them. `make screenshots APPROVED=1` renders a local preview into
+`screenshots/preview/` — see [`docs/screenshots.md`](docs/screenshots.md). To look
+at a page while you work, `make render-live` (AGENTS.md) needs no screen.
 
 The widget *views* are compiled into the app target (see the `Widgets` source
-entry in `project.yml`) purely so the generator can render them with fake
-`TimelineEntry` values; the extension's `@main` bundle stays excluded.
+entry in `project.yml`) purely so that they can be drawn off-screen; the
+extension's `@main` bundle stays excluded.
 
 Architecture, invariants, and the non-negotiable correctness/performance rules
 live in [`AGENTS.md`](AGENTS.md) — worth a skim before a non-trivial change.
@@ -58,10 +56,9 @@ touch Markdown or `site/src`, and weekly on `main`; if it flags a link that is
 fine but blocks bots, add it to the exclusions there with a reason.
 
 To build a *runnable* app (`make install`), macOS needs it code-signed, and
-Pacer stores its data in an [App Group](https://developer.apple.com/documentation/xcode/configuring-app-groups)
-container shared between the app and its widget. macOS only resolves that
-container when the group's `<TeamID>.` prefix matches the signing certificate's
-team — so running your own build requires **your own Apple Developer account**
+Pacer's app and widgets share an [App Group](https://developer.apple.com/documentation/xcode/configuring-app-groups)
+container. macOS only resolves it when the group's `<TeamID>.` prefix matches the
+signing certificate's team — so running your own build requires **your own Apple Developer account**
 (a `Developer ID Application` certificate; a paid membership). Point the install
 at it with environment variables — no source edits required:
 
@@ -98,8 +95,8 @@ but its widgets won't show data.
 
 1. Branch off `main`, make your change, and make sure `make verify` and
    `make test` pass.
-2. Open a PR. CI (PacerCore tests + a verify build) runs automatically; for
-   first-time contributors a maintainer approves the run.
+2. Open a PR. CI (tests + a verify build; `core/` has its own) runs once it is not
+   a draft; for first-time contributors a maintainer approves the run.
 3. PRs are **squash-merged** to `main`, so your branch history doesn't need to
    be tidy — a clear PR description does more good.
 4. Comments explain *why*, not *what* — especially where Pacer deliberately

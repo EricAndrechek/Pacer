@@ -2,14 +2,13 @@
 // The hero's drawing: one rate-limit window as Pacer's dashboard draws it. The
 // straight line is an even pace from empty at the window's start to the limit
 // at its reset; the usage line takes its band's color (38% is green, as
-// UsageBand colours it in the app); the dashed line is the forecast to the reset.
+// UsageBand colours it in the app).
 // An example, not live data: the figure caption says so.
 //
 // Geometry: plot x 0..360 is the window's time, y 190..20 is 0..100%.
 const y = (pct: number) => 190 - 1.7 * pct;
 const now = 0.64 * 360; // 3 h 12 min into 5 h: resets in 1 h 48 min
 const used = 38;
-const atReset = 54; // 38% + 9%/hr x 1.8 hr
 ---
 
 <figure class="pace" data-llms="skip">
@@ -24,13 +23,12 @@ const atReset = 54; // 38% + 9%/hr x 1.8 hr
     </p>
     <p class="chips">
       <span class="chip">↗ +9%/hr</span>
-      <span class="chip yellow">≈{atReset}% at reset</span>
     </p>
 
     <svg
       viewBox="0 0 400 214"
       role="img"
-      aria-label={`Example chart: 64% of the way through a 5-hour window, ${used}% of the limit is used, under the even-pace line; the forecast reaches about ${atReset}% at the reset.`}
+      aria-label={`Example chart: 64% of the way through a 5-hour window, ${used}% of the limit is used, under the even-pace line.`}
     >
       <g class="grid">
         <line x1="0" x2="360" y1={y(0)} y2={y(0)}></line>
@@ -55,14 +53,12 @@ const atReset = 54; // 38% + 9%/hr x 1.8 hr
         pathLength="1"
         d={`M0 ${y(0)} C30 ${y(3)} 60 ${y(7)} 90 ${y(11)} S140 ${y(19)} 165 ${y(25)} S208 ${y(33)} ${now} ${y(used)}`}
       ></path>
-      <line class="forecast" x1={now} y1={y(used)} x2="360" y2={y(atReset)}></line>
       <circle class="dot" cx={now} cy={y(used)} r="6"></circle>
       <text class="label you" x={now - 10} y={y(used) + 24} text-anchor="end">you</text>
     </svg>
   </div>
   <figcaption class="muted small">
-    How Pacer draws a window: your usage against an even pace to the limit, and where it is heading by the reset. Example
-    figures.
+    How Pacer draws a window: your usage against an even pace to the limit. Example figures.
   </figcaption>
 </figure>
 
@@ -126,11 +122,6 @@ const atReset = 54; // 38% + 9%/hr x 1.8 hr
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
-  /* 54% is in the yellow band (50 to 75%), as UsageBand colours it in the app. */
-  .chip.yellow {
-    background: color-mix(in srgb, var(--band-yellow) 26%, transparent);
-    color: var(--band-yellow-text);
-  }
   svg {
     width: 100%;
     height: auto;
@@ -174,14 +165,6 @@ const atReset = 54; // 38% + 9%/hr x 1.8 hr
     stroke-dasharray: 1;
     stroke-dashoffset: 1;
     animation: draw 1.5s cubic-bezier(0.3, 0.1, 0.2, 1) 0.15s forwards;
-  }
-  .forecast {
-    stroke: var(--ink-3);
-    stroke-width: 2.5;
-    stroke-dasharray: 3 6;
-    stroke-linecap: round;
-    opacity: 0;
-    animation: appear 0.5s ease-out 1.5s forwards;
   }
   .dot {
     fill: var(--band-green);
