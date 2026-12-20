@@ -83,6 +83,10 @@ struct CommandLineCard: View {
     var sample: CommandLink.State?
 
     @State private var found: CommandLink.State?
+    /// Where the link is or would go, and whether that asks for a password: looked at when the
+    /// card shows and after a change, not at each draw, as it reads files.
+    @State private var folder = "/usr/local/bin"
+    @State private var needsPassword = false
     @State private var failure: String?
     @State private var isBusy = false
     /// What waits on the heads-up before macOS's password dialog.
@@ -118,26 +122,26 @@ struct CommandLineCard: View {
             }
         }, footer: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(link.needsPassword
-                     ? "Puts `pacer` in /usr/local/bin so it runs in any terminal. Asks once for an administrator password."
-                     : "Puts `pacer` in /usr/local/bin so it runs in any terminal.")
+                Text(needsPassword
+                     ? "Puts `pacer` in \(folder) so it runs in any terminal. Asks once for an administrator password."
+                     : "Puts `pacer` in \(folder) so it runs in any terminal.")
                 Text("pacer report")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
             }
         })
-        .onReturn { if !LaunchMode.isDiagnosticRun { found = link.state() } }
+        .onReturn { if !LaunchMode.isDiagnosticRun { look() } }
         // macOS's dialog for a privileged script says it cannot verify the script is free of
         // malware, for any app that runs one (VS Code's "Install 'code' command" included). Said
         // here first, so it is expected rather than alarming.
-        .alert(pending == .remove ? "Remove pacer from /usr/local/bin?" : "Install pacer in /usr/local/bin?",
+        .alert(pending == .remove ? "Remove pacer from \(folder)?" : "Install pacer in \(folder)?",
                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
                presenting: pending) { change in
             Button("Continue") { run(change) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
-            Text("macOS will ask for your administrator password and say it cannot verify the script. The script only adds or removes the link /usr/local/bin/pacer.")
+            Text("macOS will ask for your administrator password and say it cannot verify the script. The script only adds or removes the link \(folder)/pacer.")
         }
     }
 
@@ -153,14 +157,20 @@ struct CommandLineCard: View {
         switch state {
         case nil: "Checking…"
         case .off: "Not on your PATH."
-        case .on: "Installed · \(CommandLink.usualPath)"
+        case .on: "Installed · \(folder)/pacer"
         case .homebrew(let path): "Installed by Homebrew · \(path)"
         case .taken(let path): "Another pacer is at \(path). Pacer will not replace it."
         }
     }
 
     private func begin(_ change: Change) {
-        if link.needsPassword { pending = change } else { run(change) }
+        if needsPassword { pending = change } else { run(change) }
+    }
+
+    private func look() {
+        found = link.state()
+        folder = link.folderWords
+        needsPassword = link.needsPassword
     }
 
     /// Off the main thread: the password dialog can stay up for as long as the person likes.
@@ -172,7 +182,7 @@ struct CommandLineCard: View {
                 failure = (error as? SetupTrouble)?.sentence ?? error.localizedDescription
             }
             isBusy = false
-            found = link.state()
+            look()
         }
     }
 }

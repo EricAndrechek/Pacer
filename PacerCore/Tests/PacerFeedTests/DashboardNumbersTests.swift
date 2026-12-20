@@ -198,6 +198,16 @@ import Testing
         #expect(length("15 20:24") == "1.4 hr")
     }
 
+    @Test func aSessionOfDaysIsInDays() {
+        func length(_ last: String) -> String {
+            HappeningNow.Session(id: "s", project: "p", costUSD: 1, pricePendingModels: [],
+                                 firstAt: Say.at("01 19:00"), lastAt: Say.at(last)).length
+        }
+        #expect(length("03 18:00") == "47.0 hr")
+        #expect(length("03 19:00") == "2 day")
+        #expect(length("30 07:00") == "29 day")
+    }
+
     // MARK: - Today, as one number
 
     private func budget(_ value: String) async throws -> Double? {

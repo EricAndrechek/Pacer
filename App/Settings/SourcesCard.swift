@@ -62,7 +62,12 @@ struct SourcesCard: View {
         isLooking = true
         trouble = nil
         Task {
-            do { found = SourceLines(try await MacSetup.program.doctor()) } catch {
+            do {
+                let answer = try await MacSetup.program.doctor()
+                // Without names the lines are still right, with the doctor's words for them.
+                let accounts = (try? await CoreFeed.shared.client.accounts().accounts) ?? []
+                found = SourceLines(answer, accounts: accounts)
+            } catch {
                 trouble = (error as? PacerProgramError)?.sentence ?? error.localizedDescription
             }
             isLooking = false

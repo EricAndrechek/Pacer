@@ -27,9 +27,12 @@ public struct HappeningNow: Equatable, Sendable {
         public let firstAt: Date
         public let lastAt: Date
 
-        /// "25 min", or "1.4 hr".
+        /// "25 min", "1.4 hr", and from two days on whole days: "44 day". A session that was begun
+        /// weeks ago and gone on with is a thing that happens, and "1063.3 hr" is not how anybody
+        /// says it.
         public var length: String {
             let hours = lastAt.timeIntervalSince(firstAt) / 3600
+            guard hours < 48 else { return "\(SafeInt.value(hours / 24, rounding: .toNearestOrAwayFromZero)) day" }
             guard hours < 1 else { return String(format: "%.1f hr", hours) }
             return "\(max(1, SafeInt.value(hours * 60, rounding: .toNearestOrAwayFromZero))) min"
         }

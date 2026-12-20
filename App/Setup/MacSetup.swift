@@ -34,12 +34,15 @@ enum MacSetup {
 
     /// What the switches are at the first time: what somebody had in 0.9, or what most want.
     static func firstChoices() async -> SetupChoices {
-        guard OldHistory.ofThisMac?.isThere == true else { return .usual }
-        return await Task.detached {
-            let link = CommandLink.ofTheApp().state()
+        await Task.detached {
+            let link = CommandLink.ofTheApp()
+            let state = link.state()
+            guard OldHistory.ofThisMac?.isThere == true else {
+                return SetupChoices.first(command: state, needsPassword: link.needsPassword)
+            }
             return SetupChoices.after09(
                 notices: hadAlerts(),
-                command: link.isThere,
+                command: state.isThere,
                 agents: OldSkill().isThere)
         }.value
     }
@@ -81,9 +84,10 @@ enum PacerCommand {
     static func put(_ wanted: Bool) async throws {
         try await Task.detached {
             let link = CommandLink.ofTheApp()
+            let folder = link.folderWords
             let verb = wanted ? "add" : "remove"
             let asRoot: (String) throws -> Void = { line in
-                switch AdminShell.run(line, prompt: "Pacer wants to \(verb) the pacer command in /usr/local/bin.") {
+                switch AdminShell.run(line, prompt: "Pacer wants to \(verb) the pacer command in \(folder).") {
                 case .succeeded: break
                 case .cancelled: throw SetupTrouble(wanted ? "It needs your password once." : "It stays, without your password.")
                 case .failed(let why): throw SetupTrouble(why)

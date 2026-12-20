@@ -49,6 +49,23 @@ struct SetupScreenTests {
         #expect(row(.agents, screen).hasChanges)
     }
 
+    /// One rule for the first position of the command's switch, whatever macOS the test runs on.
+    @Test("The command is off at first where it asks for a password and macOS distrusts the script")
+    func firstPositionOfTheCommand() {
+        func on(_ state: CommandLink.State, _ password: Bool, _ distrusts: Bool) -> Bool {
+            SetupChoices.first(command: state, needsPassword: password, distrusts: distrusts)[.command]
+        }
+        #expect(!on(.off, true, true))
+        #expect(on(.off, false, true))
+        #expect(on(.off, true, false))
+        #expect(on(.off, false, false))
+        // What is there stays.
+        #expect(on(.on, true, true))
+        #expect(on(.homebrew(path: "/opt/homebrew/bin/pacer"), true, true))
+        // Nothing else changes.
+        #expect(SetupChoices.first(command: .off, needsPassword: true, distrusts: true)[.background])
+    }
+
     @Test("What was decided elsewhere is shown and cannot be changed here")
     func fixed() {
         var found = found

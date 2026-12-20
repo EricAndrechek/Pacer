@@ -64,10 +64,20 @@ struct SetupRender: View {
         }
         let choosing = SetupScreen(stage: .choosing, choices: .usual, found: before)
         let done = SetupScreen(stage: .done, choices: .usual, found: after, progress: progress)
+        // The two first positions of the command's switch: where a password is asked for, on macOS 27,
+        // and where none is.
+        var free = before
+        free.commandNeedsPassword = false
+        func first(_ found: SetupFound) -> SetupScreen {
+            let choices = SetupChoices.first(command: .off, needsPassword: found.commandNeedsPassword, distrusts: true)
+            return SetupScreen(stage: .choosing, choices: choices, found: found)
+        }
         var elsewhere = before
         elsewhere.command = .taken(path: "/usr/local/bin/pacer")
         return [
             screen("choosing", .dark, choosing), screen("choosing-light", .light, choosing),
+            screen("first-password", .dark, first(before)), screen("first-password-light", .light, first(before)),
+            screen("first-free", .dark, first(free)), screen("first-free-light", .light, first(free)),
             screen("agents", .light, SetupScreen(stage: .choosing, choices: .init([.agents]), found: elsewhere)),
             screen("working", .light, SetupScreen(stage: .working(.notices), choices: .usual, found: during, progress: progress)),
             screen("done", .dark, done), screen("done-light", .light, done),
