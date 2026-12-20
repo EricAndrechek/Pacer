@@ -131,7 +131,7 @@ fn it_sets_up_what_was_set_up_in_the_app() {
     let expected = "Set up as in the app: 1 pair of projects, 1 color, 2 budgets, 2 collections, \
                     2 lists of a collection's folders, 2 accounts that you named, 2 limits with \
                     alerts, 2 rules for alerts, 4 alerts for days or resets, 1 port of the local \
-                    API, 1 token of the local API.";
+                    API, 1 token of the local API, 1 list of Claude Desktop's folders.";
     assert!(said.contains(expected), "{said}");
     assert!(
         said.contains("  1 that somebody set otherwise here, which counts\n"),
@@ -212,6 +212,10 @@ fn it_ends_with_3_when_something_is_missing() {
     // What would be missing would be taken in.
     assert!(said.contains("Run it again"), "{said}");
     assert!(home.text("import --help").contains("run it again"));
+    // What was set up is here all the same, and whoever waits for that hears of it.
+    let import = &Daemon::start(&home).json("/v1/store")["import"];
+    let came = (&import["isWhole"], &import["hasSettings"]);
+    assert_eq!(came, (&false.into(), &true.into()), "{import}");
 }
 
 #[test]
@@ -248,12 +252,23 @@ fn the_daemon_says_how_an_import_went() {
     home.text("import mac-store");
     let import = &daemon.json("/v1/store")["import"];
     assert_eq!(import["isWhole"], true, "{import}");
+    assert_eq!(import["hasSettings"], true, "{import}");
     assert_eq!(import["version"], env!("CARGO_PKG_VERSION"));
     assert!(import["endedAt"].as_str() >= import["beganAt"].as_str());
     assert!(
         import.get("doing").is_none() && import.get("trouble").is_none(),
         "{import}"
     );
+    // What somebody had and is not here, for a window to say in its own words. Also after
+    // another run, which stores nothing of it anew.
+    let left = serde_json::json!([
+        { "kind": "account_alert", "name": "Saga 70%" },
+        { "kind": "desktop_transcripts", "name": "/work/initech/claude" },
+        { "kind": "pace_alerts" },
+    ]);
+    assert_eq!(import["left"], left);
+    home.text("import mac-store");
+    assert_eq!(daemon.json("/v1/store")["import"]["left"], left);
     // By what somebody called them in the app.
     let accounts = &daemon.json("/v1/accounts")["accounts"];
     assert_eq!(accounts[0]["label"], "the big one", "{accounts}");
@@ -277,4 +292,7 @@ fn the_daemon_says_how_an_import_went() {
     let import = &daemon.json("/v1/store")["import"];
     assert_eq!(import["isWhole"], false, "{import}");
     assert!(import["trouble"].as_str().is_some(), "{import}");
+    // That run did not come to it.
+    assert!(import.get("left").is_none(), "{import}");
+    assert_eq!(import["hasSettings"], false, "{import}");
 }

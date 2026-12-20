@@ -42,11 +42,13 @@ struct TopProjectsEntry: TimelineEntry {
     let date: Date
     let range: LookbackRangeOption
     let content: Content
+    let isKnown: Bool
 
     init(_ drawing: WidgetDrawing, range: LookbackRangeOption, project: String?, at date: Date) {
         self.date = date
         self.range = range
         let usage = drawing.usage(at: date)
+        isKnown = usage.isKnown
         content = switch project.map({ WidgetProjectChoice($0, in: drawing.file) }) {
         case .one(let project): .one(name: project.name, usage.days(range.days, of: project.id))
         case .several(let name): .several(name: name)
@@ -114,7 +116,7 @@ struct TopProjectsWidgetView: View {
         VStack(alignment: .leading, spacing: family == .systemLarge ? 8 : 6) {
             header(projects.reduce(0) { $0 + $1.costUSD })
             if shown.isEmpty {
-                WidgetEmptyState(message: "No project activity in the \(entry.range.longLabel).")
+                WidgetEmptyState(message: entry.isKnown ? "No project activity in the \(entry.range.longLabel)." : "No data yet.")
             } else {
                 VStack(spacing: family == .systemLarge ? 6 : 5) {
                     ForEach(shown) { project in
@@ -134,7 +136,7 @@ struct TopProjectsWidgetView: View {
     @ViewBuilder
     private func header(_ totalUSD: Double) -> some View {
         WidgetTitleBar(title: "TOP PROJECTS · \(entry.range.shortLabel)") {
-            Text(pacerCost(totalUSD))
+            Text(entry.isKnown ? pacerCost(totalUSD) : "—")
                 .font(.system(family == .systemLarge ? .title3 : .subheadline, design: .rounded).weight(.semibold))
                 .monospacedDigit()
         }

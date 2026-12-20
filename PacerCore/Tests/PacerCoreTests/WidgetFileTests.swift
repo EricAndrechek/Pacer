@@ -64,9 +64,19 @@ struct WidgetFileTests {
         let usage = WidgetUsage(nil, account: nil, at: now, calendar: calendar)
         #expect(!usage.isKnown)
         #expect(usage.session == nil)
-        #expect(usage.today == .init(costUSD: 0, tokens: 0, models: 0))
+        #expect(usage.today == nil)
         #expect(usage.days(14).days.isEmpty)
         #expect(usage.projects(inLast: 7).isEmpty)
+    }
+
+    /// One that the app was set to and the daemon does not know, as while it reads everything anew.
+    @Test func ofAnAccountThatIsNotInItNothingIsKnown() throws {
+        let usage = try usage("cccccccc-3333-4333-8333-0000000000c3")
+        #expect(!usage.isKnown)
+        #expect(usage.today == nil)
+        // Before the daemon has read anything.
+        let early = try RecordedWidgetFile.changed { $0["accounts"] = [] }
+        #expect(WidgetUsage(early, account: nil, at: now, calendar: calendar).today == nil)
     }
 
     /// No render and no test may read the one of this Mac.
@@ -165,13 +175,13 @@ struct WidgetFileTests {
     // MARK: - Usage
 
     @Test func todayEndsAtMidnight() throws {
-        let today = try usage().today
+        let today = try #require(try usage().today)
         #expect(abs(today.costUSD - (0.404489 + 0.034344)) < 1e-9)
         #expect(today.tokens == 691_066 + 107_522)
         #expect(today.models == 4)
         #expect(try usage().dayChanges == [moment("2026-10-16T00:00:00Z")])
         #expect(try usage(at: "2026-10-16T00:00:00Z").today == .init(costUSD: 0, tokens: 0, models: 0))
-        #expect(try usage(RecordedWidgetFile.other).today.models == 1)
+        #expect(try usage(RecordedWidgetFile.other).today?.models == 1)
     }
 
     @Test func theDaysOnWhichSomethingWasUsed() throws {

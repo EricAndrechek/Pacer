@@ -214,10 +214,9 @@ struct ProjectEntity: AppEntity, Identifiable {
 struct ProjectQuery: EntityQuery {
     func entities(for identifiers: [ProjectEntity.ID]) async throws -> [ProjectEntity] {
         let file = WidgetFile.read()
-        return identifiers.compactMap { id in
-            // With the id that it was asked for, or macOS would take it for another one.
-            WidgetProjectChoice.name(of: id, in: file).map { ProjectEntity(id: id, displayName: $0) }
-        }
+        // Each of them, and with the id that it was asked for, or macOS would take it for another
+        // one.
+        return identifiers.map { ProjectEntity(id: $0, displayName: WidgetProjectChoice.name(of: $0, in: file)) }
     }
 
     func suggestedEntities() async throws -> [ProjectEntity] {

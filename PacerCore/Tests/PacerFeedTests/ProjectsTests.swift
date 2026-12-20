@@ -99,6 +99,20 @@ import Testing
         #expect(tab.collectionsByCost.map(\.id) == ["all", "two", "one"])
     }
 
+    @Test func aProjectWithoutAPriceForAllOfItIsMarkedAndSoIsWhatHoldsIt() throws {
+        let holds = { (id: String, project: String) in
+            #"{"id":"\#(id)","name":"\#(id)","order":0,"projects":[],"inside":[],"folders":[],"except":[],"holds":["\#(project)"]}"#
+        }
+        let usage = answer(row("p1", cost: 10), row("p2", cost: 0).replacingOccurrences(of: #""unpriced":0"#, with: #""unpriced":2"#))
+        let tab = ProjectsTab(
+            used: try Recorded.read(usage),
+            projects: try Recorded.read(#"{"projects":[],"others":[],"pairs":[],"suggestions":[]}"#),
+            collections: try Recorded.read(#"{"collections":[\#(holds("one", "p1")),\#(holds("two", "p2"))]}"#))
+        #expect(tab.rows.map(\.pricePendingModels) == [[], [PacerPricePending.unnamed]])
+        #expect(tab["one"]?.pricePendingModels == [])
+        #expect(tab["two"]?.pricePendingModels == [PacerPricePending.unnamed])
+    }
+
     @Test func theDetailOfOne() async throws {
         let site = Self.site
         let answers: [String: String] = [

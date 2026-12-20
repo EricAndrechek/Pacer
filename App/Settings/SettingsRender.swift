@@ -42,7 +42,11 @@ struct SettingsRender: View {
 
     private static let store = StorageCard.Sample(store: made(#"""
         {"bytes":412000000,"isRead":true,"transcripts":{"files":1480,"bytes":2900000000},
-         "import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:05:00Z","isWhole":true}}
+         "import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:05:00Z","isWhole":true,
+          "hasSettings":true,"left":[
+           {"kind":"account_alert","name":"Weekly 70%"},{"kind":"account_alert","name":"Saga 85%"},
+           {"kind":"pace_alerts"},{"kind":"desktop_transcripts","name":"/work/initech/claude"},
+           {"kind":"kept_apart","name":"/work/acme/site-next"}]}}
         """#), logs: 5_200_000, old: 1_430_000_000)
 
     private static func made<Answer: Decodable>(_ text: String) -> Answer {

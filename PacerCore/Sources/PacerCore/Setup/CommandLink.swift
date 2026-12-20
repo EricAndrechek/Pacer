@@ -1,7 +1,8 @@
 import Foundation
 
 /// Puts `pacer` where a terminal finds it, for an app that did not come from Homebrew, whose
-/// cask links it itself (#257).
+/// cask links it itself (#257). What that one links to is the path that 0.9 had the program at, and
+/// which every app still has (bin/old-command-path.sh).
 ///
 /// `/usr/local/bin` is the one folder on macOS's own PATH that a link can go in. Often it is the
 /// person's already (Homebrew on Intel, many tools), and no password is needed. On a fresh Apple
@@ -59,10 +60,29 @@ public struct CommandLink: Sendable {
         return cask.map { .homebrew(path: $0.path) } ?? .off
     }
 
+    /// Also one that leads nowhere any more, as its app was moved or thrown away.
     private func isPacer(_ link: URL) -> Bool {
-        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) != nil else { return false }
-        let file = link.resolvingSymlinksInPath().path
-        return Self.programs.contains { file.hasSuffix($0) }
+        guard let target = Self.target(of: link) else { return false }
+        return Self.programs.contains { link.resolvingSymlinksInPath().path.hasSuffix($0) || target.hasSuffix($0) }
+    }
+
+    private static func target(of link: URL) -> String? {
+        try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)
+    }
+
+    /// Points a link of Homebrew's that leads nowhere at this app, as Homebrew does that only at its
+    /// own updates, and this app makes its updates itself. One that leads to an app stays as it is.
+    /// Whether there was one.
+    @discardableResult
+    public func mendHomebrews() throws -> Bool {
+        let app = program.path.dropLast(Self.programs[0].count)
+        var mended = false
+        for link in homebrew where !FileManager.default.fileExists(atPath: link.path) {
+            guard let target = Self.target(of: link),
+                  let place = Self.programs.first(where: { target.hasSuffix("Pacer.app" + $0) }) else { continue }
+            mended = try ProgramLink(program: URL(filePath: app + place), link: link).keep() || mended
+        }
+        return mended
     }
 
     /// Whether macOS will ask for an administrator's password.

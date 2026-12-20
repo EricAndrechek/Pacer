@@ -15,6 +15,7 @@ struct CollectionHeader: View {
             Text(collection.name).font(.system(size: 15, weight: .semibold))
             Text("\(collection.used) project\(collection.used == 1 ? "" : "s") · \(pacerCost(collection.costUSD)) · \(pacerTokens(collection.tokens))")
                 .font(.caption).foregroundStyle(.secondary)
+            PacerPricePendingMark(models: collection.pricePendingModels)
             Spacer()
             Button("Edit collection", action: onEdit)
                 .pacerDenseControl()

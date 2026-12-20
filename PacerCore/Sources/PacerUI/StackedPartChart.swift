@@ -75,15 +75,19 @@ public struct PacerChartBucket: Sendable, Equatable, Identifiable {
     public let breakdown: CostBreakdown
     /// Largest first, at most three. Empty leaves the models off the card.
     public let topModels: [PacerChartModelCost]
+    /// The models in it that have no price yet (`PacerPricePending`).
+    public let pricePendingModels: [String]
     /// The parts the bar draws, in stacking (`CostComponent`) order, with
     /// $0 parts left out. Computed once here rather than on every body pass:
     /// `CostBreakdown.parts` does the largest-remainder rounding each call.
     public let segments: [CostBreakdown.Part]
 
-    public init(id: String, breakdown: CostBreakdown, topModels: [PacerChartModelCost] = []) {
+    public init(id: String, breakdown: CostBreakdown, topModels: [PacerChartModelCost] = [],
+                pricePendingModels: [String] = []) {
         self.id = id
         self.breakdown = breakdown
         self.topModels = topModels
+        self.pricePendingModels = pricePendingModels
         self.segments = breakdown.parts.filter { $0.usd > 0 }
     }
 
@@ -179,6 +183,7 @@ public struct PacerChartBucketBuilder: Sendable {
     /// precomputed per-model costs has no entry, so its models' tokens stay
     /// unknown rather than reading as zero.
     private var modelTokens: [String: [String: Int64]] = [:]
+    private var pending: [String: Set<String>] = [:]
 
     public init() {}
 
@@ -186,10 +191,13 @@ public struct PacerChartBucketBuilder: Sendable {
     /// rollups, keyed (date|hour, model). The row's breakdown carries all five
     /// parts' tokens, so the model's tokens are summed from it: a month adds up
     /// its days' rows, and its models' tokens with them.
-    public mutating func add(_ key: String, _ breakdown: CostBreakdown, model: String) {
+    ///
+    /// `pending`: of its models, those that have no price yet.
+    public mutating func add(_ key: String, _ breakdown: CostBreakdown, model: String, pending models: [String] = []) {
         breakdowns[key, default: .zero] += breakdown
         modelCosts[key, default: [:]][model, default: 0] += breakdown.total
         modelTokens[key, default: [:]][model, default: 0] += breakdown.tokens.all
+        if !models.isEmpty { pending[key, default: []].formUnion(models) }
     }
 
     /// The buckets in key order. `keys` fixes the set and its order (the hour
@@ -203,9 +211,15 @@ public struct PacerChartBucketBuilder: Sendable {
                 id: key,
                 breakdown: breakdown,
                 topModels: PacerChartBucket.topModels(
-                    modelCosts[key] ?? [:], tokens: modelTokens[key], of: breakdown.total))
+                    modelCosts[key] ?? [:], tokens: modelTokens[key], of: breakdown.total),
+                pricePendingModels: pending[key]?.sorted() ?? [])
         }
     }
+}
+
+public extension [PacerChartBucket] {
+    /// Of all of them, for what they come to.
+    var pricePendingModels: [String] { Set(flatMap(\.pricePendingModels)).sorted() }
 }
 
 // MARK: - Chart
@@ -481,7 +495,8 @@ private struct PacerChartHoverLayer: View {
                         PacerCostHoverCard(
                             title: axis.title(bucket.id),
                             breakdown: bucket.breakdown,
-                            topModels: bucket.topModels)
+                            topModels: bucket.topModels,
+                            pricePendingModels: bucket.pricePendingModels)
                     }
                 }
             }

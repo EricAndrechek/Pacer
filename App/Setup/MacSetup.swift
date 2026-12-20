@@ -27,14 +27,18 @@ enum MacSetup {
             setUp: { try await program.setUp($0) })
     }
 
+    /// The switch of 0.9, which is still in the app's defaults.
+    @Sendable private static func hadAlerts() -> Bool {
+        PacerPreferences.store.object(forKey: "pacer.notifications.enabled") as? Bool ?? false
+    }
+
     /// What the switches are at the first time: what somebody had in 0.9, or what most want.
     static func firstChoices() async -> SetupChoices {
         guard OldHistory.ofThisMac?.isThere == true else { return .usual }
-        let store = PacerPreferences.store
         return await Task.detached {
             let link = CommandLink.ofTheApp().state()
             return SetupChoices.after09(
-                notices: store.object(forKey: "pacer.notifications.enabled") as? Bool ?? false,
+                notices: hadAlerts(),
                 command: link.isThere,
                 agents: OldSkill().isThere)
         }.value
@@ -45,6 +49,7 @@ enum MacSetup {
     static func follow() {
         let steps: [(String, () throws -> Void)] = [
             ("the link to the program", { try ProgramLink.ofTheApp().keep() }),
+            ("Homebrew's link", { try CommandLink.ofTheApp().mendHomebrews() }),
             ("the command of 0.9's skill", { try OldSkill().follow(program.file) }),
             ("the text of 0.9's skill", { try SkillCopy.ofTheApp()?.renew() }),
         ]
@@ -61,6 +66,7 @@ enum MacSetup {
         // Also after "Not Now": it is Pacer's own history, and without it one would think it lost.
         // Not before an answer, as that window says what happens first.
         hasOld: { SetupState.now() != .due && OldHistory.ofThisMac?.isThere == true },
+        hadAlerts: hadAlerts,
         takeInOld: {
             Log.write("Setup", "taking in what an older Pacer kept")
             let ended = try await program.run(["import", "mac-store"])

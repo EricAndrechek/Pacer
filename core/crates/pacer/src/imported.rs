@@ -7,13 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{Import, Moment};
+use pacer_api::{Import, LeftOut, Moment};
 use pacer_domain::UtcMs;
 use pacer_platform_native::{SystemClock, files};
 use pacer_ports::Clock;
 use serde::{Deserialize, Serialize};
 
-use crate::open::{VERSION, locations};
+use crate::open::{VERSION, build, locations};
 use crate::{Failure, import, progress};
 
 const FILE: &str = "import.json";
@@ -30,14 +30,19 @@ const DOES_NOT_HOLD: u8 = 3;
 #[serde(default)]
 struct Written {
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<u64>,
     began: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     doing: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended: Option<i64>,
     whole: bool,
+    settings: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left: Vec<LeftOut>,
 }
 
 impl Written {
@@ -55,11 +60,12 @@ impl Written {
 /// `pacer import`, with what it does and how it ends written down.
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some((data, lock)) = begin(&words) else {
-        return import::run(words);
+        return import::run(words).map(|(code, _)| code);
     };
     let UtcMs(began) = SystemClock.now();
     let written = Written {
         version: VERSION.to_owned(),
+        build: build(),
         began,
         doing: Some("looking at what is there".to_owned()),
         ..Written::default()
@@ -77,8 +83,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let mut written = shared.lock().unwrap_or_else(PoisonError::into_inner);
     written.doing = None;
     written.ended = Some(SystemClock.now().0);
-    written.whole = matches!(ended, Ok(0));
-    written.trouble = match &ended {
+    let code = ended.as_ref().map(|(code, _)| *code);
+    written.whole = code == Ok(0);
+    written.trouble = match code {
         Ok(0) => None,
         Ok(DOES_NOT_HOLD) => Some(
             "Something is missing, or is not as it was. `pacer import mac-store` says what."
@@ -87,9 +94,26 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         Ok(_) => Some("It ended early.".to_owned()),
         Err(failure) => Some(failure.message.clone()),
     };
+    let ended = ended.map(|(code, left)| {
+        (written.settings, written.left) = (true, named(left));
+        code
+    });
     written.write(&data);
     drop(lock);
     ended
+}
+
+/// As the API has them, each once.
+fn named(left: pacer_import_mac::LeftOut) -> Vec<LeftOut> {
+    let all = left.into_iter().flat_map(|(why, names)| {
+        names.into_iter().map(move |name| LeftOut {
+            kind: import::word(why).to_owned(),
+            name,
+        })
+    });
+    let mut all: Vec<_> = all.collect();
+    all.dedup();
+    all
 }
 
 /// `None` for a question about the command, where there is no folder to write in, and beside
@@ -120,10 +144,13 @@ pub fn last(data: &Path) -> Option<Import> {
     let runs = File::open(data.join(LOCK)).is_ok_and(|lock| lock.try_lock_shared().is_err());
     Some(Import {
         version: written.version,
+        build: written.build,
         began_at: Moment(UtcMs(written.began)),
         doing: written.doing.filter(|_| runs),
         ended_at: written.ended.map(|at| Moment(UtcMs(at))),
         is_whole: written.whole,
+        has_settings: written.settings,
         trouble: written.trouble,
+        left: written.left,
     })
 }

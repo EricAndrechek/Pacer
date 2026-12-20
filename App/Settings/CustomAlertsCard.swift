@@ -131,7 +131,7 @@ private struct RuleRow: View {
     }
 
     private var subtitle: String {
-        let amount = rule.measure.isMoney ? pacerCost(rule.above) : pacerTokens(Int64(rule.above))
+        let amount = rule.measure.isMoney ? pacerCost(rule.above) : pacerTokens(Int64(SafeInt.value(rule.above, orElse: .max)))
         return ["\(rule.measure.label) ≥ \(amount)", account].compactMap { $0 }.joined(separator: " · ")
     }
 }

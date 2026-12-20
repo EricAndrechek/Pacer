@@ -40,7 +40,7 @@ struct ProjectDetailView: View {
     var body: some View {
         // All that the cards show is read here: `PacerModalContent` runs its content later, in a
         // body of its own (AGENTS.md, "SwiftUI state and data flow").
-        let shown = numbers.value
+        let shown = numbers.shown
         let unanswered = numbers.trouble
         let name = shown?.project?.name ?? name
         let id = shown?.project?.id ?? id

@@ -73,6 +73,13 @@
       }
     },
     {
+      "here": true,
+      "name": "desktop.folders",
+      "value": {
+        "folders": []
+      }
+    },
+    {
       "about": [
         "claude-code",
         "seven_day"

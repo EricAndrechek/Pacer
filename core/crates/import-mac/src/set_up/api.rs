@@ -41,7 +41,7 @@ pub fn api<'a>(said: &'a Preferences, place: &dyn TokenPlace, wishes: &mut Wishe
     // address nobody would find it.
     let can_be = SettingName::ApiPort.settle(&value).is_ok();
     if !can_be || token.is_some_and(|token| !place.takes(token)) {
-        return wishes.leave(Left::Api);
+        return wishes.leave(Left::Api, None);
     }
     wishes.add(Wish::new(SettingName::ApiPort, value, NO_TIME));
     wishes.token = token;

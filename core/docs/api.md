@@ -69,7 +69,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | Field | |
 | --- | --- |
 | `name`, `version`, `schemaVersion`, `endpoints` | Served. `name` is `Pacer` in both. |
-| `build` | The app's. |
+| `build` | Served by the program that comes in the Mac app: a number that is larger in a later build, for who has to tell two of one `version` apart. Absent in every other, so nothing can be said of one without it. `pacer --version` has it too, in a second line. |
 | `store` | New: which store it keeps. Two daemons never share one. |
 | `storeVersion` | New: the version of that store's file. A command that reads another one says that the daemon is another build, and what to do. |
 | `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to five seconds behind. |
@@ -461,11 +461,27 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | `isRead` | Everything that was there when the daemon began was looked at. Until then numbers are still growing. |
 | `reading` with `files`, `of` | Before that: how many files had something new, and how many of those are read. Absent until the first of it is stored, and again afterwards. |
 | `import` | The last `pacer import`, or the one that runs. Absent where there was none. |
-| `import.version`, `.beganAt` | The program that did it, and when it was started. |
+| `import.version`, `.build`, `.beganAt` | The program that did it, as it is at `/`, and when it was started. |
 | `import.doing` | While it runs: what it is at, as `Requests: 120,000 rows so far`. A sentence for a person, and no promise of its words. |
 | `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
 | `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
+| `import.hasSettings` | What somebody had set up in the old app is here, but for `left`. That can be so where something else is missing. |
 | `import.trouble` | Otherwise: why not, in a sentence. |
+| `import.left[]` | What somebody had set up in the old app and is not here. Absent where that is nothing, and until it has ended. `kind` is one of the words below, and one that you do not know is of a newer Pacer. `name` is what it was called there, or the folder that it is about, where it has one. |
+
+| `kind` | |
+| --- | --- |
+| `account_alert` | An alert for a limit of one account. Here a limit has one for every account. |
+| `pace_alerts` | Alerts that a limit will be full before it resets, if somebody had them on. Nothing here says that yet. |
+| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on. |
+| `muted_alerts` | Alerts that were muted until a reset that was still to come. They are said again. |
+| `kept_apart` | A folder that somebody kept apart from another one of the same repository. They are one project here. |
+| `in_another_project` | A project of which a part is in another one of the app's, where it stays. |
+| `switcher_name` | A name that an account switcher gave an account. |
+| `api` | The local API: here it cannot be at such an address or have such a token. |
+| `api_token` | Its token. The API is open here without one. |
+| `desktop_transcripts` | A folder in which the Claude Code of a Claude Desktop keeps its transcripts. It is read only where `CLAUDE_CONFIG_DIR` names it. |
+| `unreadable` | Something that does not say enough, or what cannot be, such as a budget below 0. |
 
 ### `/v1/projects?inside=`
 

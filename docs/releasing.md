@@ -128,9 +128,9 @@ The steps `bin/ship.sh` automates, spelled out:
    to run as soon as `Release` succeeds for a tag (using
    `HOMEBREW_TAP_TRIGGER_TOKEN`, which can only start the tap's workflows).
    The tap changes only the version and the checksum, so a release that moves
-   something the cask names needs a PR to the tap with it. 1.0.0 does: its
-   command is `Contents/MacOS/pacerd`, where 0.9 had
-   `Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`.
+   something the cask names needs a PR to the tap with it. 1.0.0 does not: its
+   command is `Contents/MacOS/pacerd`, and the path that 0.9 had it at and the
+   cask names still leads there ([The command's old path](#the-commands-old-path)).
    `bin/ship.sh verify` waits up to ten minutes for the cask to follow and
    warns if it doesn't. To nudge it by hand:
    `gh workflow run autobump.yml -R EricAndrechek/homebrew-tap -f cask=pacer`.
@@ -138,6 +138,41 @@ The steps `bin/ship.sh` automates, spelled out:
 5. Within ~24h, every installed Pacer instance will see the new
    release on its next launch (or on-demand via Pacer → "Check for
    Updates…"). Sparkle handles the download / replace / relaunch.
+
+### The command's old path
+
+Up to 0.9 the `pacer` command was an app of its own inside Pacer, at
+`Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`. The Homebrew cask links
+that path into `/opt/homebrew/bin`, and Sparkle replaces the app without
+Homebrew knowing (`auto_updates true`), so a new bundle without the path would
+take `pacer` out of the terminals and scripts of everybody who has the cask.
+From 1.0.0 on the path is two links, made in every build by
+`bin/old-command-path.sh` and checked by `bin/sign-app.sh` in every app that is
+signed:
+
+```
+Contents/Helpers/PacerCLI.app                  -> ../Resources/command
+Contents/Resources/command/Contents/MacOS/pacer -> ../../../../MacOS/pacerd
+```
+
+- Not one link inside a real `PacerCLI.app`: codesign takes a folder of that name
+  for an app and refuses to sign Pacer ("bundle format unrecognized").
+- Links that stay inside the app are sealed by its signature. `codesign --verify
+  --deep --strict` passes, and Sparkle's deltas from a 0.9 bundle, where
+  `PacerCLI.app` is a folder, rebuild the new app exactly.
+- A link of Homebrew's that leads nowhere, as after Pacer.app was moved, is
+  pointed at the app at its next launch (`CommandLink.mendHomebrews`).
+
+**What to do at the 1.0 release: nothing in the tap.** The cask installs 1.0.0 as
+it is. Once no cask will be pinned back to 0.9 any more ([Pulling a bad
+release](#pulling-a-bad-release)), a PR to the tap can name the program itself:
+
+```ruby
+binary "#{appdir}/Pacer.app/Contents/MacOS/pacerd", target: "pacer"
+```
+
+The old path stays in the app after that too: Homebrew makes the link anew only
+when it installs or upgrades the cask itself.
 
 ## The update feed
 

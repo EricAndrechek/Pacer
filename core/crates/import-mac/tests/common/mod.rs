@@ -207,6 +207,7 @@ impl Mac {
             ledger: &mut *ledger,
             rules: &Rules::default(),
             token: &self.token,
+            now: UtcMs(NOON),
             at_once,
         };
         let mut left = batches;
@@ -228,6 +229,7 @@ impl Mac {
             ledger: &mut *ledger,
             rules: &Rules::default(),
             token: &self.token,
+            now: UtcMs(NOON),
             at_once: AT_ONCE,
         };
         set_up(&self.old(), &mut target)

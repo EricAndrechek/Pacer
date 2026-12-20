@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use pacer_platform_native::commands::run_with;
 use pacer_platform_native::files::make_folder;
-use pacer_source_claude::ClientVersion;
 use pacer_source_claude::settings::Plugin;
+use pacer_source_claude::{ClientVersion, is_of_desktop};
 
 use super::Check;
-use crate::open::places;
+use crate::open::{Pacer, desktops, places};
 use crate::setup::{Claude, Here, Settings, carried, elsewhere, on_path, own_path};
 
 const ABOUT: &str = "claude";
@@ -33,7 +33,33 @@ fn desktop(agents: usize) -> String {
     )
 }
 
-pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
+/// Claude Desktop's, if there is one, and what became of the folders that somebody named: that
+/// nothing is counted in one of them is seen nowhere else.
+fn desktops_here(here: &Here, pacer: Option<&Pacer>, checks: &mut Vec<Check>) {
+    let mut places = places(&here.places);
+    places.desktops = pacer.map_or_else(Vec::new, |pacer| desktops(pacer.store.as_ref()));
+    if let Some(agents) = places.sessions_of_desktop() {
+        checks.push(Check::ok(ABOUT, desktop(agents)));
+    }
+    for folder in &places.desktops {
+        let named = format!("`desktop.folders` names {}", here.short(folder));
+        checks.push(if is_of_desktop(folder) {
+            Check::ok(ABOUT, format!("{named}, which is read too."))
+        } else if folder.is_dir() {
+            Check::note(
+                ABOUT,
+                format!("{named}, where Claude Desktop keeps no session."),
+            )
+        } else {
+            Check::note(
+                ABOUT,
+                format!("{named}, which is not there now. It is read once it is."),
+            )
+        });
+    }
+}
+
+pub fn look(here: &Here, claude: &Claude, pacer: Option<&Pacer>, checks: &mut Vec<Check>) {
     let step = claude.has_step();
     match (claude.used.first(), claude.is_old()) {
         (None, _) => checks.push(Check::note(ABOUT, "Claude Code was not used here yet.")),
@@ -58,9 +84,7 @@ pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
     if let (Some(used), None) = (claude.used.first(), claude.is_old()) {
         checks.push(Check::ok(ABOUT, format!("{} was used last.", used.client)));
     }
-    if let Some(agents) = places(&here.places).sessions_of_desktop() {
-        checks.push(Check::ok(ABOUT, desktop(agents)));
-    }
+    desktops_here(here, pacer, checks);
     for settings in &claude.settings {
         checks.push(entries(here, claude, settings));
     }

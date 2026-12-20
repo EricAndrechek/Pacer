@@ -9,13 +9,12 @@ import PacerUI
 
 struct TodayCostEntry: TimelineEntry {
     let date: Date
-    let today: WidgetUsage.Today
-    let isKnown: Bool
+    /// Nil where nothing is known of the account that the app shows.
+    let today: WidgetUsage.Today?
 
     init(_ usage: WidgetUsage, at date: Date) {
         self.date = date
         today = usage.today
-        isKnown = usage.isKnown
     }
 }
 
@@ -54,13 +53,13 @@ struct TodayCostWidgetView: View {
             Spacer(minLength: 6)
             // Hero cost — bumped from 28pt to 32pt with a tighter
             // line-height so it dominates the small canvas.
-            Text(pacerCost(entry.today.costUSD))
+            Text(entry.today.map { pacerCost($0.costUSD) } ?? "—")
                 .font(.system(size: 32, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .foregroundStyle(.primary)
-            Text("\(pacerTokens(entry.today.tokens)) tokens")
+                .foregroundStyle(entry.today == nil ? .tertiary : .primary)
+            Text(entry.today.map { "\(pacerTokens($0.tokens)) tokens" } ?? " ")
                 .font(.system(.subheadline, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -75,16 +74,16 @@ struct TodayCostWidgetView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if !entry.isKnown {
+        if entry.today == nil {
             Text("no data yet")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-        } else if entry.today.models > 0 {
+        } else if let models = entry.today?.models, models > 0 {
             HStack(spacing: 4) {
                 Image(systemName: "circle.grid.2x2.fill")
                     .font(.system(size: 8))
                     .foregroundStyle(.tertiary)
-                Text("\(entry.today.models) model\(entry.today.models == 1 ? "" : "s")")
+                Text("\(models) model\(models == 1 ? "" : "s")")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

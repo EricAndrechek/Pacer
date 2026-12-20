@@ -76,7 +76,8 @@ struct SetupRender: View {
             Case(name: "changes", width: 420, view: Self(shown: .changes(SetupChanges(answer(limits: false))))),
             Case(name: "changes-light", scheme: .light, width: 420,
                  view: Self(shown: .changes(SetupChanges(answer(limits: false, byHand: true))))),
-        ] + banner("banner", Welcome(setup: .later, progress: nil, hasData: true))
+        ] + banner("banner-due", Welcome(setup: .due, progress: nil, hasData: true))
+            + banner("banner", Welcome(setup: .later, progress: nil, hasData: true))
             + banner("banner-reading", Welcome(setup: .done, progress: progress, hasData: true))
             + banner("banner-empty", Welcome(setup: .done, progress: nil, hasData: false))
     }

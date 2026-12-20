@@ -11,8 +11,8 @@ use std::time::Duration;
 use pacer_api::{About, WindowName, WindowNames, source_name};
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
-use pacer_domain::settings::SettingName;
-use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work};
+use pacer_domain::settings::{DesktopFolders, SettingName, SettingValue};
+use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work, holds};
 use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
@@ -32,6 +32,22 @@ use crate::{Failure, prices, reports};
 pub const INBOX: &str = "inbox";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A number that is larger in a later build: the app's script has one compiled in, as several
+/// of the app's versions can have one of this program's.
+pub fn build() -> Option<u64> {
+    let tried = trial("BUILD");
+    let built = tried.as_deref().or(option_env!("PACER_BUILD"));
+    built?.parse().ok()
+}
+
+/// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
+/// for it is missing.
+pub fn trial(name: &str) -> Option<String> {
+    let is_one = cfg!(any(debug_assertions, pacer_trial));
+    let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
+    value.ok()
+}
 
 /// While a daemon reads a long history for the first time, a command that wants all of
 /// it would wait for minutes. It says that some is missing instead.
@@ -190,7 +206,10 @@ impl Pacer {
         if has_inbox {
             sources.push(inbox.clone());
         }
-        let transcripts = Arc::new(Transcripts::new(places(&here), store.id().clone()));
+        let transcripts = Transcripts::new(places(&here), store.id().clone());
+        let store = Arc::new(store);
+        let said = Arc::clone(&store);
+        let transcripts = Arc::new(transcripts.and_desktops(move || desktops(said.as_ref())));
         if what != For::Limits {
             sources.push(transcripts.clone());
         }
@@ -203,7 +222,7 @@ impl Pacer {
         let (prices, rules) = prices::Saved::read(&here.data);
         Ok(Self {
             data: here.data,
-            store: Arc::new(store),
+            store,
             agents: vec![claude],
             inbox,
             transcripts,
@@ -352,7 +371,17 @@ pub fn places(here: &Locations) -> Places {
         xdg_config_home: Some(here.config.clone().into()),
         home: here.home.clone(),
         apps: cfg!(target_os = "macos").then(|| here.home.join("Library/Application Support")),
+        desktops: vec![], // a store says it, see `desktops`
     }
+}
+
+/// Where else somebody said that a Claude Desktop keeps its sessions. None where the store
+/// cannot say it: what was read of them stays, and the next look asks again.
+pub fn desktops(store: &dyn Store) -> Vec<PathBuf> {
+    let said = holds(store, &SettingName::DesktopFolders).ok().flatten();
+    let said = said.and_then(|value| DesktopFolders::read(&value).ok());
+    let folders = said.unwrap_or_default().folders.into_iter();
+    folders.map(PathBuf::from).collect()
 }
 
 fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {

@@ -48,4 +48,32 @@ import Testing
         #expect(projects.map(\.label) == ["(unknown)"])
         #expect(projects.map(\.extra.sessions) == [1])
     }
+
+    /// Asked by project or by session, nobody is told whose price is missing, but the sum is as low.
+    @Test func everySumThatMissesAPriceHasTheMark() async throws {
+        func answer(_ what: String, unpriced: Int) -> String {
+            #"""
+            {"generatedAt":"2026-10-15T20:00:00Z","rows":[{\#(what),"firstAt":"2026-10-15T19:00:00Z",
+            "lastAt":"2026-10-15T19:30:00Z","requests":2,"sessions":1,"input":10,"output":5,"cacheRead":0,
+            "cacheCreation5m":0,"cacheCreation1h":0,"unpriced":\#(unpriced)}]}
+            """#
+        }
+        for (unpriced, pending) in [(0, []), (1, [PacerPricePending.unnamed])] {
+            #expect(try await usage(answer(#""project":"p""#, unpriced: unpriced)).projectRows.map(\.pricePendingModels) == [pending])
+            #expect(try await usage(answer(#""subfolder":"app""#, unpriced: unpriced)).subfolderRows.map(\.pricePendingModels) == [pending])
+            #expect(try await usage(answer(#""session":"s""#, unpriced: unpriced)).sessionRows.map(\.pricePendingModels) == [pending])
+            let days = try await usage(answer(#""date":"2026-10-15""#, unpriced: unpriced))
+            let now = Date(timeIntervalSince1970: 1_792_065_600)
+            #expect(PacerSummaryModel.days(days.rows, from: nil, stats: [], now: now)?.pricePendingModels == pending)
+            #expect(PacerSummaryModel.hours(days.rows, stats: [], now: now).pricePendingModels == pending)
+        }
+        let byModel = try await usage(answer(#""date":"2026-10-15","model":"claude-saga-5""#, unpriced: 1))
+        #expect(byModel.dayBuckets.pricePendingModels == ["claude-saga-5"])
+    }
+
+    @Test func theMarkSaysWhichModelsAndDoesWithoutThem() {
+        #expect(PacerPricePending.help([]) == nil)
+        #expect(PacerPricePending.help(["claude-opus-5", PacerPricePending.unnamed])?.hasPrefix("No price yet for Opus 5;") == true)
+        #expect(PacerPricePending.help([PacerPricePending.unnamed])?.hasPrefix("Part of this has no price yet") == true)
+    }
 }

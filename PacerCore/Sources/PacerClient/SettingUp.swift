@@ -68,6 +68,7 @@ extension PacerClientError {
         case .busy: "Pacer's engine is busy and saved nothing. Try again in a moment."
         case .noAnswer, .brokenOff: "Pacer's engine stopped answering. Look whether it was saved."
         case .refused(let why): "Not saved: \(why)"
+        case .unknownAccount: "Not saved: Pacer knows nothing of this account yet."
         case .notFound: "This Pacer's engine is older than the app and cannot save that."
         case .unreadable, .unexpected: "Pacer's engine said something the app does not understand."
         }

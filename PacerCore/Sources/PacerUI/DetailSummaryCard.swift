@@ -42,7 +42,7 @@ public struct PacerSummaryCard<Trailing: View>: View {
         PacerCard(title, trailing: trailing) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 24) {
-                    headline(m.breakdown)
+                    headline(m.breakdown, pending: m.pricePendingModels)
                     Spacer(minLength: 0)
                     if !m.stats.isEmpty {
                         stats(m.stats)
@@ -68,14 +68,17 @@ public struct PacerSummaryCard<Trailing: View>: View {
     /// One line, not a total over an in/out line: input is ~99.8% of a real
     /// store's tokens, so "21.9B tokens" over "21.9B in" printed the same
     /// number twice. The total is in the tooltip.
-    private func headline(_ b: CostBreakdown) -> some View {
+    private func headline(_ b: CostBreakdown, pending: [String]) -> some View {
         let cost: Double = b.total
         return VStack(alignment: .leading, spacing: 4) {
-            Text(pacerCost(cost))
-                .font(.system(size: 32, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .help(pacerCostExact(cost))
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(pacerCost(cost))
+                    .font(.system(size: 32, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .help(pacerCostExact(cost))
+                PacerPricePendingMark(models: pending, size: 13)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 0) {
                 Text(pacerTokens(b.tokens.promptTokens))
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
@@ -124,6 +127,8 @@ public struct PacerSummaryModel: Equatable, Sendable {
     /// The period's cost by part: its total is the big figure, its
     /// tokens the line under it, and the breakdown below draws it.
     public var breakdown: CostBreakdown
+    /// The models in it that have no price yet (`PacerPricePending`).
+    public var pricePendingModels: [String]
     /// The counts at the right, in reading order.
     public var stats: [PacerSummaryFact]
     /// The period's slots and what each cost: the strip, which captions
@@ -138,11 +143,13 @@ public struct PacerSummaryModel: Equatable, Sendable {
     public var cellHelp: [String]
 
     public init(
-        breakdown: CostBreakdown, stats: [PacerSummaryFact], activity: PeriodActivity,
+        breakdown: CostBreakdown, pricePendingModels: [String] = [],
+        stats: [PacerSummaryFact], activity: PeriodActivity,
         span: String? = nil,
         axis: [PacerActivityStrip.AxisLabel] = [], cellHelp: [String] = []
     ) {
         self.breakdown = breakdown
+        self.pricePendingModels = pricePendingModels
         self.stats = stats
         self.activity = activity
         self.span = span

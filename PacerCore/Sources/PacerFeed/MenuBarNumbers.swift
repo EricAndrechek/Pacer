@@ -71,7 +71,7 @@ public struct TodaysUse: Equatable, Sendable {
         let today = try await models(from: now)
         costUSD = today.reduce(0) { $0 + ($1.costUSD ?? 0) }
         tokens = today.reduce(0) { $0 + $1.tokens }
-        unpricedModels = today.filter { $0.unpriced > 0 }.compactMap(\.model).sorted()
+        unpricedModels = today.pendingModels
         // In the morning the one of yesterday stays, until something is used.
         let used = today.isEmpty ? try await models(from: now.addingTimeInterval(-7 * 86_400)) : today
         latestModel = used.max { ($0.lastAt ?? .distantPast) < ($1.lastAt ?? .distantPast) }?.model

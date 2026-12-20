@@ -78,7 +78,7 @@ struct DailyChartWidgetView: View {
         // matching label for whatever they picked in the intent ("LAST
         // 7 DAYS", "LAST 30 DAYS", etc.).
         WidgetTitleBar(title: "LAST \(entry.range.shortLabel.uppercased())") {
-            Text(pacerCost(entry.cost.totalUSD))
+            Text(entry.isKnown ? pacerCost(entry.cost.totalUSD) : "—")
                 .font(.system(family == .systemLarge ? .title3 : .headline, design: .rounded).weight(.semibold))
                 .monospacedDigit()
         }

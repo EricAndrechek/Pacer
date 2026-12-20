@@ -92,6 +92,8 @@ sign "$APP/Contents/MacOS/pacerd" pacerd.entitlements "$APP_ID"
 # The app last, so that its signature covers everything above.
 sign "$APP" Pacer.entitlements
 
+# Without it an update takes `pacer` away from everybody whom Homebrew gave it.
+"$REPO_ROOT/bin/old-command-path.sh" --check "$APP/Contents"
 codesign --verify --deep --strict --verbose=2 "$APP"
 # By name too: --deep says nothing of one that is missing.
 codesign --verify --strict --verbose=2 "$APP/Contents/MacOS/pacerd"

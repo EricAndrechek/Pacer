@@ -29,12 +29,12 @@ struct ProjectsView: View {
         // would redraw that one alone (AGENTS.md, "SwiftUI state and data flow").
         let account = UsageScope.shared.accountId
         let range = range
-        let shown = tab.value
+        let shown = tab.shown
         // One that is gone counts as none.
         let collection = shown?[page.collectionFilter]?.id ?? ""
         let typed = page.searchText
         let trouble = tab.trouble
-        let isOfAnother = tab.isOfAnother
+        let isOfAnother = tab.isOfAnother && shown != nil
         let search = search
         let _ = (showsJoins, collectionsSheet?.id, joining?.id)
         PageScaffold(
@@ -87,7 +87,8 @@ struct ProjectsView: View {
     private func collections(_ shown: ProjectsTab, selection: String) -> some View {
         PacerCollectionFilterBar(
             chips: shown.collectionsByCost.map {
-                .init(id: $0.id, name: $0.name, hue: $0.color, cost: $0.costUSD)
+                .init(id: $0.id, name: $0.name, hue: $0.color, cost: $0.costUSD,
+                      pricePendingModels: $0.pricePendingModels)
             },
             selection: selection,
             onSelect: { page.collectionFilter = $0 },

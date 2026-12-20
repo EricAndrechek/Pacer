@@ -19,6 +19,8 @@ struct AboutView: View {
     /// points).
     let updater: PacerUpdater
 
+    @Environment(\.openWindow) private var openWindow
+
     // Project links. Hard-coded rather than read from a plist: these are
     // the canonical home for the open-source project and don't vary per
     // build the way the version strings do.
@@ -96,9 +98,17 @@ struct AboutView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: 300)
-                Text(copyright)
-                    .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                HStack(spacing: 4) {
+                    Text(copyright)
+                    Text("·")
+                    // The notices that Sentry, Sparkle and the engine ask to go with every
+                    // copy (#774): small and quiet, as nobody comes here for them.
+                    Button("Licenses") { openWindow(id: LicensesWindow.id) }
+                        .buttonStyle(.plain)
+                        .help("The licences of what Pacer is built from")
+                }
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
             }
         }
         // Generous top padding clears the floating traffic-light buttons
