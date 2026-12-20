@@ -179,7 +179,7 @@ enum LiveRenderMode {
         switch page {
         case .label, .menu, .frame, .models, .day, .session, .project: []
         case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
-        case .history: [Picture(name: "collection", width: 1200, view: AnyView(CollectionRender()))]
+        case .history: HistoryRender.states.map { Picture(name: $0.name, width: 1200, view: $0.view) }
         case .sidebar: sidebars
         case .feedback: feedbackWindows
         case .projects: ProjectsRender.states.map {
@@ -254,19 +254,6 @@ private struct SidebarRender: View {
             .background(Color(nsColor: .windowBackgroundColor))
             // As it appears: they are drawn one after another.
             .onAppear { UpdateStatus.shared.forced = state }
-    }
-}
-
-/// History through the first collection that there is.
-private struct CollectionRender: View {
-    var body: some View {
-        HistoryView()
-            .frame(height: 1650)
-            .task {
-                let all = try? await CoreFeed.shared.client.collections().collections
-                ProjectsPageState.shared.collectionFilter = all?.first?.id ?? ""
-            }
-            .onDisappear { ProjectsPageState.shared.collectionFilter = "" }
     }
 }
 

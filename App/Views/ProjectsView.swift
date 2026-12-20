@@ -42,8 +42,8 @@ struct ProjectsView: View {
             trailing: { controls(range) }
         ) {
             VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
-                collections(shown, selection: collection)
                 if let shown {
+                    collections(shown, selection: collection)
                     let rows = shown.rows(in: collection, matching: search)
                     if rows.isEmpty {
                         ProjectsEmptyCard(search: typed)
@@ -84,16 +84,16 @@ struct ProjectsView: View {
     }
 
     @ViewBuilder
-    private func collections(_ shown: ProjectsTab?, selection: String) -> some View {
+    private func collections(_ shown: ProjectsTab, selection: String) -> some View {
         PacerCollectionFilterBar(
-            chips: (shown?.collectionsByCost ?? []).map {
+            chips: shown.collectionsByCost.map {
                 .init(id: $0.id, name: $0.name, hue: $0.color, cost: $0.costUSD)
             },
             selection: selection,
             onSelect: { page.collectionFilter = $0 },
             onNew: { collectionsSheet = .init(mode: .new) },
             onManage: { collectionsSheet = .init(mode: .manage) })
-        if let collection = shown?[selection] {
+        if let collection = shown[selection] {
             CollectionHeader(
                 collection: collection,
                 onEdit: { collectionsSheet = .init(mode: .edit(collection.id)) },

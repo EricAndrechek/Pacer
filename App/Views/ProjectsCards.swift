@@ -145,7 +145,7 @@ struct ProjectsCards: View {
             }
         }
         Button("Merge others into this…") { onJoinOthers(row.id) }
-            .help("Open the bulk-merge dialog with this project preselected as the canonical.")
+            .help("Pick the projects that should fold into this one.")
     }
 
     private func change(_ what: @escaping @Sendable (PacerClient) async throws -> Void) {

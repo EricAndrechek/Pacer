@@ -31,7 +31,12 @@ public extension Usage {
 
     /// One for each model, of an answer `by: [.model]`. Of all its stretches of time together.
     var modelRows: [ModelUsageRow] {
-        Dictionary(grouping: rows) { $0.model ?? Self.unknown }.sorted { $0.key < $1.key }.map { model, rows in
+        let ofModel = Dictionary(grouping: rows) { $0.model ?? Self.unknown }
+        var left = Set(ofModel.keys)
+        // As the daemon has them.
+        let models = rows.map { $0.model ?? Self.unknown }.filter { left.remove($0) != nil }
+        return models.map { model in
+            let rows = ofModel[model] ?? []
             let used = rows.reduce(CostBreakdown.zero) { $0 + $1.breakdown }
             return PacerUsageRow(
                 id: model, label: pacerModelDisplayName(model), color: pacerModelColor(model),

@@ -7,9 +7,9 @@ struct FirstAnswer: View {
     let trouble: PacerClientError?
 
     var body: some View {
-        ProgressView()
-            .controlSize(.small)
-            .opacity(trouble == nil ? 1 : 0)
-            .frame(maxWidth: .infinity, minHeight: 120)
+        ZStack {
+            if trouble == nil { ProgressView().controlSize(.small) }
+        }
+        .frame(maxWidth: .infinity, minHeight: 120)
     }
 }
