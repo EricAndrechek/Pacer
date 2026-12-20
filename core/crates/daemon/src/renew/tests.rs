@@ -30,6 +30,7 @@ struct World {
     /// What it finds, in turn; the last one again and again.
     finds: Arc<Mutex<VecDeque<Looked>>>,
     looks: Arc<Mutex<Vec<i64>>>,
+    is_missed: Arc<AtomicBool>,
     said: Arc<Mutex<Vec<String>>>,
 }
 
@@ -58,6 +59,7 @@ impl World {
             store_is_gone: Arc::default(),
             finds: Arc::new(Mutex::new(finds.into_iter().collect())),
             looks: Arc::default(),
+            is_missed: Arc::default(),
             said: Arc::default(),
         }
     }
@@ -89,10 +91,12 @@ impl World {
             }
         };
         let store_is_gone = Arc::clone(&self.store_is_gone);
+        let is_missed = Arc::clone(&self.is_missed);
         let every = Duration::from_secs(6 * 60 * 60);
+        let look = NowAndThen::new(every, self.file(), look);
         let renew = Renew {
             is_replaced: Box::new(move || replaced.load(Relaxed)),
-            look: Some(NowAndThen::new(every, self.file(), look)),
+            look: Some(look.sooner_if(move || is_missed.load(Relaxed))),
             store: StoreIsGone::new(move || store_is_gone.load(Relaxed)),
         };
         Daemon { renew, hub }
@@ -139,6 +143,31 @@ fn it_looks_every_six_hours_however_often_it_is_started() {
     let some = looks.iter().flatten().count();
     assert_eq!(some, 2, "{looks:?}");
     assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn what_somebody_waits_for_is_looked_for_every_hour() {
+    let world = World::new([Looked::Answered(None)]);
+    let mut daemon = world.start();
+    assert_eq!(world.pass(&mut daemon, 2 * HOUR), [1]);
+    // Not six hours after the last time, as it was longer than one ago.
+    world.is_missed.store(true, Relaxed);
+    assert_eq!(world.pass(&mut daemon, 3 * HOUR), [1, 61, 121]);
+    // The hour is one from the last time, whoever asked then.
+    assert_eq!(world.pass(&mut world.start(), 2 * HOUR), [1, 61]);
+    let mut daemon = world.start();
+    assert_eq!(world.pass(&mut daemon, 30 * MINUTE), [1]);
+    assert_eq!(world.pass(&mut world.start(), 30 * MINUTE), [0; 0]);
+    // It is there now.
+    world.is_missed.store(false, Relaxed);
+    assert_eq!(world.pass(&mut daemon, 12 * HOUR), [301, 661]);
+}
+
+#[test]
+fn waiting_for_it_asks_nobody_more_often_who_does_not_answer() {
+    let world = World::new([Looked::NoAnswer("No connection.".to_owned())]);
+    world.is_missed.store(true, Relaxed);
+    assert_eq!(world.pass(&mut world.start(), DAY).len(), 24);
 }
 
 #[test]

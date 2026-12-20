@@ -12,6 +12,7 @@ pub use fakes::{
     FlatRules, ListSource, ManualClock, ManualWatcher, MemoryCredentials, MemoryKeychain,
     RecordingNotifier,
 };
+pub use generate::request;
 pub use memory::MemoryStore;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
