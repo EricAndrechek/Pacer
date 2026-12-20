@@ -1,3 +1,4 @@
+import AppIntents
 import PacerCore
 import SwiftUI
 import WidgetKit

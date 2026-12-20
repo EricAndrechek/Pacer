@@ -283,6 +283,9 @@ struct PaceChartWidgetView: View {
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
+        // Beside a title that is too long for both, the title gives way: "25%" on two lines reads
+        // as another number.
+        .fixedSize()
     }
 }
 

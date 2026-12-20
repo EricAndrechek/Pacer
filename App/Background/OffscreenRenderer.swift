@@ -102,6 +102,9 @@ enum OffscreenRenderer {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        // The labels of a chart's axes take the app's, not the window's: white on white where the
+        // Mac is dark and the picture light.
+        NSApp.appearance = window.appearance
         window.contentView = hosting
         window.orderFrontRegardless()
         return window

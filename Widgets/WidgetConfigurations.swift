@@ -148,7 +148,7 @@ enum LookbackRangeOption: String, AppEnum {
     case days30
     case days90
 
-    /// Number of days to roll up. Used by the providers' fetch logic.
+    /// Number of days to roll up, with today.
     var days: Int {
         switch self {
         case .days7:  return 7
