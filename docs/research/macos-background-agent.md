@@ -66,14 +66,14 @@ It was given a plist and a place when the agent was registered, and goes on with
 | Started by Set Up | one notice, one row, priority 20, answers within a second |
 | Restart of the Mac | runs before the app is opened |
 | Beside "Open Pacer at login" | two rows called Pacer, one under "Open at Login" and one under "App Background Activity". Each is switched by itself, and the other goes on |
-| Off in Login Items | the engine ends, and the app runs one itself about 10 s later. On again: the app's ends and launchd's answers about 5 s after it |
+| Off in Login Items | the engine ends, and the app runs one itself about 10 s later. On again: the app notices within half a minute, ends its own, and launchd's answers 5 to 7 s after that. The same on 15, 26 and 27 |
 | The app quits or is killed while it runs the engine | that one is gone within 0.01 s |
 | An update by Sparkle | the new engine answers 1 to 4 s after the new app is there, `last exit code = 0`, no second notice and no second row |
 | Moved, or installed again | the engine ends within 5 s; after the app is opened one answers within about 11 s |
 | Thrown away | it ends within 5 s |
 | Opened from its disk image | nothing is registered, and the app runs the engine |
 | Beside the service of `pacer setup` | the second one ends with 1 and is tried again every 10 s, until the first is gone |
-| Writes into the App Group | no question, at the first start and after an update |
+| Writes into the App Group | no question on 15, 26 or 27, at the first start and after an update |
 
 ## Notices
 
@@ -94,10 +94,16 @@ What works is `.regular`, `makeKeyAndOrderFront(nil)` and then `NSApp.activate(i
 
 ## The administrator's password on macOS 27
 
-`osascript` with `administrator privileges` shows macOS's own text, and none of the app's: "Allow
+`osascript` with `administrator privileges` has the app's own text in its dialog on 15 and 26. On 27
+it shows macOS's, and none of the app's: "Allow
 administrator access for a script started by "Pacer"? […] Apple could not verify this script is free
 of malware that may harm your Mac or compromise your privacy." Asked through Authorization Services
 by an app that is not notarized it says the same of "this app". Not tried with a notarized one.
+
+## A window's background
+
+`underPageBackgroundColor` is `F6F6F6` on macOS 27 and a middle grey (`969696`) on 26, in the light
+appearance. From 26 on `windowBackgroundColor` is the white of a card.
 
 ## Not tested
 
