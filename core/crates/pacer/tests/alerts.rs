@@ -66,7 +66,7 @@ fn the_daemon_has_them_shown_and_doctor_says_if_it_cannot() {
     // Where it stands at first is no news.
     world.answer("s1", "acme", 50, resets, &json!({}));
     let start = |world: &World| {
-        let (daemon, _) = Daemon::started(command(&world.home, "daemon"), &world.home, "");
+        let daemon = Daemon::started(command(&world.home, "daemon"), &world.home);
         wait_for("the daemon to look", || {
             daemon.json("/")["notices"] == json!("nowhere")
         });

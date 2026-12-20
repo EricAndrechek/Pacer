@@ -10,6 +10,7 @@ mod claude;
 mod daemon;
 mod keychain;
 mod limits;
+mod port;
 mod requests;
 mod store;
 mod time;
@@ -163,6 +164,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         transcripts::look(pacer, now, &mut checks);
     }
     daemon::look(&here, pacer, record.as_ref(), &mut checks);
+    if let Some(pacer) = pacer {
+        port::look(pacer, &mut checks);
+    }
     updates::look(&here, pacer, now, &mut checks);
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);

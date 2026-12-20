@@ -1,29 +1,34 @@
 //! Answers whoever comes through a [`Door`].
 
 use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, frame, public_id, short_frame,
+    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, TOKEN, frame, public_id, short_frame,
 };
 use pacer_ports::Revision;
 
-use crate::door::Door;
+use crate::door::{Door, Guest, Rules};
 use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::{Hub, Times};
 use crate::long;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
+use crate::token;
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
 
 const ONLY_PRIVATE: &str = "What people set up is told at the socket pacer.sock, or at a port that \
-    asks for a token (pacer daemon --token-file)\n";
+    asks for a token (pacer config token)\n";
+
+const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -33,6 +38,9 @@ const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
 /// can reach, takes none from the owner's socket.
 const MOST: usize = 64;
 
+/// What only takes a moment, when a door is closed.
+const CLOSING: Duration = Duration::from_secs(1);
+
 /// The name of a thread that looks after one connection.
 pub const GUEST: &str = "guest";
 
@@ -41,7 +49,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES]);
+    all.extend([STREAM, CHANGES, TOKEN]);
     all
 }
 
@@ -56,21 +64,14 @@ impl Server {
         }
     }
 
-    /// Answers at `door`, on a thread of its own, for as long as the process runs.
-    pub fn answer_at(&self, door: Door) -> io::Result<()> {
-        let hub = Arc::clone(&self.hub);
-        // The connections there are now at this door.
-        let open = Arc::new(AtomicUsize::new(0));
-        let thread = thread::Builder::new().name("door".to_owned());
+    /// Answers at `door`, on a thread of its own, until it is closed or the process ends.
+    pub fn answer_at(&self, door: Door) -> io::Result<Standing> {
         let house = House {
             serve,
             most: MOST,
-            open,
             full: |_| Reply::not_yet(),
-            is_closing: AtomicBool::new(false),
         };
-        thread.spawn(move || stand_at(door, &hub, &Arc::new(house)))?;
-        Ok(())
+        stand_at(door, "door", &self.hub, house)
     }
 }
 
@@ -80,22 +81,61 @@ pub struct House<S> {
     /// So many at once, and what is said to one more when each of them may be there.
     pub most: usize,
     pub full: fn(&Hub) -> Reply,
-    /// Those that are there now.
-    pub open: Arc<AtomicUsize>,
-    /// The next one finds the door closed.
-    pub is_closing: AtomicBool,
+}
+
+/// A door that somebody stands at.
+pub struct Standing {
+    rules: Arc<Rules>,
+    at: Option<SocketAddr>,
+    /// Ends with the thread.
+    left: Receiver<()>,
+}
+
+impl Standing {
+    /// Lets nobody in any more. The port is free when this returns. Who is inside and waits
+    /// for news goes when they are woken next.
+    pub fn close(self) {
+        self.rules.close();
+        let Some(mut at) = self.at else { return };
+        if at.ip().is_unspecified() {
+            // It listens at every address, so also at this one.
+            at.set_ip(match at {
+                SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+                SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+            });
+        }
+        // Whoever stands at the door waits for the next one, and this is it.
+        let _ = TcpStream::connect_timeout(&at, CLOSING);
+        let _ = self.left.recv_timeout(CLOSING);
+    }
 }
 
 /// Lets in whoever comes through `door`, each on a thread of its own, until it is closed.
+pub fn stand_at<S>(door: Door, name: &str, hub: &Arc<Hub>, house: House<S>) -> io::Result<Standing>
+where
+    S: Fn(&mut dyn Line, &Rules, &Hub) -> io::Result<()> + Send + Sync + 'static,
+{
+    let (rules, at, hub) = (Arc::clone(door.rules()), door.at(), Arc::clone(hub));
+    let (leaving, left) = channel();
+    let thread = thread::Builder::new().name(name.to_owned());
+    thread.spawn(move || {
+        let_in(door, &hub, &Arc::new(house));
+        drop(leaving); // after the door, which is gone with the listener
+    })?;
+    Ok(Standing { rules, at, left })
+}
+
 /// Nothing here waits for anything but the next one: a full row of connections would make
 /// whoever tries another wait.
-pub fn stand_at<S>(door: Door, hub: &Arc<Hub>, house: &Arc<House<S>>)
+#[allow(clippy::needless_pass_by_value)] // the door is gone when this returns
+fn let_in<S>(door: Door, hub: &Arc<Hub>, house: &Arc<House<S>>)
 where
-    S: Fn(&mut dyn Line, &Door, &Hub) -> io::Result<()> + Send + Sync + 'static,
+    S: Fn(&mut dyn Line, &Rules, &Hub) -> io::Result<()> + Send + Sync + 'static,
 {
-    let door = Arc::new(door);
     let hall = Arc::new(Hall::default());
-    let is_over = || hub.bell.is_stopping() || house.is_closing.load(Ordering::Relaxed);
+    // The connections there are now at this door.
+    let open = Arc::new(AtomicUsize::new(0));
+    let is_over = || hub.bell.is_stopping() || door.rules().is_closed();
     while !is_over() {
         let (mut line, hush) = match door.next() {
             Ok(next) => next,
@@ -109,21 +149,22 @@ where
             return;
         }
         // Who has to go needs a moment for that, so there can be one too many for as long.
-        let share = Share::take(&house.open, 1, house.most)
-            .or_else(|| Share::take(&house.open, 1, usize::MAX).filter(|_| hall.make_room()));
+        let share = Share::take(&open, 1, house.most)
+            .or_else(|| Share::take(&open, 1, usize::MAX).filter(|_| hall.make_room()));
         let Some(share) = share else {
             // Small enough for the system to take it at once, whoever does not read it.
             let _ = http::write(line.as_mut(), &(house.full)(hub));
             continue;
         };
         let mut guest = hall.receive(line, hush);
-        let (door, hub, house) = (Arc::clone(&door), Arc::clone(hub), Arc::clone(house));
+        // Not the door: its port is to be free while somebody is still inside.
+        let (rules, hub, house) = (Arc::clone(door.rules()), Arc::clone(hub), Arc::clone(house));
         let thread = thread::Builder::new().name(GUEST.to_owned());
         // Without a thread the connection is closed, which says as much.
         let _ = thread.spawn(move || {
             let _share = share;
             // Whoever went away meanwhile needs no answer, and nobody else is concerned.
-            let _ = (house.serve)(&mut guest, &door, &hub);
+            let _ = (house.serve)(&mut guest, &rules, &hub);
         });
     }
 }
@@ -152,8 +193,8 @@ impl Drop for Share {
     }
 }
 
-fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
-    let mut request = match http::read_within(line, hub.clock(), door.wait()) {
+fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
+    let mut request = match http::read_within(line, hub.clock(), rules.wait()) {
         Ok(request) => request,
         Err(refused) => {
             return refused
@@ -165,18 +206,16 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
     line.settle();
     let target = request.target.clone();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let is_setting = path.starts_with(SETTING);
-    let is_change = is_setting && matches!(request.method.as_str(), "PUT" | "DELETE");
+    let can_change = path.starts_with(SETTING) || path == TOKEN;
+    let is_change = can_change && matches!(request.method.as_str(), "PUT" | "DELETE");
     let reply = if request.method != "GET" && !is_change {
         Reply {
-            headers: match is_setting {
+            headers: match can_change {
                 true => &[("Allow", METHODS)],
                 false => &[("Allow", "GET")],
             },
             ..Reply::text(405, "Method Not Allowed\n")
         }
-    } else if let Some(refused) = door.refuse(&request) {
-        refused
     } else if path == "/healthz" {
         Reply::text(200, format!("ok {}\n", hub.about().version))
     } else if path == "/" {
@@ -184,22 +223,25 @@ fn serve(line: &mut dyn Line, door: &Door, hub: &Hub) -> io::Result<()> {
             true => hub.about_now(),
             false => hub.about(),
         })
-    } else if let Some(refused) = door.unauthorized(&request) {
-        refused
-    } else if is_private(path) && !door.is_private() {
-        Reply::text(403, ONLY_PRIVATE)
-    } else if is_setting {
-        settings::answer(line, hub, &mut request, path)
-    } else if path == STREAM {
-        return stream(line, hub);
-    } else if path == CHANGES {
-        return changes(line, hub, query);
-    } else if long::PATHS.contains(&path) {
-        return long::answer(line, hub, path, query);
-    } else if FROM_THE_STORE.contains(&path) {
-        hub.reply(&target)
     } else {
-        Reply::text(404, "Not Found\n")
+        match rules.receive(&request) {
+            Err(refused) => refused,
+            Ok(guest) if path == TOKEN && guest != Guest::Owner => Reply::text(403, ONLY_OWNER),
+            Ok(Guest::Anybody) if is_private(path) => Reply::text(403, ONLY_PRIVATE),
+            Ok(_) if path == TOKEN => token::answer(line, hub, &mut request),
+            Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
+            Ok(_) if path == STREAM || path == CHANGES => {
+                // The door can be closed, or have another token, while somebody listens.
+                let may_stay = || !rules.is_closed() && rules.receive(&request).is_ok();
+                return match path == STREAM {
+                    true => stream(line, hub, &may_stay),
+                    false => changes(line, hub, query, &may_stay),
+                };
+            }
+            Ok(_) if long::PATHS.contains(&path) => return long::answer(line, hub, path, query),
+            Ok(_) if FROM_THE_STORE.contains(&path) => hub.reply(&target),
+            Ok(_) => Reply::text(404, "Not Found\n"),
+        }
     };
     if reply.status >= 400 {
         http::hear_out(line, hub.clock(), &request);
@@ -216,23 +258,38 @@ fn begin_stream(line: &mut dyn Line) -> io::Result<()> {
 }
 
 /// Waits for as long as `is_old` says so of what there was to tell. `false` when there will
-/// be no more, as the daemon ends.
-fn wait_while(line: &mut dyn Line, hub: &Hub, is_old: impl Fn(Times) -> bool) -> io::Result<bool> {
-    while is_old(hub.times()) {
-        hub.wait_while(KEEPALIVE_EVERY, &is_old);
-        if hub.bell.is_stopping() {
+/// be no more, as the daemon ends or they may not stay.
+fn wait_while(
+    line: &mut dyn Line,
+    hub: &Hub,
+    may_stay: &dyn Fn() -> bool,
+    is_old: impl Fn(Times) -> bool,
+) -> io::Result<bool> {
+    loop {
+        let before = hub.times();
+        if hub.bell.is_stopping() || !may_stay() {
             return Ok(false);
         }
-        if is_old(hub.times()) {
+        if !is_old(before) {
+            return Ok(true);
+        }
+        // Who may stay can be different with every change of the port.
+        let is_same = |now: Times| is_old(now) && now.port == before.port;
+        hub.wait_while(KEEPALIVE_EVERY, is_same);
+        if is_same(hub.times()) && !hub.bell.is_stopping() {
             line.write_all(KEEPALIVE.as_bytes())?;
         }
     }
-    Ok(true)
 }
 
 /// Says what changed since the revision in `?since=`, at once, and then again whenever
 /// something does.
-fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
+fn changes(
+    line: &mut dyn Line,
+    hub: &Hub,
+    query: &str,
+    may_stay: &dyn Fn() -> bool,
+) -> io::Result<()> {
     let mut since = None;
     for (name, value) in pairs(query) {
         match (name.as_str(), value.parse().map(Revision)) {
@@ -246,30 +303,33 @@ fn changes(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
     }
     begin_stream(line)?;
     let mut is_first = true;
-    let mut widgets = 0;
+    let mut told = Times::default();
     loop {
         // Before looking, as in `stream`.
         let times = hub.times();
         let mut changes = hub.changes_since(since);
-        // It is written after the store, and not of every revision. So whoever comes hears of
-        // it once, whatever they knew before.
-        if times.widgets != widgets {
+        // These are written after the store, and not of every revision. So whoever comes hears
+        // of them once, whatever they knew before.
+        if times.widgets != told.widgets {
             changes.topics.push(Changed::Widgets);
-            widgets = times.widgets;
         }
+        if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
+            changes.topics.push(Changed::Settings);
+        }
+        told = times;
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;
         }
         is_first = false;
         since = Some(Revision(changes.revision));
-        if !wait_while(line, hub, |now| now == times)? {
+        if !wait_while(line, hub, may_stay, |now| now == times)? {
             return Ok(());
         }
     }
 }
 
 /// Says how things are, and again whenever there is news.
-fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
+fn stream(line: &mut dyn Line, hub: &Hub, may_stay: &dyn Fn() -> bool) -> io::Result<()> {
     begin_stream(line)?;
     let mut account = None;
     let mut is_first = true;
@@ -295,7 +355,7 @@ fn stream(line: &mut dyn Line, hub: &Hub) -> io::Result<()> {
             }
             Err(error) => hub.say(&format!("The stream missed something: {error}.")),
         }
-        if !wait_while(line, hub, |now| now.news == news)? {
+        if !wait_while(line, hub, may_stay, |now| now.news == news)? {
             return Ok(());
         }
     }

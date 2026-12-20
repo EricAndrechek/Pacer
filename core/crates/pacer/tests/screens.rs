@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use pacer_api::About;
-use pacer_daemon::{Door, Hub, Parts, Server};
+use pacer_daemon::{Door, Hub, Parts, Server, TokenFile};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
 use pacer_domain::{UtcMs, Zone};
@@ -115,6 +115,7 @@ impl Window {
             zone: Box::new(|_| Zone::utc()),
             names: names(),
             about: About::new("0", "w1".to_owned(), &[]),
+            token: TokenFile::of(&home.path("")),
             say: Box::new(|_| {}),
         });
         let socket = home.path("pacer.sock");

@@ -37,6 +37,9 @@ pub struct About {
     /// Where agents may send what they say of themselves, once there is a door for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<Telemetry>,
+    /// How it stands with the API's port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<Port>,
     /// The variable that this daemon was started with, as `DO_NOT_TRACK`, and tells
     /// Pacer's makers nothing for, whatever the switches say. Another shell cannot see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,6 +66,21 @@ pub struct Telemetry {
     pub dropped: u64,
 }
 
+/// What became of the setting `api.port`. No sentence in it names the address, so that it can
+/// be shown to anybody.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Port {
+    /// Where it answers now, as `http://127.0.0.1:7223`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// Why it does not, though somebody turned it on, or answers nobody there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
+    /// There is a token, and whoever comes there has to have it.
+    pub asks_for_token: bool,
+}
+
 /// As in [`About::up_to_date`]: the source, and a number that stands for the folders it
 /// reads. A command may read others than the daemon, as with another
 /// `CLAUDE_CONFIG_DIR`, and then has to look for itself.
@@ -87,6 +105,7 @@ impl About {
             folders_left: 0,
             endpoints: endpoints.iter().map(|path| Cow::from(*path)).collect(),
             telemetry: None,
+            port: None,
             reports_off_by: None,
             notices: None,
         }

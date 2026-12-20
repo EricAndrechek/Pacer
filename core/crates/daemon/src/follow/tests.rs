@@ -17,6 +17,7 @@ use pacer_ports::{
 use super::*;
 use crate::hub::Parts;
 use crate::testing::request;
+use crate::token::TokenFile;
 
 const NOW: i64 = 1_797_595_200_000;
 
@@ -159,6 +160,7 @@ impl World {
                 zone: Box::new(|_| Zone::utc()),
                 names: WindowNames::new([]),
                 about: About::new("0", "w".to_owned(), &[]),
+                token: TokenFile::of("/nowhere".as_ref()),
                 say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
             }),
             agents: [Provider {

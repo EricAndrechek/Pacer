@@ -173,8 +173,8 @@ The same in all that is said above but for this (`platform-native/src/launchd.rs
   A service of the same name from another file is neither ended nor replaced.
 - It runs while the person is logged in at the screen. There is nothing like lingering.
 
-**Beside the Mac app** it has nothing in common with it: no port of the app's API (it opens none), not
-the App Group, `~/Library/Application Support/Pacer`, its defaults, `~/.claude/skills/pacer`, nor a name
+**Beside the Mac app** it has nothing in common with it: no port of the app's API (it opens one only
+if [told to](settings.md#the-local-api), and says so where another program has it), not the App Group, `~/Library/Application Support/Pacer`, its defaults, `~/.claude/skills/pacer`, nor a name
 that the app, its relauncher or its scripts look for. The app's command is `pacer` too. Where that (or
 any other) is what a shell finds, setup makes no link and says how this one is called, by its path;
 what `pacer doctor` says to type has that path. Setup does not offer the plugin that pauses work there,

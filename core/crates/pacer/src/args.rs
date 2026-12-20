@@ -30,8 +30,6 @@ pub enum Command {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DaemonArgs {
-    pub port: Option<u16>,
-    pub token_file: Option<PathBuf>,
     /// At a low priority, with a log of its own.
     pub in_background: bool,
     /// For as long as whoever started it is there.
@@ -156,16 +154,12 @@ pacer daemon [options]: reads what is new as it comes, and answers other
 programs, until it is stopped. Every other command works without it.
 
 It answers at the socket pacer.sock in Pacer's data folder, which only you can
-use. The questions are described in
+use, and at a port for other programs while `pacer config set api.port on` is
+set. The questions are described in
 https://github.com/EricAndrechek/Pacer/blob/main/core/docs/api.md
 
 It ends when another version was put in its place, so that its service starts
 that one. `pacer update --help` says when it looks for one itself.
-
-  --port N           answer at http://127.0.0.1:N too, where every program on
-                     this computer can ask. The Mac app uses 7223.
-  --token-file FILE  at the port, only answer programs that know what is in
-                     FILE: they send the header “Authorization: Bearer …”.
 
 How Pacer.app starts it, as nothing else there can say so:
   --in-background    what it says goes to daemon.log in Pacer's data folder, and
@@ -213,16 +207,6 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
     while let Some(word) = words.next().map_err(misused)? {
         match word {
             Short('h') | Long("help") => return Ok(Command::Help(DAEMON_HELP)),
-            Long("port") => {
-                let port = text("--port", words.value())?;
-                let port = port.parse().map_err(|_| {
-                    Failure::misused("--port takes a number from 0 to 65535. 0 is any free one.")
-                })?;
-                asked.port = Some(port);
-            }
-            Long("token-file") => {
-                asked.token_file = Some(words.value().map_err(misused)?.into());
-            }
             Long(IN_BACKGROUND) => asked.in_background = true,
             Long("while-stdin-open") => asked.while_stdin_open = true,
             Long("widget-file") => {
@@ -230,11 +214,6 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
             }
             other => return Err(misused(other.unexpected())),
         }
-    }
-    if asked.token_file.is_some() && asked.port.is_none() {
-        return Err(Failure::misused(
-            "--token-file is for --port. The socket is yours alone without one.",
-        ));
     }
     Ok(Command::Daemon(asked))
 }
@@ -371,23 +350,14 @@ mod tests {
     }
 
     #[test]
-    fn a_daemon_is_told_where_to_answer() {
+    fn a_daemon_is_told_how_the_app_starts_it() {
         assert_eq!(parse("daemon"), Ok(Command::Daemon(DaemonArgs::default())));
-        assert_eq!(
-            parse("daemon --port 7223 --token-file t"),
-            Ok(Command::Daemon(DaemonArgs {
-                port: Some(7223),
-                token_file: Some("t".into()),
-                ..DaemonArgs::default()
-            }))
-        );
         assert_eq!(
             parse("daemon --in-background --while-stdin-open --widget-file w"),
             Ok(Command::Daemon(DaemonArgs {
                 in_background: true,
                 while_stdin_open: true,
                 widget_file: Some("w".into()),
-                ..DaemonArgs::default()
             }))
         );
     }
@@ -413,10 +383,7 @@ mod tests {
             "usage --top 5 --json",
             "usage --json=yes",
             "daemon now",
-            "daemon --port",
-            "daemon --port many",
-            "daemon --port 65536",
-            "daemon --token-file t",
+            "daemon --port 7223",
             "daemon --widget-file",
         ] {
             let failure = parse(line).expect_err(line);

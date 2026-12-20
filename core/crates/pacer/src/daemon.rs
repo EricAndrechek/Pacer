@@ -9,14 +9,14 @@ use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET};
 use pacer_daemon::{
-    Alerting, Door, Follow, GLANCE, Hub, Parts, Server, endpoints, follow, keep_widgets, only_one,
-    renew, run_errands, say_alerts, take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, Parts, Server, TokenFile, endpoints, follow, keep_port,
+    keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{
     SystemClock, SystemNotifier, SystemWatcher, background, files, open_app, signals,
 };
-use pacer_ports::{Clock, Secret, Store};
+use pacer_ports::{Clock, Store};
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::open::{Pacer, VERSION, locations, window_names};
@@ -38,7 +38,6 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     }
     parts::end_with_each();
     pacer_platform_native::process::keep_memory_private();
-    let token = asked.token_file.as_deref().map(token).transpose()?;
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();
     update::after_an_update();
@@ -73,28 +72,18 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         clock,
         zone: zone(),
         names: window_names(),
+        token: TokenFile::of(&pacer.data),
         say: Box::new(say),
     });
 
     let _ = answering.set(Arc::clone(&hub));
-    let server = Server::new(&hub);
     let door = Door::socket(&socket).map_err(|error| no_socket(&socket, &error))?;
-    open(&server, door)?;
+    let opened = Server::new(&hub).answer_at(door);
+    opened.map_err(|error| cannot("The API cannot be started", &error))?;
     say(&format!("Answering at {}.", socket.display()));
-    if let Some(port) = asked.port {
-        let door = Door::port(port, token).map_err(|error| {
-            let _ = fs::remove_file(&socket);
-            match error.kind() {
-                ErrorKind::AddrInUse => Failure::no_answer(format!(
-                    "Port {port} is taken by another program. The Mac app uses 7223 when its API \
-                     is on."
-                )),
-                _ => cannot(&format!("Port {port} cannot be used"), &error),
-            }
-        })?;
-        let port = door.number().unwrap_or(port);
-        open(&server, door)?;
-        say(&format!("Answering at http://127.0.0.1:{port}."));
+    if let Err(error) = keep_port(&hub, port_again()) {
+        let what = "No port is opened, whatever is set, as a thread cannot be started";
+        say(&cannot(what, &error).message);
     }
 
     if let Some(file) = asked.widget_file.clone() {
@@ -178,6 +167,8 @@ fn go_to_the_background() -> Result<(), Failure> {
 
 /// How often a daemon looks again at a store that it cannot use.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+/// How often it tries again to have the API's port, when it cannot.
+const PORT_AGAIN: Duration = Duration::from_secs(10);
 /// The app has no widget drawn again any sooner than this after the last time.
 const WIDGETS_EVERY: Duration = Duration::from_secs(15);
 /// Somebody who is told of a limit a few seconds later has missed nothing.
@@ -185,6 +176,10 @@ const ALERTS_EVERY: Duration = Duration::from_secs(5);
 
 fn look_again() -> Duration {
     unless_tested(LOOK_AGAIN, "PACER_TEST_LOOK_AGAIN_MS")
+}
+
+fn port_again() -> Duration {
+    unless_tested(PORT_AGAIN, "PACER_TEST_PORT_AGAIN_MS")
 }
 
 fn widgets_every() -> Duration {
@@ -273,48 +268,10 @@ fn end_when_asked(
     Ok(answering)
 }
 
-fn open(server: &Server, door: Door) -> Result<(), Failure> {
-    let opened = server.answer_at(door);
-    opened.map_err(|error| cannot("The API cannot be started", &error))
-}
-
 /// To whoever reads the log: systemd and launchd keep what is written here.
 fn say(sentence: &str) {
     // Nobody may be reading it any more.
     let _ = writeln!(io::stderr(), "{sentence}");
-}
-
-fn token(file: &Path) -> Result<Secret, Failure> {
-    closed_to_others(file)?;
-    let token = fs::read_to_string(file)
-        .map_err(|error| cannot(&format!("{} cannot be read", file.display()), &error))?;
-    match token.trim() {
-        "" => Err(Failure::misused(format!("{} is empty.", file.display()))),
-        token => Ok(Secret::new(token.to_owned())),
-    }
-}
-
-/// A token that others can read is no token. One of the person's own is narrowed, as the other
-/// files of Pacer's are; one of another's cannot be, and is refused.
-fn closed_to_others(file: &Path) -> Result<(), Failure> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let Ok(found) = fs::metadata(file) else {
-        // Reading it says why not.
-        return Ok(());
-    };
-    if found.permissions().mode() & 0o077 == 0 {
-        return Ok(());
-    }
-    let own = found.uid() == pacer_platform_native::files::user();
-    if own && fs::set_permissions(file, fs::Permissions::from_mode(0o600)).is_ok() {
-        return Ok(());
-    }
-    let path = file.display();
-    Err(Failure::misused(format!(
-        "{path} can be read by others on this computer, so it is no secret. Make one that only \
-         you can read: `chmod 600 {path}`, or write another one."
-    )))
 }
 
 fn zone() -> Box<dyn Fn(UtcMs) -> Zone + Send + Sync> {

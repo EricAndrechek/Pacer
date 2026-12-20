@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::hub::Parts;
 use crate::testing;
+use crate::token::TokenFile;
 
 /// 2026-03-07 12:00 UTC.
 const NOW: i64 = 1_772_884_800_000;
@@ -76,6 +77,7 @@ impl World {
             zone: Box::new(|_| Zone::fixed(0)),
             names,
             about: About::new("0", "w1".to_owned(), &[]),
+            token: TokenFile::of("/nowhere".as_ref()),
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         Self {
