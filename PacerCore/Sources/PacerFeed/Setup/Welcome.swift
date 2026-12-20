@@ -14,7 +14,9 @@ public struct Welcome: Equatable, Sendable {
     public init?(setup: SetupState, progress: HistoryProgress?, hasData: Bool?) {
         if setup != .done {
             title = "Pacer is not set up yet"
-            text = "It counts while it is open. Setting it up shows your limits too, and keeps it counting while it is closed."
+            // After a "Not Now" the alerts of an older Pacer go on (`HistoryIntake`).
+            let now = setup == .due ? "It counts while it is open, and sends no alerts yet." : "It counts while it is open."
+            text = now + " Setting it up shows your limits too, and keeps it counting while it is closed."
             offersSetup = true
         } else if let progress, progress.isLong {
             title = "Your history is on its way"

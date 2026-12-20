@@ -65,6 +65,8 @@ public final class SetupRun {
     /// Nil until it was looked how things are, which takes a moment.
     public private(set) var isReady = false
 
+    /// Somebody has said whether there are to be alerts, here or before.
+    private var alertsAreSaid = false
     private var failed: [SetupPart: String] = [:]
     /// The one that is tried again.
     private var busy: SetupPart?
@@ -94,11 +96,14 @@ public final class SetupRun {
         async let background = tools.background()
         async let notices = tools.noticePermission()
         async let command = tools.command()
-        async let alertsOn = try? client.setting(.alertsOn).value?.bool
+        async let alerts = try? client.setting(.alertsOn)
         found.background = await background
         found.notices = await notices
         (found.command, found.commandNeedsPassword) = await command
-        found.alertsOn = await alertsOn ?? found.alertsOn
+        if let alerts = await alerts {
+            found.alertsOn = alerts.value?.bool ?? found.alertsOn
+            alertsAreSaid = alerts.saidAt != nil
+        }
         if let first { choices = first }
         // Also where nobody was ever asked: it says which of the two plugins are on.
         await askProgram(choices.wish)
@@ -184,10 +189,12 @@ public final class SetupRun {
             try await setUpClaude(choices.wish)
         case .notices:
             if wanted { found.notices = await tools.askForNotices() }
-            guard wanted != found.alertsOn ?? false else { return }
+            // A no is said too where nobody has said anything yet, or the old Pacer's alerts would be
+            // switched on once its history is here (`HistoryIntake`).
+            guard wanted != found.alertsOn ?? false || !alertsAreSaid else { return }
             // Also after a no to macOS: once it is allowed there, nothing more is to be done here.
             try await setAlerts(wanted)
-            found.alertsOn = wanted
+            (found.alertsOn, alertsAreSaid) = (wanted, true)
         case .command:
             if wanted != found.command?.isThere ?? false { try await tools.addCommand(wanted) }
             (found.command, found.commandNeedsPassword) = await tools.command()

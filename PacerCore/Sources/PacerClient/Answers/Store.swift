@@ -26,6 +26,7 @@ public struct Store: Decodable, Sendable, Equatable {
     public struct Import: Decodable, Sendable, Equatable {
         /// Of the Pacer that did it.
         public let version: String
+        public let build: Int?
         public let beganAt: Date
         /// What it is at, for a person. Nil when it does nothing any more.
         public let doing: String?
@@ -33,8 +34,25 @@ public struct Store: Decodable, Sendable, Equatable {
         public let endedAt: Date?
         /// All of it is here, and what it comes to is what it came to.
         public let isWhole: Bool
-        /// Why it is not.
+        /// What somebody had set up came along, also where something else is missing. An engine
+        /// that does not say so did it only where all is whole.
+        public let hasSettings: Bool?
+        /// Why it is not whole.
         public let trouble: String?
+        /// What somebody had set up and is not here. Nil where that is nothing.
+        public let left: [LeftOut]?
+    }
+
+    public struct LeftOut: Decodable, Sendable, Equatable {
+        /// What it is and why, in one word of `core/docs/api.md`.
+        public let kind: String
+        /// What it was called, or the folder that it is about.
+        public let name: String?
+
+        public init(kind: String, name: String? = nil) {
+            self.kind = kind
+            self.name = name
+        }
     }
 
     private enum CodingKeys: String, CodingKey { case bytes, transcripts, isRead, reading, imported = "import" }
