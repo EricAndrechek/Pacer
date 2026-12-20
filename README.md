@@ -288,7 +288,6 @@ an app built that way has the old appearance. The Xcode project is generated fro
 make verify       # unsigned compile-only check (no Apple account needed)
 make test         # the Swift package's tests (the engine's: core/README.md)
 make install      # signed + notarized build → /Applications/Pacer.app
-make screenshots APPROVED=1  # local preview of the README screenshots (CI renders the real ones — see docs/screenshots.md)
 make help         # everything else
 ```
 

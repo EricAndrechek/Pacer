@@ -26,7 +26,6 @@ generated from `project.yml`, so you never edit `.xcodeproj` directly.
 make verify       # compile-only check, engine included (no signing, no install)
 make test         # the Swift package's tests (the engine's: core/README.md)
 make install      # build + sign + notarize + install to /Applications, relaunch
-make screenshots APPROVED=1  # local preview of the README screenshots (see below)
 make help         # all targets
 ```
 
@@ -35,9 +34,8 @@ make help         # all targets
 The README screenshots are rendered in CI by the **README screenshots**
 workflow when a PR is marked ready for review; it commits the new PNGs onto that
 PR's branch. It runs the app on an invented history, so nobody's numbers are in
-them. `make screenshots APPROVED=1` renders a local preview into
-`screenshots/preview/` — see [`docs/screenshots.md`](docs/screenshots.md). To look
-at a page while you work, `make render-live` (AGENTS.md) needs no screen.
+them ([`docs/screenshots.md`](docs/screenshots.md)). To look at a page while you
+work, `make render-live` (AGENTS.md) needs no screen.
 
 The widget *views* are compiled into the app target (see the `Widgets` source
 entry in `project.yml`) purely so that they can be drawn off-screen; the

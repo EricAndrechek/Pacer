@@ -242,10 +242,8 @@ operating it.
 
 **What to do instead.** Everything Pacer needs to see it can render off-screen,
 headlessly, as a PNG — that is the entire reason `make render-live` and
-`OffscreenRenderer` exist (next section). The README screenshots render in CI
-(when a PR is marked ready for review); a local `make screenshots APPROVED=1`
-captures the screen, invisibly, and needs the owner's go-ahead like any other
-capture. Behaviour that
+`OffscreenRenderer` exist (next section). The README screenshots are made in CI
+(when a PR is marked ready for review), never on his Mac. Behaviour that
 is not visual belongs in a unit test. If something genuinely can only be
 confirmed on a real session — an `NSMenu` tooltip is the standing example,
 because NSMenu tracking cannot be exercised off-screen at all (it shows none:
