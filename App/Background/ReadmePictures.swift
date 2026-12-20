@@ -262,16 +262,15 @@ enum ReadmePictures {
             isClosed = true
         }
         CFRunLoopWakeUp(CFRunLoopGetMain())
-        let outcome: Result<Void, any Error>
         do {
             try await wait(10, "the menu did not open") { StatusMenuOpening.shared.isOpen }
-            outcome = .success(try await body())
+            try await body()
         } catch {
-            outcome = .failure(error)
+            menu.cancelTracking()
+            throw error
         }
         menu.cancelTracking()
-        try? await wait(10, "") { isClosed }
-        try outcome.get()
+        try await wait(10, "the menu did not close") { isClosed }
     }
 
     /// As a click does it: lit, and with the gap that macOS leaves beneath the bar. A click by

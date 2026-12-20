@@ -234,6 +234,12 @@ func captureMenuBar(_ request: Request) async throws {
     guard let display = content.displays.first(where: { $0.frame.intersects(rect) }) else {
         throw fail("menubar: no display holds \(rect)")
     }
+    // Without it there is a fine picture of an empty menu bar, and the workflow's comparison, which
+    // looks inside Pacer's windows, finds nothing that changed.
+    guard content.windows.contains(where: {
+        $0.frame.intersects(rect) && $0.owningApplication?.bundleIdentifier == "com.ericandrechek.pacer"
+            && $0.windowLayer >= Int(CGWindowLevelForKey(.popUpMenuWindow))
+    }) else { throw fail("menubar: no menu is open in \(rect)") }
     // Only Pacer's own item in the bar. The rest belong to other processes
     // (Spotlight, Control Center, the system clock) and draw what the
     // screenshot run's pinned clock cannot reach: the runner's real date,
