@@ -7,8 +7,8 @@
 //!
 //! Threads that wait, and no async runtime. There are nine at rest, one more where the API has
 //! a port, one where telemetry comes in and one where the Mac's widgets are drawn
-//! ([`keep_widgets`]), and one for each connection, of which this computer has a handful.
-//! One of them tells somebody what there is to tell ([`say_alerts`]).
+//! ([`keep_widgets`]), and one for each connection, of which this computer has a handful. One of
+//! them tells somebody what there is to tell ([`say_alerts`]).
 //!
 //! [`follow`] takes in, on the thread it is called on. [`Server`] answers, on others: at the
 //! socket always, and at a port where somebody set one ([`keep_port`]).

@@ -30,11 +30,12 @@ const FRESH_MS: i64 = 60 * 1000;
 /// answer from that. A command that hears nothing in this time looks for itself.
 const HURRY: Duration = Duration::from_millis(100);
 
+/// Somebody waits for what they set, and a command that writes is soon done.
+pub(crate) const TO_SET: Duration = Duration::from_secs(10);
+
 /// For [`crate::keep_port`] to do as a setting says. Longer than that takes, also where the
 /// old door has to be closed first.
 const FOLLOWING: Duration = Duration::from_secs(4);
-/// Somebody waits for what they set, and a command that writes is soon done.
-pub(crate) const TO_SET: Duration = Duration::from_secs(10);
 
 /// What the daemon is made of.
 pub struct Parts {
@@ -104,11 +105,11 @@ struct State {
     /// Until then.
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
+    notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
     /// followed.
     port: Port,
     port_of: Revision,
-    notices: Option<Cow<'static, str>>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -402,8 +403,8 @@ impl Hub {
             up_to_date: state.up_to_date.clone(),
             folders_left: state.folders_left,
             telemetry: state.telemetry.clone(),
-            port,
             notices: state.notices.clone(),
+            port,
             ..self.parts.about.clone()
         }
     }

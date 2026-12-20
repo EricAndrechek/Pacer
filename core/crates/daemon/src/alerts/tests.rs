@@ -78,6 +78,7 @@ impl World {
             names,
             token: TokenFile::of("/nowhere".as_ref()),
             about: About::new("0", "w1".to_owned(), &[]),
+            token: TokenFile::of("/nowhere".as_ref()),
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         Self {
