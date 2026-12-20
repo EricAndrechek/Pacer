@@ -8,7 +8,8 @@
 
 mod common;
 
-use std::fs;
+use std::env::temp_dir;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::ops::Deref;
@@ -49,11 +50,11 @@ fn settings(home: &Home) -> PathBuf {
     home.path(".claude/settings.json")
 }
 
-/// A home while no other test has one. Setup looks which port is free by taking it for a
-/// moment, and each of these would begin with the same.
+/// A home while no other test has one, of this run or of another on this computer. Setup
+/// looks which port is free by taking it for a moment, and each would begin with the same.
 struct Alone {
     home: Home,
-    _only: MutexGuard<'static, ()>,
+    _only: (File, MutexGuard<'static, ()>),
 }
 
 impl Deref for Alone {
@@ -70,12 +71,18 @@ fn home(text: &str) -> Alone {
 
 fn home_with(text: &str, data: &'static str) -> Alone {
     static ONE: Mutex<()> = Mutex::new(());
-    let only = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let here = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    // A folder can be locked too, and it leaves no file behind.
+    let anywhere = File::open(temp_dir()).unwrap();
+    anywhere.lock().unwrap();
     let home = Home::with_data(data);
     fs::create_dir(home.path(".claude")).unwrap();
     fs::write(settings(&home), text).unwrap();
     fs::set_permissions(settings(&home), fs::Permissions::from_mode(0o644)).unwrap();
-    Alone { home, _only: only }
+    Alone {
+        home,
+        _only: (anywhere, here),
+    }
 }
 
 /// The text of the settings, and who may do what with them.

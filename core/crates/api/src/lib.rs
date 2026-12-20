@@ -13,6 +13,7 @@ mod accounts;
 mod asked;
 mod history;
 mod json;
+mod limits;
 mod metrics;
 mod moment;
 mod sessions;
@@ -20,6 +21,7 @@ mod set_up;
 mod snapshot;
 mod store;
 mod stream;
+mod trouble;
 mod understood;
 mod usage;
 mod widgets;
@@ -33,6 +35,7 @@ pub use asked::{
 };
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
+pub use limits::{AllLimits, LimitsOfOne};
 pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
@@ -43,6 +46,7 @@ pub use set_up::{
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
 pub use store::{Import, Reading, STORE, StoreNow, Transcripts};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
+pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
 pub use widgets::{

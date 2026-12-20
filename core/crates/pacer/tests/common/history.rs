@@ -172,6 +172,9 @@ fn facts(history: &History, writer: &WriterId) -> Vec<Fact> {
                 resets: window.resets.as_deref().map(ms),
                 at_end: vec![],
                 refusing: None,
+                // The app kept both of the windows of a model, and of no other.
+                binding: window.model.as_ref().map(|_| false),
+                severity: window.model.as_ref().map(|_| "normal".to_owned()),
                 extras: Extras::default(),
             }));
         }

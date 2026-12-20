@@ -1,0 +1,88 @@
+{
+  "accounts": [
+    {
+      "account": "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "limits": {
+        "fiveHour": {
+          "group": "session",
+          "identity": "five_hour",
+          "label": "5-hour",
+          "lengthSeconds": 18000,
+          "readingCoverageSeconds": 900,
+          "recentBurnPercentPerHour": 32,
+          "resetsAt": "2026-10-15T21:00:00Z",
+          "resetsInSeconds": 3600,
+          "sampleAgeSeconds": 300,
+          "sampledAt": "2026-10-15T19:55:00Z",
+          "usedPercent": 37,
+          "willHitLimit": false
+        },
+        "scoped": [
+          {
+            "group": "weekly",
+            "identity": "weekly_scoped|Fable|",
+            "isActive": false,
+            "label": "Fable",
+            "lengthSeconds": 604800,
+            "readingCoverageSeconds": 900,
+            "recentBurnPercentPerHour": 8,
+            "resetsAt": "2026-10-19T15:00:00Z",
+            "resetsInSeconds": 327600,
+            "sampleAgeSeconds": 300,
+            "sampledAt": "2026-10-15T19:55:00Z",
+            "severity": "normal",
+            "usedPercent": 16,
+            "willHitLimit": false
+          }
+        ],
+        "sevenDay": {
+          "group": "weekly",
+          "identity": "seven_day",
+          "label": "7-day",
+          "lengthSeconds": 604800,
+          "readingCoverageSeconds": 900,
+          "recentBurnPercentPerHour": 4,
+          "resetsAt": "2026-10-19T15:00:00Z",
+          "resetsInSeconds": 327600,
+          "sampleAgeSeconds": 300,
+          "sampledAt": "2026-10-15T19:55:00Z",
+          "usedPercent": 44,
+          "willHitLimit": false
+        }
+      }
+    },
+    {
+      "account": "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "limits": {
+        "fiveHour": {
+          "group": "session",
+          "identity": "five_hour",
+          "label": "5-hour",
+          "lengthSeconds": 18000,
+          "resetsAt": "2026-10-15T23:00:00Z",
+          "resetsInSeconds": 10800,
+          "sampleAgeSeconds": 2400,
+          "sampledAt": "2026-10-15T19:20:00Z",
+          "usedPercent": 2,
+          "willHitLimit": false
+        },
+        "scoped": [],
+        "sevenDay": {
+          "group": "weekly",
+          "identity": "seven_day",
+          "label": "7-day",
+          "lengthSeconds": 604800,
+          "readingCoverageSeconds": 0,
+          "resetsAt": "2026-10-20T10:00:00Z",
+          "resetsInSeconds": 396000,
+          "sampleAgeSeconds": 2400,
+          "sampledAt": "2026-10-15T19:20:00Z",
+          "usedPercent": 5.5,
+          "willHitLimit": false
+        }
+      }
+    }
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "revision": 1
+}
