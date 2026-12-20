@@ -1,3 +1,5 @@
+import Foundation
+import PacerClient
 import PacerCore
 import PacerFeed
 import SwiftUI
@@ -22,7 +24,20 @@ struct ProjectsRender: View {
             State(name: "narrow", width: 720, view: .init(what: .tab(inCollection: false, search: ""))),
             State(name: "collection", view: .init(what: .tab(inCollection: true, search: ""))),
             State(name: "search", view: .init(what: .tab(inCollection: false, search: "no such project"))),
-        ]
+        ] + budgets
+    }
+
+    /// With an amount that is none, and an amount as it is.
+    private static var budgets: [State] {
+        let text = #"""
+            {"id":"p","name":"storefront","budget":{"on":true,"dayUSD":60,"weekUSD":250,"usedTodayUSD":41.5,"usedInWeekUSD":263}}
+            """#
+        guard let project = try? JSONDecoder().decode(Projects.Project.self, from: Data(text.utf8)) else { return [] }
+        return [ColorScheme.dark, .light].map { scheme in
+            State(name: scheme == .light ? "budget-light" : "budget", width: 720, scheme: scheme, view: .init(what: .other(AnyView(
+                ProjectBudgetCard(project: project, typed: .init(on: true, day: "60 dollars", week: DollarField.text(250)))
+                    .padding(20)))))
+        }
     }
 
     static var sheets: [State] {
