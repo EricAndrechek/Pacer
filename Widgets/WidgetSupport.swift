@@ -32,6 +32,8 @@ func formatDurationShort(_ seconds: TimeInterval) -> String {
     let total = max(0, SafeInt.value(seconds, rounding: .toNearestOrAwayFromZero))
     let h = total / 3600
     let m = (total % 3600) / 60
+    // "1063h 12m" is not how a session of weeks is said.
+    if h >= 48 { return "\(h / 24)d" }
     if h > 0 { return "\(h)h \(m)m" }
     if m > 0 { return "\(m)m" }
     return "\(total)s"
