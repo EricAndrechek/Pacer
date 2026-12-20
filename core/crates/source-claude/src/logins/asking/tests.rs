@@ -52,6 +52,27 @@ fn the_login_is_asked_about_at_once_and_then_as_often_as_is_allowed() {
 }
 
 #[test]
+fn another_plan_counts_from_when_it_is_heard_of_and_no_word_of_it_changes_nothing() {
+    let mut world = World::new();
+    world.server.is_of(TOKEN, "acme");
+    let mut plans = vec![];
+    let max = r#","subscriptionType":"max","rateLimitTier":"default_claude_max_5x""#;
+    for more in [max, ULTRA, "", ULTRA] {
+        world.sign_in(TOKEN, more);
+        let facts = world.round();
+        let told = links(&facts, world.now()).into_iter();
+        plans.push(
+            told.map(|link| (link.1, link.2, link.4))
+                .collect::<Vec<_>>(),
+        );
+        world.run(HOUR);
+    }
+    let of = |plan: &str| ("anthropic/acme".to_owned(), 0, plan.to_owned());
+    assert_eq!(plans, [vec![of("Max")], vec![of("Ultra")], vec![], vec![]]);
+    assert_eq!(links(&world.facts, world.now()).len(), 2);
+}
+
+#[test]
 fn a_daemon_started_again_and_again_asks_no_sooner() {
     let mut world = World::new();
     world.server.is_of(TOKEN, "acme");

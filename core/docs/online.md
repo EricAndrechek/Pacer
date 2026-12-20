@@ -122,7 +122,8 @@ kept, so nobody waits longer than the rule says. Different from the Mac:
 ## Prices
 
 `https://pacer.andrechek.com/price-history.json`, or the same file on GitHub when the site
-does not answer, every six hours. It takes the place of the last one (`prices.json` in the
+does not answer, every six hours, and every hour while something used in the last two days has no
+price, as on the day that a model comes out. It takes the place of the last one (`prices.json` in the
 data folder) when it is newer, knows every model that had a price, is not dated ahead and can
 be read. It counts from the next time something is stored, and only requests to models whose
 prices changed are counted again. What is asked says `Pacer/<version>` and nothing else of

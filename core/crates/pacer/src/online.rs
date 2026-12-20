@@ -13,10 +13,10 @@ use std::time::Duration;
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_daemon::{Errand, Looked, NowAndThen};
 use pacer_domain::settings::SettingName;
-use pacer_domain::{AccountId, Day, UtcMs};
+use pacer_domain::{AccountId, Day, Slot, SlotSpan, UtcMs};
 use pacer_engine::holds;
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Keychain, Store, StoreResult, Web};
+use pacer_ports::{Clock, Keychain, Store, StoreResult, UsageQuery, Web};
 use pacer_source_claude::{Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at};
 use pacer_store_sqlite::SqliteStore;
 
@@ -37,7 +37,8 @@ whether it does.
   limits   how full the limits of each login on this computer are, every few
            minutes, from Anthropic. Without it Pacer knows only what Claude Code
            tells while somebody uses it here.
-  prices   new prices, every 6 hours, from pacer.andrechek.com.
+  prices   new prices, every 6 hours, from pacer.andrechek.com. Every hour while
+           a model that you use has none.
 
 Without options it says how things stand. No other command goes to the network
 but `pacer update`, and without a daemon nothing here happens. A login is only
@@ -150,7 +151,9 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
         unanswered::note(&data, SystemClock.now(), trouble.as_deref());
         looked
     };
-    let mut look = NowAndThen::new(prices::EVERY, pacer.data.join(LOOKED), look);
+    let store = pacer.store.clone();
+    let mut look = NowAndThen::new(prices::EVERY, pacer.data.join(LOOKED), look)
+        .sooner_if(move || misses_a_price(store.as_ref(), SystemClock.now()));
     Box::new(move |hub| {
         reports::trial_panic("errands");
         look.turn(hub);
@@ -158,6 +161,20 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
             hub.look_again(); // and count anew what was used of models with another price
         }
     })
+}
+
+/// Whether something was used of late that has no price, as on the day that a model comes
+/// out. Who looks at the costs of that day waits for it.
+fn misses_a_price(store: &dyn Store, now: UtcMs) -> bool {
+    const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
+    let used = store.usage(&UsageQuery {
+        span: Some(SlotSpan {
+            from: UtcMs(now.0 - LATE).slot(),
+            to: Slot(now.slot().0 + 1),
+        }),
+        ..UsageQuery::default()
+    });
+    used.is_ok_and(|used| used.value.iter().any(|row| row.usage.unpriced > 0))
 }
 
 /// Claude Code's logins here, with what came of the last question with each.

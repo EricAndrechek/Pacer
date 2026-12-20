@@ -19,10 +19,12 @@ pub const GLANCE: Duration = Duration::from_secs(5);
 /// started again and again must not ask again and again.
 pub(crate) const SETTLED: i64 = MINUTE;
 
-/// When nobody answered. A laptop can be online for an hour a day.
+/// When nobody answered, or when what somebody misses was not there yet. A laptop can be
+/// online for an hour a day.
 const AGAIN: i64 = 60 * MINUTE;
 
-/// When it may not look, until it is asked whether it may now.
+/// When it may not look, until it is asked whether it may now. And from one question whether
+/// something is missed to the next.
 const NOT_NOW: i64 = 10 * MINUTE;
 
 /// For the person alone, whatever the umask says.
@@ -70,6 +72,9 @@ pub enum Looked {
 pub struct NowAndThen {
     look: Box<dyn Fn() -> Looked + Send>,
     every: i64,
+    is_missed: Box<dyn Fn() -> bool + Send>,
+    /// From when that is asked, where it is not due yet.
+    early: UtcMs,
     /// Where it is written down when somebody answered last.
     looked: PathBuf,
     /// Not known before the first [`NowAndThen::turn`].
@@ -87,10 +92,19 @@ impl NowAndThen {
         Self {
             look: Box::new(look),
             every: i64::try_from(every.as_millis()).unwrap_or(i64::MAX),
+            is_missed: Box::new(|| false),
+            early: UtcMs(0),
             looked,
             due: None,
             said: None,
         }
+    }
+
+    /// Every hour for as long as `is_missed` says that somebody waits for it.
+    #[must_use]
+    pub fn sooner_if(mut self, is_missed: impl Fn() -> bool + Send + 'static) -> Self {
+        self.is_missed = Box::new(is_missed);
+        self
     }
 
     fn first(&self, now: i64) -> i64 {
@@ -103,11 +117,19 @@ impl NowAndThen {
 
     pub fn turn(&mut self, hub: &Hub) {
         let UtcMs(now) = hub.clock().now();
+        let due = self.due.map_or_else(
+            || {
+                let due = self.first(now);
+                let looked = due.saturating_sub(self.every);
+                self.early = UtcMs((looked + AGAIN).max(now + SETTLED));
+                due
+            },
+            |due| due.0,
+        );
         // A clock that was set back must not put it off for longer.
-        let latest = now.saturating_add(self.every);
-        let due = self.due.map_or_else(|| self.first(now), |due| due.0);
-        self.due = Some(UtcMs(due.min(latest)));
-        if due > now {
+        self.due = Some(UtcMs(due.min(now.saturating_add(self.every))));
+        self.early.0 = self.early.0.min(now.saturating_add(AGAIN));
+        if due > now && !self.is_missed_at(now) {
             return;
         }
         let looked = (self.look)();
@@ -122,11 +144,20 @@ impl NowAndThen {
             Looked::Off => (None, NOT_NOW),
         };
         self.due = Some(UtcMs(now.saturating_add(wait)));
+        self.early = UtcMs(now.saturating_add(wait.min(AGAIN)));
         if let Some(says) = &says
             && self.said.as_ref() != Some(says)
         {
             hub.say(says);
         }
         self.said = says;
+    }
+
+    fn is_missed_at(&mut self, now: i64) -> bool {
+        if self.early.0 > now {
+            return false;
+        }
+        self.early = UtcMs(now.saturating_add(NOT_NOW));
+        (self.is_missed)()
     }
 }
