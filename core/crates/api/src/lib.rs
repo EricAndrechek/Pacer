@@ -35,7 +35,7 @@ pub use asked::{
 };
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
-pub use limits::{AllLimits, LimitsOfOne};
+pub use limits::{AllLimits, CyclesOfOne, LimitCycles, LimitsOfOne};
 pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
@@ -48,7 +48,9 @@ pub use store::{Import, LeftOut, Reading, STORE, StoreNow, Transcripts};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
 pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
-pub use usage::{DailyUsage, DayRow, ModelRow, ModelUsage};
+pub use usage::{
+    Compared, DailyUsage, DayRow, ModelRow, ModelUsage, TodayCompared, YesterdayCompared,
+};
 pub use widgets::{
     WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject, WidgetSession,
     WidgetWindow, Widgets,

@@ -30,6 +30,32 @@ pub const ROSTER_TEXT: &str = r#"{
   }}"#;
 
 #[test]
+fn it_numbers_its_accounts_and_gives_sessions_folders_of_their_own() {
+    let home = Folder::new();
+    let now = || now(home.path(), None);
+    assert_eq!(now(), Switcher::default());
+    let account = |name| AccountId::in_realm(REALM, name);
+    home.file(".claude-swap-backup/sequence.json", ROSTER_TEXT);
+    let numbers = [(account("acme"), 1), (account("globex"), 2)];
+    assert_eq!(now().numbers, numbers.into());
+    // On Linux it is in the other folder, which is looked into first.
+    let twice = r#"{"accounts": {
+        "12": {"organizationUuid": "acme"}, "3": {"organizationUuid": "acme"},
+        "4": {"organizationUuid": "initech"}}}"#;
+    home.file(".local/share/claude-swap/sequence.json", twice);
+    let numbers = [(account("acme"), 3), (account("initech"), 4)];
+    assert_eq!(now().numbers, numbers.into());
+
+    for nothing in [".old/projects/x", "2-globex/settings.json"] {
+        home.file(&format!(".claude-swap-backup/sessions/{nothing}"), "{}");
+        assert!(!now().has_sessions_apart, "{nothing}");
+    }
+    let used = ".claude-swap-backup/sessions/2-globex/projects/acme/s1.jsonl";
+    home.file(used, "{}");
+    assert!(now().has_sessions_apart);
+}
+
+#[test]
 fn its_accounts_logins_and_answers_are_read() {
     let home = Folder::new();
     home.file("swap/sequence.json", ROSTER_TEXT);

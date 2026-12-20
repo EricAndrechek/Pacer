@@ -18,9 +18,9 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Gap,
-    Gaps, Grain, Ledger, Missed, Readings, Rederive, Revision, SessionQuery, SessionSummary, Store,
-    StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,
+    FolderLooks, Gap, Gaps, Grain, Ledger, Missed, Readings, Rederive, Revision, SessionQuery,
+    SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
 pub struct MemoryStore {
@@ -479,6 +479,12 @@ impl State {
     }
 
     fn readings(&self, wanted: impl Fn(UtcMs) -> bool) -> Vec<LimitReading> {
+        let (readings, links) = self.told();
+        settle_limits(readings.into_iter().filter(|it| wanted(it.at)), &links)
+    }
+
+    /// What is stored of limits, and whose each can be.
+    fn told(&self) -> (Vec<LimitReading>, AccountLinks) {
         let readings = self.facts.iter().filter_map(|(key, (_, fact))| match fact {
             Fact::Limit(reading) => Some(LimitReading {
                 at: self.counts_from(key, fact),
@@ -489,7 +495,7 @@ impl State {
         let readings: Vec<_> = readings.collect();
         let unheard = readings.iter().filter_map(LimitReading::unheard_session);
         let links = AccountLinks::new(self.links()).and_unheard(unheard);
-        settle_limits(readings.into_iter().filter(|it| wanted(it.at)), &links)
+        (readings, links)
     }
 }
 
@@ -595,6 +601,31 @@ impl Views for MemoryStore {
                 })
                 .collect();
             last.into_values().collect()
+        })
+    }
+
+    fn ended_limits(&self, ended: Range<UtcMs>) -> StoreResult<Answer<Vec<EndedLimit>>> {
+        self.answer(|state| {
+            let (readings, links) = state.told();
+            let mut windows: BTreeMap<(LimitId, UtcMs), f64> = BTreeMap::new();
+            // Each by itself: of two copies the one that loses has said something too.
+            let each = readings.into_iter().map(|one| settle_limits([one], &links));
+            for reading in each.flatten() {
+                let end = reading.resets.map(UtcMs::nearest_minute);
+                let end = end.filter(|end| ended.contains(end));
+                if let Some((end, used)) = end.zip(reading.amount.used_fraction()) {
+                    let highest = windows.entry((reading.limit(), end)).or_insert(used);
+                    *highest = used.max(*highest);
+                }
+            }
+            let windows = windows.into_iter();
+            windows
+                .map(|((limit, ended), highest)| EndedLimit {
+                    limit,
+                    ended,
+                    highest,
+                })
+                .collect()
         })
     }
 

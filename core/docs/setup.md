@@ -43,6 +43,7 @@ shows a screen asks the system itself and sets [`alerts.on`](settings.md#alerts)
 {"schemaVersion":1,"version":"0.1.0","claudeCode":"2.1.353",
  "command":{"path":"/usr/local/bin/pacer","isThis":true},
  "limits":{"on":false},"agents":{"on":false},"statuslineStep":false,
+ "requests":{"on":false,"why":"other","name":"OTEL_LOGS_EXPORTER","path":"~/.claude/settings.json"},
  "changes":[{"path":"~/.claude/settings.json","adds":["\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"],"removes":[]}],
  "byHand":[],"ownFiles":"~/Library/Application Support/pacer-core"}
 ```
@@ -52,6 +53,7 @@ shows a screen asks the system itself and sets [`alerts.on`](settings.md#alerts)
 | `claudeCode` | The version that was used here last. Absent where none ever was. |
 | `command` | The first `pacer` on the PATH, or else in the folders where the plugin for agents looks for one, and whether that is this program. Absent where there is none. |
 | `limits`, `agents` | Whether each plugin is `on`, and the `trouble` that keeps it from working or would, in a sentence. |
+| `requests` | Whether Claude Code tells Pacer of [each request](telemetry.md) now (`on`), and `why` not, or why it will not once the changes are made: `other`, as somebody else's telemetry is set up, with the `name` of what says so and the `path` of the file that it is in (absent where it is in this program's environment); `no-service`, as nobody would listen; `old`, as this Claude Code does not say enough; `declined`, as the person said no. There is no `why` where nothing speaks against it. `trouble` is what keeps Pacer from listening, in a sentence. |
 | `statuslineStep` | Whether a statusline has Pacer's step in front of it now. A statusline is not needed, so this is no fault. |
 | `changes[]` | What would be put into a settings file (`adds`, each entry as JSON, and `inFront` of the statusline's command) and taken out of it (`removes`). `linkTo` is where it really is, if `path` is a link. |
 | `byHand[]` | A file that is left alone, `why`, and all that is to be in it. |

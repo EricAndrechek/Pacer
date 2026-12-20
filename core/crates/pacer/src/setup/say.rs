@@ -426,11 +426,13 @@ fn not_told(here: &Here, plan: &Plan) -> Vec<String> {
         ]
     };
     let mut lines = match &plan.requests {
-        Requests::Off(Some(Not::Other(Other { name, file }))) => {
+        Requests::Off(Not::Other(Other { name, file })) => {
             let file = file.as_ref().map(|file| here.short(file));
             other(name, file.as_deref().unwrap_or("this shell"))
         }
-        Requests::Off(Some(Not::NoService)) => vec![
+        Requests::Off(Not::NoService {
+            are_asked_for: true,
+        }) => vec![
             "Claude Code can tell of its requests only where Pacer's background service runs."
                 .into(),
         ],

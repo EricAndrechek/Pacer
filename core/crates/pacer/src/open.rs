@@ -11,6 +11,7 @@ use std::time::Duration;
 use pacer_api::{About, WindowName, WindowNames, source_name};
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
+use pacer_domain::Switcher;
 use pacer_domain::settings::{DesktopFolders, SettingName, SettingValue};
 use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work, holds};
 use pacer_platform_native::files::user;
@@ -344,6 +345,8 @@ impl Pacer {
             online: &LimitsOnline::default(),
             said_again: &[],
             version: VERSION,
+            // No command that asks here lists the accounts.
+            switcher: &Switcher::default,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
     }

@@ -25,7 +25,8 @@ pub struct Accounts {
     pub active_account_id: Option<String>,
     /// `single`, `sequential` or `concurrent`.
     pub parallelism: &'static str,
-    /// The active one first, then by id, then what belongs to none.
+    /// By the number that a program has for them that switches between them, then the active
+    /// one, then by id, then what belongs to none.
     pub accounts: Vec<Account>,
 }
 

@@ -160,9 +160,9 @@ impl KnownAccounts {
 
     /// What to call it, where anybody said anything.
     pub fn name(&self, account: &AccountId) -> Option<&str> {
-        let observed = || self.described.get(account)?.name.as_ref();
-        let name = self.named.get(account).or_else(observed)?;
-        Some(name)
+        let observed = || Some(whose(self.described.get(account)?.name.as_ref()?));
+        let given = self.named.get(account).map(String::as_str);
+        given.or_else(observed)
     }
 
     /// Whose a new session would be: the one that is logged in. While nothing says that
@@ -202,6 +202,16 @@ impl KnownAccounts {
         }
         its_own()
     }
+}
+
+/// An organization that only one person is in is called `<address>'s Organization` by nobody but
+/// its provider. The address alone says the same, and is what a list has room for. Not only what
+/// is before its @, which several accounts of one person have in common.
+fn whose(organization: &str) -> &str {
+    let mut ends = ["'s Organization", "\u{2019}s Organization"].into_iter();
+    let whose = ends.find_map(|end| organization.strip_suffix(end));
+    let is_address = |it: &&str| it.contains('@') && !it.contains(char::is_whitespace);
+    whose.filter(is_address).unwrap_or(organization)
 }
 
 #[cfg(test)]
@@ -304,6 +314,37 @@ mod tests {
             words: [(WORDS[0], "small".to_owned())].into(),
         };
         assert_eq!(known.described[&account("one")], expected);
+    }
+
+    #[test]
+    fn an_organization_that_is_only_somebodys_goes_by_the_address() {
+        let address = "ann@acme.example";
+        for organization in [
+            "ann@acme.example's Organization",
+            "ann@acme.example’s Organization",
+        ] {
+            assert_eq!(whose(organization), address);
+        }
+        for organization in [
+            address,
+            "Acme",
+            // Somebody typed this.
+            "Ann's Organization",
+            "Ann at ann@acme.example's Organization",
+            "ann@acme.example's Organization of Two",
+            "'s Organization",
+        ] {
+            assert_eq!(whose(organization), organization);
+        }
+        let one = account("one");
+        let mut known = KnownAccounts::default();
+        let name = Some("ann@acme.example's Organization".to_owned());
+        known.described.entry(one.clone()).or_default().name = name;
+        assert_eq!(known.name(&one), Some(address));
+        // And what somebody typed for it goes before, whatever it is.
+        let typed = "Ann@home's Organization";
+        known.named.insert(one.clone(), typed.to_owned());
+        assert_eq!(known.name(&one), Some(typed));
     }
 
     #[test]

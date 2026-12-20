@@ -130,10 +130,32 @@ impl SetUp {
         Ok(all)
     }
 
-    /// `project` is the name one is shown as.
+    /// What somebody chose. `project` is the name one is shown as.
     pub fn color(&self, known: &KnownProjects, project: &ProjectId) -> Option<&str> {
-        let color = Said::of(&self.colors, known, project)?;
-        Some(&color.hex)
+        let own = self.colors.get(project);
+        let seed = own.filter(|own| own.value.as_ref().is_some_and(|it| it.hex.is_none()));
+        let Some(seed) = seed else {
+            return Said::of(&self.colors, known, project)?.hex.as_deref();
+        };
+        // It has only a seed. That an import wrote, long before anybody said anything, or it
+        // is what is left since somebody took back what was chosen.
+        let names = known.names_of(project);
+        let others = names.iter().filter_map(|name| self.colors.get(name));
+        let last = others.max_by_key(|said| said.at)?;
+        let last = last.value.as_ref().filter(|_| last.at > seed.at)?;
+        last.hex.as_deref()
+    }
+
+    /// What the app made its colour of before anybody chose one: of the name that it is shown
+    /// as, or else of another one that it had.
+    pub fn color_seed(&self, known: &KnownProjects, project: &ProjectId) -> Option<&str> {
+        let seed = |name| {
+            let said = self.colors.get(name)?;
+            Some((said.at, said.value.as_ref()?.seed.as_deref()?))
+        };
+        let names = known.names_of(project);
+        let others = || names.iter().filter_map(seed).max();
+        seed(project).or_else(others).map(|(_, seed)| seed)
     }
 
     /// Every project with a budget, and what it has used of that.

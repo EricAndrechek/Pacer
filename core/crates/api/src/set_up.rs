@@ -122,6 +122,7 @@ pub struct AllProjects {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Project {
     #[serde(flatten)]
     pub is: ProjectIs,
@@ -132,8 +133,12 @@ pub struct Project {
     /// Every other name that counts for it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// What somebody chose to draw it in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hex: Option<String>,
+    /// And what the app before this one made its colour of, where an import brought that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_seed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Budget>,
 }

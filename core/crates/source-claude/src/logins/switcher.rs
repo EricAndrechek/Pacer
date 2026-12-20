@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use pacer_domain::{AccountId, UtcMs, Zone};
+use pacer_domain::{AccountId, Switcher, UtcMs, Zone};
 use serde::Deserialize;
 
 use super::file::{self, Login, NoLogin};
@@ -29,6 +29,8 @@ const USAGE: &str = "cache/usage.json";
 const LOG: &str = "claude-swap.log";
 /// The folder with the logins that are not in use.
 const PARKED: &str = "credentials";
+/// The folder with the config folders that it gave sessions.
+const SESSIONS: &str = "sessions";
 
 /// Of its log, which goes back for weeks.
 const LOG_END: usize = 128 * 1024;
@@ -179,6 +181,46 @@ pub fn read(folder: &Path, zone: &Zone) -> Option<Seen> {
         accounts,
         active: roster.active_account_number.get(),
         switches: switches(&folder.join(LOG), zone),
+    })
+}
+
+/// What it says of the accounts of this computer, for whoever lists them. The first of the two
+/// folders that has a list of them counts, as for [`read`].
+pub fn now(home: &Path, xdg_data_home: Option<&OsString>) -> Switcher {
+    let folders = folders(home, xdg_data_home);
+    Switcher {
+        numbers: folders
+            .iter()
+            .find_map(|it| numbers(it))
+            .unwrap_or_default(),
+        has_sessions_apart: folders.iter().any(|it| has_sessions_apart(it)),
+    }
+}
+
+fn numbers(folder: &Path) -> Option<BTreeMap<AccountId, u64>> {
+    let (text, _) = file::content(&folder.join(ROSTER)).ok()?;
+    let roster: Roster = serde_json::from_slice(&text).ok()?;
+    let mut numbers = BTreeMap::new();
+    for (number, member) in &roster.accounts {
+        let organization = member.0.get().and_then(|it| it.organization_uuid.get());
+        let its = organization.and_then(account).zip(number.parse().ok());
+        // An account can be there with two logins.
+        if let Some((account, number)) = its {
+            let first: &mut u64 = numbers.entry(account).or_insert(number);
+            *first = number.min(*first);
+        }
+    }
+    Some(numbers)
+}
+
+/// `cswap run 2` gives a session a config folder of its own, with that account's login in it,
+/// beside what the others do. One in which nothing was ever done has no transcripts.
+fn has_sessions_apart(folder: &Path) -> bool {
+    let sessions = std::fs::read_dir(folder.join(SESSIONS));
+    let mut sessions = sessions.into_iter().flatten().flatten();
+    sessions.any(|session| {
+        let is_hidden = session.file_name().as_encoded_bytes().starts_with(b".");
+        !is_hidden && session.path().join("projects").is_dir()
     })
 }
 

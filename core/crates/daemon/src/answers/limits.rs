@@ -10,6 +10,7 @@ use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
+use super::accounts::in_order;
 use super::{Answers, Whose};
 
 const HOUR: i64 = 60 * 60;
@@ -133,9 +134,7 @@ impl Answers<'_> {
         let revision = self.store.revision()?.0;
         let now = self.keep.limits(self.store, self.now)?;
         let known = self.keep.accounts(self.store, self.now)?;
-        let current = known.current().map(|current| &current.account);
-        let mut accounts: Vec<_> = known.heard.keys().collect();
-        accounts.sort_by_key(|id| (current != Some(*id), public_id(id)));
+        let accounts = in_order(&known, &(self.switcher)());
         let of = |account: Option<&AccountId>| {
             let (limits, source) = self.limits_of(&now, account);
             LimitsOfOne {
@@ -151,7 +150,7 @@ impl Answers<'_> {
             revision,
             accounts: accounts
                 .into_iter()
-                .map(Some)
+                .map(|(id, _)| Some(id))
                 .chain(nobodys)
                 .map(of)
                 .collect(),
@@ -247,7 +246,7 @@ fn bucket_seconds(asked: Option<&str>) -> i64 {
 #[cfg(test)]
 mod tests {
     use pacer_api::WindowNames;
-    use pacer_domain::{Fact, WriterId, Zone};
+    use pacer_domain::{Fact, Switcher, WriterId, Zone};
     use pacer_ports::testing::{FlatRules, MemoryStore};
     use pacer_ports::{Batch, Store, WriterRole};
     use serde_json::{Value, json};
@@ -293,6 +292,7 @@ mod tests {
             online: &LimitsOnline::default(),
             said_again,
             version: "0",
+            switcher: &Switcher::default,
         };
         let all = answers.all_limits().unwrap();
         let [one] = &all.accounts[..] else {

@@ -25,6 +25,7 @@ mod remove;
 mod requests;
 mod say;
 mod service;
+mod startup;
 mod trouble;
 
 use std::ffi::OsString;

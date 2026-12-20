@@ -29,6 +29,32 @@ open_enum! {
     }
 }
 
+/// What a program that switches between the accounts of this computer says of them now. No
+/// fact: it is asked again each time, and is nothing once that program is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Switcher {
+    /// The number of each, which is how people name one to it.
+    pub numbers: BTreeMap<AccountId, u64>,
+    /// It has given sessions a folder with a login of their own, which is only done to work on
+    /// several accounts at once.
+    pub has_sessions_apart: bool,
+}
+
+impl Switcher {
+    /// Where in a list an account is: by its number, so that the one that `switch 2` means is
+    /// the second, and none changes places with every login. Those without one come after, who
+    /// `is_active` first, and then by what they are `called` there.
+    pub fn place<'c>(
+        &self,
+        account: &AccountId,
+        is_active: bool,
+        called: &'c str,
+    ) -> (u64, bool, &'c str) {
+        let number = self.numbers.get(account);
+        (number.copied().unwrap_or(u64::MAX), !is_active, called)
+    }
+}
+
 /// From `at` on, the session or the login belonged to `account`, or to somebody who is not
 /// known.
 ///

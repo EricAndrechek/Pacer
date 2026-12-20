@@ -46,7 +46,7 @@ pub use alerts::{Alerting, say_alerts};
 pub use door::Door;
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
 pub use follow::{Follow, follow};
-pub use hub::{Hub, OnDisk, Parts};
+pub use hub::{AskSwitcher, Hub, OnDisk, Parts};
 pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use online::LimitsOnline;

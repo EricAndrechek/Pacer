@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::settings::{SettingName, SettingValue};
+use pacer_domain::settings::{COLOR_SEED, SettingName, SettingValue};
 use pacer_domain::{Extras, ProjectChoice, ProjectId, ProjectPair, UtcMs};
 use serde_json::json;
 
@@ -158,19 +158,51 @@ impl<'a, 'h> Projects<'a, 'h> {
         }
     }
 
+    /// What somebody chose for a project, and what the app made its colour of where nobody did.
     pub fn colors(&self, old: &OldStore, wishes: &mut Wishes) -> Result<()> {
-        let columns = ["ZPROJECTPATH", "ZCOLORHEX", "ZUPDATEDAT"];
+        let columns = ["ZPROJECTPATH", "ZCOLORHEX", "ZCOLORSEED", "ZUPDATEDAT"];
         let rows = old.rows(&COLORS, &columns, |row| {
-            Ok((filled(row, 0)?, filled(row, 1)?, time(row, 2)?))
+            let said = (filled(row, 1)?, filled(row, 2)?);
+            Ok((filled(row, 0)?, said, time(row, 3)?))
         })?;
-        for (folder, hex, at) in rows {
-            // Most have none of their own.
-            if let (Some(folder), Some(hex)) = (folder, hex) {
+        let mut seeds: BTreeMap<ProjectId, (u64, String)> = BTreeMap::new();
+        for (folder, (hex, its_seed), at) in rows {
+            let Some(folder) = folder else {
+                continue;
+            };
+            if let Some(hex) = hex {
                 let value = json!({"hex": color(&hex)});
                 self.of_each(&folder, SettingName::ProjectColor, &value, at, wishes);
             }
+            let seed = seed(its_seed.as_ref().unwrap_or(&folder));
+            for (project, requests) in self.done_in(&folder) {
+                // Of several that are one here, the one with most of its work is what
+                // somebody knows it by.
+                let this = (requests, seed.clone());
+                let most = seeds.entry(project).or_insert_with(|| this.clone());
+                *most = this.max(most.clone());
+            }
+        }
+        for (project, (_, seed)) in seeds {
+            let name = SettingName::ProjectColor(project.clone());
+            if let Some(wish) = wishes.all.get_mut(&name) {
+                wish.value[COLOR_SEED] = seed.into();
+            } else {
+                // Nobody said it, so it has no time.
+                let value = json!({COLOR_SEED: seed});
+                wishes.add(self.wish(project, SettingName::ProjectColor, value, NO_TIME));
+            }
         }
         Ok(())
+    }
+
+    /// How many requests of the app's project in `folder` are in each project here.
+    fn done_in(&self, folder: &str) -> BTreeMap<ProjectId, u64> {
+        let mut done = BTreeMap::new();
+        for (name, requests) in self.work.get(folder).into_iter().flatten() {
+            *done.entry(self.shown(name)).or_default() += requests;
+        }
+        done
     }
 
     pub fn budgets(&self, old: &OldStore, wishes: &mut Wishes) -> Result<()> {
@@ -205,12 +237,23 @@ impl<'a, 'h> Projects<'a, 'h> {
         wishes: &mut Wishes,
     ) {
         for project in self.of(folder) {
-            let all = self.here.projects.all().get(&project);
-            let also = all.into_iter().flat_map(|it| &it.names).cloned();
-            wishes.add(Wish {
-                also: also.map(name).collect(),
-                ..Wish::new(name(project), value.clone(), at.unwrap_or(NO_TIME))
-            });
+            let at = at.unwrap_or(NO_TIME);
+            wishes.add(self.wish(project, name, value.clone(), at));
+        }
+    }
+
+    fn wish(
+        &self,
+        project: ProjectId,
+        name: fn(ProjectId) -> SettingName,
+        value: serde_json::Value,
+        at: UtcMs,
+    ) -> Wish {
+        let all = self.here.projects.all().get(&project);
+        let also = all.into_iter().flat_map(|it| &it.names).cloned();
+        Wish {
+            also: also.map(name).collect(),
+            ..Wish::new(name(project), value, at)
         }
     }
 }
@@ -218,6 +261,19 @@ impl<'a, 'h> Projects<'a, 'h> {
 /// `#2f80ed`, also where the app wrote it without the first letter.
 pub fn color(hex: &str) -> String {
     format!("#{}", hex.trim_start_matches('#'))
+}
+
+/// What the app made a colour of, as it stands in the setting: `pacerFNV1a` of the app's
+/// `PacerUI/CollectionColor.swift`, 64-bit FNV-1a over the bytes and then the last steps of
+/// MurmurHash3, in 16 hexadecimal digits. Only that: the text can be an address or a path, and
+/// a colour says neither.
+pub fn seed(of: &str) -> String {
+    let hash = of.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let hash = (hash ^ hash >> 33).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    let hash = (hash ^ hash >> 33).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    format!("{:016x}", hash ^ hash >> 33)
 }
 
 /// Never with a time of the app's: the latest word about any pair is heard first, and what
@@ -265,5 +321,24 @@ impl Aliases {
             end = &alias.target;
         }
         end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::seed;
+
+    /// What `pacerFNV1a` itself gives for them, run by itself.
+    #[test]
+    fn a_seed_is_what_the_app_made_of_it() {
+        for (text, expected) in [
+            ("", "efd01f60ba992926"),
+            ("app", "f86888009b0399d1"),
+            ("/work/globex/site", "35696ad4aec4476d"),
+            ("git.example.com/acme/app", "72c143289fc32020"),
+            ("/w/caf\u{e9}", "b5a9dbd86c6b3255"),
+        ] {
+            assert_eq!(seed(text), expected, "{text}");
+        }
     }
 }

@@ -134,6 +134,11 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
         ),
         (
             &color,
+            json!({ "seed": "0123456789ABCDEF" }),
+            "seed is not 16 hexadecimal digits such as 0123456789abcdef",
+        ),
+        (
+            &color,
             json!({ "hex": "#2f80eg" }),
             "hex is not a colour such as #2f80ed",
         ),

@@ -656,7 +656,7 @@ fn what_agents_of_claude_desktop_work_in_is_one_project() {
     assert!(projects.suggestions().is_empty());
     let held = [id(AGENTS), id("folder:w1:/w/app")];
     let projects = Projects::new(&[], &held, &[]);
-    let names = projects.display_names(str::to_owned);
+    let names = projects.display_names(|_| None, str::to_owned);
     assert_eq!(names[&held[0]], "Claude Desktop (agent)");
 }
 
@@ -857,7 +857,7 @@ proptest! {
             }
             prop_assert_ne!(&suggestion.project, &suggestion.other);
         }
-        let names = projects.display_names(str::to_owned);
+        let names = projects.display_names(|_| None, str::to_owned);
         let different: BTreeSet<_> = names.values().map(|it| it.to_lowercase()).collect();
         prop_assert_eq!(different.len(), projects.all().len());
     }

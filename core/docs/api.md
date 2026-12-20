@@ -151,9 +151,10 @@ endpoint. Here several sessions tell, at different times, so:
 
 | Field | |
 | --- | --- |
-| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. No `activeAccountId` while somebody is signed in of whom nobody knows who it is; what they use is in the `unattributed` one. |
+| `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. No `activeAccountId` while somebody is signed in of whom nobody knows who it is; what they use is in the `unattributed` one. `parallelism` is `concurrent` also while nothing runs, where an account switcher has given sessions a config folder of their own. |
+| `accounts[]` | In the order of an account switcher's numbers, so that the one that it calls 2 is the second. Those without a number come after, the one that is signed in first, then by id. |
 | `accounts[].id`, `isActive`, `unattributed`, `firstSeenAt`, `lastSeenAt` | Served. |
-| `accounts[].label`, `displayName` | Served: what the person calls it ([`account.name`](settings.md#accounts)). Without that, `displayName` is `Account ` and the end of the id, and `label` the organization's name where that is known. |
+| `accounts[].label`, `displayName` | Served: what the person calls it ([`account.name`](settings.md#accounts)). Without that, `displayName` is `Account ` and the end of the id, and `label` the organization's name where that is known. One that only says whose it is, `<address>'s Organization`, is the address. |
 | `accounts[].usage` (all eight) | Served. |
 | `accounts[].limits` with the two windows' `…Percent` and `…ResetsAt`, and `polledAt` | Served. |
 | `accounts[].limits.overageUSD` | Absent, as `overageUSD` above. |
@@ -314,6 +315,45 @@ long as this one.
 | `accounts[].limits` | `limits` of `/v1/snapshot?account=`. |
 | `accounts[].trouble` | `dataSource.trouble` of the same. |
 
+### `/v1/limits/cycles?account=`
+
+How often each limit was nearly or fully used, over all that is known. Without `account` it is of all of
+them.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
+  "cycles": [
+    { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "week",
+      "finished": 32, "over90": 22, "full": 6 } ] }
+```
+
+| Field | |
+| --- | --- |
+| `cycles[]` | One for each limit that a window of is over, in the order of `/v1/accounts` and then by `window`. None for an amount that several share, which nothing gives back. |
+| `account` | Absent where nobody knows whose it is. |
+| `window` | Its `identity` in `/v1/limits`. Here are also limits that are not there any more. |
+| `finished` | How many of its windows are over. One that was given back early is over when it would have been. One in which nothing was read is not known of, and not counted. |
+| `over90`, `full` | In how many of them the highest that anybody read was 90% or more, and 100% or more. |
+
+### `/v1/usage/compared?account=`
+
+Today and yesterday beside one's own days, in dollars. Each part is left out where too little is known
+to say it.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,
+  "today": { "date": "2026-12-20", "costUsd": 489.1, "usualByNowUsd": 305.2, "ratio": 1.6, "days": 12 },
+  "yesterday": { "date": "2026-12-19", "costUsd": 2701.3, "rank": 16, "of": 265 } }
+```
+
+| Field | |
+| --- | --- |
+| `today.usualByNowUsd` | The median of what other days had cost by the end of this hour. These are days like today, on weekends or from Monday to Friday, of the last 60 on which anything was used; and all of those 60 as long as fewer than five are like it. |
+| `today.ratio`, `days` | `costUsd`, which is what today has cost so far, by that; and how many days it is the median of. |
+| `today` | Absent with fewer than seven such days, and where `usualByNowUsd` is below a dollar or a fiftieth of the median of whole days: in the early morning anything at all would be many times the usual. |
+| `yesterday.rank`, `of` | Its place among all days since the first on which anything was used, with those on which nothing was: 1 for the one that cost most. Two that cost the same have the same. |
+| `yesterday` | Absent in the first week. |
+
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
 Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
@@ -365,9 +405,9 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 
 | Topic | Ask again |
 | --- | --- |
-| `usage` | `/v1/usage`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
+| `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
@@ -494,10 +534,11 @@ that. The other lists are whole.
 
 | Field | |
 | --- | --- |
-| `projects[]` with `id`, `name`, `path`, `repository` | As in `/v1/usage`. By `id`. |
+| `projects[]` with `id`, `name`, `path`, `repository` | As in `/v1/usage`. By `id`. `name` is the name of its folder here, or the repository's where it has none here; where two would be called the same, as much more of the path or the address as tells them apart. |
 | `state` | What was at `path` when Pacer looked last, which is once a day and when a session begins there: `repository` for one of git's, `plain` for a folder in none, `gone`. Absent where nobody could look. |
 | `also` | Other ids that count for it: other addresses and folders of it, and what somebody joined with it. Absent without any. |
 | `hex` | Its colour, if somebody chose one. |
+| `colorSeed` | What the Mac app before this core made its colour of, as 16 hexadecimal digits, where [that was brought along](import-mac.md): whoever makes up colours in the same way gives it the one that people know. `hex` goes before it. |
 | `budget` with `on`, `dayUSD`, `weekUSD`, `usedTodayUSD`, `usedInWeekUSD` | There once one was set. A week is today and the six days before it. It is used up when as much as it was used. |
 | `others[]` with `id`, `name`, `path`, `repository` | What to show for the ids in `also`, `pairs` and `suggestions` that are no project of their own: those that count for another one, and those that nobody used. |
 | `pairs[]` with `project`, `other`, `one`, `saidAt` | What people said of two: with `one`, `project` is part of `other`; without, they stay two. `DELETE` the setting `project.pair/<project>/<other>` to take it back. |

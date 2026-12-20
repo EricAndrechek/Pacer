@@ -159,6 +159,7 @@ impl Answers<'_> {
                 state: known.state(id.as_str()).map(|it| it.as_str().to_owned()),
                 also: names.map(ProjectId::to_string).collect(),
                 hex: set_up.color(&known, id).map(str::to_owned),
+                color_seed: set_up.color_seed(&known, id).map(str::to_owned),
                 budget: budget.map(|it| budget_of(&it)),
             });
         }

@@ -168,6 +168,8 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
             assert_eq!(paged, whole.value.readings);
         }
         same!(|store: &dyn Views| store.open_limits(until));
+        same!(|store: &dyn Views| store.ended_limits(stretch.clone()));
+        same!(|store: &dyn Views| store.ended_limits(UtcMs(i64::MIN)..until));
         same!(|store: &dyn Views| store.errors(until));
     }
     same!(|store: &dyn Views| store.account_links());

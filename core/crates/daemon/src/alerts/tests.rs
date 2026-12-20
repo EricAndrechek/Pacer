@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use pacer_api::{About, WindowName, WindowNames};
 use pacer_domain::settings::SettingName;
-use pacer_domain::{AccountId, Fact, ModelId, ProviderId, Request, WriterId, Zone};
+use pacer_domain::{AccountId, Fact, ModelId, ProviderId, Request, Switcher, WriterId, Zone};
 use pacer_engine::{Engine, News};
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore, RecordingNotifier};
 use pacer_ports::{Batch, Clock, Folders, Notice, PlatformError, Store, Topic, Views};
@@ -78,6 +78,7 @@ impl World {
             names,
             about: About::new("0", "w1".to_owned(), &[]),
             token: TokenFile::of("/nowhere".as_ref()),
+            switcher: Box::new(Switcher::default),
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         Self {

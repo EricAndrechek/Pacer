@@ -20,8 +20,8 @@ use pacer_domain::{
     ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, Cursor, FolderLooks, Ledger, Missed, Readings, Revision, SessionQuery, SessionSummary,
-    Store, StoreError, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Cursor, EndedLimit, FolderLooks, Ledger, Missed, Readings, Revision, SessionQuery,
+    SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
 };
 use rusqlite::Connection;
 
@@ -252,6 +252,10 @@ impl Views for SqliteStore {
 
     fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
         self.limits(|db, readings| limits::open(db, readings, now))
+    }
+
+    fn ended_limits(&self, ended: Range<UtcMs>) -> StoreResult<Answer<Vec<EndedLimit>>> {
+        self.limits(|db, readings| limits::ended(db, readings, &ended))
     }
 
     fn limit_history(
