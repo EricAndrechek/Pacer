@@ -91,6 +91,49 @@ import Testing
         #expect(last.weekBefore.activeDays == 2)
     }
 
+    // MARK: - This month
+
+    private func last(_ rows: [String], now: Date) async throws -> Asked<LastDays> {
+        try await Asked({ $0.answer(body: Say.usage(rows)) }) {
+            try await LastDays($0, account: nil, now: now, calendar: Say.calendar)
+        }
+    }
+
+    private static func day(_ date: String, cost: Double) -> String {
+        Say.row(#""date":"\#(date)",\#(opus)"#, cost: cost)
+    }
+
+    @Test func theMonthIsWhatItCostSoFarAndHowLongItStillIs() async throws {
+        let month = try await last([
+            Self.day("2026-09-30", cost: 50), Self.day("2026-10-01", cost: 16), Self.day("2026-10-15", cost: 8),
+            Say.row(#""date":"2026-10-15",\#(Self.haiku)"#, cost: nil),
+        ], now: Self.now).value.month
+        #expect(month.cost == 24)
+        #expect(month.tokens == 3000)
+        #expect(month.activeDays == 2)
+        #expect(month.averageActiveDayCost == 12)
+        #expect(month.daysLeft == 16)
+        #expect(month.pricePendingModels == ["claude-haiku-4-5"])
+    }
+
+    /// That is one day more than the chart above it has.
+    @Test func onThe31stTheMonthBeginsBeforeTheThirtyDays() async throws {
+        let asked = try await last([Self.day("2026-10-01", cost: 16), Self.day("2026-10-02", cost: 1)], now: Say.at("31 20:00"))
+        #expect(asked.questions == ["/v1/usage?from=2026-10-01&grain=day&by=model"])
+        #expect(asked.value.month.cost == 17)
+        #expect(asked.value.month.daysLeft == 0)
+        #expect(asked.value.costUSD == 1)
+        #expect(asked.value.days.map(\.id) == ["2026-10-02"])
+    }
+
+    @Test func aMonthBeginsWithNothing() async throws {
+        let month = try await last([Self.day("2026-09-30", cost: 50)], now: Say.at("01 00:10")).value.month
+        #expect(month.cost == 0)
+        #expect(month.activeDays == 0)
+        #expect(month.averageActiveDayCost == 0)
+        #expect(month.daysLeft == 30)
+    }
+
     /// Every sum that it is in is too low.
     @Test func whatHasNoPriceYetIsMarkedWhereverItIsIn() async throws {
         let saga = #""model":"claude-saga-5""#
