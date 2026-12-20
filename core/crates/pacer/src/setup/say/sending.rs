@@ -3,6 +3,7 @@
 //! where it can be turned off. Short: it is read by somebody who knows nothing of Pacer.
 
 use super::{Here, Plan, Service};
+use crate::setup::is_in_app;
 use crate::{online, reports};
 
 /// `None` without a service, as no command does any of this.
@@ -12,11 +13,12 @@ pub fn sending(here: &Here, plan: &Plan) -> Option<Vec<&'static str>> {
     }
     let asks = online::will_ask(&here.places);
     let tells = plan.telemetry_off.is_none() && reports::is_told(&here.places);
-    Some(lines(asks, tells)).filter(|lines| !lines.is_empty())
+    let lines = lines(asks, tells, is_in_app());
+    Some(lines).filter(|lines| !lines.is_empty())
 }
 
 /// `asks`: for limits, which only a login can be asked with, and for prices.
-fn lines(asks: [bool; 2], tells: bool) -> Vec<&'static str> {
+fn lines(asks: [bool; 2], tells: bool, is_in_app: bool) -> Vec<&'static str> {
     let asked: &[_] = match asks {
         [true, true] => &[
             "The service asks Anthropic how full your limits are, with Claude Code's own login,",
@@ -41,7 +43,12 @@ fn lines(asks: [bool; 2], tells: bool) -> Vec<&'static str> {
     let told = [
         first,
         "version, plan, tokens and costs, never prompts, files, project names or who you are.",
-        "`pacer telemetry` shows all of it and turns it off.",
+        match is_in_app {
+            true => {
+                "`pacer telemetry` shows all of it, and Pacer's Settings turn it off, under Privacy."
+            }
+            false => "`pacer telemetry` shows all of it and turns it off.",
+        },
     ];
     [asked, &told].concat()
 }
@@ -52,7 +59,7 @@ mod tests {
 
     #[test]
     fn it_says_what_is_on_and_nothing_else() {
-        let all = lines([true, true], true);
+        let all = lines([true, true], true, false);
         assert_eq!(
             all.join("\n"),
             "\
@@ -62,13 +69,21 @@ It tells Pacer's makers when Pacer crashes, and once a day how it is used:
 version, plan, tokens and costs, never prompts, files, project names or who you are.
 `pacer telemetry` shows all of it and turns it off."
         );
-        assert!(lines([false, false], false).is_empty());
+        let in_app = lines([true, true], true, true);
+        assert!(
+            in_app
+                .last()
+                .unwrap()
+                .ends_with("turn it off, under Privacy.")
+        );
+        assert!(lines([false, false], false, false).is_empty());
         // In a build without an address, as everybody's own is.
-        assert!(!lines([true, true], false).concat().contains("tells"));
-        let only_told = lines([false, false], true);
+        let untold = lines([true, true], false, false).concat();
+        assert!(!untold.contains("tells"));
+        let only_told = lines([false, false], true, false);
         assert!(only_told[0].starts_with("The service tells "));
         for login in [true, false] {
-            let text = lines([login, true], true).concat();
+            let text = lines([login, true], true, false).concat();
             assert_eq!(text.contains("login"), login);
         }
     }

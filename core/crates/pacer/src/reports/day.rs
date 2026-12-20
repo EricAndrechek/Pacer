@@ -11,13 +11,12 @@ use pacer_engine::price_list;
 use pacer_engine::usage::{Question, Report, usage};
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, Dim, Grain, Views};
-use pacer_reports::consent::Consent;
 use pacer_reports::daily::{Daily, Model, OfModel, Parts};
 use pacer_reports::words::{Installed, Plan, Source};
 use pacer_source_claude::settings::Plugin;
 use pacer_store_sqlite::SqliteStore;
 
-use super::folder;
+use super::{folder, switches};
 use crate::online::Thing;
 use crate::setup::{self, Claude, Record};
 use crate::{prices, update, usage as command};
@@ -84,7 +83,7 @@ impl Asked {
     fn parts(&self) -> Parts {
         let claude = Claude::in_files(&self.here);
         let record = Record::read(&self.here.data).ok().flatten();
-        let consent = Consent::read(&folder(&self.here.places));
+        let consent = switches(&folder(&self.here.places));
         let store = self.store.as_ref();
         let updates = update::Here::find().is_ok_and(|here| here.updates_itself(store));
         Parts {
