@@ -149,7 +149,10 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
                     pacer.renew_prices();
                     telling.before();
                 },
-                after: &|fresh| telling.after(fresh),
+                after: &|fresh| {
+                    hub.limits_said_again(pacer.inbox.said_again());
+                    telling.after(fresh);
+                },
             },
             &hub,
         );

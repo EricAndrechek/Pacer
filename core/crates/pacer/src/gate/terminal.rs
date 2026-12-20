@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use pacer_domain::gate::Unread;
+use pacer_client::LastRead;
+use pacer_domain::gate::{Unread, Window};
 use pacer_domain::{Fact, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
@@ -141,6 +142,8 @@ pub struct FromStore {
     looked: Option<UtcMs>,
     /// What was new then and is not stored yet, as far as this knows.
     waiting: Vec<Fact>,
+    /// When the daemon saw each limit last, if there is one.
+    last_read: Vec<LastRead>,
     /// Whose the limits are, at the moment that was asked about last.
     owners: Option<(UtcMs, Owners)>,
     seen: Option<Marks>,
@@ -156,6 +159,7 @@ impl FromStore {
             pacer,
             looked: None,
             waiting: vec![],
+            last_read: vec![],
             owners: None,
             seen: None,
             complaint: None,
@@ -184,7 +188,12 @@ impl FromStore {
         let seen = marks(pacer);
         // A daemon remembers what it stored, and leaves out what says the same again. So
         // everything is for it to take.
-        let taken = match pacer.daemon() {
+        let daemon = pacer.daemon();
+        let last_read = match daemon {
+            Some(_) => pacer_client::last_read(&pacer.data),
+            None => vec![],
+        };
+        let taken = match daemon {
             Some(_) => Ok(false),
             None => take_in(pacer),
         };
@@ -212,6 +221,7 @@ impl FromStore {
         }
         self.complaint = self.complaint.take().or(complaint);
         self.waiting = waiting;
+        self.last_read = last_read;
         self.seen = Some(seen);
         self.looked = Some(now);
         self.owners = None;
@@ -300,6 +310,19 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
     Ok(true)
 }
 
+/// When a limit that did not move was read last is nothing that the store can tell.
+fn look_again(window: &mut Window, last_read: &[LastRead]) {
+    let is_it = |read: &&LastRead| {
+        let account = read.account.as_deref().unwrap_or_default();
+        // What waits to be taken in can have moved it since.
+        let is_level = (read.used_percent - window.percent).abs() < 1e-6;
+        window.is(account, &read.identity) && is_level
+    };
+    if let Some(read) = last_read.iter().find(is_it) {
+        window.read_ago = window.read_ago.map(|ago| ago.min(read.seconds_ago));
+    }
+}
+
 fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
     (0..MOMENT).contains(&(now.0 - before.0))
 }
@@ -320,7 +343,11 @@ fn silent(why: &str) -> Trouble {
 impl Known for FromStore {
     fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble> {
         self.catch_up(now)?;
-        self.ask(now, |asked| asked.limits())
+        let mut limits = self.ask(now, |asked| asked.limits())?;
+        for window in &mut limits.windows {
+            look_again(window, &self.last_read);
+        }
+        Ok(limits)
     }
 
     fn session(&mut self, id: &str, now: UtcMs) -> Option<Session> {

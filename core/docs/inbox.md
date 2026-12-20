@@ -85,8 +85,11 @@ anything (`Inbox::waiting`), and then the store. That is all there is, as a file
 first to the second to the store. With a daemon that answers they only ever do that: it
 remembers what it stored, and one that others store behind its back it would not repeat.
 
-A level that stays is stored every five minutes, and a daemon knows of the times in between only
-itself. So with one, a level that did not move can look up to five minutes older than it is.
+A level that stays is stored every five minutes. A daemon remembers the times in between, and every
+answer says the last of them (`Inbox::said_again`). It is no news, so nobody who shows a limit is
+told to ask again for it. `pacer gate` and the commands around it ask the daemon for it
+(`/v1/limits`). How fast a limit fills is worked out from what is stored. After a restart, what is
+stored is all that is known.
 
 A file from a later time than now was written while the clock was ahead. Those are read first,
 whatever they say of when, and what they say of the limits counts as a level without a date. A
