@@ -48,7 +48,7 @@ struct BackgroundAgentTests {
         #expect(status.registration == .off)
         #expect(status.endsWithApp)
         #expect(it.service.calls == ["unregister"])
-        try await it.until { it.starts() == ["daemon --in-background --while-stdin-open"] }
+        try await it.until { it.starts() == ["daemon --in-background --while-stdin-open --widget-file \(it.widgetFile)"] }
 
         // The app ends: the engine ends by itself, as its input has ended.
         await it.agent.endChild()
@@ -151,7 +151,10 @@ struct BackgroundAgentTests {
             try PropertyListSerialization.propertyList(from: file, format: nil) as? [String: Any])
         #expect(plist["Label"] as? String == BackgroundAgent.label)
         #expect(plist["BundleProgram"] as? String == BackgroundAgent.programPath)
-        #expect(plist["ProgramArguments"] as? [String] == ["pacerd", "daemon", "--in-background"])
+        #expect(plist["ProgramArguments"] as? [String] == [
+            "pacerd", "daemon", "--in-background", "--widget-file",
+            "~/Library/Group Containers/\(AppGroup.identifier)/widgets.json",
+        ])
         #expect(plist["KeepAlive"] as? Bool == true)
         #expect(plist["RunAtLoad"] as? Bool == true)
 
@@ -176,6 +179,7 @@ private struct Setup {
     let agent: BackgroundAgent
     let service: MadeUpService
     let socket: URL
+    var widgetFile: String { folder.appendingPathComponent("w.json").path }
     private let folder: URL
 
     init(
@@ -194,7 +198,8 @@ private struct Setup {
         socket = folder.appendingPathComponent("s")
         service = MadeUpService(status)
         agent = BackgroundAgent(
-            app: app, service: service, socket: socket, between: between, patience: patience)
+            app: app, service: service, socket: socket,
+            widgetFile: folder.appendingPathComponent("w.json"), between: between, patience: patience)
     }
 
     static func folder() throws -> URL {

@@ -54,6 +54,8 @@ public actor BackgroundAgent {
     private let service: any LoginAgentService
     private let program: URL
     private let socket: String
+    /// What the widgets are drawn from. The login agent's plist names the same one.
+    private let widgetFile: String?
     /// As launchd does it: an engine that ends at once is not started more often than this.
     private let between: Duration
     /// What the child has to end by itself. Nothing is lost by killing it, only its last second.
@@ -77,12 +79,14 @@ public actor BackgroundAgent {
         app: URL = Bundle.main.bundleURL,
         service: any LoginAgentService = MacLoginAgentService(),
         socket: URL = BackgroundAgent.usualSocket,
+        widgetFile: URL? = WidgetFile.place,
         between: Duration = .seconds(10),
         patience: Duration = .seconds(3)
     ) {
         self.program = app.appendingPathComponent(Self.programPath)
         self.service = service
         self.socket = socket.path
+        self.widgetFile = widgetFile?.path
         self.between = between
         self.patience = patience
     }
@@ -197,6 +201,7 @@ public actor BackgroundAgent {
         _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
         process.executableURL = program
         process.arguments = ["daemon", "--in-background", "--while-stdin-open"]
+            + (widgetFile.map { ["--widget-file", $0] } ?? [])
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

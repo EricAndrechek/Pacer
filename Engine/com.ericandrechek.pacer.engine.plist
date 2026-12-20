@@ -19,6 +19,10 @@
 		<string>pacerd</string>
 		<string>daemon</string>
 		<string>--in-background</string>
+		<!-- What the widgets are drawn from (WidgetFile.swift). launchd has no word for the home
+		     folder, and the program knows this one. bin/sign-app.sh puts another team's name in. -->
+		<string>--widget-file</string>
+		<string>~/Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/widgets.json</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>

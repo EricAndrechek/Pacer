@@ -5,7 +5,7 @@
 
 Writes into FOLDER a home with transcripts and limits of three invented accounts that end now,
 starts Vendor/pacerd/pacerd (`make vendor`) on it, and prints the socket to give to the app as
-PACER_SOCKET. Ctrl-C ends it. What is in FOLDER already is used again as it is, so that two
+PACER_SOCKET, and the widgets' file for PACER_WIDGET_FILE. Ctrl-C ends it. What is in FOLDER already is used again as it is, so that two
 renders show the same history; delete FOLDER for another one.
 
     bin/dev-invented.py /tmp/acme
@@ -269,9 +269,10 @@ def main() -> int:
     nowhere = {"ALL_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1"}
     env = {"HOME": str(history.home), "PACER_DATA_DIR": str(history.data), "PATH": "/usr/bin:/bin",
            "PACER_TELEMETRY": "off", **nowhere} | {k: v for k, v in os.environ.items() if k in ("TZ", "LANG")}
-    daemon = subprocess.Popen([PACERD, "daemon"], env=env, stdin=subprocess.DEVNULL)
+    widgets = folder / "widgets.json"
+    daemon = subprocess.Popen([PACERD, "daemon", "--widget-file", widgets], env=env, stdin=subprocess.DEVNULL)
     signal.signal(signal.SIGTERM, lambda *_: daemon.terminate())
-    print(f"PACER_SOCKET={socket}", flush=True)
+    print(f"PACER_SOCKET={socket} PACER_WIDGET_FILE={widgets}", flush=True)
     try:
         set_up(socket, lambda: daemon.poll() is None)
         if asked.busy:

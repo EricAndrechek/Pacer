@@ -38,6 +38,8 @@ enum LiveRenderMode {
         case project
         /// The sheets over the Projects tab, to join projects and to make collections.
         case projectSheets
+        /// Every widget in every size.
+        case widgets
     }
 
     private struct Picture {
@@ -156,6 +158,9 @@ enum LiveRenderMode {
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ProjectsView()))
         case .project:
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
+        case .widgets:
+            Picture(name: "", width: WidgetsRender.width, isAlsoLight: true,
+                    view: AnyView(WidgetsRender.sheet(account: UsageScope.shared.accountId)))
         }
     }
 
@@ -183,6 +188,7 @@ enum LiveRenderMode {
         case .projectSheets: ProjectsRender.sheets.map {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
         }
+        case .widgets: WidgetsRender.states.map { Picture(name: $0.name, width: WidgetsRender.width, view: $0.view) }
         }
     }
 

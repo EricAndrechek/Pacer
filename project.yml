@@ -116,8 +116,6 @@ targets:
           - "Views/SettingsView.swift"                      # settings
           - "Background/AdminShell.swift"                   # settings
           - "Views/WelcomeCard.swift"                       # setup
-          - "Background/WidgetExtensionRelauncher.swift"    # widgets
-          - "Background/WidgetRefreshCoordinator.swift"     # widgets
           - "AppIntents/PacerAppIntents.swift"              # App Intents
           - "Export/CSVExporter.swift"                      # export
           - "Share/ChartImageRenderer.swift"                # share
@@ -125,6 +123,13 @@ targets:
           - "Share/ShareCard.swift"                         # share
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
+      # The widgets' views, for what draws them off-screen: `make render-live PAGES=widgets` and
+      # the README's pictures. Without the extension's own entry.
+      - path: Widgets
+        excludes:
+          - "Info.plist"
+          - "PacerWidgets.entitlements"
+          - "PacerWidgetsBundle.swift"
       # The Claude Code skill, shipped inside the app so it can be installed
       # into ~/.claude/skills and re-synced whenever Pacer updates itself
       # (`ClaudeSkillInstaller`). A folder reference, so the directory is
@@ -267,7 +272,7 @@ targets:
         product: Sparkle
       - package: Sentry
         product: Sentry
-      # `- target: PacerWidgets` comes back with the package that rewrites the widgets.
+      - target: PacerWidgets
 
   PacerWidgets:
     type: app-extension

@@ -30,6 +30,12 @@ for file in App/Pacer.entitlements Widgets/PacerWidgets.entitlements Engine/pace
     "$REPO_ROOT/$file" > "$ENTITLEMENTS/$(basename "$file")"
 done
 
+# The same folder, where the engine writes what the widgets are drawn from.
+if [ "$TEAM_ID" != "$DEFAULT_TEAM_ID" ]; then
+  sed -i '' "s/${DEFAULT_TEAM_ID}\.com\.ericandrechek\.pacer/${TEAM_ID}.com.ericandrechek.pacer/g" \
+    "$APP/Contents/Library/LaunchAgents/com.ericandrechek.pacer.engine.plist"
+fi
+
 # sign <path> [name of an entitlements file [identifier]]
 sign() {
   # The hardened runtime and Apple's timestamp are what notarization asks for.
@@ -75,11 +81,8 @@ for contents in "$APP/Contents" "$WIDGETS/Contents"; do
   [ ! -e "$bundle" ] || sign "$bundle"
 done
 
-# Not in the app until the package that rewrites them (project.yml).
-if [ -d "$WIDGETS" ]; then
-  sign "$WIDGETS/Contents/MacOS/PacerWidgets" PacerWidgets.entitlements
-  sign "$WIDGETS" PacerWidgets.entitlements
-fi
+sign "$WIDGETS/Contents/MacOS/PacerWidgets" PacerWidgets.entitlements
+sign "$WIDGETS" PacerWidgets.entitlements
 
 # The engine, by the app's own identifier: macOS then takes its notifications and its login item
 # for the app's, where by another one it refuses them (docs/research/macos-background-agent.md).
