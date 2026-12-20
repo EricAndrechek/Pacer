@@ -1,4 +1,5 @@
 import PacerCore
+import PacerFeed
 import PacerUI
 import SwiftUI
 

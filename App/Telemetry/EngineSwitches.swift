@@ -1,4 +1,5 @@
 import Foundation
+import PacerClient
 import PacerCore
 import PacerFeed
 
