@@ -13,6 +13,19 @@ enum Engine {
         await agent.keepCounting(inBackground: PacerPreferences.keepCounting())
     }
 
+    /// Where none answers, one is started without being asked (`BackgroundAgent.recover`). Not at
+    /// once: on a busy Mac the first one can take a moment.
+    @MainActor
+    static func lookAfter() {
+        CoreFeed.shared.whenSilent = {
+            Task {
+                try? await Task.sleep(for: .seconds(5))
+                await agent.recover(inBackground: PacerPreferences.keepCounting())
+                CoreFeed.shared.start()
+            }
+        }
+    }
+
     static func startAnew() async {
         await agent.startAnew(inBackground: PacerPreferences.keepCounting())
         await CoreFeed.shared.start()

@@ -66,6 +66,7 @@ public actor BackgroundAgent {
     /// What was in the child's place when it was last to be started.
     private var sawRunning = Engine.none
     private var retry: Task<Void, Never>?
+    private var approval: Task<Void, Never>?
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     private struct Child {
@@ -126,8 +127,23 @@ public actor BackgroundAgent {
         } else {
             wantsChild = true
             startChild()
+            if registration() == .needsApproval { makeRoomOnceApproved() }
         }
         return status()
+    }
+
+    /// When nothing has answered for a while, without being asked. macOS does not tell an app that
+    /// its agent was turned off in Login Items. Nor that launchd has lost the program, which it has
+    /// once the app was moved, or deleted and installed again: it then calls the agent enabled and
+    /// fails to start it every ten seconds, until it was unregistered and registered anew.
+    ///
+    /// An engine that is there but does not answer is left alone: it can be busy, and ending it is
+    /// for the person to ask (`startAnew`).
+    @discardableResult
+    public func recover(inBackground: Bool) async -> Status {
+        guard Self.engine(at: socket, ours: program.path) == .none else { return status() }
+        Log.write("BackgroundAgent", "no engine runs (\(registration().rawValue)); starting it anew")
+        return await startAnew(inBackground: inBackground)
     }
 
     /// For an engine that does not answer. macOS starts an agent that ended by itself, so what is
@@ -151,6 +167,7 @@ public actor BackgroundAgent {
     public func endChild() async {
         wantsChild = false
         retry?.cancel()
+        approval?.cancel()
         guard let child else { return }
         try? child.input.close()
         let process = child.process
@@ -227,6 +244,22 @@ public actor BackgroundAgent {
             startAgainLater()
         }
     }
+
+    /// macOS does not say either that the person turned it on again: it starts an engine, which finds
+    /// the child in its place and ends, every ten seconds.
+    private func makeRoomOnceApproved() {
+        approval?.cancel()
+        approval = Task { [weak self, between] in
+            repeat {
+                guard (try? await Task.sleep(for: between * 3)) != nil else { return }
+            } while await self?.isStillOff() == true
+            guard !Task.isCancelled else { return }
+            Log.write("BackgroundAgent", "turned on in Login Items; making room for it")
+            await self?.endChild()
+        }
+    }
+
+    private func isStillOff() -> Bool { registration() == .needsApproval }
 
     private func startAgainLater() {
         let due = (lastStart ?? .now).advanced(by: between)

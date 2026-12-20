@@ -35,6 +35,9 @@ public final class CoreFeed {
     /// second, and nobody hears of it.
     public private(set) var engine = Engine.unknown
 
+    /// Told once each time a daemon has fallen silent, seen or not: who runs it looks after it then.
+    @ObservationIgnored public var whenSilent: (@MainActor () -> Void)?
+
     @ObservationIgnored private let gate: ViewRefreshGate
     @ObservationIgnored private let patience: Duration
     /// The truth, whether or not anybody can see.
@@ -114,6 +117,7 @@ public final class CoreFeed {
         silence = Task { [weak self, patience] in
             guard (try? await Task.sleep(for: patience)) != nil else { return }
             self?.hear(.silent(since: since))
+            self?.whenSilent?()
         }
     }
 

@@ -61,6 +61,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         if LaunchMode.isDiagnosticRun { return runDiagnostic() }
 
         Task { await Engine.keepCounting() }
+        Engine.lookAfter()
         CoreFeed.shared.start()
         WidgetExtensionRelauncher.bounceIfBundleReplaced()
         widgets.start()

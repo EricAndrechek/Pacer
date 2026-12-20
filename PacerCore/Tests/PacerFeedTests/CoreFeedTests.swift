@@ -89,8 +89,14 @@ struct CoreFeedTests {
 
     @Test func noDaemonAtAllIsSilentToo() async {
         let feed = CoreFeed(client: PacerClient(socket: FakeDaemon.place()), patience: .milliseconds(50))
+        var told = 0
+        feed.whenSilent = { told += 1 }
         feed.start()
         #expect(await until { if case .silent = feed.engine { true } else { false } })
+        // Whoever runs the daemon is told once, and not each time that it was tried again.
+        feed.start()
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(told == 1)
         feed.stop()
     }
 

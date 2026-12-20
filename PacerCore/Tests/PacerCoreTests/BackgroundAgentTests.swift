@@ -70,6 +70,39 @@ struct BackgroundAgentTests {
         await turnedOff.agent.endChild()
     }
 
+    /// macOS calls it enabled in both, and tells the app nothing (docs/research/macos-background-agent.md).
+    @Test func anEngineThatMacOSLostIsStartedAnewWithoutBeingAsked() async throws {
+        // As after the app was moved: launchd looks where it was, and only a new registration helps.
+        let moved = try Setup(.enabled)
+        #expect(await moved.agent.recover(inBackground: true).registration == .on)
+        #expect(moved.service.calls == ["unregister", "register"])
+
+        // Turned off in Login Items while the app is open: it goes on as the app's own.
+        let turnedOff = try Setup(.requiresApproval)
+        #expect(await turnedOff.agent.recover(inBackground: true).endsWithApp)
+        #expect(turnedOff.service.calls == [])
+        await turnedOff.agent.endChild()
+
+        // One that is there and busy, or another's, is nobody's to end.
+        let busy = try Setup(.enabled)
+        let other = try Listener(at: busy.socket)
+        defer { other.end() }
+        await busy.agent.recover(inBackground: true)
+        #expect(busy.service.calls == [])
+    }
+
+    @Test func turnedOnInLoginItemsWhileTheAppIsOpenTheChildMakesRoom() async throws {
+        let it = try Setup(.requiresApproval, between: .milliseconds(50))
+        await it.agent.keepCounting(inBackground: true)
+        try await it.until { it.starts().count == 1 }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(it.ends() == 0)
+        it.service.now = .enabled
+        try await it.until { it.ends() == 1 }
+        #expect(await it.agent.status() == .init(registration: .on, engine: .none, endsWithApp: false))
+        #expect(it.starts().count == 1)
+    }
+
     @Test func whenMacOSRefusesTheAppRunsItItself() async throws {
         let it = try Setup(.notFound)
         it.service.refuses = true
