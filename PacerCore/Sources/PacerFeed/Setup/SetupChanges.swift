@@ -17,7 +17,7 @@ public struct SetupChanges: Equatable, Sendable {
             let file = change.linkTo.map { "\(change.path) (\($0))" } ?? change.path
             var adds = change.adds
             if let step = change.inFront { adds.append("statusLine: \(step)…") }
-            if !adds.isEmpty { parts.append(Part(title: "Added to \(file)", lines: adds)) }
+            if !adds.isEmpty { parts.append(Part(title: "Written to \(file)", lines: adds)) }
             if !change.removes.isEmpty { parts.append(Part(title: "Taken out of \(file)", lines: change.removes)) }
         }
         for file in answer.byHand {

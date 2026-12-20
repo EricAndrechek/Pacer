@@ -45,8 +45,6 @@ public struct SetupChoices: Equatable, Sendable {
         set { if newValue { on.insert(part) } else { on.remove(part) } }
     }
 
-    var wish: SetupWish { SetupWish(limits: self[.limits], agents: self[.agents], requests: hasRequests) }
-
     /// Whoever wants nothing of Claude Code's changed for the limits gets nothing for this either, and
     /// without the part in the background nobody would listen most of the time.
     var hasRequests: Bool { self[.limits] && self[.background] }
@@ -69,18 +67,19 @@ public struct SetupFound: Equatable, Sendable {
     public var alertsOn: Bool?
     public var command: CommandLink.State?
     public var commandNeedsPassword = true
+    /// Telemetry of the person's own, which the program cannot see.
+    public var shellTelemetry: ShellStartup.Telemetry?
 
     public init() {}
 
-    /// The switches as they stand.
-    var choices: SetupChoices {
-        var parts: Set<SetupPart> = []
-        if let background, background != .off { parts.insert(.background) }
-        if program?.limits.on == true { parts.insert(.limits) }
-        if alertsOn == true { parts.insert(.notices) }
-        if command?.isThere == true { parts.insert(.command) }
-        if program?.agents.on == true { parts.insert(.agents) }
-        return SetupChoices(parts)
+    func isThere(_ part: SetupPart) -> Bool {
+        switch part {
+        case .background: background.map { $0 != .off } ?? false
+        case .limits: program?.limits.on == true
+        case .notices: alertsOn == true
+        case .command: command?.isThere == true
+        case .agents: program?.agents.on == true
+        }
     }
 }
 
@@ -145,6 +144,8 @@ public struct SetupScreen: Equatable, Sendable {
     public let subtitle: String
     public let rows: [Row]
     public let progress: HistoryProgress?
+    /// What comes with a switch and was left out, below the rows.
+    public let note: String?
     public let stage: Stage
 
     /// `failed` is why something that was wanted is not there, in a sentence, and `busy` the one
@@ -162,6 +163,7 @@ public struct SetupScreen: Equatable, Sendable {
             case .done: .done(part, choices, found, failed[part])
             }
         }
+        note = stage == .done ? Self.leftOut(choices, found, failed) : nil
         switch stage {
         case .choosing:
             title = "Set up Pacer"
@@ -172,7 +174,7 @@ public struct SetupScreen: Equatable, Sendable {
         case .done:
             let open = rows.filter(\.needsYou).count
             // What is still read in is no reason to stay.
-            title = open == 0 ? "All set" : "Almost done"
+            title = open > 0 ? "Almost done" : note == nil ? "All set" : "Set up, but for one thing"
             subtitle = switch open {
             case 0: progress == nil ? "You can change all of this later in Settings." : Self.goesOn
             case 1: "One thing needs you."
@@ -182,6 +184,18 @@ public struct SetupScreen: Equatable, Sendable {
             default: "Five things need you."
             }
         }
+    }
+}
+
+extension SetupScreen {
+    /// The telemetry lines have no switch of their own here: they come with the limits where Pacer
+    /// counts in the background. So where they do not, nothing else would say it.
+    private static func leftOut(_ choices: SetupChoices, _ found: SetupFound, _ failed: [SetupPart: String]) -> String? {
+        guard choices.hasRequests, let requests = found.program?.requests, !requests.on,
+              // The row says it, of all that was to go into that file.
+              failed[.limits] == nil, found.program?.byHand.isEmpty == true else { return nil }
+        let why = RequestsApart.why(requests, shell: found.shellTelemetry, inBackground: found.background != .off)
+        return "Requests that are in no transcript stay uncounted. " + (why ?? "Pacer's engine did not say why.")
     }
 }
 

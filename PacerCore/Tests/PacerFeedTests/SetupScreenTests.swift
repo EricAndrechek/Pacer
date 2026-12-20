@@ -6,11 +6,13 @@ import Testing
 
 /// What the program says, with what a test is about.
 func setupAnswer(limits: (on: Bool, trouble: String?) = (false, nil), agents: (on: Bool, trouble: String?) = (false, nil),
-                 changes: String = "", byHand: String = "", done: String? = nil) throws -> SetupAnswer {
+                 requests: String? = nil, changes: String = "", byHand: String = "", done: String? = nil,
+                 more: String = "") throws -> SetupAnswer {
     func plugin(_ it: (on: Bool, trouble: String?)) -> String {
         #"{"on":\#(it.on)\#(it.trouble.map { #","trouble":"\#($0)""# } ?? "")}"#
     }
-    let text = #"{"limits":\#(plugin(limits)),"agents":\#(plugin(agents)),"changes":[\#(changes)],"byHand":[\#(byHand)]\#(done.map { #","done":\#($0)"# } ?? "")}"#
+    let telling = requests.map { #""requests":{\#($0)},"# } ?? ""
+    let text = #"{\#(more)\#(telling)"limits":\#(plugin(limits)),"agents":\#(plugin(agents)),"changes":[\#(changes)],"byHand":[\#(byHand)]\#(done.map { #","done":\#($0)"# } ?? "")}"#
     return try JSONDecoder().decode(SetupAnswer.self, from: Data(text.utf8))
 }
 
@@ -129,9 +131,40 @@ struct SetupScreenTests {
 
     @Test("Claude Code tells of its requests only where somebody listens")
     func requests() {
-        #expect(SetupChoices([.background, .limits]).wish.requests)
-        #expect(!SetupChoices([.background]).wish.requests)
-        #expect(!SetupChoices([.limits]).wish.requests)
+        #expect(SetupChoices([.background, .limits]).hasRequests)
+        #expect(!SetupChoices([.background]).hasRequests)
+        #expect(!SetupChoices([.limits]).hasRequests)
+    }
+
+    /// The owner pressed Set Up, nothing was written for this, and the window said "All set".
+    @Test("Where it does not tell of its requests though it was to, the end says so and why")
+    func requestsLeftOut() throws {
+        var found = found
+        (found.background, found.notices, found.command) = (.on, .allowed, .on)
+        func end(_ requests: String?, _ choices: SetupChoices = .usual, shell: ShellStartup.Telemetry? = nil,
+                 byHand: String = "") throws -> SetupScreen {
+            found.program = try setupAnswer(limits: (true, nil), requests: requests, byHand: byHand)
+            found.shellTelemetry = shell
+            return SetupScreen(stage: .done, choices: choices, found: found)
+        }
+        let other = #""on":false,"why":"other","name":"OTEL_LOGS_EXPORTER","path":"~/.claude/settings.json""#
+        let left = try end(other)
+        #expect(left.title == "Set up, but for one thing")
+        #expect(left.note == "Requests that are in no transcript stay uncounted. Telemetry is already set up by OTEL_LOGS_EXPORTER in ~/.claude/settings.json, so Pacer leaves it alone.")
+        // The limits are there all the same.
+        #expect(!left.rows.contains { $0.needsYou })
+        #expect(try end(#""on":false,"why":"declined""#, shell: .init(name: "OTEL_LOGS_EXPORTER", path: "~/.zshrc")).note?.contains("in ~/.zshrc") == true)
+        #expect(try end(#""on":false"#).note?.hasSuffix("Pacer's engine did not say why.") == true)
+
+        for (requests, choices) in [(#""on":true"#, SetupChoices.usual), (other, SetupChoices([.background, .command, .notices]))] {
+            let end = try end(requests, choices)
+            #expect(end.note == nil && end.title == "All set")
+        }
+        // Its row has all that was to go into that file.
+        let file = #"{"path":"~/.claude/settings.json","why":"it is read-only","adds":"\"a\": 1"}"#
+        #expect(try end(#""on":false"#, byHand: file).note == nil)
+        // Nothing is promised before it was tried.
+        #expect(SetupScreen(stage: .choosing, choices: .usual, found: found).note == nil)
     }
 
     @Test("A settings file that Pacer left alone is the person's to change")
@@ -158,7 +191,7 @@ struct SetupScreenTests {
     func changes() throws {
         let change = #"{"path":"~/.claude/settings.json","linkTo":"~/dotfiles/claude.json","adds":["\"a\": 1"],"removes":["\"b\": 2"],"inFront":"~/data/step"}"#
         let parts = SetupChanges(try setupAnswer(changes: change)).parts
-        #expect(parts.map(\.title) == ["Added to ~/.claude/settings.json (~/dotfiles/claude.json)",
+        #expect(parts.map(\.title) == ["Written to ~/.claude/settings.json (~/dotfiles/claude.json)",
                                        "Taken out of ~/.claude/settings.json (~/dotfiles/claude.json)"])
         #expect(parts[0].lines == ["\"a\": 1", "statusLine: ~/data/step…"])
         #expect(SetupChanges(try setupAnswer()).parts.map(\.title) == ["Nothing. All of it is there."])

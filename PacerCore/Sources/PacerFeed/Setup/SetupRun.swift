@@ -17,6 +17,8 @@ public struct SetupTools: Sendable {
     public var addCommand: @Sendable (Bool) async throws -> Void
     public var look: @Sendable (SetupWish) async throws -> SetupAnswer
     public var setUp: @Sendable (SetupWish) async throws -> SetupAnswer
+    /// Of the person's own, in what starts their shell.
+    public var shellTelemetry: @Sendable () async -> ShellStartup.Telemetry?
 
     public init(
         background: @escaping @Sendable () async -> BackgroundAgent.Registration,
@@ -26,7 +28,8 @@ public struct SetupTools: Sendable {
         command: @escaping @Sendable () async -> (state: CommandLink.State, needsPassword: Bool),
         addCommand: @escaping @Sendable (Bool) async throws -> Void,
         look: @escaping @Sendable (SetupWish) async throws -> SetupAnswer,
-        setUp: @escaping @Sendable (SetupWish) async throws -> SetupAnswer
+        setUp: @escaping @Sendable (SetupWish) async throws -> SetupAnswer,
+        shellTelemetry: @escaping @Sendable () async -> ShellStartup.Telemetry?
     ) {
         self.background = background
         self.countInBackground = countInBackground
@@ -36,6 +39,7 @@ public struct SetupTools: Sendable {
         self.addCommand = addCommand
         self.look = look
         self.setUp = setUp
+        self.shellTelemetry = shellTelemetry
     }
 }
 
@@ -90,13 +94,14 @@ public final class SetupRun {
 
     // MARK: - Looking
 
-    /// How things are. `first` is what the switches are to be where Pacer was never set up; without
-    /// it they stand as things are.
-    public func look(first: SetupChoices?) async {
+    /// How things are. `first` is what the switches are to be. What is there already is on as well:
+    /// after "Not Now" it can have been turned on in Settings.
+    public func look(first: SetupChoices) async {
         async let background = tools.background()
         async let notices = tools.noticePermission()
         async let command = tools.command()
         async let alerts = try? client.setting(.alertsOn)
+        async let shell = tools.shellTelemetry()
         found.background = await background
         found.notices = await notices
         (found.command, found.commandNeedsPassword) = await command
@@ -104,13 +109,12 @@ public final class SetupRun {
             found.alertsOn = alerts.value?.bool ?? found.alertsOn
             alertsAreSaid = alerts.saidAt != nil
         }
-        if let first { choices = first }
-        // Also where nobody was ever asked: it says which of the two plugins are on.
-        await askProgram(choices.wish)
-        if first == nil, stage == .choosing {
-            choices = found.choices
-            if asked != choices.wish { await askProgram(choices.wish) }
-        }
+        found.shellTelemetry = await shell
+        choices = first
+        // It says which of the two plugins are on, whatever is wanted.
+        await askProgram(wish)
+        for part in SetupPart.allCases where found.isThere(part) { choices[part] = true }
+        if asked != wish { await askProgram(wish) }
         isReady = true
     }
 
@@ -142,8 +146,13 @@ public final class SetupRun {
         failed[part] = nil
         // Another wish is another round: what it changes is shown before it is done.
         if stage == .done { stage = .choosing }
-        guard asked != choices.wish else { return }
-        Task { await askProgram(choices.wish) }
+        guard asked != wish else { return }
+        Task { await askProgram(wish) }
+    }
+
+    private var wish: SetupWish {
+        SetupWish(limits: choices[.limits], agents: choices[.agents],
+                  requests: choices.hasRequests && found.shellTelemetry == nil)
     }
 
     // MARK: - Doing it
@@ -202,14 +211,14 @@ public final class SetupRun {
     }
 
     /// Not where macOS did not let the engine into the background: nobody would listen.
-    private var hasRequests: Bool { choices.hasRequests && found.background != .off }
+    private var hasRequests: Bool { wish.requests && found.background != .off }
 
     private func setUpClaude(_ wish: SetupWish) async throws {
         asked = wish
         let answer = try await tools.setUp(wish)
         (found.program, found.programTrouble) = (answer, nil)
         if let first = answer.done?.failed.first {
-            throw SetupTrouble([first.path.map { "\($0):" }, first.why].compactMap { $0 }.joined(separator: " "))
+            throw SetupTrouble(first.sentence)
         }
     }
 

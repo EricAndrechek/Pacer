@@ -203,7 +203,7 @@ enum LiveRenderMode {
                     .background(Color(nsColor: .windowBackgroundColor))))
         }
         case .settings: SettingsRender.states.map {
-            Picture(name: $0.name, width: 720, scheme: $0.scheme, view: AnyView($0.view))
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
         }
         case .setup: SetupRender.states.map {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))

@@ -9,7 +9,6 @@ struct SourcesCard: View {
     /// For a picture, where no program is run.
     var sample: SourceLines?
 
-    @Environment(\.openWindow) private var openWindow
     @State private var found: SourceLines?
     @State private var isLooking = false
     @State private var trouble: String?
@@ -34,7 +33,6 @@ struct SourcesCard: View {
                 HStack(spacing: 8) {
                     Spacer(minLength: 8)
                     Button("Look Again", action: look).pacerDenseControl().disabled(isLooking)
-                    Button("Change…") { openWindow(id: SetupWindow.id) }.pacerDenseControl()
                 }
                 Divider().opacity(0.4)
                 VStack(alignment: .leading, spacing: 12) {
@@ -88,7 +86,7 @@ private struct SourceRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if line.isForSetup { Text("“Change…” puts it right.").font(.caption) }
+                if line.isForSetup { Text("“Claude Code”, under Integrations, puts it right.").font(.caption) }
                 ForEach(line.commands, id: \.self) { command in
                     Text(command)
                         .font(.system(size: 11, design: .monospaced))

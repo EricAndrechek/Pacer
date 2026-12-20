@@ -24,7 +24,22 @@ enum MacSetup {
             },
             addCommand: { wanted in try await PacerCommand.put(wanted) },
             look: { try await program.lookAtSetup(for: $0) },
-            setUp: { try await program.setUp($0) })
+            setUp: { try await program.setUp($0) },
+            shellTelemetry: shellTelemetry)
+    }
+
+    /// For the switches in Settings. Nothing of it is called in a diagnostic run (`ClaudeCodeCard`).
+    static var claudeCode: ClaudeCodeTools {
+        ClaudeCodeTools(
+            look: { try await program.lookAtSetup(for: $0) },
+            setUp: { try await program.setUp($0) },
+            shellTelemetry: shellTelemetry,
+            before: { await Task.detached { [old = OldSkill()] in (old.hasCopy, old.hasPlugin) }.value })
+    }
+
+    /// Off the main thread, as it reads files.
+    @Sendable private static func shellTelemetry() async -> ShellStartup.Telemetry? {
+        await Task.detached { ShellStartup().telemetry }.value
     }
 
     /// The switch of 0.9, which is still in the app's defaults.

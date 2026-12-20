@@ -17,6 +17,7 @@ private final class Mac: Sendable {
     let allows = Mutex(true)
     let hasPassword = Mutex(true)
     let allowsBackground = Mutex(true)
+    let shell = Mutex<ShellStartup.Telemetry?>(nil)
 
     func note(_ what: String) { done.withLock { $0.append(what) } }
 
@@ -47,8 +48,9 @@ private final class Mac: Sendable {
             setUp: { wish in
                 self.note("claude limits \(wish.limits) agents \(wish.agents) requests \(wish.requests)")
                 self.claude.withLock { $0 = wish }
-                return try setupAnswer(limits: (wish.limits, nil), agents: (wish.agents, nil))
-            })
+                return try setupAnswer(limits: (wish.limits, nil), agents: (wish.agents, nil), requests: #""on":\#(wish.requests)"#)
+            },
+            shellTelemetry: { self.shell.withLock { $0 } })
     }
 }
 
@@ -91,6 +93,7 @@ struct SetupRunTests {
         mac.command.withLock { $0 = .on }
         let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
         await run.look(first: SetupChoices([]))
+        for part in [SetupPart.limits, .agents, .command] { run.choose(part, false) }
         await run.setUp()
         #expect(mac.done.withLock { $0 } == [
             "background false", "claude limits false agents true requests false", "command false",
@@ -112,11 +115,24 @@ struct SetupRunTests {
         }
     }
 
+    /// The lines in Claude Code's settings would go before it, and its collector would hear nothing
+    /// any more.
+    @Test("Nor where the person's shell has telemetry of its own, and the end says so")
+    func shellTelemetry() async {
+        let (mac, daemon) = (Mac(), daemon())
+        mac.shell.withLock { $0 = .init(name: "OTEL_LOGS_EXPORTER", path: "~/.zshrc") }
+        let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
+        await run.look(first: .usual)
+        await run.setUp()
+        #expect(mac.claude.withLock { $0 } == SetupWish(limits: true, agents: false, requests: false))
+        #expect(run.screen(nil).note?.contains("OTEL_LOGS_EXPORTER in ~/.zshrc") == true)
+    }
+
     @Test("What somebody has said before is not said again")
     func saidBefore() async {
         let (mac, daemon) = (Mac(), daemon(isSaid: true))
         let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
-        await run.look(first: nil)
+        await run.look(first: SetupChoices([]))
         await run.setUp()
         #expect(daemon.changes.isEmpty)
     }
@@ -142,14 +158,14 @@ struct SetupRunTests {
         #expect(run.screen(nil).title == "All set")
     }
 
-    @Test("Opened again, the switches stand as things are")
-    func again() async {
+    /// After "Not Now", and then the switch in Settings: "Set Up" would turn it off again.
+    @Test("What was turned on in Settings meanwhile is on here too")
+    func onAlready() async {
         let (mac, daemon) = (Mac(), daemon())
-        mac.claude.withLock { $0 = SetupWish(limits: true, agents: false, requests: true) }
-        mac.background.withLock { $0 = .on }
+        mac.claude.withLock { $0 = SetupWish(limits: false, agents: true, requests: false) }
         let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
-        await run.look(first: nil)
-        #expect(run.choices == SetupChoices([.background, .limits]))
+        await run.look(first: .init([.limits]))
+        #expect(run.choices == SetupChoices([.limits, .agents]))
         #expect(mac.done.withLock { $0 }.isEmpty)
     }
 

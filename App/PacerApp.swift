@@ -194,7 +194,8 @@ struct PacerApp: App {
             .restorationBehavior(.disabled)
             .commandsRemoved()
 
-        // At the first launch, and from Settings. Never left open from the last time.
+        // At the first launch, and from the banner after "Not Now". Never left open from the last time,
+        // and nothing to open it again in the Window menu: it is not for a second time.
         Window("Set Up Pacer", id: SetupWindow.id) {
             SetupWindow().background(WindowRegistrar(wasMade: DashboardWindow.wasMade))
         }
@@ -203,5 +204,6 @@ struct PacerApp: App {
             .defaultPosition(.center)
             .defaultLaunchBehavior(SetupWindow.isAtLaunch ? .presented : .suppressed)
             .restorationBehavior(.disabled)
+            .commandsRemoved()
     }
 }

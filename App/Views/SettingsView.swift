@@ -1,3 +1,4 @@
+import PacerCore
 import PacerUI
 import SwiftUI
 
@@ -5,11 +6,14 @@ import SwiftUI
 /// of cards in sections, each with its own file in `App/Settings`. What decides a number or an
 /// alert is a setting in the daemon; what is only this Mac's look is in the app's defaults.
 struct SettingsView: View {
+    /// Who keeps the engine running. Nil until `StartupCard` has asked.
+    @State private var engine: BackgroundAgent.Status?
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 SettingsSection("General") {
-                    StartupCard()
+                    StartupCard(engine: $engine)
                     MenuBarCard()
                 }
                 SettingsSection("Notifications") { AlertCards() }
@@ -25,7 +29,7 @@ struct SettingsView: View {
                 }
                 SettingsSection("Integrations") {
                     PortCard()
-                    ClaudeSkillCard()
+                    ClaudeCodeCard(inBackground: engine.map { $0.registration == .on })
                     CommandLineCard()
                 }
                 SettingsSection("Privacy") { PrivacyCard() }
