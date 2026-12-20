@@ -13,7 +13,7 @@ use pacer_platform_native::{SystemClock, files};
 use pacer_ports::Clock;
 use serde::{Deserialize, Serialize};
 
-use crate::open::{VERSION, locations};
+use crate::open::{VERSION, build, locations};
 use crate::{Failure, import, progress};
 
 const FILE: &str = "import.json";
@@ -30,12 +30,15 @@ const DOES_NOT_HOLD: u8 = 3;
 #[serde(default)]
 struct Written {
     version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build: Option<u64>,
     began: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     doing: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ended: Option<i64>,
     whole: bool,
+    settings: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -62,6 +65,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let UtcMs(began) = SystemClock.now();
     let written = Written {
         version: VERSION.to_owned(),
+        build: build(),
         began,
         doing: Some("looking at what is there".to_owned()),
         ..Written::default()
@@ -91,7 +95,7 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         Err(failure) => Some(failure.message.clone()),
     };
     let ended = ended.map(|(code, left)| {
-        written.left = named(left);
+        (written.settings, written.left) = (true, named(left));
         code
     });
     written.write(&data);
@@ -140,10 +144,12 @@ pub fn last(data: &Path) -> Option<Import> {
     let runs = File::open(data.join(LOCK)).is_ok_and(|lock| lock.try_lock_shared().is_err());
     Some(Import {
         version: written.version,
+        build: written.build,
         began_at: Moment(UtcMs(written.began)),
         doing: written.doing.filter(|_| runs),
         ended_at: written.ended.map(|at| Moment(UtcMs(at))),
         is_whole: written.whole,
+        has_settings: written.settings,
         trouble: written.trouble,
         left: written.left,
     })

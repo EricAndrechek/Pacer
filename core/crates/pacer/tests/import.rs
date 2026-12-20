@@ -212,6 +212,10 @@ fn it_ends_with_3_when_something_is_missing() {
     // What would be missing would be taken in.
     assert!(said.contains("Run it again"), "{said}");
     assert!(home.text("import --help").contains("run it again"));
+    // What was set up is here all the same, and whoever waits for that hears of it.
+    let import = &Daemon::start(&home).json("/v1/store")["import"];
+    let came = (&import["isWhole"], &import["hasSettings"]);
+    assert_eq!(came, (&false.into(), &true.into()), "{import}");
 }
 
 #[test]
@@ -248,6 +252,7 @@ fn the_daemon_says_how_an_import_went() {
     home.text("import mac-store");
     let import = &daemon.json("/v1/store")["import"];
     assert_eq!(import["isWhole"], true, "{import}");
+    assert_eq!(import["hasSettings"], true, "{import}");
     assert_eq!(import["version"], env!("CARGO_PKG_VERSION"));
     assert!(import["endedAt"].as_str() >= import["beganAt"].as_str());
     assert!(
@@ -289,4 +294,5 @@ fn the_daemon_says_how_an_import_went() {
     assert!(import["trouble"].as_str().is_some(), "{import}");
     // That run did not come to it.
     assert!(import.get("left").is_none(), "{import}");
+    assert_eq!(import["hasSettings"], false, "{import}");
 }

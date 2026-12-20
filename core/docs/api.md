@@ -462,10 +462,11 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | `isRead` | Everything that was there when the daemon began was looked at. Until then numbers are still growing. |
 | `reading` with `files`, `of` | Before that: how many files had something new, and how many of those are read. Absent until the first of it is stored, and again afterwards. |
 | `import` | The last `pacer import`, or the one that runs. Absent where there was none. |
-| `import.version`, `.beganAt` | The program that did it, and when it was started. |
+| `import.version`, `.build`, `.beganAt` | The program that did it, as it is at `/`, and when it was started. |
 | `import.doing` | While it runs: what it is at, as `Requests: 120,000 rows so far`. A sentence for a person, and no promise of its words. |
 | `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
 | `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
+| `import.hasSettings` | What somebody had set up in the old app is here, but for `left`. That can be so where something else is missing. |
 | `import.trouble` | Otherwise: why not, in a sentence. |
 | `import.left[]` | What somebody had set up in the old app and is not here. Absent where that is nothing, and until it has ended. `kind` is one of the words below, and one that you do not know is of a newer Pacer. `name` is what it was called there, or the folder that it is about, where it has one. |
 

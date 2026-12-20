@@ -45,6 +45,9 @@ pub struct Reading {
 pub struct Import {
     /// Of the program that did it.
     pub version: String,
+    /// And its [`build`](crate::About::build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u64>,
     pub began_at: Moment,
     /// What it is at, for a person, while it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,7 +57,10 @@ pub struct Import {
     pub ended_at: Option<Moment>,
     /// All of it arrived, and was compared.
     pub is_whole: bool,
-    /// Why not, in a sentence.
+    /// What somebody had set up came along. It can have, where something else is missing.
+    #[serde(default)]
+    pub has_settings: bool,
+    /// Why it is not whole, in a sentence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
     /// What somebody had set up and is not here, once it has ended. Absent where that is nothing.
