@@ -85,6 +85,10 @@ pub struct Pass {
     /// Files and folders that are there and could not be opened or read to their end.
     /// Tried again at every look.
     pub unread: u64,
+    /// Files and folders that went away while they were looked at. Deleted, or only moved to
+    /// where had been looked already: the next look tells. Nothing is wrong with them, so it
+    /// matters only to who has to have seen everything.
+    pub gone: u64,
     /// Messages in a form that only a newer Pacer knows. Kept for it for a while, and said
     /// as long as they are there.
     pub newer: u64,
@@ -99,6 +103,7 @@ impl AddAssign for Pass {
     fn add_assign(&mut self, more: Self) {
         self.skipped += more.skipped;
         self.unread += more.unread;
+        self.gone += more.gone;
         self.newer += more.newer;
         self.uncounted.extend(more.uncounted);
         self.drift.extend(more.drift);

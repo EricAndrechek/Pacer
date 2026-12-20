@@ -70,12 +70,31 @@ every streamed copy of such an answer as a row of its own. So:
 - When this store has a request of the same session from a transcript, the row is left out.
   Transcripts are whole files: where one is still there, its lines were read, and the row
   would count an answer twice.
+- When something of the transcripts could not be read just now, it waits. Its session may be in
+  there, and once it is stored nothing takes it back. So it is left out **for now** and counted
+  as that, and the import is not whole: it ends with exit code 3, and `import.isWhole` stays
+  false. The next run takes the row in once everything could be read, or leaves it out for good
+  because the transcript has it.
 - Otherwise it is stored, known as its session, its millisecond, its model and its five
   numbers of tokens. All that are alike in those are one. The check counts the others as
   left out.
 
-This only works after the transcripts were read, so the command reads them first and takes
-nothing in when it could not.
+This only works after the transcripts were read, so the command reads them first, itself, also
+beside a daemon that says it has everything. What counts as not read:
+
+- a file or folder that is there and cannot be opened, or not to its end,
+- one that went away while it was looked at: it may only have been moved to where had been
+  looked already. The next run sees what became of it,
+- a config folder that is closed, or a link to a disk that is not connected, beside another one
+  that can be read.
+
+Where there is nothing but such a config folder, or `CLAUDE_CONFIG_DIR` names one that is not
+there, the command takes nothing in and says so. **No folder of transcripts at all** is something
+else: they were deleted, or only the old store came to this computer. Then it is the only copy,
+and everything is taken in.
+
+Claude Desktops that only the app was told of have transcripts too, so their folders are set up
+before the transcripts are read.
 
 **Left out as already known:** a row whose request this store has from a transcript as
 finished, or with the same output. Importing it would change no total and double the store.
@@ -104,7 +123,9 @@ server becomes (`crates/source-claude/src/logins/answer.rs`), by the same code:
   reading with the extras of both, and are put together before they are stored, because the
   store would keep one of the two.
 
-Left out: a row without a share, a time or a name of the limit.
+Left out: a row without a share, a time or a name of the limit. And what was paid beyond the plan
+where the app wrote down no limit of the same moment, as there is no reading to keep it with. The
+command says how many of each there are.
 
 ## Who was logged in
 
@@ -130,6 +151,21 @@ app's own word is kept beside it (`mac-store.source`).
 [a setting](#what-somebody-set-up), and the app's email address is never taken in. `plan` is the
 one known at that moment from `AccountPlanEvent`; before the first of those it is not known and
 not said. When a plan changes while its account is logged in, that is one more link.
+
+**What the app has taken back.** It finds out late that a login was another one, and then changes
+what it wrote about the time before: the span that was wrong ends as it begins, and the right
+account gets one from there. An import from before has stored the wrong one as a link, and a
+stored link stays. So the next import looks at each marked link of the login, and where the file
+names another account for that moment by now, it writes one more link **a millisecond later**, as
+the later word holds: to the account that the file names, or to nobody where it names none. It
+says `"mac-store.corrects":true`. Once that is there, nothing is written again.
+
+- Where this Pacer saw a login itself since the file's last word before that moment, that holds and
+  is what is written: the wrong link had only hidden it.
+- The file speaks of the time from its first span to the last thing in it. An older copy of it
+  corrects nothing that came after it.
+- A link of a session is not corrected: it counts for all that the session does, and the file
+  names no moment from which it would not. The check says when one is wrong.
 
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
@@ -187,7 +223,7 @@ kept them with whatever password was in them.
 
 ## What a run does
 
-1. It reads what is new in the transcripts, as every command does.
+1. It sets up the folders of Claude Desktops, and reads what is new in the transcripts.
 2. Folders, then logins, then readings, then requests: in that order each request finds its
    project and its account when it is stored.
 3. It looks at the folders that only these requests name, right away and also beside a
@@ -216,7 +252,7 @@ SQL over the file's own columns, against the totals that every command shows.
      time: an answer has one for each of its lines, and the app did not always keep the one
      that this core does. A transcript can also know of thinking where the app did not yet,
    - known from one of them with another model or other tokens, which then count,
-   - left out by a rule above,
+   - left out by a rule above, or left for a later run,
    - **missing**, or imported and **not the same**.
 
    Those that only this store has are newer, or the app never read them, or are from another
@@ -227,7 +263,8 @@ SQL over the file's own columns, against the totals that every command shows.
    the sum of each kind of token, which has to come out even.
 2. **Readings**: for each account, limit and source, every minute of the old file is here,
    with the same share, or with a later one of the same minute.
-3. **Links and folders**: every one that the old file gives is here. And each session that
+3. **Links and folders**: every one that the old file gives is here, and no imported link of the
+   login names another account than the file does, unless it is corrected. And each session that
    was linked is looked up once more in the file's two tables: a link is **wrong** when a
    request of it was made while that account was logged in, or when none was made an hour
    after a switch.
@@ -239,8 +276,8 @@ SQL over the file's own columns, against the totals that every command shows.
 7. **Projects**: how the app's projects map to the projects here.
 
 **It fails** when a request, a reading, a link, a folder or a setting that should be here is
-not, when an imported one says something else, or when a sum does not come out even. Then
-the command ends with exit code 3. The last three points are told and fail nothing: cost,
+not, when an imported one says something else, when a sum does not come out even, or when rows
+wait for a later run. Then the command ends with exit code 3. The last three points are told and fail nothing: cost,
 accounts and projects are worked out from the facts, with newer prices or better rules at
 any time, and the old file was not always right about them.
 
@@ -351,7 +388,8 @@ prices) is worked out anew.
 1. **Rows without a key** where the transcript is gone. The app counted streamed copies of
    one answer separately, and so do these rows. And should their transcript turn up after the
    import, from a backup or another disk, what they say is counted twice: nothing in them
-   tells which of its lines they were.
+   tells which of its lines they were. The same holds for transcripts in a folder that only
+   another `CLAUDE_CONFIG_DIR` names than the command was started with.
 2. **A session's link holds from then on.** If such a session is gone on with later on
    another login, its new work counts for the old account until an answer names another. That
    it was Claude Desktop's is only concluded, from there being no profile with that login.

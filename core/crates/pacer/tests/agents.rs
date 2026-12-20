@@ -101,7 +101,8 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert!(said.starts_with(&start), "{said}");
     // A build for tests has no address.
     assert!(said.contains("nothing was sent anywhere"), "{said}");
-    assert!(said.contains("Last%20verdict%3A%20go%20%E2%80%94%205h%2012%25%20%28model%20opus"));
+    let verdict = "Last%20verdict%3A%20go%20%E2%80%94%205h%2012%25%20%28model%20opus";
+    assert_eq!(said.contains(verdict), HAS_REPORTS, "{said}");
     assert_eq!(run(&home, "feedback -- --help", &[]).status.code(), Some(0));
     let lines = fs::read_to_string(&inbox).unwrap();
     let lines: Vec<Value> = lines
@@ -114,6 +115,38 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert_eq!(lines[0]["lastVerdict"]["model"], "opus");
     assert!(lines[0]["ts"].as_str().unwrap().ends_with('Z'));
     assert_eq!(lines[1]["text"], "--help");
+}
+
+/// A build without the code that sends anything has none that cleans a text either.
+const HAS_REPORTS: bool = cfg!(feature = "online");
+
+/// Third review, finding 6. Anybody can read an issue once it is filed.
+#[test]
+fn the_link_to_an_issue_names_nobody() {
+    let home = Home::new();
+    let pace = home.path(".claude/pace");
+    fs::create_dir_all(&pace).unwrap();
+    let verdict = "{\n  \"status\": \"paused\",\n  \"model\": \"opus\",\n  \
+                   \"note\": \"5h of bob@acme.example at 97%\"\n}\n";
+    fs::write(pace.join("state-session-0a1b2c3d.json"), verdict).unwrap();
+    let mine = home.path("code/acme").display().to_string();
+    let key = format!("sk-ant-oat01-{}", "Ab1_".repeat(20));
+    let text = format!("in {mine} and /Users/alice/code/globex alice@acme.example {key} said GO");
+    for more in ["", "--local "] {
+        let done = run(&home, &format!("feedback {more}{text}"), &[]);
+        let said = out(&done);
+        let (_, link) = said.split_once("\nhttps://").expect("a link");
+        for secret in ["alice", "acme.example", "bob", "Ab1_", "oat01"] {
+            assert!(!link.contains(secret), "{secret}: {link}");
+        }
+        assert!(!link.contains(&mine.replace('/', "%2F")), "{link}");
+        for words in ["in%20~%2Fcode%2Facme%20and", "said%20GO"] {
+            assert_eq!(link.contains(words), HAS_REPORTS, "{link}");
+        }
+    }
+    // Here all of it stays as it was said.
+    let kept = fs::read_to_string(pace.join("feedback.jsonl")).unwrap();
+    assert_eq!(kept.matches(&key).count(), 2);
 }
 
 #[test]

@@ -6,7 +6,14 @@ use pacer_import_mac::{Check, Held, Kind, Landed, Left, OldStore, SetUp, TakenIn
 
 use crate::usage::grouped;
 
-pub fn answer(old: &OldStore, taken: &TakenIn, set_up: &SetUp, check: &Check) -> String {
+/// `for_later` is what else has to be read before all of it can be here.
+pub fn answer(
+    old: &OldStore,
+    taken: &TakenIn,
+    set_up: &SetUp,
+    check: &Check,
+    for_later: Option<&str>,
+) -> String {
     let mut lines = vec![];
     let lacks = old.lacks();
     if !lacks.is_empty() {
@@ -32,6 +39,12 @@ pub fn answer(old: &OldStore, taken: &TakenIn, set_up: &SetUp, check: &Check) ->
         counted(taken.links.added, "login"),
         counted(taken.folders.added, "folder"),
     ));
+    if taken.corrected > 0 {
+        let logins = counted(taken.corrected, "login");
+        lines.push(format!(
+            "Corrected: {logins} that the app has found wrong since the last import."
+        ));
+    }
     if !set_up.stored.is_empty() {
         let stored = set_up.stored.iter();
         let stored: Vec<_> = stored
@@ -46,6 +59,13 @@ pub fn answer(old: &OldStore, taken: &TakenIn, set_up: &SetUp, check: &Check) ->
         let rows = counted(check.unnamed, "row");
         lines.push(format!("  {rows} of limits say no share or no name"));
     }
+    if check.paid_alone > 0 {
+        let amounts = grouped(check.paid_alone);
+        lines.push(format!(
+            "  {amounts} left out: what you paid beyond your plan, where the app noted no limit \
+             with it"
+        ));
+    }
     lines.push(held("Logins", check.links));
     lines.push(held("Folders", check.folders));
     lines.push(held("Settings", check.settings));
@@ -53,9 +73,10 @@ pub fn answer(old: &OldStore, taken: &TakenIn, set_up: &SetUp, check: &Check) ->
     lines.push(String::new());
     lines.extend(worked_out(check));
     lines.push(String::new());
-    lines.push(match check.holds() {
-        true => "Everything is here that should be.".to_owned(),
-        false => {
+    lines.push(match (check.holds(), for_later) {
+        (true, _) => "Everything is here that should be.".to_owned(),
+        (false, Some(why)) => why.to_owned(),
+        (false, None) => {
             "Something is missing or wrong, so do not delete the old store. Run it again: what \
                   is missing is then taken in."
                 .to_owned()
@@ -76,6 +97,9 @@ fn requests(check: &Check) -> Vec<String> {
         let why = match why {
             Why::MadeUp => "left out: no model was asked",
             Why::MayBeKnown => "left out: without an id, and their transcript is here",
+            Why::Unread => {
+                "left out for now: without an id, and some transcripts could not be opened"
+            }
             Why::Twice => "left out: without an id, and like another one",
             Why::Unreadable => "left out: they say what cannot be",
         };

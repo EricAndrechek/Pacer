@@ -13,6 +13,7 @@ use pacer_platform_native::{SystemClock, files};
 use pacer_ports::Clock;
 use serde::{Deserialize, Serialize};
 
+use crate::import::Ended;
 use crate::open::{VERSION, build, locations};
 use crate::{Failure, import, progress};
 
@@ -60,7 +61,7 @@ impl Written {
 /// `pacer import`, with what it does and how it ends written down.
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some((data, lock)) = begin(&words) else {
-        return import::run(words).map(|(code, _)| code);
+        return import::run(words).map(|ended| ended.code);
     };
     let UtcMs(began) = SystemClock.now();
     let written = Written {
@@ -83,20 +84,23 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let mut written = shared.lock().unwrap_or_else(PoisonError::into_inner);
     written.doing = None;
     written.ended = Some(SystemClock.now().0);
-    let code = ended.as_ref().map(|(code, _)| *code);
-    written.whole = code == Ok(0);
-    written.trouble = match code {
-        Ok(0) => None,
-        Ok(DOES_NOT_HOLD) => Some(
+    written.whole = ended.as_ref().is_ok_and(|ended| ended.code == 0);
+    written.trouble = match &ended {
+        Ok(Ended { code: 0, .. }) => None,
+        Ok(Ended {
+            code: DOES_NOT_HOLD,
+            trouble,
+            ..
+        }) => Some(trouble.clone().unwrap_or_else(|| {
             "Something is missing, or is not as it was. `pacer import mac-store` says what."
-                .to_owned(),
-        ),
+                .to_owned()
+        })),
         Ok(_) => Some("It ended early.".to_owned()),
         Err(failure) => Some(failure.message.clone()),
     };
-    let ended = ended.map(|(code, left)| {
-        (written.settings, written.left) = (true, named(left));
-        code
+    let ended = ended.map(|ended| {
+        (written.settings, written.left) = (true, named(ended.left));
+        ended.code
     });
     written.write(&data);
     drop(lock);

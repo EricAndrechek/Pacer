@@ -116,7 +116,8 @@ struct Judged {
 }
 
 impl Judged {
-    /// Whether this was not said yet, and is from now on.
+    /// Whether this was not said yet, and is from now on. So it is asked last, once all else
+    /// is given: what was not said must not count as said.
     fn is_new(&mut self, key: &str) -> bool {
         self.known.said.insert(key.to_owned()) && !self.is_first
     }
@@ -134,7 +135,7 @@ impl Judged {
         let before = self.known.before.entry(key.to_owned());
         let late = (sums.before - *before.or_insert(sums.before)).max(0.0);
         let sum = sums.today + sums.before;
-        limit > 0.0 && sum >= limit && self.is_new(key) && sum - late >= limit
+        limit > 0.0 && sum - late >= limit && self.is_new(key)
     }
 }
 

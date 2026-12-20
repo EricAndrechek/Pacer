@@ -6,7 +6,8 @@
 
 mod common;
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -95,11 +96,23 @@ fn in_the_background_it_has_a_log_and_is_still_the_process_that_was_started() {
     }
 
     // For one folder there is one, and whoever starts another can tell by its exit code.
-    let mut second = started();
-    // Waiting for a process closes its input.
-    let _open = second.stdin.take();
-    assert_eq!(second.wait().unwrap().code(), Some(1));
-    assert!(says("A daemon runs already for "));
+    let already = || {
+        let mut second = started();
+        // Waiting for a process closes its input.
+        let _open = second.stdin.take();
+        assert_eq!(second.wait().unwrap().code(), Some(1));
+        let log = fs::read_to_string(&log).unwrap();
+        log.matches("A daemon runs already for ").count()
+    };
+    // launchd tries again for ever. What the first one said is not lost for that.
+    let long = "What the first one said.\n".repeat(50_000);
+    let mut file = File::options().append(true).open(&log).unwrap();
+    file.write_all(long.as_bytes()).unwrap();
+    assert_eq!([already(), already(), already()], [1, 1, 1]);
+    assert!(says("Answering at ") && says(&long));
+    // It is news again after something else.
+    file.write_all(b"Something else.\n").unwrap();
+    assert_eq!([already(), already()], [2, 2]);
 
     // Whoever started it has ended, or wants it to end.
     drop(first.stdin.take());

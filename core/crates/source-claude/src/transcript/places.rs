@@ -22,6 +22,12 @@ pub struct Places {
     pub desktops: Vec<PathBuf>,
 }
 
+/// Claude Code was never used here, or all of it was deleted. Every other reason that there
+/// is nothing to read says that there may be something.
+pub const NO_FOLDER: &str = "no folder with Claude Code transcripts";
+const CLOSED: &str = "the folder with Claude Code transcripts cannot be opened";
+const NOT_THERE: &str = "CLAUDE_CONFIG_DIR names a folder that is not there";
+
 /// A folder with transcripts in it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Root {
@@ -95,6 +101,11 @@ pub fn is_there(error: &io::Error) -> bool {
 }
 
 impl Places {
+    /// Whether somebody said by the variable which folders there are.
+    fn is_named(&self) -> bool {
+        self.config_dir.as_ref().is_some_and(|it| !it.is_empty())
+    }
+
     /// The folders that Claude Code keeps everything in, there or not. Claude Code moved
     /// from `~/.claude` to `~/.config/claude` and back, so it can be both.
     pub(crate) fn folders(&self) -> Vec<PathBuf> {
@@ -112,22 +123,20 @@ impl Places {
     /// The one of them that a Claude Code which is started here uses, if that is certain: it
     /// takes what it is told as one folder, with every comma.
     pub(crate) fn in_use(&self) -> Option<PathBuf> {
-        let is_named = self.config_dir.as_ref().is_some_and(|it| !it.is_empty());
         let mut folders = self.folders();
         let last = folders.pop();
-        last.filter(|_| !is_named || folders.is_empty())
+        last.filter(|_| !self.is_named() || folders.is_empty())
     }
 
     /// The folders with settings in them. The one that Claude Code makes is named also
     /// when it is not there: Claude Code may only be installed after Pacer.
     pub fn settings(&self) -> Vec<PathBuf> {
         let usual = self.home.join(".claude");
-        let is_named = self.config_dir.as_ref().is_some_and(|it| !it.is_empty());
         let mut found: Vec<PathBuf> = Vec::new();
         let mut real = Vec::new();
         for folder in self.folders() {
             let place = fs::canonicalize(&folder);
-            if !(is_named || folder == usual || folder.is_dir()) {
+            if !(self.is_named() || folder == usual || folder.is_dir()) {
                 continue;
             }
             // One folder by two names is changed once.
@@ -158,6 +167,33 @@ impl Places {
         let outermost = found.iter().filter(|folder| !inside(folder));
         outermost.cloned().collect()
     }
+
+    /// How many config folders there are whose transcripts cannot be opened.
+    pub(super) fn closed(&self) -> u64 {
+        let folders = self.folders();
+        folders.iter().filter(|folder| is_closed(folder)).count() as u64
+    }
+
+    /// Why there are no projects to read.
+    pub(super) fn why_none(&self) -> &'static str {
+        if self.closed() > 0 {
+            CLOSED
+        } else if self.is_named() && !self.folders().iter().any(|folder| folder.exists()) {
+            NOT_THERE
+        } else {
+            NO_FOLDER
+        }
+    }
+}
+
+/// Whether there is something where a config folder keeps its transcripts that cannot be
+/// opened. So is a link that leads nowhere, as to a disk that is not connected.
+fn is_closed(config: &Path) -> bool {
+    let projects = config.join("projects");
+    fs::canonicalize(&projects).is_err_and(|error| {
+        let leads_nowhere = |path: &Path| path.is_symlink() && !path.exists();
+        is_there(&error) || leads_nowhere(config) || leads_nowhere(&projects)
+    })
 }
 
 fn listed(list: &OsString) -> Vec<PathBuf> {
@@ -234,6 +270,51 @@ mod tests {
         home.folder(".claude");
         home.file(".config/claude/projects", "a file");
         assert!(places(&home).projects().is_empty());
+    }
+
+    #[test]
+    fn that_there_never_were_any_is_told_apart_from_that_they_are_out_of_reach() {
+        let home = Folder::new();
+        let why = |places: &Places| (places.closed(), places.why_none());
+        assert_eq!(why(&places(&home)), (0, NO_FOLDER));
+        home.folder(".claude");
+        assert_eq!(why(&places(&home)), (0, NO_FOLDER));
+        let named = |name: &str| Places {
+            config_dir: Some(home.path().join(name).into()),
+            ..places(&home)
+        };
+        assert_eq!(why(&named(".claude")), (0, NO_FOLDER));
+        assert_eq!(why(&named("another")), (0, NOT_THERE));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_closed_or_on_another_disk_is_there() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = Folder::new();
+        home.folder(".claude");
+        home.folder(".config");
+        home.link("disk/projects", ".claude/projects");
+        home.link("disk/claude", ".config/claude");
+        assert_eq!(places(&home).closed(), 2);
+        assert_eq!(places(&home).why_none(), CLOSED);
+        home.folder("disk/projects");
+        home.folder("disk/claude");
+        // One of them has no transcripts, and never had.
+        assert_eq!(places(&home).closed(), 0);
+        assert_eq!(places(&home).projects().len(), 1);
+
+        let open = |yes: bool| {
+            let mode = fs::Permissions::from_mode(if yes { 0o700 } else { 0 });
+            fs::set_permissions(home.path().join(".claude"), mode).unwrap();
+        };
+        open(false);
+        if fs::read_dir(home.path().join(".claude")).is_err() {
+            assert_eq!(places(&home).closed(), 1);
+            assert_eq!(places(&home).why_none(), CLOSED);
+        }
+        open(true);
     }
 
     #[test]

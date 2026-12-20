@@ -23,6 +23,11 @@ pub fn feedback(_text: &str, _verdict: Option<&str>) -> Passed {
     Passed::ToNobody
 }
 
+/// That code is not here either.
+pub fn clean(_text: &str, _home: &str) -> Option<String> {
+    None
+}
+
 pub fn store_failed(_error: &StoreError) {}
 
 #[cfg(feature = "self-update")]

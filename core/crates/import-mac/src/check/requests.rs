@@ -17,7 +17,7 @@ use crate::SOURCE;
 use crate::error::Result;
 use crate::known::{Known, every_fact, number};
 use crate::old::OldStore;
-use crate::requests::{Taken, Why, samples};
+use crate::requests::{Taken, Transcripts, Why, samples};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -50,8 +50,18 @@ pub struct Requests {
 
 impl Requests {
     pub fn holds(&self) -> bool {
+        self.is_sound() && self.unread() == 0
+    }
+
+    /// Whether all is as it should be that could be taken in.
+    pub fn is_sound(&self) -> bool {
         let all = [self.missing, self.wrong, self.less, self.more, self.uneven];
         all == [0; 5]
+    }
+
+    /// Rows that a later import decides on.
+    pub fn unread(&self) -> u64 {
+        self.left.get(&Why::Unread).copied().unwrap_or(0)
     }
 
     /// Rows that are here as they are there.
@@ -191,6 +201,7 @@ fn group(request: &Request) -> u64 {
 pub fn check(
     old: &OldStore,
     store: &dyn Store,
+    read: Transcripts,
     owners: &AccountLinks,
     before: &Days,
     readings: &mut Readings,
@@ -231,9 +242,11 @@ pub fn check(
         let row = Said::of(at, sample.model.as_deref(), &counts, By::OldStore);
         let name = number(&made.request);
         let is_first = !made.has_no_key || seen.insert(name);
-        match (made.taken(&here.known), here.requests.remove(&name)) {
+        match (made.taken(&here.known, read), here.requests.remove(&name)) {
+            (Taken::New | Taken::Left(Why::Unread), None) if !is_first => {
+                *found.left.entry(Why::Twice).or_default() += 1;
+            }
             (Taken::Left(why), None) => *found.left.entry(why).or_default() += 1,
-            (_, None) if !is_first => *found.left.entry(Why::Twice).or_default() += 1,
             (_, None) => found.missing += 1,
             (_, Some(said)) => {
                 found.compare(&row, &said);

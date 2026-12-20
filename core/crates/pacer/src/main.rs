@@ -58,6 +58,11 @@ impl Failure {
         &self.message
     }
 
+    /// The line that a command ends with.
+    fn said(&self) -> String {
+        format!("pacer: {}", safe::for_terminal(&self.message))
+    }
+
     /// The command makes no sense, so trying again is pointless.
     pub fn misused(message: impl Into<String>) -> Self {
         Self {
@@ -80,8 +85,7 @@ fn main() -> ExitCode {
     let done = args::read(lexopt::Parser::from_env()).and_then(run);
     let code = done.unwrap_or_else(|failure| {
         // Nobody is left to tell when this fails too.
-        let message = safe::for_terminal(&failure.message);
-        let _ = writeln!(io::stderr(), "pacer: {message}");
+        let _ = writeln!(io::stderr(), "{}", failure.said());
         failure.code
     });
     reports::end(code);
@@ -109,7 +113,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Help(text) => print(text),
         Command::Version => print(&version()),
         Command::Usage(asked) => print(&usage::run(&asked)?),
-        Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
+        Command::Daemon(asked) => daemon::run(&asked),
         Command::Update(words) => print(&update::run(words)?),
         Command::Online(words) => print(&online::run(words)?),
         Command::Projects(words) => print(&projects::run(words)?),

@@ -1,7 +1,8 @@
 //! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -33,7 +34,8 @@ const ENDING: Duration = Duration::from_millis(700);
 /// The zone is asked for anew after this long: a laptop travels.
 const ZONE_MS: i64 = 60 * 1000;
 
-pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
+/// Returns the exit code.
+pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     if asked.in_background {
         go_to_the_background()?;
     }
@@ -43,26 +45,22 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
     let here = Here::find();
     update::after_an_update();
     let places = locations()?;
-    keep_log_short(&places.data);
-    let socket = places.data.join(SOCKET);
-    let answering = end_when_asked(socket.clone(), asked.while_stdin_open)?;
+    let socket = Arc::new(Socket::at(places.data.join(SOCKET)));
+    let answering = end_when_asked(Arc::clone(&socket), asked.while_stdin_open)?;
     // Before the store, which may be what there is to tell about.
     let telling = Telling::start(&places, say);
     let Some(pacer) = open_when_it_can_be(here.as_ref().ok()) else {
-        return Ok(());
+        return Ok(0);
     };
     telling.knows(&pacer);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let _only = only_one(&pacer.data)
-        .map_err(|error| cannot("The data folder cannot be used", &error))?
-        .ok_or_else(|| {
-            // Not a failure to try again: a service that did would start this every few
-            // seconds for as long as the other one runs.
-            Failure::misused(format!(
-                "A daemon runs already for {}.",
-                pacer.data.display()
-            ))
-        })?;
+    let only =
+        only_one(&pacer.data).map_err(|error| cannot("The data folder cannot be used", &error))?;
+    let Some(_only) = only else {
+        return runs_already(&pacer.data);
+    };
+    // Not before that: the log is the other one's too, and what it said would be gone.
+    keep_log_short(&pacer.data);
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
     let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
     about.build = build();
@@ -88,10 +86,10 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         import: imported::last(&folder),
     }));
     let _ = answering.set(Arc::clone(&hub));
-    let door = Door::socket(&socket).map_err(|error| no_socket(&socket, &error))?;
+    let door = socket.open()?;
     let opened = Server::new(&hub).answer_at(door);
     opened.map_err(|error| cannot("The API cannot be started", &error))?;
-    say(&format!("Answering at {}.", socket.display()));
+    say(&format!("Answering at {}.", socket.path.display()));
     if let Err(error) = keep_port(&hub, port_again()) {
         let what = "No port is opened, whatever is set, as a thread cannot be started";
         say(&cannot(what, &error).message);
@@ -153,8 +151,76 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         },
         &hub,
     );
-    let _ = fs::remove_file(&socket);
-    Ok(())
+    socket.remove();
+    Ok(0)
+}
+
+/// Not a failure to try again: a service that did would start this every few seconds for as
+/// long as the other one runs. launchd does, so it is not said again where it was the last
+/// thing that was said, or the log would soon be full of it.
+fn runs_already(data: &Path) -> Result<u8, Failure> {
+    let failure = Failure::misused(format!("A daemon runs already for {}.", data.display()));
+    let was_said = log_ends_with(&data.join(LOG_FILE), &failure.said());
+    if was_said {
+        Ok(failure.code)
+    } else {
+        Err(failure)
+    }
+}
+
+/// Whether what this says goes to `log`, and `line` is the last one there.
+fn log_ends_with(log: &Path, line: &str) -> bool {
+    let ends = || -> io::Result<bool> {
+        let own = io::stderr().as_fd().try_clone_to_owned()?;
+        let (own, mut log) = (fs::File::from(own).metadata()?, fs::File::open(log)?);
+        let there = log.metadata()?;
+        let end = format!("\n{line}\n");
+        if (own.dev(), own.ino()) != (there.dev(), there.ino()) || there.len() < end.len() as u64 {
+            return Ok(false);
+        }
+        let mut last = vec![0; end.len()];
+        log.seek(SeekFrom::End(-(end.len() as i64)))?;
+        log.read_exact(&mut last)?;
+        Ok(last == end.as_bytes())
+    };
+    ends().unwrap_or(false)
+}
+
+/// Where commands ask the daemon.
+struct Socket {
+    path: PathBuf,
+    /// Which file it is, once it is there.
+    made: OnceLock<(u64, u64)>,
+}
+
+impl Socket {
+    fn at(path: PathBuf) -> Self {
+        Self {
+            path,
+            made: OnceLock::new(),
+        }
+    }
+
+    fn number(&self) -> Option<(u64, u64)> {
+        let file = fs::symlink_metadata(&self.path).ok()?;
+        Some((file.dev(), file.ino()))
+    }
+
+    fn open(&self) -> Result<Door, Failure> {
+        let door = Door::socket(&self.path).map_err(|error| no_socket(&self.path, &error))?;
+        if let Some(number) = self.number() {
+            let _ = self.made.set(number);
+        }
+        Ok(door)
+    }
+
+    /// Only its own: where the folder was deleted and made anew, the next daemon may answer
+    /// there already.
+    fn remove(&self) {
+        if self.made.get().copied() == self.number() {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Nobody is there to be told by anything else than the log, so it is open before anything
@@ -252,7 +318,7 @@ fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
 /// Called before any thread is started, as this must be. What is told of `answering` has to
 /// finish something first. `while_stdin_open`: the end of that asks for the end too.
 fn end_when_asked(
-    socket: PathBuf,
+    socket: Arc<Socket>,
     while_stdin_open: bool,
 ) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
     let cannot = |error: &dyn std::fmt::Display| {
@@ -264,7 +330,7 @@ fn end_when_asked(
         if let Some(hub) = ending.get() {
             hub.stop();
             SystemClock.sleep(ENDING);
-            let _ = fs::remove_file(&socket);
+            socket.remove();
         }
         process::exit(0);
     });

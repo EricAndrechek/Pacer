@@ -186,7 +186,10 @@ impl<'a> Gathered<'a> {
             Ok(Some(opened)) => opened,
             Ok(None) => return Ok(()),
             Err(error) => {
-                self.pass.unread += u64::from(is_there(&error));
+                match is_there(&error) {
+                    true => self.pass.unread += 1,
+                    false => self.pass.gone += 1,
+                }
                 return Ok(());
             }
         };
@@ -321,7 +324,7 @@ mod tests {
         files: &[Transcript],
         from: &[Checkpoint],
         readers: usize,
-    ) -> (usize, Vec<String>, u64) {
+    ) -> (usize, Vec<String>, [u64; 2]) {
         let (mut facts, mut items) = (0, Vec::new());
         let writer = WriterId::new("w1");
         let with = With {
@@ -334,7 +337,8 @@ mod tests {
             Ok(())
         });
         items.sort();
-        (facts, items, pass.unwrap().unread)
+        let pass = pass.unwrap();
+        (facts, items, [pass.unread, pass.gone])
     }
 
     #[test]
@@ -355,8 +359,8 @@ mod tests {
         fs::remove_file(&files[7].path).unwrap();
         fs::create_dir(&files[7].path).unwrap();
         for readers in [1, 4] {
-            let (facts, items, unread) = read_all(&files, &[], readers);
-            assert_eq!((facts, unread), (18, 1));
+            let (facts, items, not_read) = read_all(&files, &[], readers);
+            assert_eq!((facts, not_read), (18, [1, 1]));
             assert!(!items.contains(&files[3].path.display().to_string()));
         }
 

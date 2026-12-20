@@ -9,6 +9,7 @@
 //! - `gaps`: what was written and is in no total.
 //! - `ledger`, `answers`: what `pacer_ports` asks for.
 
+use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -20,7 +21,7 @@ use pacer_domain::{
 };
 use pacer_ports::{
     Answer, Cursor, FolderLooks, Ledger, Missed, Readings, Revision, SessionQuery, SessionSummary,
-    Store, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
+    Store, StoreError, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
 };
 use rusqlite::Connection;
 
@@ -59,10 +60,17 @@ pub use file::{SCHEMA, is_older};
 /// Connections kept for the next question. Each holds up to 2 MB of pages.
 const KEPT: usize = 2;
 
+const ANOTHER_STORE: StoreError = StoreError::Failed {
+    what: "writing to the store, as another one lies there now,",
+    code: None,
+};
+
 pub struct SqliteStore {
     folder: PathBuf,
     id: WriterId,
     was_older: bool,
+    /// The file that was opened ([`file::number`]).
+    opened: Option<(u64, u64)>,
     readers: Mutex<Vec<Reader>>,
 }
 
@@ -81,6 +89,8 @@ impl SqliteStore {
             folder: folder.to_owned(),
             id: WriterId::new(""),
             was_older: false,
+            // Before it is read: where another one takes its place now, that is noticed.
+            opened: file::number(&file::path(folder)).ok(),
             readers: Mutex::default(),
         };
         // An older store opens too: a writer can bring it up to date.
@@ -101,6 +111,16 @@ impl SqliteStore {
     /// somebody who may write has brought it up to date.
     pub fn was_older(&self) -> bool {
         self.was_older
+    }
+
+    /// Whether the file that was opened does not lie at its path any more: it was moved or
+    /// deleted, or there is another one. What is open goes on to be read from the old one.
+    /// A disk that only does not answer says nothing.
+    pub fn is_gone(&self) -> bool {
+        match file::number(&file::path(&self.folder)) {
+            Ok(there) => self.opened.is_some_and(|opened| opened != there),
+            Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        }
     }
 
     /// Reads the whole file and looks for damage. Takes about a second for each few
@@ -129,7 +149,7 @@ impl SqliteStore {
             }
             Ok(answer)
         };
-        answer().map_err(|error| error.during(what))
+        answer().map_err(|error| error.while_opening(what, || file::has_no_room(&self.folder)))
     }
 
     fn readers(&self) -> MutexGuard<'_, Vec<Reader>> {
@@ -179,10 +199,19 @@ impl Store for SqliteStore {
         let lock = lock::WriterLock::take(&self.folder, role)?;
         let open = || -> Result<Connection> {
             let db = file::write(&file::path(&self.folder))?;
+            // What is written names this store's writer, and in another one nobody knows whose
+            // logins those are. A copy of this one that was put back is this one.
+            let id: String = db.query_row("SELECT id FROM meta", [], |row| row.get(0))?;
+            if id != self.id.as_str() {
+                return Err(ANOTHER_STORE.into());
+            }
             file::bring_up_to_date(&db, file::STEPS)?;
             Ok(db)
         };
-        let db = open().map_err(|error: Error| error.during("opening the store to write"))?;
+        let db = open().map_err(|error: Error| {
+            let has_no_room = || file::has_no_room(&self.folder);
+            error.while_opening("opening the store to write", has_no_room)
+        })?;
         Ok(Box::new(ledger::SqliteLedger::new(db, lock)))
     }
 }
