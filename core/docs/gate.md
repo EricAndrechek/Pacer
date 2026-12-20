@@ -58,8 +58,9 @@ vectors hold every line whole.
 - `pacer feedback [--local] [--] TEXT` adds a line to `feedback.jsonl`: `ts`, `text`, `version`,
   `cwd`, `stateFile`, `sessionId` and `lastVerdict`, what that file holds. Only its first words can
   be options. Where [reports](reports.md) are sent, the text is sent too, and otherwise the answer
-  has a link that files it as an issue on GitHub. Exit 0 also when nothing was sent, 1 without a
-  text.
+  has a link that files it as an issue on GitHub. Everybody can read that, so its text is cleaned
+  like the one that is sent, and a build without that code leaves it out. Exit 0 also when nothing
+  was sent, 1 without a text.
 - `pacer` alone is `pacer report` once there is a store, and the list of commands before.
 
 What agents are told of all this is the skill in `core/plugins/claude-agents/skills/pacer`, and

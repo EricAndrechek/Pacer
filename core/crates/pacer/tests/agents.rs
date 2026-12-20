@@ -117,6 +117,34 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert_eq!(lines[1]["text"], "--help");
 }
 
+/// Third review, finding 6. Anybody can read an issue once it is filed.
+#[test]
+fn the_link_to_an_issue_names_nobody() {
+    let home = Home::new();
+    let pace = home.path(".claude/pace");
+    fs::create_dir_all(&pace).unwrap();
+    let verdict = "{\n  \"status\": \"paused\",\n  \"model\": \"opus\",\n  \
+                   \"note\": \"5h of bob@acme.example at 97%\"\n}\n";
+    fs::write(pace.join("state-session-0a1b2c3d.json"), verdict).unwrap();
+    let mine = home.path("code/acme").display().to_string();
+    let key = format!("sk-ant-oat01-{}", "Ab1_".repeat(20));
+    let text = format!("in {mine} and /Users/alice/code/globex alice@acme.example {key} said GO");
+    for more in ["", "--local "] {
+        let done = run(&home, &format!("feedback {more}{text}"), &[]);
+        let said = out(&done);
+        let (_, link) = said.split_once("\nhttps://").expect("a link");
+        for secret in ["alice", "acme.example", "bob", "Ab1_", "oat01"] {
+            assert!(!link.contains(secret), "{secret}: {link}");
+        }
+        assert!(!link.contains(&mine.replace('/', "%2F")), "{link}");
+        assert!(link.contains("in%20~%2Fcode%2Facme%20and"), "{link}");
+        assert!(link.contains("said%20GO"), "{link}");
+    }
+    // Here all of it stays as it was said.
+    let kept = fs::read_to_string(pace.join("feedback.jsonl")).unwrap();
+    assert_eq!(kept.matches(&key).count(), 2);
+}
+
 #[test]
 fn feedback_that_says_nothing_is_not_kept() {
     let home = Home::new();
