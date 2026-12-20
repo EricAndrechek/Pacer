@@ -166,11 +166,11 @@ struct CheckInTests {
 
     @Test func whatSomebodyChoseIsCountedWhereItNamesAModel() {
         let store = Self.defaults()
-        store.set("icon,scoped_pct:Fable,today_cost", forKey: PacerPreferenceKeys.menuBarChips)
+        store.set("icon,scoped_pct:Fable,today_cost,account_pct:acme|seven_day", forKey: PacerPreferenceKeys.menuBarChips)
         store.set("ring_fill", forKey: PacerPreferenceKeys.menuBarIconStyle)
         store.set("/Users/alice/secret", forKey: PacerPreferenceKeys.timeRange)
         #expect(CheckIn.choices(store) == [
-            "settings.menu_bar_chips": .string("icon,today_cost"), "settings.menu_bar_scoped_chips": .int(1),
+            "settings.menu_bar_chips": .string("icon,today_cost"), "settings.menu_bar_scoped_chips": .int(2),
             "settings.menu_bar_icon_style": .string("ring_fill"), "settings.time_range": .string("other"),
             "setup.state": .string(SetupState.now(in: store).rawValue),
         ])

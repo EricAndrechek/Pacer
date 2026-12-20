@@ -4,10 +4,11 @@ import PacerCore
 /// The part of the check-in that the app knows by itself.
 extension CheckIn {
     /// What somebody chose for what the app draws, and how far setting up has come. No free text: a
-    /// chip for one model has the model's name in it, so those are only counted.
+    /// chip for one model has the model's name in it, and one for an account its id, so those are only
+    /// counted.
     public static func choices(_ store: UserDefaults) -> Telemetry.Attributes {
         let chips = (store.string(forKey: PacerPreferenceKeys.menuBarChips) ?? "").split(separator: ",")
-        let usual = chips.filter { !$0.hasPrefix("scoped_pct:") }
+        let usual = chips.filter { AnalyticsSettings.builtInChips.contains(String($0)) }
         func word(_ key: String, of words: Set<String>) -> Telemetry.Value {
             .string(AnalyticsSettings.sendable(store.string(forKey: key), policy: .fixed(words)) ?? "default")
         }
