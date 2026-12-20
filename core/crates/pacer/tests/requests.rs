@@ -411,6 +411,70 @@ fn a_shell_and_an_organization_have_a_say() {
     assert_eq!(sends(&home), None);
 }
 
+/// An app or a shell that a session of Claude Code's started has the variable that turns
+/// telemetry on from there, and no other. Pacer's own lines may be what it is from.
+#[test]
+fn what_a_session_passes_on_is_nobodys_word() {
+    let home = home(SETTINGS);
+    let within = |line: &str| {
+        let mut command = command(&home, line);
+        command.env("CLAUDECODE", "1");
+        let ended = command.env("CLAUDE_CODE_ENABLE_TELEMETRY", "1").output();
+        common::answer(&ended.unwrap())
+    };
+    text(&home, YES);
+    text(&home, REMOVE);
+    assert_eq!(sends(&home), None);
+    within(ASKED);
+    assert!(sends(&home).is_some());
+
+    // Where the person's shell turned it on, its files say what it is for.
+    text(&home, REMOVE);
+    let theirs = "export CLAUDE_CODE_ENABLE_TELEMETRY=1\n";
+    fs::write(home.path(".zshrc"), theirs).unwrap();
+    let said = within(ASKED);
+    let why = "“CLAUDE_CODE_ENABLE_TELEMETRY” is set in ~/.zshrc, so Pacer leaves";
+    assert!(said.contains(why), "{said}");
+    assert_eq!(sends(&home), None);
+}
+
+/// Each word that a program hears of why they are not told.
+#[test]
+fn a_program_hears_whether_they_are_told_and_why_not() {
+    let home = home(SETTINGS);
+    let of = |command: &mut Command| {
+        let said: Value = serde_json::from_slice(&command.output().unwrap().stdout).unwrap();
+        said["requests"].clone()
+    };
+    let told = |words: &str| {
+        let line = format!("setup --json --no-service --limits --no-agents {words}");
+        command(&home, &line)
+    };
+    const ON: &str = "--background-requests";
+    // Nothing speaks against it, and nobody has said yes.
+    assert_eq!(of(&mut told(ON)), json!({"on": false}));
+    let off = json!({"on": false, "why": "declined"});
+    assert_eq!(of(&mut told("--yes --no-background-requests")), off);
+    let yes = "--yes --background-requests";
+    assert_eq!(of(&mut told(yes)), json!({"on": true}));
+
+    let mut in_shell = told(yes);
+    in_shell.env("OTEL_LOGS_EXPORTER", "otlp");
+    let other = json!({"on": false, "why": "other", "name": "OTEL_LOGS_EXPORTER"});
+    assert_eq!(of(&mut in_shell), other);
+    let theirs = json!({"env": {"OTEL_LOGS_EXPORTER": "otlp"}}).to_string();
+    fs::write(settings(&home), theirs).unwrap();
+    let mut in_file = other.clone();
+    in_file["path"] = "~/.claude/settings.json".into();
+    assert_eq!(of(&mut told(yes)), in_file);
+
+    fs::write(settings(&home), SETTINGS).unwrap();
+    let mut alone = told(yes);
+    alone.env_remove("PACER_TEST_LISTENER");
+    let why = json!({"on": false, "why": "no-service"});
+    assert_eq!(of(&mut alone), why);
+}
+
 /// Dotfiles are shared between computers, and with everybody. Where there is no Pacer, the
 /// command gives no headers and says nothing.
 #[test]

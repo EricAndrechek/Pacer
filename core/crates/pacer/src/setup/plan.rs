@@ -126,6 +126,14 @@ impl Plan {
             && !self.settings.iter().any(|(_, _, need)| is_change(need))
     }
 
+    /// Somebody asked for them by name, and nobody would listen.
+    fn are_asked_for_in_vain(&self) -> bool {
+        let not = requests::Not::NoService {
+            are_asked_for: true,
+        };
+        self.requests == Requests::Off(not)
+    }
+
     /// Something that only the person can do.
     pub fn leaves_work(&self) -> bool {
         let by_hand = |need: &Need| matches!(need, Need::ByHand { .. });
@@ -136,7 +144,7 @@ impl Plan {
             )
             || self.tells_nothing
             || self.agents_missing
-            || self.requests == Requests::Off(Some(requests::Not::NoService))
+            || self.are_asked_for_in_vain()
             || self.step_missing && self.step == Some(Why::Asked)
     }
 }

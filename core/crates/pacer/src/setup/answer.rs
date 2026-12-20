@@ -11,6 +11,7 @@ use super::claude::{Claude, Need};
 use super::options::Options;
 use super::plan::Plan;
 use super::record::Record;
+use super::requests::{Not, Other, Requests};
 use super::service::on_path;
 use super::{Here, SystemClock, apply, carried, find, note_declined, say};
 use crate::open::VERSION;
@@ -33,6 +34,7 @@ struct Answer {
     command: Option<Command>,
     limits: Switch,
     agents: Switch,
+    requests: Telling,
     /// Whether a statusline has Pacer's step in front of it.
     statusline_step: bool,
     changes: Vec<Change>,
@@ -55,6 +57,23 @@ struct Command {
 struct Switch {
     on: bool,
     /// Why it does not work though it is on, or would not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trouble: Option<String>,
+}
+
+/// Whether Claude Code tells of each request it makes.
+#[derive(Debug, Default, Serialize)]
+struct Telling {
+    on: bool,
+    /// Why it does not, or would not from then on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    why: Option<&'static str>,
+    /// What somebody else's telemetry is known by, and the file it is in unless that is the
+    /// environment of this process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
 }
@@ -177,6 +196,7 @@ fn answer(here: &Here, plan: &Plan, done: Option<&apply::Done>) -> Answer {
                 Some(_) => of_any_plugin(here, plan),
             },
         },
+        requests: telling(here, plan, &claude),
         changes,
         by_hand,
         own_files: plan.copies.then(|| here.short(&here.data)),
@@ -184,6 +204,33 @@ fn answer(here: &Here, plan: &Plan, done: Option<&apply::Done>) -> Answer {
             is_all: done.is_all() && !plan.leaves_work(),
             failed: failed(here, done),
         }),
+    }
+}
+
+fn telling(here: &Here, plan: &Plan, claude: &Claude) -> Telling {
+    let trouble = plan.requests_trouble.as_ref();
+    let found = Telling {
+        on: claude.tells(),
+        trouble: trouble.map(|why| format!("Pacer cannot listen for them: {why}.")),
+        ..Telling::default()
+    };
+    let (why, other) = match &plan.requests {
+        Requests::Off(Not::Declined) => ("declined", None),
+        Requests::Off(Not::Old) => ("old", None),
+        Requests::Off(Not::NoService { .. }) => ("no-service", None),
+        Requests::Off(Not::Other(Other { name, file })) => ("other", Some((name, file.as_ref()))),
+        // Of several folders one can have telemetry of its own.
+        Requests::On(..) | Requests::AsIs => match plan.apart.first() {
+            Some((path, name)) => ("other", Some((name, Some(path)))),
+            None => return found,
+        },
+    };
+    let (name, path) = other.unzip();
+    Telling {
+        why: Some(why),
+        name: name.cloned(),
+        path: path.flatten().map(|path| here.short(path)),
+        ..found
     }
 }
 

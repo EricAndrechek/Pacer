@@ -14,42 +14,93 @@ use pacer_platform_native::files::user;
 use pacer_ports::Secret;
 use pacer_source_claude::settings::{Address, ENABLE, Sends, is_about_telemetry};
 
-use super::Here;
 use super::claude::Claude;
 use super::options::Options;
 use super::record::Record;
+use super::{Here, startup};
 
 /// Somebody else's setting of telemetry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Other {
     pub name: String,
-    /// `None` when this shell has it.
+    /// `None` when this process's environment has it.
     pub file: Option<PathBuf>,
+}
+
+/// What the environment has of it.
+#[derive(Debug, PartialEq, Eq)]
+enum Found {
+    Nothing,
+    Theirs(String),
+    /// It is on in the session of Claude Code's that this runs in, and nothing says by whom.
+    OfASession,
 }
 
 impl Other {
     /// In this shell. Claude Code has what the shell has that starts it, and its settings
     /// go before that: what somebody set up there would go quiet.
-    pub fn here(claude: &Claude) -> Option<Self> {
-        Self::among(std::env::vars_os().map(|(name, _)| name), claude.tells())
-    }
-
-    /// With Pacer's own in the settings, Claude Code passes the one that turns telemetry on
-    /// to everything that it starts, this perhaps too, and none of the others.
-    fn among(names: impl Iterator<Item = OsString>, is_told: bool) -> Option<Self> {
-        let mut names = names.filter_map(|name| name.into_string().ok());
-        let name = names.find(|name| is_about_telemetry(name) && !(is_told && name == ENABLE))?;
-        Some(Self { name, file: None })
+    ///
+    /// Within a session it is hard to tell. Claude Code passes [`ENABLE`] on to all that it
+    /// starts, an app too, and keeps every `OTEL_…` to itself. So that one alone can be Pacer's
+    /// own, from before its lines were taken out: to leave telemetry alone for that would have
+    /// setup do nothing until the last such session is over. It can also be the person's, from
+    /// the shell that they started Claude Code in, and that would go quiet. Then it is in one
+    /// of the files that set up their shells, so those are asked.
+    pub fn here(here: &Here, claude: &Claude) -> Option<Self> {
+        match Found::among(std::env::vars_os(), claude.tells()) {
+            Found::Nothing => None,
+            Found::Theirs(name) => Some(Self { name, file: None }),
+            Found::OfASession => {
+                let zdotdir = std::env::var_os("ZDOTDIR").map(PathBuf::from);
+                let found = startup::telemetry(&here.places.home, zdotdir.as_deref());
+                found.map(|(name, file)| Self {
+                    name,
+                    file: Some(file),
+                })
+            }
+        }
     }
 }
+
+impl Found {
+    fn among(all: impl Iterator<Item = (OsString, OsString)>, is_told: bool) -> Self {
+        let (mut is_session, mut enabled) = (false, None);
+        for (name, value) in all {
+            let Ok(name) = name.into_string() else {
+                continue;
+            };
+            match name.as_str() {
+                SESSION => is_session = true,
+                ENABLE => enabled = Some(value),
+                _ if is_about_telemetry(&name) => return Self::Theirs(name),
+                _ => {}
+            }
+        }
+        match enabled {
+            // With Pacer's in the settings it is Pacer's, as they go before the shell.
+            Some(_) if is_told => Self::Nothing,
+            // Pacer turns it on and never off.
+            Some(value) if is_session && value == "1" => Self::OfASession,
+            Some(_) => Self::Theirs(ENABLE.to_owned()),
+            None => Self::Nothing,
+        }
+    }
+}
+
+/// In everything that a session of Claude Code's starts, and nowhere else.
+const SESSION: &str = "CLAUDECODE";
 
 /// Why they stay uncounted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Not {
+    /// The person said so.
+    Declined,
+    /// This Claude Code does not say which request it was, so none could be counted.
+    Old,
     /// Telemetry is somebody else's already.
     Other(Other),
-    /// They were asked for, and nobody would listen.
-    NoService,
+    /// Nobody would listen.
+    NoService { are_asked_for: bool },
 }
 
 /// What is to be so in every settings file where nothing speaks against it.
@@ -58,7 +109,7 @@ pub enum Requests {
     /// As it is there: it cannot be known from here whether it is right.
     AsIs,
     /// Not told, and what is there of it goes.
-    Off(Option<Not>),
+    Off(Not),
     On(Arc<Intake>, Headers),
 }
 
@@ -83,24 +134,25 @@ pub fn decide(
 ) -> io::Result<Requests> {
     let is_asked = options.background_requests == Some(true);
     if !is_asked && (record.requests_declined || options.background_requests == Some(false)) {
-        return Ok(Requests::Off(None));
+        return Ok(Requests::Off(Not::Declined));
     }
     match listener {
         // Who asks for them by name knows that somebody listens, as the Mac app does. And what is
         // there already is put right where it has to be.
         Listener::Unknown if !is_asked && !claude.tells() => return Ok(Requests::AsIs),
-        Listener::None => return Ok(Requests::Off(is_asked.then_some(Not::NoService))),
+        Listener::None => {
+            return Ok(Requests::Off(Not::NoService {
+                are_asked_for: is_asked,
+            }));
+        }
         Listener::Runs | Listener::Unknown => {}
     }
-    // Such a Claude Code does not say which request it was, so none could be counted.
     if claude.is_old().is_some() {
-        return Ok(Requests::Off(None));
+        return Ok(Requests::Off(Not::Old));
     }
-    if let Some(other) = &claude.telemetry {
-        return Ok(Requests::Off(Some(Not::Other(other.clone()))));
-    }
-    if let Some(other) = Other::here(claude) {
-        return Ok(Requests::Off(Some(Not::Other(other))));
+    let other = claude.telemetry.clone();
+    if let Some(other) = other.or_else(|| Other::here(here, claude)) {
+        return Ok(Requests::Off(Not::Other(other)));
     }
     intake(&here.data).map(|intake| Requests::On(Arc::new(intake), headers(here)))
 }
@@ -168,13 +220,29 @@ mod tests {
 
     #[test]
     fn a_variable_of_the_shell_is_seen_by_its_name() {
-        let among = |names: &[&str], is_told| {
-            Other::among(names.iter().map(OsString::from), is_told).map(|other| other.name)
+        let among = |all: &[(&str, &str)], is_told| {
+            let all = all.iter().map(|(name, value)| (name.into(), value.into()));
+            Found::among(all, is_told)
         };
-        assert_eq!(among(&["PATH", "HOTEL"], false), None);
-        assert_eq!(among(&["PATH", ENABLE], false).as_deref(), Some(ENABLE));
-        assert_eq!(among(&["PATH", ENABLE], true), None);
-        let theirs = among(&[ENABLE, "OTEL_LOGS_EXPORTER"], true);
-        assert_eq!(theirs.as_deref(), Some("OTEL_LOGS_EXPORTER"));
+        let theirs = |name: &str| Found::Theirs(name.to_owned());
+        const OTHER: &str = "OTEL_LOGS_EXPORTER";
+        assert_eq!(
+            among(&[("PATH", ""), ("HOTEL", "1")], false),
+            Found::Nothing
+        );
+        assert_eq!(among(&[("PATH", ""), (ENABLE, "1")], false), theirs(ENABLE));
+        assert_eq!(among(&[("PATH", ""), (ENABLE, "1")], true), Found::Nothing);
+        let both = [(ENABLE, "1"), (OTHER, "otlp")];
+        assert_eq!(among(&both, true), theirs(OTHER));
+
+        let within = |more: &[(&'static str, &'static str)], is_told| {
+            among(&[&[(SESSION, "1")], more].concat(), is_told)
+        };
+        assert_eq!(within(&[], false), Found::Nothing);
+        assert_eq!(within(&[(ENABLE, "1")], false), Found::OfASession);
+        assert_eq!(within(&[(ENABLE, "1")], true), Found::Nothing);
+        assert_eq!(within(&[(ENABLE, "0")], false), theirs(ENABLE));
+        // Somebody gave it one in this very shell.
+        assert_eq!(within(&both, false), theirs(OTHER));
     }
 }
