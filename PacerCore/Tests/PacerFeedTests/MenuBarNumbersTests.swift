@@ -133,8 +133,14 @@ import Testing
     // MARK: - The accounts in the menu
 
     private func blocks(_ accounts: String, scope: String? = nil) async throws -> ([MenuBlock], [String]) {
-        try await asking({ request in
-            request.answer(body: request.path == "/v1/accounts" ? accounts : Self.recorded("snapshot.json"))
+        let week = Self.window("seven_day", "7-day", "weekly", 12)
+        let limits = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"account":"c","limits":{"sevenDay":\#(week)}}]}"#
+        return try await asking({ request in
+            switch request.path {
+            case "/v1/accounts": request.answer(body: accounts)
+            case "/v1/limits": request.answer(body: limits)
+            default: request.answer(body: Self.recorded("snapshot.json"))
+            }
         }) { try await MenuBlock.read($0, .init(scope: scope, opening: 1)) }
     }
 
@@ -172,10 +178,28 @@ import Testing
         #expect(questions.last == "/v1/snapshot?account=b")
     }
 
-    @Test func accountsThatAreWorkedOnAtOnceHaveABlockEach() async throws {
+    /// The daemon's order, and one question for the limits of all of them.
+    @Test func whereSessionsHaveLoginsOfTheirOwnEveryAccountHasABlock() async throws {
+        let (blocks, questions) = try await blocks(
+            Self.accounts("concurrent", [("b", false, 0), ("a", true, 1), ("c", false, 2)]), scope: "b")
+        #expect(blocks.map(\.id) == ["b", "a", "c"])
+        #expect(blocks.map(\.name) == ["Login b", "Login a", "Login c"])
+        #expect(blocks.map(\.signedIn) == [nil, true, nil])
+        // One that was never read has its bars without a number, and Ultra has no session.
+        #expect(blocks.map { $0.windows.map(\.usedPercentage) } == [[nil, nil], [nil, nil], [12]])
+        #expect(questions == ["/v1/accounts", "/v1/limits"])
+    }
+
+    @Test func elseThoseThatAreWorkedOnAtOnce() async throws {
         let (blocks, _) = try await blocks(
-            Self.accounts("concurrent", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
+            Self.accounts("sequential", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
         #expect(blocks.map(\.id) == ["a", "c"])
         #expect(blocks.map(\.signedIn) == [true, nil])
+    }
+
+    @Test func oneAccountNeedsNoNameWithLoginsOfTheirOwnEither() async throws {
+        let (blocks, questions) = try await blocks(Self.accounts("concurrent", [("a", true, 1)]))
+        #expect(blocks.map(\.name) == [nil])
+        #expect(questions == ["/v1/accounts", "/v1/snapshot"])
     }
 }

@@ -81,24 +81,27 @@ final class StatusItem: NSObject, NSMenuDelegate {
         menu.addItem(content)
         menu.addItem(.separator())
 
+        // The actions are called `menu…` because macOS puts a symbol of its own beside an item whose
+        // action has a name that it knows, as `openSettings` a gear, which indents all the others.
+        // No item here has one.
         func add(_ title: String, _ action: Selector, key: String = "") {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.target = self
             menu.addItem(item)
         }
-        add("Open Pacer", #selector(openPacer))
-        add("Settings…", #selector(openSettings), key: ",")
-        add(FeedbackCopy.menuItem, #selector(sendFeedback))
+        add("Open Pacer", #selector(menuOpenPacer))
+        add("Settings…", #selector(menuOpenSettings), key: ",")
+        add(FeedbackCopy.menuItem, #selector(menuSendFeedback))
         menu.addItem(.separator())
         versionLine.isEnabled = false
         updateLine.target = self
-        updateLine.action = #selector(installUpdate)
+        updateLine.action = #selector(menuInstallUpdate)
         refreshVersion()
         for line in [versionLine, updateLine] {
             line.menu?.removeItem(line)
             menu.addItem(line)
         }
-        add("Quit Pacer", #selector(quit), key: "q")
+        add("Quit Pacer", #selector(menuQuit), key: "q")
         return menu
     }
 
@@ -137,31 +140,31 @@ final class StatusItem: NSObject, NSMenuDelegate {
         AppPresenceTracker.shared.menu(open: false)
     }
 
-    @objc private func openPacer() {
+    @objc private func menuOpenPacer() {
         TelemetryCounters.add("ui.menu.item.open_pacer")
         Analytics.capture(.menubarItemClicked(.openPacer))
         actions.openPacer()
     }
 
-    @objc private func openSettings() {
+    @objc private func menuOpenSettings() {
         TelemetryCounters.add("ui.menu.item.settings")
         Analytics.capture(.menubarItemClicked(.settings))
         actions.openSettings()
     }
 
-    @objc private func sendFeedback() {
+    @objc private func menuSendFeedback() {
         TelemetryCounters.add("ui.menu.item.report_problem")
         Analytics.capture(.menubarItemClicked(.reportProblem))
         FeedbackWindow.shared.show(from: .statusMenu)
     }
 
-    @objc private func installUpdate() {
+    @objc private func menuInstallUpdate() {
         TelemetryCounters.add("ui.menu.item.install_update")
         Analytics.capture(.menubarItemClicked(.installUpdate))
         UpdateStatus.shared.installNow()
     }
 
-    @objc private func quit() {
+    @objc private func menuQuit() {
         Analytics.capture(.menubarItemClicked(.quit))
         // lint:allow terminate-call an NSMenu action, called from event handling
         NSApp.terminate(nil)

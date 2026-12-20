@@ -101,20 +101,22 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
     /// Before the first answer: the two limits that every plan has, without a number.
     public static let unread = MenuBlock(id: "", name: nil, signedIn: nil, windows: MenuBarWindows.unread)
 
-    /// One block for each account when several are worked on at once, as then each has limits that
-    /// can stop somebody. Else one, of the account that is looked at or logged in.
+    /// One block for each account where sessions have logins of their own, as then each of them can
+    /// be the next one that somebody works on. One for each that is worked on when that is several at
+    /// once, as then each has limits that can stop somebody. Else one, of the account that is looked
+    /// at or logged in: a second one would be noise in what is read at a glance.
     public static func read(_ daemon: PacerClient, _ question: Question) async throws -> [MenuBlock] {
         let answer = try await daemon.accounts()
         let known = answer.accounts.filter { !$0.unattributed }
-        if answer.parallelism == "concurrent" {
-            let used = known.filter { $0.isActive || ($0.activeSessions ?? 0) > 0 }
-            var blocks: [MenuBlock] = []
-            for account in used {
-                blocks.append(MenuBlock(
+        let used = known.filter { $0.isActive || ($0.activeSessions ?? 0) > 0 }
+        let each = answer.parallelism == "concurrent" ? known : used
+        if each.count > 1 {
+            let limits = try await daemon.limits().accounts
+            return each.map { account in
+                MenuBlock(
                     id: account.id, name: account.label, signedIn: account.isActive ? true : nil,
-                    windows: try await daemon.snapshot(account: account.id).limits.items))
+                    windows: limits.first { $0.account == account.id }?.limits.items ?? MenuBarWindows.unread)
             }
-            if blocks.count > 1 { return blocks }
         }
         let shown = known.first { $0.id == (question.scope ?? answer.activeAccountId) }
         let name = known.count > 1 ? shown?.label : nil
