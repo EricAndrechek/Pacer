@@ -35,7 +35,7 @@ use pacer_reports::state::Kept;
 use pacer_reports::words::{Command, PauseEnd, Timed, Verdict, Version};
 
 use crate::gate::Passed;
-use crate::open::VERSION;
+use crate::open::{VERSION, trial};
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
@@ -245,14 +245,6 @@ fn addresses() -> Where {
         sentry: Sentry::read(&given("SENTRY_DSN", option_env!("PACER_SENTRY_DSN"))),
         posthog: PostHog::read(&token, &host),
     }
-}
-
-/// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
-/// for it is missing.
-pub fn trial(name: &str) -> Option<String> {
-    let is_one = cfg!(any(debug_assertions, pacer_trial));
-    let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
-    value.ok()
 }
 
 /// Where a test wants to see what happens when this goes wrong: `PACER_TEST_PANIC=errands`,

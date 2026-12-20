@@ -26,8 +26,8 @@ use pacer_reports::tally::Tally;
 use pacer_reports::words::Timed;
 
 use super::day::Asked;
-use super::{folder, off_by_variable, problem, store_failed, switches, teller, trial, trial_panic};
-use crate::open::Pacer;
+use super::{folder, off_by_variable, problem, store_failed, switches, teller, trial_panic};
+use crate::open::{Pacer, trial};
 use crate::usage;
 
 /// From one look at whether there is something to send to the next.
