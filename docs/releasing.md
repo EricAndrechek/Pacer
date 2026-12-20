@@ -649,6 +649,27 @@ version in build A and the new one in B and C, in full and by delta:
 gh workflow run update-e2e.yml --ref <branch> -f scenarios=all -f client_sparkle=2.10.1
 ```
 
+### The published release updating itself to a build of the branch
+
+The test above is a stand-in app between test builds. The Pacer that people run, with its own Sparkle
+and its own rules for when to install, takes only an archive that the release key signed, so only a
+manual run of `release.yml` can try it: its last step, "Update from the published release (dry run)"
+(`bin/update-from-release.sh`, 25 minutes at most), after "Clean up keys and ephemeral keychain", so
+that the step has no key, no token and no keychain. It installs the newest release from its public
+DMG into `/Applications`, with a home of invented transcripts (`bin/dev-invented.py --into-home`) and an
+alert for a day's cost set the way 0.9 keeps it. `/etc/hosts` sends the site, raw.githubusercontent.com
+and the hosts of Sentry and PostHog to 127.0.0.1 and telemetry is off, so no request of it is counted as
+a person's Mac. The appcast with the run's DMG is served at `https://localhost:8472/` under a
+certificate made in the job and trusted on that runner only (0.9 has no exception for http), and
+`SUFeedURL` is set by `defaults write`. Nobody clicks: with the dashboard closed the app installs by
+itself ten minutes after it started (`UpdateInstallPolicy`, "no window"); when it has downloaded the
+update and not installed it by minute 13, it is quit with the quit Apple event, which Sparkle installs
+at, and the log says which of the two it was. Then every check prints ok or FAIL: the new version,
+signed and notarized; the app runs; `pacerd` answers; the new engine counts the old history to the
+same totals by day and model (the old ones from the old store, or from `pacer usage` where the old
+program has it); the old store is where it was; the alert is still set and `pacer import mac-store`
+takes it in; no crash report; no `[Hang]` since the update. A failure prints the end of both logs.
+
 ### Pulling a bad release
 
 1. **Take its item out of the appcast**, so Sparkle stops offering it: delete
