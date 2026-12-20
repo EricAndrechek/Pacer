@@ -171,7 +171,9 @@ enum LiveRenderMode {
         case .project:
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         case .settings:
-            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4600)))
+            // Tall enough for every card down to the last one (Claude Code), which a shorter
+            // picture cut off.
+            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 5400)))
         case .widgets:
             Picture(name: "", width: WidgetsRender.width, isAlsoLight: true,
                     view: AnyView(WidgetsRender.sheet(account: UsageScope.shared.accountId)))
