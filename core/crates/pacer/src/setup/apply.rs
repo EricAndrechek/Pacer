@@ -16,6 +16,7 @@ use pacer_source_claude::settings::{self, Change, Plugin};
 use super::claude::{Need, change};
 use super::plan::{Plan, Service};
 use super::record::{Record, only_one};
+use super::remove::take_away;
 use super::requests::Requests;
 use super::service::{self, NAME, Unit, manager};
 use super::trouble::why;
@@ -80,10 +81,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
             note(&mut record, place, change, now);
         }
     }
-    record.service |= matches!(
-        plan.service,
-        Service::Add(_) | Service::Renew(_) | Service::Start(_)
-    );
+    record.service |= plan.service.is_to_run();
     let is_new = matches!(plan.service, Service::Add(_));
     record.made_config |= is_new && !service::folder(&here.places).exists();
     record.write(data).map_err(cannot)?;
@@ -134,6 +132,14 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
             moment("service");
         }
         Service::Start(unit) => start(here, unit, &mut done),
+        Service::InVain(unit) => {
+            done.service = take_away(here, unit, record.made_config).err();
+            if done.service.is_none() {
+                (record.service, record.made_config) = (false, false);
+                record.write(data).map_err(cannot)?;
+            }
+            moment("service");
+        }
         _ => {}
     }
     Ok(done)

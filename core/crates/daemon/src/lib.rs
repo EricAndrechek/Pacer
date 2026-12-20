@@ -53,7 +53,7 @@ pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};
 pub use routes::{Reply, decoded, reply};
-pub use runs::{OnlyOne, fell_over, only_one};
+pub use runs::{OnlyOne, fell_over, is_running, kept_by, only_one};
 pub use server::{GUEST, Server, Standing, endpoints};
 pub use token::{TokenFile, fitting};
 pub use widgets::{Put, keep_widgets};

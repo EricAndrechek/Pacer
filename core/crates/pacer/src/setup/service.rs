@@ -6,9 +6,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use pacer_daemon::kept_by;
 use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder};
-use pacer_platform_native::services::Manager;
+use pacer_platform_native::services::{self, Manager};
 
 use super::claude::read_if_file;
 use super::differs::typed;
@@ -62,6 +63,28 @@ pub fn manager() -> Manager {
 /// Whether this program is a part of the Mac app, which then starts the service itself.
 pub fn is_in_app() -> bool {
     cfg!(target_os = "macos") && crate::update::is_in_app()
+}
+
+/// Whether the Mac app that is installed here has its part in the background, which counts
+/// whether or not the app is open.
+pub fn is_app_in_background() -> bool {
+    of_the_app(&manager()).is_loaded
+}
+
+/// Whether that part keeps Pacer's folder now. Another daemon for it ends at once, and launchd
+/// would start it again every ten seconds for ever.
+pub fn is_kept_by_app(data: &Path, manager: &Manager) -> bool {
+    let process = of_the_app(manager).process;
+    process.is_some() && process == kept_by(data)
+}
+
+fn of_the_app(manager: &Manager) -> services::Service {
+    match manager {
+        Manager::Here(user) if cfg!(target_os = "macos") => {
+            user.service(launchd::OF_THE_APP).unwrap_or_default()
+        }
+        _ => services::Service::default(),
+    }
 }
 
 /// The unit's file, and what it is to hold.

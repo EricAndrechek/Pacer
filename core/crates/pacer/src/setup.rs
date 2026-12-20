@@ -59,8 +59,8 @@ pub use say::ANSWERS_ARE_KEPT;
 #[cfg(test)]
 pub use service::NO_PROGRAM;
 pub use service::{
-    LOG_FILE, NAME as SERVICE, RESTART, STARTS, WITHIN, is_in_app, keep_log_short, log_command,
-    manager, on_path, other_on_path, own_path, typed_out,
+    LOG_FILE, NAME as SERVICE, RESTART, STARTS, WITHIN, is_in_app, is_kept_by_app, keep_log_short,
+    log_command, manager, on_path, other_on_path, own_path, typed_out,
 };
 pub use trouble::{has_no_program, why as why_it_ended};
 
@@ -320,7 +320,7 @@ fn offer_agents(here: &Here, options: options::Options) -> Result<(), Failure> {
 fn take_back(here: &Here, yes: bool, record: Option<&Record>) -> Result<u8, Failure> {
     let plan = remove::plan(here, &plan::places(here), record);
     if plan.is_empty() {
-        return print(say::NOT_SET_UP);
+        return print(&say::not_set_up());
     }
     print(&say::remove(here, &plan).done())?;
     if plan.is_only_by_hand() {
