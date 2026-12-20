@@ -114,6 +114,17 @@ targets:
       - path: core/plugins/claude-agents/skills
         type: folder
         buildPhase: resources
+      # The licence notices (#774): the libraries' (Sentry, Sparkle) as a resource, and the
+      # engine's, which `cargo xtask licences` keeps in core/, copied beside it in a folder of
+      # its own, as both would otherwise be Resources/…txt and differ only by a capital.
+      # `LicensesView` shows the two one after the other.
+      - path: App/Licenses/Libraries.txt
+        buildPhase: resources
+      - path: core/licenses.txt
+        buildPhase:
+          copyFiles:
+            destination: resources
+            subpath: Engine
       # The widgets' views, for what draws them off-screen: `make render-live PAGES=widgets` and
       # the README's pictures. Without the extension's own entry.
       - path: Widgets

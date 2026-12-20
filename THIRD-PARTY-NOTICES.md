@@ -6,6 +6,10 @@ its About window links here. Pacer 1.0 has no forecasts and none of them. The re
 on them is in `research/arena`, with what it copied, and its licences, in `kit/fm/_vendor`.
 The paths below are those of the 0.9 releases.
 
+Pacer 1.0's own notices (Sentry, Sparkle and everything in the engine) are in the app, under
+"Licenses" in About, and `pacer licenses` prints those of the engine; their sources are
+`App/Licenses/Libraries.txt` and `core/licenses.txt`.
+
 ## Timestral (Mistral AI)
 
 - Upstream: https://github.com/mistralai/timestral (code, commit
