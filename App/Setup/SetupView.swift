@@ -169,7 +169,9 @@ struct SetupView: View {
             Spacer(minLength: 0)
             switch screen.stage {
             case .choosing:
-                Button("Not Now", action: actions.notNow).keyboardShortcut(.cancelAction)
+                // Escape closes what is open above the window, and not the window with it.
+                Button("Not Now", action: actions.notNow)
+                    .keyboardShortcut(showsChanges || showsPrivacy ? nil : .cancelAction)
                 Button("Set Up", action: actions.setUp).keyboardShortcut(.defaultAction).disabled(!isReady)
             case .working:
                 Button("Open Pacer") {}.keyboardShortcut(.defaultAction).disabled(true)
