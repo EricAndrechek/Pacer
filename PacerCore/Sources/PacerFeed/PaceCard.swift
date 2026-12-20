@@ -60,6 +60,8 @@ public struct PaceCard: Equatable, Sendable {
         /// As far as it was read.
         let line: PaceChartView.Data?
 
+        static func id(account: String?, window: String) -> String { "\(account ?? "")|\(window)" }
+
         public func cycle(at now: Date) -> DisplayCycle? {
             resetsAt.map { DisplayCycle.resolve(resetsAt: $0, duration: duration, now: now) }
         }
@@ -74,6 +76,12 @@ public struct PaceCard: Equatable, Sendable {
             guard let burnPerHour, burnPerHour >= 0.05, !isStale, let readAt,
                   now.timeIntervalSince(readAt) <= 30 * 60, cycle(at: now)?.isAwaiting == false else { return nil }
             return String(format: burnPerHour >= 9.95 ? "+%.0f%%/hr" : "+%.1f%%/hr", burnPerHour)
+        }
+
+        /// Nothing is left of it until it resets, as far as it is still read.
+        public func isFull(at now: Date) -> Bool {
+            guard let used, !isStale else { return false }
+            return used.rounded(.down) >= 100 && cycle(at: now)?.isAwaiting == false
         }
     }
 
@@ -130,7 +138,7 @@ public struct PaceCard: Equatable, Sendable {
         let limits = items.map { item in
             let window = windows[item.key]
             return Limit(
-                id: "\(account?.id ?? "")|\(item.key)", name: item.displayName, duration: item.duration,
+                id: Limit.id(account: account?.id, window: item.key), name: item.displayName, duration: item.duration,
                 isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
@@ -220,6 +228,34 @@ extension Readings {
             line.append(PaceReading(at: reading.at, percent: reading.usedPercent, resetsAt: reading.resetsAt))
         }
         return line
+    }
+}
+
+/// How each limit ended up before, as the line under its chart: "topped 90% in 3 of 73 cycles ·
+/// hit the limit 1×". By the id of a `PaceCard.Limit`.
+///
+/// Not in `PaceCard`: an engine that does not know the question yet has all the rest of the card, and
+/// this changes only when a window ends.
+public struct PastCycles: Equatable, Sendable {
+    public let byLimit: [String: String]
+
+    /// With fewer cycles than this a count says nothing.
+    private static let fewest = 5
+
+    public init(_ daemon: PacerClient, account: String?) async throws {
+        let cycles = try await daemon.limitCycles(account: account).cycles
+        let said = cycles.compactMap { of in
+            Self.sentence(of).map { (PaceCard.Limit.id(account: of.account, window: of.window), $0) }
+        }
+        byLimit = Dictionary(said) { first, _ in first }
+    }
+
+    private static func sentence(_ of: LimitCycles.OfOne) -> String? {
+        guard of.finished >= fewest else { return nil }
+        let nearly = of.over90 == 0
+            ? "never topped 90% in \(of.finished) cycles"
+            : "topped 90% in \(of.over90) of \(of.finished) cycles"
+        return "\(nearly) · \(of.full == 0 ? "never hit the limit" : "hit the limit \(of.full)×")"
     }
 }
 

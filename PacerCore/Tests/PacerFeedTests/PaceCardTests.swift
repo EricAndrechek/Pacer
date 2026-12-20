@@ -233,6 +233,21 @@ import Testing
         #expect(try await burn(16, at: Say.at("15 21:01")) == nil)
     }
 
+    @Test func itSaysThatNothingIsLeftWhileThatIsSo() async throws {
+        func isFull(_ used: Double, at now: Date = Self.now) async throws -> Bool {
+            let window = Window.fiveHour.with { $0.used = used }
+            return try await card([("Acme", [window])]).value.accounts[0].limits[0].isFull(at: now)
+        }
+        #expect(try await isFull(100))
+        #expect(try await !isFull(99.9))
+        // It starts anew, and nobody read it since.
+        #expect(try await !isFull(100, at: Say.at("15 21:01")))
+        // One that is not read any more can have been used up or reset since.
+        let old = Window.week.with { $0.readAt = "15 19:30"; $0.used = 100 }
+        let both = try await card([("Acme", [.week]), ("Globex", [old])]).value
+        #expect(both.accounts.map { $0.limits[0].isFull(at: Self.now) } == [false, false])
+    }
+
     @Test func aLimitOfSomeModelsSaysThatItBindsAndWhatTheServerCallsIt() async throws {
         func fable(_ severity: String, used: Double) async throws -> PaceCard.Limit {
             let window = Window.fable.with {
@@ -279,6 +294,37 @@ import Testing
         #expect(try await !isPaused(lastUsed: "15 19:58"))
         #expect(try await !isPaused(lastUsed: "15 19:00", why: "refused"))
         #expect(try await !isPaused(lastUsed: "15 19:00", now: "15 20:00"))
+    }
+
+    // MARK: - How earlier windows ended
+
+    @Test func aLimitSaysHowOftenItWasNearlyOrFullyUsed() async throws {
+        func cycles(_ account: String, _ window: String, _ finished: Int, _ over90: Int, _ full: Int) -> String {
+            """
+            {"account":"\(account)","window":"\(window)","finished":\(finished),"over90":\(over90),"full":\(full)}
+            """
+        }
+        let said = [
+            cycles("acme", "five_hour", 73, 3, 1), cycles("acme", "seven_day", 12, 0, 0),
+            cycles("globex", "weekly_scoped|Fable|", 32, 22, 0), cycles("globex", "seven_day", 4, 4, 4),
+        ].joined(separator: ",")
+        let asked = try await Asked({
+            $0.answer(body: #"{"schemaVersion":1,"generatedAt":"2026-10-15T20:00:00Z","cycles":[\#(said)]}"#)
+        }) { try await PastCycles($0, account: "acme") }
+        #expect(asked.questions == ["/v1/limits/cycles?account=acme"])
+        // As the ids of the columns, and nothing of four, which are too few to say it of.
+        #expect(asked.value.byLimit == [
+            "acme|five_hour": "topped 90% in 3 of 73 cycles · hit the limit 1×",
+            "acme|seven_day": "never topped 90% in 12 cycles · never hit the limit",
+            "globex|weekly_scoped|Fable|": "topped 90% in 22 of 32 cycles · never hit the limit",
+        ])
+    }
+
+    /// The card asks for it apart, so this is the line alone that stays empty.
+    @Test func anOlderEngineDoesNotKnowIt() async throws {
+        await #expect(throws: PacerClientError.notFound) {
+            try await Asked({ $0.answer("404 Not Found", body: "No such route") }) { try await PastCycles($0, account: nil) }
+        }
     }
 
     // MARK: - What each account was used for
