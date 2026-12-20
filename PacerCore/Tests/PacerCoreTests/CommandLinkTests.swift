@@ -96,6 +96,43 @@ import Testing
         #expect(target(link.shared) == nil)
     }
 
+    private func cask(to target: String) throws -> URL {
+        let cask = root.appending(path: "opt/homebrew/bin/pacer")
+        try files.createDirectory(at: cask.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.createSymbolicLink(atPath: cask.path, withDestinationPath: target)
+        return cask
+    }
+
+    /// The one of 0.9, which the cask links. The app has it as two links of its own.
+    @Test func homebrewsByTheOldPathIsHomebrewsToo() throws {
+        let link = try link()
+        let contents = root.appending(path: "A/Pacer.app/Contents")
+        try OldCommandPathTests.make(contents)
+        let cask = try cask(to: contents.path + "/Helpers/PacerCLI.app/Contents/MacOS/pacer")
+        #expect(link.state() == .homebrew(path: cask.path))
+        // It leads to the program, so it stays as Homebrew made it.
+        #expect(try !link.mendHomebrews())
+        #expect(target(cask)?.hasSuffix("PacerCLI.app/Contents/MacOS/pacer") == true)
+    }
+
+    @Test func homebrewsThatLeadsNowhereIsKnownAndMended() throws {
+        let link = try link()
+        try OldCommandPathTests.make(root.appending(path: "A/Pacer.app/Contents"))
+        let cask = try cask(to: "/Nowhere/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer")
+        #expect(link.state() == .homebrew(path: cask.path))
+        #expect(try link.mendHomebrews())
+        #expect(cask.resolvingSymlinksInPath().path == link.program.resolvingSymlinksInPath().path)
+        #expect(try !link.mendHomebrews())
+    }
+
+    @Test func aLinkOfSomebodyElsesIsNotTouched() throws {
+        let link = try link()
+        let cask = try cask(to: "/Nowhere/Cellar/pacer/2.1/bin/pacer")
+        #expect(link.state() == .off)
+        #expect(try !link.mendHomebrews())
+        #expect(target(cask) == "/Nowhere/Cellar/pacer/2.1/bin/pacer")
+    }
+
     @Test func anotherPacerIsNeitherReplacedNorTakenAway() throws {
         let link = try link()
         _ = try program("usr/local/bin/pacer")

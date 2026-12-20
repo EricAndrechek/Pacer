@@ -46,6 +46,16 @@ import Testing
         #expect(year.scale(.sessions) == Heatmap.Scale(cap: 4, total: 4, days: 1))
     }
 
+    /// And nothing is said of a day that is not drawn any more.
+    @Test func aModelWithoutAPriceIsMissingInItsSum() async throws {
+        let year = try await heatmap(
+            days: [Said.row(["date": "2026-12-17", "model": "a"], usd: 2),
+                   Said.row(["date": "2026-12-16", "model": "claude-nimbus-1"], unpriced: 2),
+                   Said.row(["date": "2025-12-01", "model": "claude-cirrus-1"], unpriced: 1)])
+        #expect(year.pricePendingModels == ["claude-nimbus-1"])
+        #expect(try await heatmap(days: [Said.row(["date": "2026-12-17"], usd: 2)]).pricePendingModels.isEmpty)
+    }
+
     /// One day in twenty is above the strongest colour's beginning.
     @Test func aSingleBigDayDoesNotMakeTheOthersPale() async throws {
         let days = (1...20).map { day in

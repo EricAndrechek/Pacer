@@ -39,6 +39,7 @@ struct HeatmapCard: View {
                 .monospacedDigit()
                 .foregroundStyle(.primary)
                 .help(metric.exactText(scale.total))
+            if metric == .cost { PacerPricePendingMark(models: year.pricePendingModels) }
             Text("\(metric.label.lowercased()) across \(scale.days) day\(scale.days == 1 ? "" : "s") in the last year")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)

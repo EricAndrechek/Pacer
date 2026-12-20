@@ -31,7 +31,7 @@ struct ModelsView: View {
                 .labelsHidden()
             }
         ) {
-            if let shown = used.value {
+            if let shown = used.shown {
                 ModelsCards(split: shown.split(grouping), grouping: grouping) { day in
                     Log.write("Navigation", "open day \(day)")
                     modalRoot = .day(day)

@@ -279,10 +279,21 @@ said.
 | the day's cost, the day's summary, a reset, an early reset | `alert.day_cost`, `alert.day_summary`, `alert.reset`, `alert.early_reset` |
 | `Account.displayName`, where somebody typed it | `account.name`, see below |
 | the local API, where it was on | `api.port`, and its token, see below |
+| folders of Claude Desktop, that somebody added or the app saw in use | `desktop.folders`, with `~` written out, and not those that are found anyway |
 
-The thresholds, the days and the local API are from the app's preferences, a property list
-beside the store. Logins are in there too, so only these values are looked at. A store that was
-copied somewhere else has none beside it, which is told.
+The thresholds, the days, the local API and Desktop's folders are from the app's preferences, a
+property list beside the store. Logins are in there too, so only these values are looked at. A
+store that was copied somewhere else has none beside it, which is told.
+
+**What is left out is told by name**: in the command's answer how many of each, and for the app
+that has it done as a list in [`/v1/store`](api.md#v1store), `import.left`. To it belongs also what
+the app could say and no Pacer does now, only where somebody had it on: warnings that a limit will
+be full before it resets, alerts by estimates, and alerts that are muted at that moment.
+
+**Claude Desktop's folders.** The app was told of some, and remembered others that it had seen
+running with `--user-data-dir`. Both are taken, also where they are not there now. One could run
+with a `CLAUDE_CONFIG_DIR` of its own, where its Code tab keeps its transcripts; those are not read
+here, and that is told.
 
 **Names of accounts.** The app had one name for each account, whoever gave it, and the time of
 none. Only what somebody typed is taken:
@@ -330,9 +341,9 @@ itself, and somebody would hear everything twice. Whoever replaces the app switc
 where `pacer.notifications.enabled` is true.
 
 Not taken in, as nothing here has a place for it: an alert for a limit of one account (it
-would be one for all accounts; counted), warnings about the pace, whether alerts go by
-readings or estimates, and what was muted, which is over with the limit's next reset. Neither
-is how the app looks: its menu bar and its windows. What the app worked out (totals, forecasts,
+would be one for all accounts), warnings about the pace, whether alerts go by readings or
+estimates, and what was muted, which is over with the limit's next reset. All of them are told by
+name, see above. Neither is how the app looks: its menu bar and its windows. What the app worked out (totals, forecasts,
 prices) is worked out anew.
 
 ## What is least certain

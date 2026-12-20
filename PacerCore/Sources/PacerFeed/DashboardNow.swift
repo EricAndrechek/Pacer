@@ -23,6 +23,7 @@ public struct HappeningNow: Equatable, Sendable {
         public let project: String
         /// Of all it ever did.
         public let costUSD: Double
+        public let pricePendingModels: [String]
         public let firstAt: Date
         public let lastAt: Date
 
@@ -42,6 +43,8 @@ public struct HappeningNow: Equatable, Sendable {
     public let account: String?
     /// Of the last hour, and up to a quarter of one more: use is kept by the quarter.
     public let costUSD: Double
+    /// What of it has no price yet (`PacerPricePending`).
+    public let pricePendingModels: [String]
     public let tokens: Int64
     public let requests: Int
     /// Whatever was used last, however long ago.
@@ -59,6 +62,7 @@ public struct HappeningNow: Equatable, Sendable {
         let hour = try await daemon.usage(UsageQuestion(
             from: .at(question.minute.addingTimeInterval(-3600)), by: [.model, .session], only: only))
         costUSD = hour.rows.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        pricePendingModels = hour.rows.pendingModels
         tokens = hour.rows.reduce(0) { $0 + Int64($1.tokens) }
         requests = hour.rows.reduce(0) { $0 + $1.requests }
 
@@ -76,7 +80,7 @@ public struct HappeningNow: Equatable, Sendable {
         let whole = try await daemon.usage(UsageQuestion(by: [.session], only: [.session: [id]]))
         session = whole.sessionRows.first.map { row in
             Session(id: id, project: row.extra.projectName, costUSD: row.cost,
-                    firstAt: row.extra.firstSeenAt, lastAt: row.extra.lastSeenAt)
+                    pricePendingModels: row.pricePendingModels, firstAt: row.extra.firstSeenAt, lastAt: row.extra.lastSeenAt)
         }
     }
 

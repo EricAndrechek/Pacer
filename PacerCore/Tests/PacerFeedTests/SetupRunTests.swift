@@ -50,11 +50,12 @@ private final class Mac: Sendable {
     }
 }
 
-/// A daemon that only knows whether it is to say alerts.
-private func daemon() -> FakeDaemon {
+/// A daemon that only knows whether it is to say alerts, and whether anybody ever said so.
+private func daemon(isSaid: Bool = false) -> FakeDaemon {
     FakeDaemon { request in
         let on = request.method == "PUT" ? request.body : "false"
-        request.answer(body: #"{"name":"alerts.on","here":true,"value":\#(on),"revision":2}"#)
+        let said = isSaid || request.method == "PUT" ? #""saidAt":"2026-01-01T10:00:00Z","# : ""
+        request.answer(body: #"{"name":"alerts.on","here":true,\#(said)"value":\#(on),"revision":2}"#)
     }
 }
 
@@ -92,6 +93,16 @@ struct SetupRunTests {
         #expect(mac.done.withLock { $0 } == [
             "background false", "claude limits false agents true", "command false", "claude limits false agents false",
         ])
+        // Said, or the alerts of an older Pacer would come once its history is here.
+        #expect(daemon.changes == ["PUT /v1/settings/alerts.on false"])
+    }
+
+    @Test("What somebody has said before is not said again")
+    func saidBefore() async {
+        let (mac, daemon) = (Mac(), daemon(isSaid: true))
+        let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
+        await run.look(first: nil)
+        await run.setUp()
         #expect(daemon.changes.isEmpty)
     }
 
@@ -149,12 +160,22 @@ private final class Count: Sendable {
 private final class Reading: Sendable {
     let text = Mutex(#"{"bytes":4096,"isRead":false}"#)
     let version = Mutex("1.0.0")
+    let build = Mutex(5)
+    /// What somebody said of `alerts.on`, which is off without it.
+    let alerts = Mutex<String?>(nil)
     func say(_ text: String) { self.text.withLock { $0 = text } }
 
     func daemon() -> FakeDaemon {
         FakeDaemon { request in
             switch request.path {
-            case "/healthz": request.answer(body: "ok \(self.version.withLock { $0 })\n")
+            case "/":
+                let (version, build) = (self.version.withLock { $0 }, self.build.withLock { $0 })
+                request.answer(body: #"{"name":"pacer","version":"\#(version)","build":\#(build),"schemaVersion":1}"#)
+            case "/v1/settings/alerts.on":
+                if request.method == "PUT" { self.alerts.withLock { $0 = request.body } }
+                let said = self.alerts.withLock { $0 }
+                let saidAt = said == nil ? "" : #""saidAt":"2026-01-01T10:06:00Z","#
+                request.answer(body: #"{"name":"alerts.on","here":true,\#(saidAt)"value":\#(said ?? "false"),"revision":2}"#)
             default: request.answer(body: self.text.withLock { $0 })
             }
         }
@@ -196,7 +217,7 @@ struct HistoryIntakeTests {
     func failed() async {
         let (reading, begun) = (Reading(), Count())
         let daemon = reading.daemon()
-        reading.say(#"{"bytes":4096,"isRead":true,"import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:05:00Z","isWhole":false,"trouble":"Two days are missing."}}"#)
+        reading.say(#"{"bytes":4096,"isRead":true,"import":{"version":"1.0.0","build":5,"beganAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:05:00Z","isWhole":false,"trouble":"Two days are missing."}}"#)
         func intake() -> HistoryIntake {
             HistoryIntake(client: PacerClient(socket: daemon.socket), pause: .milliseconds(5), hasOld: { true }) {
                 begun.one()
@@ -209,10 +230,59 @@ struct HistoryIntakeTests {
         first.tryAgain()
         #expect(await until { begun.now == 1 })
 
+        // The same one says the same again.
+        let same = intake()
+        same.start()
+        #expect(await until { same.trouble != nil })
+        await aMoment()
+        #expect(begun.now == 1)
+
+        reading.build.withLock { $0 = 6 }
+        let newer = intake()
+        newer.start()
+        #expect(await until { begun.now == 2 })
+
         reading.version.withLock { $0 = "1.0.1" }
         let later = intake()
         later.start()
-        #expect(await until { begun.now == 2 })
+        #expect(await until { begun.now == 3 })
+    }
+
+    /// Nobody says which limits and percentages were meant before the import is through.
+    @Test("The alerts of an older Pacer go on once its settings are here, and not before")
+    func alertsGoOn() async {
+        let reading = Reading()
+        let daemon = reading.daemon()
+        let settled = #"{"bytes":4096,"isRead":true,"import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","endedAt":"2026-01-01T10:05:00Z","isWhole":false,"hasSettings":true,"trouble":"A day is missing."}}"#
+        reading.say(#"{"bytes":4096,"isRead":true,"import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","isWhole":false,"hasSettings":false,"doing":"Requests"}}"#)
+        let intake = HistoryIntake(client: PacerClient(socket: daemon.socket), pause: .milliseconds(5),
+                                   hasOld: { true }, hadAlerts: { true }) {}
+        intake.start()
+        #expect(await until { intake.progress != nil })
+        await aMoment()
+        #expect(daemon.changes.isEmpty)
+        // Also where a part of the history is missing.
+        reading.say(settled)
+        #expect(await until { daemon.changes == ["PUT /v1/settings/alerts.on true"] })
+        intake.start()
+        await aMoment()
+        #expect(daemon.changes.count == 1)
+    }
+
+    @Test("They stay as somebody has said here, and off where they were off")
+    func alertsAsSaid() async {
+        for (said, had) in [("false", true), (nil, false)] {
+            let reading = Reading()
+            reading.alerts.withLock { $0 = said }
+            reading.say(whole)
+            let daemon = reading.daemon()
+            let intake = HistoryIntake(client: PacerClient(socket: daemon.socket), pause: .milliseconds(5),
+                                       hasOld: { true }, hadAlerts: { had }) {}
+            intake.start()
+            #expect(await until { intake.store != nil })
+            await aMoment()
+            #expect(daemon.changes.isEmpty, "said \(said ?? "nothing"), had \(had)")
+        }
     }
 
     @Test("Without an old Pacer, or before somebody has said yes, nothing is taken in")
@@ -235,6 +305,9 @@ struct WelcomeTests {
     @Test func saysWhatThereIsToSay() {
         let long = HistoryProgress(text: "Reading", share: 0.1)
         #expect(Welcome(setup: .later, progress: long, hasData: true)?.offersSetup == true)
+        #expect(Welcome(setup: .due, progress: nil, hasData: true)?.text.contains("sends no alerts yet") == true)
+        // With a "Not Now" those of an older Pacer go on.
+        #expect(Welcome(setup: .later, progress: nil, hasData: true)?.text.contains("alerts") == false)
         #expect(Welcome(setup: .done, progress: long, hasData: true)?.progress == long)
         #expect(Welcome(setup: .done, progress: nil, hasData: false)?.title == "Welcome to Pacer")
         // Not for a start with data, and not before anybody knows.

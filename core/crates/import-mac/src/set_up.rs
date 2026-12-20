@@ -8,9 +8,11 @@ mod accounts;
 mod alerts;
 mod api;
 mod collections;
+mod desktop;
 mod projects;
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use pacer_domain::settings::SettingName;
 use pacer_domain::{SettingChange, UtcMs};
@@ -52,6 +54,8 @@ pub enum Kind {
     Port,
     /// Of the local API. No setting, but as much somebody's choice.
     Token,
+    /// Where other Claude Desktops are.
+    Desktops,
 }
 
 impl Kind {
@@ -66,6 +70,7 @@ impl Kind {
             SettingName::AlertLimit { .. } => Self::Limit,
             SettingName::AlertRule(_) => Self::Rule,
             SettingName::ApiPort => Self::Port,
+            SettingName::DesktopFolders => Self::Desktops,
             _ => Self::Alert,
         }
     }
@@ -89,6 +94,14 @@ pub enum Left {
     Token,
     /// It does not say enough, or something that cannot be.
     Unreadable,
+    /// The transcripts of a Claude Desktop whose Claude Code keeps them in a folder of its own.
+    OfDesktops,
+    /// That a limit will be full before it resets: nothing here says it yet.
+    Pace,
+    /// Alerts by what the app guessed between two readings.
+    Estimates,
+    /// Alerts that somebody wanted to hear of after the next reset.
+    Muted,
 }
 
 /// What became of it.
@@ -98,8 +111,12 @@ pub struct SetUp {
     pub stored: BTreeMap<Kind, u64>,
     /// Somebody has said otherwise here, and that stays.
     pub otherwise: u64,
-    pub left: BTreeMap<Left, u64>,
+    pub left: LeftOut,
 }
+
+/// What each is called in the app, or the folder that it is about. `None` where it has no
+/// name, or there can be only one.
+pub type LeftOut = BTreeMap<Left, Vec<Option<String>>>;
 
 /// One setting as the app has it.
 struct Wish {
@@ -119,6 +136,15 @@ impl Wish {
             at,
         }
     }
+
+    /// What somebody knows it by: its own name, or where the project is that it is about.
+    fn called(&self) -> Option<String> {
+        if let SettingName::ProjectColor(it) | SettingName::ProjectBudget(it) = &self.name {
+            return Some(it.place().to_owned());
+        }
+        let own = self.value.get("name").and_then(Value::as_str);
+        own.map(str::to_owned).or_else(|| self.name.about().pop())
+    }
 }
 
 /// Everything that the app has, each setting once.
@@ -127,7 +153,7 @@ struct Wishes<'a> {
     all: BTreeMap<SettingName, Wish>,
     /// Of the local API, where that is on and has one.
     token: Option<&'a Secret>,
-    left: BTreeMap<Left, u64>,
+    left: LeftOut,
 }
 
 impl<'a> Wishes<'a> {
@@ -135,7 +161,7 @@ impl<'a> Wishes<'a> {
     fn add(&mut self, mut wish: Wish) {
         match wish.name.settle(&wish.value) {
             Ok(value) => wish.value = value,
-            Err(_) => return self.leave(Left::Unreadable),
+            Err(_) => return self.leave(Left::Unreadable, wish.called()),
         }
         let there = self.all.get(&wish.name);
         if there.is_none_or(|there| there.at <= wish.at) {
@@ -143,8 +169,8 @@ impl<'a> Wishes<'a> {
         }
     }
 
-    fn leave(&mut self, why: Left) {
-        *self.left.entry(why).or_default() += 1;
+    fn leave(&mut self, why: Left, name: Option<String>) {
+        self.left.entry(why).or_default().push(name);
     }
 
     fn read(
@@ -165,6 +191,7 @@ impl<'a> Wishes<'a> {
         alerts::alerts(old, &mut wishes)?;
         if let Some(preferences) = &old.preferences {
             api::api(preferences, token, &mut wishes);
+            desktop::folders(preferences, &old.home, &mut wishes);
         }
         Ok(wishes)
     }
@@ -215,6 +242,9 @@ pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
         left: wishes.left,
         ..SetUp::default()
     };
+    if let Some(preferences) = &old.preferences {
+        done.left.extend(alerts::no_more(preferences, into.now));
+    }
     match token {
         // Before the port is set: a daemon opens that at once, and for everybody where there
         // is no token.
@@ -226,7 +256,7 @@ pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
         }
         Token::Holds => {}
         Token::Otherwise => done.otherwise += 1,
-        Token::Without => *done.left.entry(Left::Token).or_default() += 1,
+        Token::Without => done.left.entry(Left::Token).or_default().push(None),
     }
     let mut settings = vec![];
     for (name, wish) in wishes.all {
@@ -274,4 +304,17 @@ pub fn check(
         missing: missing.count() as u64 + u64::from(is_token_missing),
         wrong: 0,
     })
+}
+
+/// A folder that the app wrote with `~` for the home folder, as a whole path.
+fn written_out(folder: &str, home: &Path) -> Option<String> {
+    if folder.starts_with('/') {
+        return Some(folder.to_owned());
+    }
+    // `~alex` is another's.
+    let rest = folder.strip_prefix('~')?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    Some(format!("{}{rest}", home.to_str()?))
 }

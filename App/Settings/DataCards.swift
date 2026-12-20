@@ -86,7 +86,9 @@ struct StorageCard: View {
             Button("Delete", role: .destructive, action: free)
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("All of it is in the new database, and Pacer has compared the two. Nothing reads the old files any more. This cannot be undone.")
+            Text((now?.imported?.left ?? []).isEmpty
+                 ? "All of it is in the new database, and Pacer has compared the two. Nothing reads the old files any more. This cannot be undone."
+                 : "All the usage is in the new database, and Pacer has compared the two. What is listed as not taken over can only be looked up in the old files. This cannot be undone.")
         }
     }
 
@@ -118,13 +120,19 @@ private struct OldHistoryRow: View {
     let tryAgain: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: line.left.isEmpty ? .center : .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("History from before Pacer 1.0")
                 Text(line.text)
                     .font(.caption)
                     .foregroundStyle(line.needsYou ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     .fixedSize(horizontal: false, vertical: true)
+                ForEach(line.left, id: \.self) { left in
+                    Text("• \(left)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 16)
             switch line.offer {

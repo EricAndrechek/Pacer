@@ -80,11 +80,16 @@ import Testing
         #expect(try await PacerClient(socket: daemon.socket).accounts().activeAccountId == nil)
     }
 
-    @Test func theVersion() async throws {
-        let daemon = FakeDaemon { $0.answer(body: $0.number == 0 ? "ok 1.2.3\n" : "ok\n") }
+    /// The scope that was kept is of an account that went away, or of one that is not read yet.
+    @Test func anAccountThatItDoesNotKnow() async {
+        let daemon = FakeDaemon { $0.answer("400 Bad Request", body: "Unknown account \"acme-2\". Known: acme\n") }
         let client = PacerClient(socket: daemon.socket)
-        #expect(try await client.version() == "1.2.3")
-        #expect(try await client.version() == nil)
+        await #expect(throws: PacerClientError.unknownAccount) { try await client.usage(UsageQuestion()) }
+        // Nothing else that it refuses is taken for that.
+        let other = FakeDaemon { $0.answer("400 Bad Request", body: "from is no day.\n") }
+        await #expect(throws: PacerClientError.refused("from is no day.")) {
+            try await PacerClient(socket: other.socket).usage(UsageQuestion())
+        }
     }
 
     @Test func aCancelledQuestionHangsUp() async throws {

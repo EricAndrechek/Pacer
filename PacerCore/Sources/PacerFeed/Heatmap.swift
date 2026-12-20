@@ -59,6 +59,8 @@ public struct Heatmap: Equatable, Sendable {
     /// What stands above each week: the name of a month over the first one of it.
     public var months: [String?] = []
     public var scales: [Metric: Scale] = [:]
+    /// Of the whole year. With any, its sum is of less than was used.
+    public var pricePendingModels: [String] = []
 
     public func scale(_ metric: Metric) -> Scale { scales[metric] ?? Scale() }
 
@@ -98,6 +100,8 @@ public struct Heatmap: Equatable, Sendable {
         leaveOutCrowdedMonths()
         let all = weeks.joined().compactMap { $0 }
         for metric in Metric.allCases { scales[metric] = Self.scale(of: all.map { $0.value(metric) }) }
+        let oldest = DayKey.of(first)
+        pricePendingModels = days.filter { ($0.date ?? "") >= oldest }.pendingModels
     }
 
     /// The Monday that it begins with.

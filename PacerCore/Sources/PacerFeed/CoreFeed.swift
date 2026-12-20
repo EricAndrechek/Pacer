@@ -16,8 +16,8 @@ public final class CoreFeed {
     public enum Engine: Equatable, Sendable {
         /// Not known yet, for a moment after the app opened.
         case unknown
-        /// With its version, which an old one does not say.
-        case answering(version: String?)
+        /// Nil for one that does not say which it is.
+        case answering(EngineBuild?)
         case silent(since: Date)
     }
 
@@ -59,8 +59,8 @@ public final class CoreFeed {
                 guard !Task.isCancelled else { return }
                 switch change {
                 case .connected:
-                    let version = try? await client.version()
-                    self?.hear(.answering(version: version))
+                    let about = try? await client.about()
+                    self?.hear(.answering(about.map(EngineBuild.init)))
                 case .changed(let topics):
                     self?.changed(topics)
                 case .away:

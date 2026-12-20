@@ -1,6 +1,6 @@
 //! `/v1/store`: how large what Pacer keeps is, and how far it is with what it reads in.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Moment;
 
@@ -45,6 +45,9 @@ pub struct Reading {
 pub struct Import {
     /// Of the program that did it.
     pub version: String,
+    /// And its [`build`](crate::About::build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u64>,
     pub began_at: Moment,
     /// What it is at, for a person, while it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,7 +57,23 @@ pub struct Import {
     pub ended_at: Option<Moment>,
     /// All of it arrived, and was compared.
     pub is_whole: bool,
-    /// Why not, in a sentence.
+    /// What somebody had set up came along. It can have, where something else is missing.
+    #[serde(default)]
+    pub has_settings: bool,
+    /// Why it is not whole, in a sentence.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
+    /// What somebody had set up and is not here, once it has ended. Absent where that is nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<LeftOut>,
+}
+
+/// For programs, which say it in words of their own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    /// What it is and why, in one word of `core/docs/api.md`.
+    pub kind: String,
+    /// What it is called in the app, or the folder that it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }

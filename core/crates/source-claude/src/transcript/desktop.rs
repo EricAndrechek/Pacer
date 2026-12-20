@@ -45,19 +45,15 @@ pub struct Desktop {
 
 impl Desktop {
     /// Somebody can have several, for a login each. Then each has a folder by a name that
-    /// begins the same.
+    /// begins the same, or anywhere, and somebody said where.
     pub fn find(places: &Places) -> Self {
-        let Some(apps) = &places.apps else {
-            return Self::default();
-        };
-        let all = fs::read_dir(apps).into_iter().flatten().flatten();
+        let all = places.apps.iter().flat_map(fs::read_dir);
+        let all = all.flatten().flatten();
         let its = all.filter(|entry| entry.file_name().as_encoded_bytes().starts_with(b"Claude"));
-        let its = its.filter_map(|entry| fs::canonicalize(entry.path()).ok());
-        let has_sessions = |install: &PathBuf| {
-            let mut kinds = [CODE, AGENTS].iter();
-            kinds.any(|kind| install.join(kind).is_dir())
-        };
-        let mut installs: Vec<_> = its.filter(has_sessions).collect();
+        let its = its.map(|entry| entry.path());
+        let its = its.chain(places.desktops.iter().cloned());
+        let its = its.filter_map(|folder| fs::canonicalize(folder).ok());
+        let mut installs: Vec<_> = its.filter(|folder| has_sessions(folder)).collect();
         installs.sort();
         installs.dedup();
         Self { installs }
@@ -139,6 +135,12 @@ impl Desktop {
         }
         found
     }
+}
+
+/// Whether a Claude Desktop keeps its sessions in this folder.
+pub fn has_sessions(folder: &Path) -> bool {
+    let mut kinds = [CODE, AGENTS].iter();
+    kinds.any(|kind| folder.join(kind).is_dir())
 }
 
 impl Places {

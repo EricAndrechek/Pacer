@@ -33,7 +33,7 @@ public struct TodaysParts: Equatable, Sendable {
         for row in usage.rows {
             guard let at = row.at else { continue }
             bars.add(PacerChartBucket.hourKey(calendar.component(.hour, from: at)), row.breakdown,
-                     model: row.model ?? Usage.unknown)
+                     model: row.model ?? Usage.unknown, pending: row.pendingModels)
         }
         hours = bars.buckets(keys: PacerChartBucket.allHourKeys)
         // Of two the later one, which is the bar that the chart writes its cost on.
@@ -49,6 +49,8 @@ public struct LastDays: Equatable, Sendable {
         public private(set) var whole = CostBreakdown.zero
         /// On how many of the days something was used.
         public private(set) var activeDays = 0
+        /// The models in it that have no price yet (`PacerPricePending`).
+        public private(set) var pricePendingModels: [String] = []
 
         public var costUSD: Double { whole.total }
         public var tokens: Int64 { whole.tokens.all }
@@ -58,9 +60,10 @@ public struct LastDays: Equatable, Sendable {
             tokens > 0 ? costUSD / (Double(tokens) / 1_000_000) : nil
         }
 
-        init(_ days: [CostBreakdown]) {
-            whole = days.reduce(.zero, +)
+        init(_ days: [PacerChartBucket]) {
+            whole = days.reduce(.zero) { $0 + $1.breakdown }
             activeDays = days.count
+            pricePendingModels = days.pricePendingModels
         }
     }
 
@@ -82,14 +85,14 @@ public struct LastDays: Equatable, Sendable {
         var bars = PacerChartBucketBuilder()
         for row in usage.rows {
             guard let date = row.date else { continue }
-            bars.add(date, row.breakdown, model: row.model ?? Usage.unknown)
+            bars.add(date, row.breakdown, model: row.model ?? Usage.unknown, pending: row.pendingModels)
         }
         days = bars.buckets()
         costUSD = days.reduce(0) { $0 + $1.total }
         let (week, before) = (day(6), day(13))
         // Days written so sort as they come.
-        thisWeek = Week(days.filter { $0.id >= week }.map(\.breakdown))
-        weekBefore = Week(days.filter { $0.id >= before && $0.id < week }.map(\.breakdown))
+        thisWeek = Week(days.filter { $0.id >= week })
+        weekBefore = Week(days.filter { $0.id >= before && $0.id < week })
     }
 }
 

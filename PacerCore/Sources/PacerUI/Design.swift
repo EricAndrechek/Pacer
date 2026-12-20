@@ -163,19 +163,21 @@ public struct MetricTile: View {
         }
     }
 
+    /// - Parameter pricePending: the models in a cost that have no price yet, for the mark beside it.
     public init(
         value: String,
         label: String,
         hint: String? = nil,
         size: Size = .regular,
         ornament: AnyView? = nil,
+        pricePending: [String] = [],
         tooltip: String? = nil
     ) {
         self.value = value
         self.label = label
         self.hint = hint
         self.size = size
-        self.ornament = ornament
+        self.ornament = pricePending.isEmpty ? ornament : AnyView(PacerPricePendingMark(models: pricePending, size: 13))
         self.tooltip = tooltip
     }
 

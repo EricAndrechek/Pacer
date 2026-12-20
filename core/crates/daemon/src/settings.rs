@@ -39,9 +39,12 @@ fn done(line: &mut dyn Line, hub: &Hub, request: &mut Request, path: &str) -> Re
     let (name, value) = understood?;
     if request.method != "GET" {
         hub.change(name.clone(), value)?;
-        if name == SettingName::ApiPort {
+        match name {
             // Whoever turns it on wants to hear whether it is.
-            hub.wait_for_port();
+            SettingName::ApiPort => hub.wait_for_port(),
+            // There are other folders to read now, or fewer to watch.
+            SettingName::DesktopFolders => hub.look_again(),
+            _ => {}
         }
     }
     let setting = hub.ask(|answers| Ok(answers.one_setting(&name)?))?;

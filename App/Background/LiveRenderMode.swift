@@ -194,7 +194,14 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .frame, .models, .day, .session, .project, .share: []
+        case .label, .menu, .models, .day, .session, .project, .share: []
+        case .frame: [ColorScheme.dark, .light].map {
+            Picture(name: $0 == .light ? "older-light" : "older", width: 900, scheme: $0, view: AnyView(
+                EngineLine(older: OlderEngine(
+                    .another(path: "/opt/acme/bin/pacer"), answering: .init(version: "1.0.0", build: 1),
+                    own: .init(version: "1.0.0", build: 2)))
+                    .background(Color(nsColor: .windowBackgroundColor))))
+        }
         case .settings: SettingsRender.states.map {
             Picture(name: $0.name, width: 720, scheme: $0.scheme, view: AnyView($0.view))
         }

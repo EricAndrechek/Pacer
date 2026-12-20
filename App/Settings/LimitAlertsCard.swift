@@ -71,18 +71,26 @@ private struct LimitLevelsRow: View {
     let change: (LimitLevels) -> Void
 
     var body: some View {
+        // With its levels kept, which come back with it.
+        let isOff = levels.isOff && !levels.at.isEmpty
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Eyebrow(text: limit.title)
-                if !limit.isPresent {
-                    Text("paused — not in current usage")
+                if let why = !limit.isPresent ? "paused — not in current usage" : isOff ? "off" : nil {
+                    Text(why)
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Button { change(levels.withOneMore()) } label: {
-                    Label("Add threshold", systemImage: "plus.circle.fill")
-                        .labelStyle(.titleAndIcon)
+                Group {
+                    if isOff {
+                        Button("Turn on") { change(levels.turnedOn()) }
+                    } else {
+                        Button { change(levels.withOneMore()) } label: {
+                            Label("Add threshold", systemImage: "plus.circle.fill")
+                                .labelStyle(.titleAndIcon)
+                        }
+                    }
                 }
                 .pacerDenseControl()
                 .disabled(!enabled)
@@ -95,7 +103,7 @@ private struct LimitLevelsRow: View {
                     .padding(.vertical, 2)
             } else {
                 ForEach(Array(levels.at.enumerated()), id: \.offset) { index, level in
-                    LevelRow(level: level, enabled: enabled && limit.isPresent) {
+                    LevelRow(level: level, enabled: enabled && limit.isPresent && !isOff) {
                         change(levels.with($0, at: index))
                     } remove: {
                         change(levels.without(index))

@@ -26,7 +26,7 @@ public extension PacerSummaryModel {
         let activity = PeriodActivity.days(active: Set(costs.keys), cost: costs,
                                            from: first ?? earliest, through: max(today, latest))
         return PacerSummaryModel(
-            breakdown: whole, stats: stats, activity: activity,
+            breakdown: whole, pricePendingModels: rows.pendingModels, stats: stats, activity: activity,
             span: pacerActivitySpan(activity) { pacerFactDay($0, currentYear: year) },
             axis: pacerDayAxis(activity, today: today, currentYear: year),
             cellHelp: pacerActivityCellHelp(activity, currentYear: year))
@@ -44,7 +44,7 @@ public extension PacerSummaryModel {
         }
         let activity = PeriodActivity.hours(active: Set(costs.keys), cost: costs)
         return PacerSummaryModel(
-            breakdown: whole, stats: stats, activity: activity,
+            breakdown: whole, pricePendingModels: rows.pendingModels, stats: stats, activity: activity,
             span: pacerActivitySpan(activity) { pacerHourLabel(Int($0) ?? 0) },
             axis: pacerHourAxis(),
             cellHelp: pacerActivityCellHelp(activity, currentYear: Calendar.current.component(.year, from: now)))

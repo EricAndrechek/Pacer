@@ -159,7 +159,8 @@ public struct PacerSessionsTable: View {
     /// the table sorts them itself.
     public nonisolated static func row(
         id: String, name: String? = nil, model: String, projectPath: String, projectName: String,
-        firstAt: Date, lastAt: Date, tokens: TokenBreakdown, cost: CostComponents, total: Double
+        firstAt: Date, lastAt: Date, tokens: TokenBreakdown, cost: CostComponents, total: Double,
+        pricePendingModels: [String] = []
     ) -> Row {
         PacerUsageRow(
             id: id,
@@ -169,6 +170,7 @@ public struct PacerSessionsTable: View {
             tokens: tokens,
             costParts: cost,
             cost: total,
+            pricePendingModels: pricePendingModels,
             extra: PacerSessionExtra(
                 projectPath: projectPath, projectName: projectName,
                 firstSeenAt: firstAt, lastSeenAt: lastAt))

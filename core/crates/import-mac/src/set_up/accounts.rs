@@ -25,7 +25,7 @@ pub fn names(old: &OldStore, wishes: &mut Wishes) -> Result<()> {
         }
         let is_it = |(of, alias): &(String, String)| *of == id && alias.trim() == name;
         if of_the_switcher.iter().any(is_it) {
-            wishes.leave(Left::OfTheSwitcher);
+            wishes.leave(Left::OfTheSwitcher, Some(name.to_owned()));
             continue;
         }
         match mac::account(&id) {
@@ -33,7 +33,7 @@ pub fn names(old: &OldStore, wishes: &mut Wishes) -> Result<()> {
                 let setting = SettingName::AccountName(account);
                 wishes.add(Wish::new(setting, json!({"name": name}), NO_TIME));
             }
-            None => wishes.leave(Left::Unreadable),
+            None => wishes.leave(Left::Unreadable, Some(name.to_owned())),
         }
     }
     Ok(())

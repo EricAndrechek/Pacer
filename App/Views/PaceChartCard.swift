@@ -49,6 +49,7 @@ struct PaceChartCard: View {
             }
         }
         .opacity(card.isOfAnother ? 0.5 : 1)
+        .unlessRefused(card.refusal)
         .onChange(of: shown?.hasScoped) { _, hasScoped in
             if let hasScoped { RememberedHeight.storeHadScoped(hasScoped, scope: scope) }
         }

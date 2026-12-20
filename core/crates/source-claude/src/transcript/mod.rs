@@ -36,6 +36,7 @@ use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
 pub(crate) use answers::NO_MODEL;
+pub use desktop::has_sessions as is_of_desktop;
 use desktop::{Desktop, Records};
 pub use places::Places;
 use places::Root;
@@ -58,9 +59,13 @@ const MOST_READERS: usize = 8;
 
 pub struct Transcripts {
     places: Places,
+    named: Named,
     writer: WriterId,
     readers: usize,
 }
+
+/// What somebody says at the moment of where other Claude Desktops are.
+type Named = Box<dyn Fn() -> Vec<PathBuf> + Send + Sync>;
 
 impl Transcripts {
     /// `writer` is the store's id, which every fact from this machine carries.
@@ -68,9 +73,27 @@ impl Transcripts {
         let cores = thread::available_parallelism().map_or(1, usize::from);
         Self {
             places,
+            named: Box::new(Vec::new),
             writer,
             readers: (cores / 2).clamp(1, MOST_READERS),
         }
+    }
+
+    /// Reads the Claude Desktops in these folders too. Asked before each look: somebody can
+    /// name another one while Pacer runs.
+    #[must_use]
+    pub fn and_desktops(
+        mut self,
+        named: impl Fn() -> Vec<PathBuf> + Send + Sync + 'static,
+    ) -> Self {
+        self.named = Box::new(named);
+        self
+    }
+
+    fn desktop(&self) -> Desktop {
+        let mut places = self.places.clone();
+        places.desktops.extend((self.named)());
+        Desktop::find(&places)
     }
 
     /// How many transcripts there are, with how many bytes: what Claude Code takes on the disk for
@@ -78,7 +101,7 @@ impl Transcripts {
     pub fn on_disk(&self) -> (u64, u64) {
         let projects = self.places.projects();
         let (linked, _) = places::linked(&projects);
-        let roots = Desktop::find(&self.places).roots().0.into_iter();
+        let roots = self.desktop().roots().0.into_iter();
         let roots = roots.chain(projects.into_iter().map(Root::of_projects));
         let found = files::find(&roots.chain(linked).collect::<Vec<_>>(), None).transcripts;
         let bytes = found.iter().map(|file| file.stamp.size).sum();
@@ -107,7 +130,7 @@ impl UsageSource for Transcripts {
         let (linked, _) = places::linked(&folders);
         folders.extend(linked.into_iter().map(|root| root.folder));
         // Not one for each of their sessions: a new one would be other folders to watch.
-        folders.extend(Desktop::find(&self.places).agents());
+        folders.extend(self.desktop().agents());
         if folders.is_empty() {
             return Wake::Every(LOOK_AGAIN);
         }
@@ -122,7 +145,7 @@ impl UsageSource for Transcripts {
     ) -> Result<Pass, SourceError> {
         // Looked for each time: the folder can appear while Pacer runs.
         let projects = self.places.projects();
-        let desktop = Desktop::find(&self.places);
+        let desktop = self.desktop();
         let agents = desktop.agents();
         if projects.is_empty() && agents.is_empty() {
             return Err(SourceError::Unavailable(

@@ -62,7 +62,7 @@ public struct History: Equatable, Sendable {
         let firstMonth = DayKey.of(Self.firstMonth(now: now))
         for row in used.days {
             guard let day = row.date, day >= firstMonth, let month = PacerChartBucket.monthKey(day) else { continue }
-            byMonth.add(month, row.breakdown, model: row.model ?? Usage.unknown)
+            byMonth.add(month, row.breakdown, model: row.model ?? Usage.unknown, pending: row.pendingModels)
         }
         months = byMonth.buckets()
         monthsCost = months.reduce(0) { $0 + $1.total }

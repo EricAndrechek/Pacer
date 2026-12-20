@@ -111,8 +111,19 @@ struct SettingsValuesTests {
         #expect(levels.without(0).json == ["at": [90], "on": true, "new": "x"])
         #expect(levels.with(90, at: 0).at == [90])
         #expect(levels.with(0, at: 0).at == [1, 90])
-        // One that was switched off as a whole.
-        #expect(LimitLevels(["at": [75], "on": false]).at.isEmpty)
+        // A number that fits in no integer, which the engine refuses since 1.0.
+        #expect(LimitLevels(["at": [75, 1e19], "on": true]).at == [75])
+    }
+
+    /// The app shows no switch for one limit, but `pacer config` can have written it.
+    @Test("One that was switched off as a whole keeps its levels, and comes back with them")
+    func levelsThatAreOff() {
+        let off = LimitLevels(["at": [75, 90], "on": false])
+        #expect(off.isOff && off.at == [75, 90])
+        #expect(off.json == ["at": [75, 90], "on": false])
+        #expect(off.turnedOn().json == ["at": [75, 90], "on": true])
+        // With none kept, the first one switches it on.
+        #expect(LimitLevels(["at": [], "on": false]).withOneMore().json == ["at": [75], "on": true])
     }
 
     @Test("A rule is read and written as the setting has it")
@@ -139,17 +150,26 @@ struct SettingsValuesTests {
                  {"name":"alert.limit","about":["claude-code","seven_day|Old|"],"here":false,"value":{"at":[60],"on":true}},
                  {"name":"alert.limit","about":["claude-code","seven_day|Older|"],"here":false,"value":{"at":[],"on":true}}]}
                 """#)
-            case let path where path.hasPrefix("/v1/snapshot"):
+            case "/v1/limits":
+                // The account that is signed in has no session limit, as Ultra, and the other one has
+                // a limit of its own.
+                func window(_ identity: String, _ label: String, _ group: String) -> String {
+                    #"{"identity":"\#(identity)","label":"\#(label)","group":"\#(group)","usedPercent":10,"sampledAt":"2026-10-15T19:59:00Z"}"#
+                }
+                let week = window("seven_day", "Week", "weekly")
                 request.answer(body: #"""
-                    {"generatedAt":"2026-10-15T20:00:00Z","cost":{"todayUSD":0,"weekUSD":0,"monthUSD":0,"allTimeUSD":0},
-                    "tokens":{"todayInput":0,"todayOutput":0,"todayCacheRead":0,"todayTotal":0},"dataSource":{},"limits":{}}
+                    {"generatedAt":"2026-10-15T20:00:00Z","accounts":[
+                     {"account":"acme","limits":{"sevenDay":\#(week),"scoped":[\#(window("weekly_scoped|Saga|", "Saga", "weekly"))]}},
+                     {"account":"globex","limits":{
+                      "fiveHour":\#(window("five_hour", "Session", "session")),"sevenDay":\#(week),
+                      "scoped":[\#(window("weekly_scoped|Fable|", "Fable", "weekly"))]}}]}
                     """#)
             default: request.answer(body: #"{"name":"alert.limit","about":["claude-code","x"],"here":false,"value":{"at":[75],"on":true}}"#)
             }
         }
         let alerts = try await AlertSettings(PacerClient(socket: daemon.socket))
         #expect(alerts.notices == "shown")
-        #expect(alerts.limits.prefix(2).map(\.title) == ["5-hour window", "7-day window"])
+        #expect(alerts.limits.map(\.title) == ["5-hour window", "7-day window", "Fable", "Saga", "Old"])
         #expect(alerts.limits.prefix(2).map { LimitLevels($0.said).at } == [[75], [50]])
         let gone = try #require(alerts.limits.last)
         #expect(gone.title == "Old" && !gone.isPresent && gone.isOfOneModel)
@@ -181,6 +201,31 @@ struct SettingsValuesTests {
         let half = OldHistoryLine(try store(imported(#""isWhole":false,"trouble":"A day is missing.""#)), bytes: 5, trouble: nil)
         #expect(half.offer == .tryAgain && half.text == "A day is missing." && half.needsYou)
         #expect(OldHistoryLine(try store(imported(#""isWhole":true"#)), bytes: 5, trouble: "x").offer == .free)
+    }
+
+    @Test("What did not come along is said before somebody deletes it, each kind once")
+    func leftOut() throws {
+        func line(_ text: String) throws -> OldHistoryLine {
+            let store: Store = try Recorded.read(#"""
+                {"bytes":1,"isRead":true,"import":{"version":"1","beganAt":"2026-01-01T10:00:00Z",\#(text)}}
+                """#)
+            return OldHistoryLine(store, bytes: 5, trouble: nil)
+        }
+        let whole = try line(#"""
+            "isWhole":true,"left":[{"kind":"account_alert","name":"Saga 70%"},{"kind":"pace_alerts"},
+             {"kind":"account_alert","name":"Saga 85%"},{"kind":"moon","name":"Full"},{"kind":"tide"},{"kind":"wind"}]
+            """#)
+        #expect(whole.offer == .free && whole.text.contains("Not taken over"))
+        #expect(whole.left.count == 4)
+        #expect(whole.left.first?.hasPrefix("Alerts for one account: Saga 70%, Saga 85%.") == true)
+        // Of a newer engine's.
+        #expect(whole.left.suffix(2) == ["Other settings: Full.", "Other settings."])
+        #expect(try line(#""isWhole":true"#).text == "All of it is in the new database.")
+
+        let names = (1...5).map { #"{"kind":"unreadable","name":"n\#($0)"}"# }.joined(separator: ",")
+        let part = try line(#""isWhole":false,"trouble":"A day is missing.","left":[\#(names)]"#)
+        #expect(part.text.hasPrefix("A day is missing.") && part.needsYou)
+        #expect(part.left == ["Settings that could not be read: n1, n2, n3 and 2 more."])
     }
 
     @Test("What the doctor says of the sources, each under its name once")

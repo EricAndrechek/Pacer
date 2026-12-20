@@ -68,7 +68,7 @@ struct CoreFeedTests {
         let rig = Rig(patience: .milliseconds(200))
         #expect(rig.feed.engine == .unknown)
         await rig.start()
-        #expect(rig.feed.engine == .answering(version: "1.2.3"))
+        #expect(rig.feed.engine == Rig.engine)
         let before = Date()
         rig.daemon.stop()
         rig.changes.hangUp()
@@ -83,7 +83,7 @@ struct CoreFeedTests {
         await rig.start()
         rig.changes.hangUp()
         #expect(await until { rig.changes.listeners == 2 })
-        #expect(rig.feed.engine == .answering(version: "1.2.3"))
+        #expect(rig.feed.engine == Rig.engine)
         rig.feed.stop()
     }
 
@@ -102,10 +102,10 @@ struct CoreFeedTests {
         #expect(await until { if case .silent = feed.engine { true } else { false } })
         let changes = Rig.Changes()
         let daemon = FakeDaemon(at: place) { request in
-            if request.path == "/healthz" { request.answer(body: "ok 2.0\n") } else { changes.listen(request) }
+            if request.path == "/" { request.answer(body: #"{"name":"pacer","version":"2.0","schemaVersion":1}"#) } else { changes.listen(request) }
         }
         feed.start()
-        #expect(await until { feed.engine == .answering(version: "2.0") })
+        #expect(await until { feed.engine == .answering(EngineBuild(version: "2.0", build: nil)) })
         feed.stop()
         daemon.stop()
     }

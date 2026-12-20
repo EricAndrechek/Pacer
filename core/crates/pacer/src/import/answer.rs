@@ -123,6 +123,24 @@ fn called(kind: Kind) -> &'static str {
         Kind::Alert => "alert for days or resets",
         Kind::Port => "port of the local API",
         Kind::Token => "token of the local API",
+        Kind::Desktops => "list of Claude Desktop's folders",
+    }
+}
+
+/// In `/v1/store`, as `core/docs/api.md` has them. A word never changes what it means.
+pub fn word(left: Left) -> &'static str {
+    match left {
+        Left::OfOneAccount => "account_alert",
+        Left::OneRepository => "kept_apart",
+        Left::InAnothers => "in_another_project",
+        Left::OfTheSwitcher => "switcher_name",
+        Left::Api => "api",
+        Left::Token => "api_token",
+        Left::Unreadable => "unreadable",
+        Left::OfDesktops => "desktop_transcripts",
+        Left::Pace => "pace_alerts",
+        Left::Estimates => "estimate_alerts",
+        Left::Muted => "muted_alerts",
     }
 }
 
@@ -131,7 +149,7 @@ fn not_set_up(set_up: &SetUp) -> Vec<String> {
         set_up.otherwise,
         "that somebody set otherwise here, which counts",
     );
-    let left = set_up.left.iter().map(|(why, number)| {
+    let left = set_up.left.iter().map(|(why, names)| {
         let why = match why {
             Left::OfOneAccount => {
                 "left out: alerts for a limit of one account, which here are for all"
@@ -148,8 +166,15 @@ fn not_set_up(set_up: &SetUp) -> Vec<String> {
             }
             Left::Token => "left out: the token of the local API, which is open here without one",
             Left::Unreadable => "left out: they say what cannot be",
+            Left::OfDesktops => {
+                "left out: folders with transcripts of a Claude Desktop, read only where \
+                 CLAUDE_CONFIG_DIR names them"
+            }
+            Left::Pace => "left out: alerts that a limit will be full before it resets",
+            Left::Estimates => "left out: alerts by estimates between two readings",
+            Left::Muted => "left out: alerts that were muted until a reset, and are not any more",
         };
-        (*number, why)
+        (names.len() as u64, why)
     });
     let all = std::iter::once(otherwise).chain(left);
     let lines = all.filter(|(number, _)| *number > 0);

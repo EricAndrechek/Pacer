@@ -21,6 +21,8 @@ public struct SessionUsed: Equatable, Sendable {
     /// "Opus 4.8", the one it used most.
     public var model: String
     public var used: CostBreakdown
+    /// What of it has no price yet (`PacerPricePending`).
+    public var pricePendingModels: [String]
     public var firstAt: Date
     public var lastAt: Date
     /// The version of the agent that it ended with, and what that agent is called.
@@ -39,7 +41,7 @@ public struct SessionUsed: Equatable, Sendable {
         let project = usage.projects?.first { $0.id == session?.project }
         return SessionUsed(
             name: session?.name, model: pacerModelDisplayName(session?.model ?? Usage.unknown),
-            used: row.breakdown, firstAt: firstAt, lastAt: lastAt,
+            used: row.breakdown, pricePendingModels: row.pendingModels, firstAt: firstAt, lastAt: lastAt,
             client: session?.client, agent: row.agent == "claude-code" ? "Claude Code" : row.agent ?? "Agent",
             place: project?.path ?? project?.repository)
     }

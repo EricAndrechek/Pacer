@@ -9,11 +9,12 @@ use pacer_source_claude::mac::{self, Limit};
 use pacer_source_claude::provider;
 use serde_json::{Value, json};
 
-use super::{Left, NO_TIME, Wish, Wishes};
+use super::{Left, LeftOut, NO_TIME, Wish, Wishes};
 use crate::error::Result;
 use crate::old::{ALERTS, OldStore, filled, int, real, time};
 use crate::preferences::{
-    DAY_COST, DAY_COST_ABOVE, DAY_SUMMARY, DAY_SUMMARY_HOUR, EARLY_RESET, Preferences, RESET,
+    ALERTS_BY, ALERTS_ON, DAY_COST, DAY_COST_ABOVE, DAY_SUMMARY, DAY_SUMMARY_HOUR, EARLY_RESET,
+    MUTED, PACE, Preferences, RESET, Word,
 };
 
 /// Whether the app says any alert at all is not taken over: until it is gone it still says
@@ -42,20 +43,43 @@ pub fn alerts(old: &OldStore, wishes: &mut Wishes) -> Result<()> {
                         of.on.insert(at);
                     }
                 }
-                (_, _, Some(_)) => wishes.leave(Left::OfOneAccount),
-                _ => wishes.leave(Left::Unreadable),
+                (_, _, Some(_)) => wishes.leave(Left::OfOneAccount, rule.name),
+                _ => wishes.leave(Left::Unreadable, rule.name),
             }
             continue;
         }
         match rule.value() {
             Some((name, value)) => wishes.add(Wish::new(name, value, rule.said_at)),
-            None => wishes.leave(Left::Unreadable),
+            None => wishes.leave(Left::Unreadable, rule.name),
         }
     }
     for (limit, percentages) in limits {
         wishes.add(limit_alert(limit, &percentages));
     }
     Ok(())
+}
+
+/// What the app could say and nothing here does, where somebody had it say it. That is no
+/// mistake of the import, and whoever waited for such an alert would wait for ever.
+pub fn no_more(said: &Preferences, now: UtcMs) -> LeftOut {
+    let mut left = LeftOut::new();
+    if said.flag(ALERTS_ON) != Some(true) {
+        return left;
+    }
+    if said.flag(PACE) == Some(true) {
+        left.insert(Left::Pace, vec![None]);
+    }
+    if said.text(ALERTS_BY) == Some("readingsAndEstimates") {
+        left.insert(Left::Estimates, vec![None]);
+    }
+    // The app leaves those in there that have ended.
+    let lasts = |until: &Word| matches!(until, Word::Number(at) if at * 1000.0 > now.0 as f64);
+    let muted = said.named(MUTED).filter(|(_, until)| lasts(until));
+    let muted: Vec<_> = muted.map(|_| None).collect();
+    if !muted.is_empty() {
+        left.insert(Left::Muted, muted);
+    }
+    left
 }
 
 /// Every one that somebody had for a limit, and those of them that were not switched off.
@@ -182,4 +206,51 @@ fn rules(old: &OldStore) -> Result<Vec<Rule>> {
             said_at: time(row, 7)?.unwrap_or(NO_TIME),
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preferences::said;
+
+    #[test]
+    fn only_what_somebody_had_is_said_to_be_gone() {
+        const NOW: UtcMs = UtcMs(1_772_798_400_000);
+        let text = |text: &str| Word::Text(text.to_owned());
+        let until = |at: &[f64]| {
+            let at = at.iter().enumerate();
+            let at = at.map(|(nth, at)| (format!("limit {nth}"), Word::Number(*at)));
+            Word::Named(at.collect())
+        };
+        let all = |alerts: bool| {
+            said([
+                (ALERTS_ON, Word::Flag(alerts)),
+                (PACE, Word::Flag(true)),
+                (ALERTS_BY, text("readingsAndEstimates")),
+                (
+                    MUTED,
+                    until(&[1.5, 1_772_798_401.0, 1_772_798_400.0, 1_772_900_000.5]),
+                ),
+            ])
+        };
+        let expected = [
+            (Left::Pace, vec![None]),
+            (Left::Estimates, vec![None]),
+            (Left::Muted, vec![None, None]),
+        ];
+        assert_eq!(no_more(&all(true), NOW), expected.into());
+        // Whoever heard of nothing misses nothing.
+        assert_eq!(no_more(&all(false), NOW), LeftOut::new());
+        assert_eq!(
+            no_more(&said([(PACE, Word::Flag(true))]), NOW),
+            LeftOut::new()
+        );
+        let usual = said([
+            (ALERTS_ON, Word::Flag(true)),
+            (PACE, Word::Flag(false)),
+            (ALERTS_BY, text("readings")),
+            (MUTED, until(&[1.5])),
+        ]);
+        assert_eq!(no_more(&usual, NOW), LeftOut::new());
+    }
 }

@@ -48,6 +48,7 @@ private struct NowTile: View {
         }
         // By what the value is about: the question changes each minute, as the hour moves on.
         .opacity(shown == nil || shown?.account == account ? 1 : 0.5)
+        .unlessRefused(happening.refusal)
         .reads($happening, on: [.usage], for: HappeningNow.Question(account: account, minute: now)) {
             try await HappeningNow($0, $1)
         }
@@ -61,6 +62,7 @@ private struct NowTile: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                PacerPricePendingMark(models: shown.pricePendingModels, size: 13)
                 Text("/hr")
                     .font(.system(size: 18, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -76,9 +78,12 @@ private struct NowTile: View {
     @ViewBuilder
     private func line(_ shown: HappeningNow, _ session: HappeningNow.Session?) -> some View {
         if let session {
-            Text("\(session.project) · \(session.length) session · \(pacerCost(session.costUSD))")
-                .truncationMode(.middle)
-                .help("Session total \(pacerCostExact(session.costUSD)) since \(session.firstAt.formatted(date: .omitted, time: .shortened))")
+            HStack(spacing: 4) {
+                Text("\(session.project) · \(session.length) session · \(pacerCost(session.costUSD))")
+                    .truncationMode(.middle)
+                PacerPricePendingMark(models: session.pricePendingModels)
+            }
+            .help("Session total \(pacerCostExact(session.costUSD)) since \(session.firstAt.formatted(date: .omitted, time: .shortened))")
         } else {
             Text("\(pacerTokens(shown.tokens)) tokens · \(shown.requests) sample\(shown.requests == 1 ? "" : "s") this hour")
         }
@@ -152,6 +157,7 @@ private struct TodayTile: View {
             }
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
+        .unlessRefused(today.refusal)
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
     }

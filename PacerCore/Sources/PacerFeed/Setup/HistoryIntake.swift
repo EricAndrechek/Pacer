@@ -24,6 +24,10 @@ public final class HistoryIntake {
     @ObservationIgnored private let hasOld: @Sendable () -> Bool
     /// Takes it in, and returns when that has ended.
     @ObservationIgnored private let takeInOld: @Sendable () async throws -> Void
+    /// Whether the older Pacer said its alerts.
+    @ObservationIgnored private let hadAlerts: @Sendable () -> Bool
+    /// They are on here, or somebody has said that they are not to be.
+    @ObservationIgnored private var alertsAreSaid = false
     @ObservationIgnored private let pause: Duration
     @ObservationIgnored private var following: Task<Void, Never>?
     @ObservationIgnored private var isTakingIn = false
@@ -33,11 +37,13 @@ public final class HistoryIntake {
     @ObservationIgnored private var isAskedFor = false
 
     public init(client: PacerClient, pause: Duration = .seconds(1), hasOld: @escaping @Sendable () -> Bool,
+                hadAlerts: @escaping @Sendable () -> Bool = { false },
                 takeInOld: @escaping @Sendable () async throws -> Void) {
         self.client = client
         self.pause = pause
         self.hasOld = hasOld
         self.takeInOld = takeInOld
+        self.hadAlerts = hadAlerts
     }
 
     /// Follows it to its end. Nothing happens when that is already done.
@@ -78,7 +84,27 @@ public final class HistoryIntake {
         let progress = HistoryProgress(store, waitsForOld: goesOn)
         if self.progress != progress { self.progress = progress }
         if !goesOn, trouble == nil, hasOld(), store.imported?.isWhole != true { trouble = store.imported?.trouble }
-        return progress != nil
+        return await !keepAlerts(store) || progress != nil
+    }
+
+    /// Alerts stay on for whoever had them on. Only once the import is through, as before it they
+    /// would come at percentages that nobody chose, and only where nobody has said anything of them:
+    /// in the window that sets Pacer up the switch decides. The import itself leaves them off, as it
+    /// can be run beside a Pacer that still says them. False while there is something left to do.
+    private func keepAlerts(_ store: Store) async -> Bool {
+        guard !alertsAreSaid, let last = store.imported, last.hasSettings ?? last.isWhole, hadAlerts(), hasOld() else { return true }
+        do {
+            if try await client.setting(.alertsOn).saidAt == nil {
+                try await client.set(.alertsOn, to: .bool(true))
+                Log.write("Setup", "alerts are on, as they were in the older Pacer")
+            }
+        } catch {
+            // It was there a moment ago, so it is asked again. One that says no says it again, and is
+            // asked at the next start.
+            if let error = error as? PacerClientError, error.isSilence || error == .busy { return false }
+        }
+        alertsAreSaid = true
+        return true
     }
 
     private func isDue(_ store: Store) async -> Bool {
@@ -89,7 +115,7 @@ public final class HistoryIntake {
         if hasTried { return false }
         // It said why, and says the same again until it is another Pacer.
         guard last.endedAt != nil else { return true }
-        let version = try? await client.version()
-        return version != nil && version != last.version
+        guard let now = try? await client.about() else { return false }
+        return EngineBuild(now) != EngineBuild(version: last.version, build: last.build)
     }
 }

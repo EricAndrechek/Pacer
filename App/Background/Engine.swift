@@ -1,3 +1,4 @@
+import PacerClient
 import PacerCore
 import PacerFeed
 import SwiftUI
@@ -16,31 +17,69 @@ enum Engine {
         await agent.startAnew(inBackground: PacerPreferences.keepCounting())
         await CoreFeed.shared.start()
     }
+
+    /// Whether the one that answers is another Pacer's and older than the app's own, which is asked
+    /// only when it is another's: that starts a program.
+    static func older(_ answering: EngineBuild?) async -> OlderEngine? {
+        guard let answering else { return nil }
+        guard case .another = await agent.status().engine else { return nil }
+        // After an update it can be the old one of ours, which ends in a moment, and then another
+        // one answers.
+        try? await Task.sleep(for: .seconds(20))
+        let running = await agent.status().engine
+        guard !Task.isCancelled, case .another = running, let said = try? await MacSetup.program.run(["--version"]) else { return nil }
+        let own = EngineBuild(printed: String(decoding: said.output, as: UTF8.self))
+        return OlderEngine(running, answering: answering, own: own)
+    }
 }
 
-/// Above every tab while no engine answers. The numbers below it stay, with their age.
+/// Above every tab while no engine answers, or one that is older than the app. The numbers below it
+/// stay, with their age.
 struct EngineLine: View {
     @State private var isStarting = false
+    @State private var older: OlderEngine?
+
+    /// `older` is for a picture, where no other engine is looked for.
+    init(older: OlderEngine? = nil) { _older = State(initialValue: older) }
 
     var body: some View {
-        if case .silent = CoreFeed.shared.engine {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                Text("Pacer's engine is not answering")
-                Spacer(minLength: 12)
-                Button("Start It Again") {
-                    isStarting = true
-                    Task {
-                        await Engine.startAnew()
-                        isStarting = false
+        let engine = CoreFeed.shared.engine
+        // Always there, or nobody would ask again once another engine answers.
+        VStack(spacing: 0) {
+            if case .silent = engine {
+                line("Pacer's engine is not answering") {
+                    Button("Start It Again") {
+                        isStarting = true
+                        Task {
+                            await Engine.startAnew()
+                            isStarting = false
+                        }
                     }
+                    .disabled(isStarting)
                 }
-                .disabled(isStarting)
+            } else if let older {
+                line(older.text) {}
             }
-            .font(.callout)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
-            .background(.orange.opacity(0.1))
         }
+        .task(id: engine) {
+            guard !LaunchMode.isDiagnosticRun else { return }
+            older = nil
+            guard case .answering(let build) = engine else { return }
+            let found = await Engine.older(build)
+            if !Task.isCancelled { older = found }
+        }
+    }
+
+    private func line(_ text: String, @ViewBuilder button: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 12)
+            button()
+        }
+        .font(.callout)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(.orange.opacity(0.1))
     }
 }

@@ -9,10 +9,12 @@ import SwiftUI
 struct DashboardView: View {
     @State private var scope = UsageScope.shared
     @State private var modalRoot: PacerModalDestination?
+    @State private var refusals: [PacerClientError] = []
 
     var body: some View {
         // Read here and not in the scaffold's content, which is drawn later (AGENTS.md).
         let account = scope.accountId
+        let why = refusals
         PageScaffold(
             "Dashboard",
             subtitle: "Realtime view of your Claude Code usage.",
@@ -21,16 +23,19 @@ struct DashboardView: View {
             lazy: false,
             trailing: { LimitSourceChip(account: account).layoutShiftProbe("header") }
         ) {
+            ForEach(why, id: \.whyNoAnswer) { FirstAnswer(trouble: $0) }
             // One place for both, as there is mostly no banner and then no gap for it either.
             VStack(spacing: 0) {
                 WelcomeCard().layoutShiftProbe("welcome")
                 NowStrip(account: account, onToday: openToday) { modalRoot = .session(id: $0, project: $1) }
                     .layoutShiftProbe("now-strip")
             }
-            PaceChartCard(scope: account).layoutShiftProbe("pace")
+            // Its limits are asked for without a refusal, and it would go on waiting for a reading.
+            if !why.contains(.unknownAccount) { PaceChartCard(scope: account).layoutShiftProbe("pace") }
             TodayCards(account: account, onToday: openToday)
             LastDaysCards(account: account) { modalRoot = .day($0) }
         }
+        .onPreferenceChange(Refusals.self) { refusals = $0 }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
     }
 
@@ -87,6 +92,7 @@ private struct TodayCards: View {
             PerModelTodayCard(today: parts).layoutShiftProbe("per-model")
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
+        .unlessRefused(today.refusal)
         .reads($today, on: [.usage], for: Question(account: account, colors: PacerModelPaletteSignal.shared.generation),
                atMostEvery: .seconds(5)) {
             try await TodaysParts($0, account: $1.account)
@@ -107,6 +113,7 @@ private struct LastDaysCards: View {
             DailyCostChartCard(last: days, onDay: onDay).layoutShiftProbe("daily-cost")
         }
         .opacity(last.isOfAnother ? 0.5 : 1)
+        .unlessRefused(last.refusal)
         .reads($last, on: [.usage], for: account, atMostEvery: .seconds(5)) {
             try await LastDays($0, account: $1)
         }

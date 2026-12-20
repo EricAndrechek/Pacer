@@ -33,6 +33,17 @@ import Testing
         #expect(!choices.contains { $0.name.lowercased().contains("unattributed") })
     }
 
+    /// The control names what is chosen, also one that nobody knows, or it could not be left.
+    @Test func theControlHasTheAccountThatIsChosen() {
+        let acme = ScopeChoice(id: "acme", name: "Acme", isSignedIn: true)
+        #expect(!ScopeMenu([acme], chosen: nil).isShown)
+        // Nothing else leads back to all of them.
+        #expect(ScopeMenu([acme], chosen: "acme").isShown)
+        let menu = ScopeMenu([acme], chosen: "globex")
+        #expect(menu.isShown && menu.label == "Unknown account")
+        #expect(menu.choices.map(\.id) == ["acme", "globex"])
+    }
+
     @Test func thePillHearsOfSessionsAndOfLimits() async throws {
         let heard = try await recorded("snapshot.json") { try await LastHeard($0, account: nil) }
         #expect(try #require(heard.usedAt) > #require(heard.readAt))

@@ -145,6 +145,15 @@ targets:
           copyFiles:
             destination: wrapper
             subpath: Contents/Library/LaunchAgents
+    postBuildScripts:
+      # Where 0.9 had the `pacer` of a terminal, and Homebrew's cask links to.
+      - name: The command's old path
+        script: exec "$SRCROOT/bin/old-command-path.sh" "$TARGET_BUILD_DIR/$CONTENTS_FOLDER_PATH"
+        inputFiles:
+          - $(SRCROOT)/bin/old-command-path.sh
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/PacerCLI.app
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/command/Contents/MacOS/pacer
     # Hand-managed Info.plist (vs GENERATE_INFOPLIST_FILE) so we can
     # carry Sparkle's keys (SUFeedURL, SUPublicEDKey, SUEnableAutomaticChecks).
     # Xcode's auto-generation only knows about the INFOPLIST_KEY_* aliases

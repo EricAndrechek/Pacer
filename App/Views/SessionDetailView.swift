@@ -18,7 +18,7 @@ struct SessionDetailView: View {
         // Read here and captured, not read inside the frame's stored closures (AGENTS.md).
         let session = self.session, transcript = self.transcript
         PacerModalContent(
-            title: (session.value ?? nil)?.model ?? "Session",
+            title: (session.shown ?? nil)?.model ?? "Session",
             subtitle: "\(id.prefix(13)) · \(project)",
             minWidth: 540, idealWidth: 620, minHeight: 460, idealHeight: 560,
             trailing: {
@@ -34,7 +34,7 @@ struct SessionDetailView: View {
                 }
             }
         ) {
-            switch session.value {
+            switch session.shown {
             case .some(.some(let found)):
                 Group {
                     summary(found)
@@ -74,7 +74,8 @@ struct SessionDetailView: View {
         let cost = session.used.total, tokens = session.used.tokens.all
         return PacerCard("Summary") {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                MetricTile(value: pacerCost(cost), label: "cost", size: .hero, tooltip: pacerCostExact(cost))
+                MetricTile(value: pacerCost(cost), label: "cost", size: .hero,
+                           pricePending: session.pricePendingModels, tooltip: pacerCostExact(cost))
                 MetricTile(value: pacerTokens(tokens), label: "tokens", tooltip: pacerTokensExact(tokens))
                 MetricTile(value: session.model, label: "top model", size: .compact)
                 MetricTile(

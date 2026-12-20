@@ -137,7 +137,7 @@ extension ModelsUsed.Split {
             group.used += row.breakdown
             group.cost += row.costUSD ?? 0
             group.days[day, default: 0] += row.tokens
-            if row.unpriced > 0 { group.unpriced.insert(model) }
+            group.unpriced.formUnion(row.pendingModels)
             groups[id] = group
         }
         self.rows = groups.map { id, group in

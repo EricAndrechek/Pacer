@@ -60,7 +60,9 @@ struct WidgetSettingsTests {
         let file = try RecordedWidgetFile.read()
         #expect(WidgetProjectChoice("id-of-api", in: file) == .one(.init(id: "id-of-api", name: "api")))
         #expect(WidgetProjectChoice("id-of-nothing", in: file) == .gone)
-        #expect(WidgetProjectChoice.name(of: "id-of-nothing", in: file) == nil)
+        // macOS forgets what it gets no name for, and this one can be in the next file again.
+        #expect(WidgetProjectChoice.name(of: "id-of-nothing", in: file) == "id-of-nothing")
+        #expect(WidgetProjectChoice.name(of: "git:github.com/acme/shop", in: nil) == "shop")
     }
 
     /// Pacer 0.9 kept the whole path of the folder.

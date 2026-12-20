@@ -12,10 +12,13 @@ struct DailyCostChartCard: View {
     var body: some View {
         PacerCard("Last 30 days", trailing: {
             if let last, last.costUSD > 0 {
-                Text("total \(pacerCost(last.costUSD))")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .help(pacerCostExact(last.costUSD))
+                HStack(spacing: 4) {
+                    PacerPricePendingMark(models: last.days.pricePendingModels)
+                    Text("total \(pacerCost(last.costUSD))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .help(pacerCostExact(last.costUSD))
+                }
             }
         }) {
             if let last, !last.days.isEmpty {
