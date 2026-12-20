@@ -274,6 +274,26 @@ impl Rows {
     }
 }
 
+/// How often the app wrote down what was paid beyond the plan with no limit of the same moment.
+/// It is kept with a reading, so there is none to keep it with.
+pub fn paid_alone(old: &OldStore) -> Result<u64> {
+    let Some(all) = all(old) else { return Ok(0) };
+    let ms = ms_of("at");
+    let sql = format!(
+        "SELECT count(*) FROM (SELECT 1 FROM ({all}) GROUP BY {ms}, source, nullif(account, '') \
+         HAVING count(cents) > 0 AND (at IS NULL OR source IS NULL OR count(CASE WHEN \
+         cents IS NULL AND percent BETWEEN 0 AND 1e6 AND coalesce(nullif(window, ''), \
+         nullif(kind, ''), nullif(model_id, ''), nullif(model_name, '')) IS NOT NULL \
+         THEN 1 END) = 0))"
+    );
+    let mut alone = 0;
+    old.each(&sql, [], |row| {
+        alone = int(row, 0)?.unwrap_or(0).unsigned_abs();
+        Ok(false)
+    })?;
+    Ok(alone)
+}
+
 /// One limit of one account from one source, as the old file tells them apart.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Series {

@@ -123,7 +123,9 @@ server becomes (`crates/source-claude/src/logins/answer.rs`), by the same code:
   reading with the extras of both, and are put together before they are stored, because the
   store would keep one of the two.
 
-Left out: a row without a share, a time or a name of the limit.
+Left out: a row without a share, a time or a name of the limit. And what was paid beyond the plan
+where the app wrote down no limit of the same moment, as there is no reading to keep it with. The
+command says how many of each there are.
 
 ## Who was logged in
 

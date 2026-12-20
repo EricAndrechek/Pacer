@@ -20,6 +20,7 @@ use crate::error::Result;
 use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
+use crate::readings::paid_alone;
 use crate::requests::Transcripts;
 use crate::set_up::{self, TokenPlace};
 
@@ -54,6 +55,8 @@ pub struct Check {
     pub limits: usize,
     /// Rows of limits that have no name or no share.
     pub unnamed: u64,
+    /// Amounts paid beyond the plan that the app wrote down with no limit, and that are not here.
+    pub paid_alone: u64,
     pub links: Held,
     pub folders: Held,
     pub cost: Cost,
@@ -98,6 +101,7 @@ pub fn check(
         readings: readings.held(),
         limits: readings.limits(),
         unnamed: readings.unnamed,
+        paid_alone: paid_alone(old)?,
         links,
         folders: looks(old, store)?,
         cost: cost::check(old, store, zone)?,

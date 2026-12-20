@@ -25,6 +25,31 @@ fn with(mac: &Mac, change: impl Fn(Fact) -> Option<Fact>) -> Check {
     other.check()
 }
 
+#[test]
+fn what_was_paid_beyond_the_plan_is_counted_where_nothing_can_keep_it() {
+    let mac = Mac::new();
+    mac.change(
+        "INSERT INTO ZEXTRAUSAGESAMPLE (Z_PK, ZAMOUNTCENTS, ZSAMPLEDAT, ZSOURCE, ZACCOUNTID) VALUES
+           (70, 777, 794600000.25, 'oauth', 'globex'),
+           -- A limit of the same moment, and of another account.
+           (71, 778, 794578200.5, 'oauth', 'acme'),
+           (72, 779, 794600100, NULL, 'globex');
+         INSERT INTO ZACCOUNTUSAGEARCHIVE (Z_PK, ZKIND, ZSAMPLEDAT, ZACCOUNTID, ZSOURCE,
+           ZAMOUNTCENTS) VALUES (70, 'extra_usage', 794600000.25, 'globex', 'oauth', 777);",
+    );
+    mac.take_in();
+    let check = mac.check();
+    assert_eq!(check.paid_alone, 3);
+    // Nothing shows them yet, and the old file has them.
+    assert!(check.holds(), "{check:#?}");
+    let kept = mac.readings().into_iter().filter_map(|reading| {
+        let extras = serde_json::to_value(&reading.extras).unwrap();
+        extras["mac-store.extra_usage_cents"].as_i64()
+    });
+    // The other one of the file is of the earlier of two answers in a minute.
+    assert_eq!(kept.collect::<Vec<_>>(), [1234]);
+}
+
 fn is(fact: &Fact, message: &str) -> bool {
     matches!(fact, Fact::Request(request) if request.id.message() == Some(message))
 }
@@ -47,7 +72,7 @@ fn everything_is_there_after_an_import() {
             ..Held::default()
         }
     );
-    assert_eq!((check.limits, check.unnamed), (9, 1));
+    assert_eq!((check.limits, check.unnamed, check.paid_alone), (9, 1, 0));
     assert_eq!(
         check.links,
         Held {

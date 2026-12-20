@@ -59,6 +59,13 @@ pub fn answer(
         let rows = counted(check.unnamed, "row");
         lines.push(format!("  {rows} of limits say no share or no name"));
     }
+    if check.paid_alone > 0 {
+        let amounts = grouped(check.paid_alone);
+        lines.push(format!(
+            "  {amounts} left out: what you paid beyond your plan, where the app noted no limit \
+             with it"
+        ));
+    }
     lines.push(held("Logins", check.links));
     lines.push(held("Folders", check.folders));
     lines.push(held("Settings", check.settings));
