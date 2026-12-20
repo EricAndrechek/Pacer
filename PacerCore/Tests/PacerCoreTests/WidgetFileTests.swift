@@ -129,6 +129,20 @@ struct WidgetFileTests {
         #expect(all.map(\.label) == ["5-hour", "7-day", "Haiku", "Opus", "Fable"])
     }
 
+    @Test func aLimitOfOneModelHasTheNameThatPeopleKnow() throws {
+        let file = try RecordedWidgetFile.changed { file in
+            Self.change(&file, window: 2) {
+                $0["label"] = "claude-fable-5"
+                $0["identity"] = "weekly_scoped|claude-fable-5|"
+            }
+        }
+        let limits = WidgetLimits(file, account: nil, at: now)
+        #expect(limits.all.map(\.label) == ["5-hour", "7-day", "Fable 5"])
+        // Also where a widget was set to it, and the account shown now has none.
+        let elsewhere = WidgetLimits(file, account: RecordedWidgetFile.other, at: now)
+        #expect(elsewhere.choice(for: "weekly_scoped|claude-fable-5|").name == "Fable 5")
+    }
+
     @Test func aLineIsDrawnToNowAndNotOverAGap() throws {
         let line = try #require(PaceChartView.Data(limits().all[0]))
         #expect(line.cycleStart == moment("2026-10-15T16:00:00Z"))

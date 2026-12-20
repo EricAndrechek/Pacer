@@ -23,6 +23,9 @@ public struct WidgetFile: Decodable, Equatable, Sendable {
         var usedPercent: Double
         var resetsAt: Date?
         var points: [Point]
+
+        /// What people read. A limit of one model can have the model's id for a label.
+        var name: String { scoped ?? false ? pacerModelDisplayName(label) : label }
     }
 
     public struct Point: Decodable, Equatable, Sendable {

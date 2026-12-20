@@ -185,14 +185,6 @@ private enum PacerBytesFormatter {
 
 // MARK: - Strings
 
-/// Strip provider prefixes like `anthropic/` so model labels stay tight.
-public func pacerShortModel(_ name: String) -> String {
-    if let lastSlash = name.lastIndex(of: "/") {
-        return String(name[name.index(after: lastSlash)...])
-    }
-    return name
-}
-
 /// Last path component for project paths. Special-cases the literal
 /// `(unknown)` sentinel that `ProjectDailyAggregate.unknownProjectPath`
 /// uses for samples missing a project path.

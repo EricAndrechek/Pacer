@@ -1,4 +1,5 @@
 import Foundation
+import PacerCore
 import SwiftUI
 
 /// The curated catalog of Claude models Pacer knows about, per family, sorted

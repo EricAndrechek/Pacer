@@ -28,7 +28,7 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
 
     init(_ window: WidgetFile.Window, at moment: Date) {
         id = window.identity
-        label = window.label
+        label = window.name
         group = window.group
         isScoped = window.scoped ?? false
         isActive = window.isActive ?? false
@@ -103,7 +103,7 @@ public struct WidgetLimits: Equatable, Sendable {
             one.isActive == other.isActive ? one.percent ?? 0 > other.percent ?? 0 : one.isActive
         }
         all = limits.isEmpty ? WidgetLimit.unread(at: moment) : limits.filter { !$0.isScoped } + scoped
-        labels = Dictionary((file?.accounts ?? []).flatMap(\.windows).map { ($0.identity, $0.label) }) { one, _ in one }
+        labels = Dictionary((file?.accounts ?? []).flatMap(\.windows).map { ($0.identity, $0.name) }) { one, _ in one }
     }
 
     /// The two that a widget was set to. One that the account does not have is replaced by the
