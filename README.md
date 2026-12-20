@@ -52,7 +52,7 @@ keeps all of your data on your own Mac.
 </p>
 
 <details>
-<summary><strong>More screenshots</strong> — models, projects &amp; collections, six-month history</summary>
+<summary><strong>More screenshots</strong> — models, projects &amp; collections, history</summary>
 <br>
 <p align="center">
   <img src="docs/screenshots/models.png" width="760"
@@ -66,8 +66,8 @@ keeps all of your data on your own Mac.
 </p>
 <p align="center">
   <img src="docs/screenshots/history.png" width="760"
-       alt="Pacer history — lifetime totals, a six-month GitHub-style activity heatmap, and monthly spend">
-  <br><sub><b>History — lifetime totals, six-month heatmap, monthly spend</b></sub>
+       alt="Pacer history — lifetime totals, a GitHub-style activity heatmap of the last year, and monthly spend">
+  <br><sub><b>History — lifetime totals, a year of activity, monthly spend</b></sub>
 </p>
 </details>
 
@@ -112,7 +112,7 @@ exactly as it always has.
 - **Where it's going.** Break usage down by project — grouped into your own
   non-destructive **collections** — and by model, with every Claude model in its
   own color and groupable by class. Drill into any single day, project or
-  session, and see a GitHub-style activity heatmap of the last six months.
+  session, and see a GitHub-style activity heatmap of the last year.
 - **It counts in the background.** A small engine reads what Claude Code writes,
   also while the app is closed, and answers the app, the widgets, your terminal
   and your agents. One switch in Settings turns that off; then Pacer counts

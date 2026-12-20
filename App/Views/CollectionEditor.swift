@@ -237,7 +237,9 @@ private struct RuleRow: View {
                 Image(systemName: rule.isPattern ? "asterisk.circle" : "folder")
                     .foregroundStyle(.secondary)
                 if rule.isPattern {
-                    TextField("~/Code/**/web-*", text: $rule.folder)
+                    // A form shows the title beside the field, where an example passes for the rule.
+                    TextField("Pattern", text: $rule.folder, prompt: Text(verbatim: "~/Code/**/web-*"))
+                        .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.callout, design: .monospaced))
                 } else {

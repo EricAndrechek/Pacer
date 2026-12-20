@@ -2,26 +2,29 @@ import Foundation
 
 extension WidgetFile {
     /// Of somebody who works a lot, as of `moment`: for a widget that macOS has nothing to draw
-    /// of yet, and for the pictures in the README.
+    /// of yet, and for the pictures in the README. The numbers fit each other, as the widgets are
+    /// seen side by side: the projects of a day cost what the day did, and a session less.
     public static func invented(at moment: Date, calendar: Calendar = .current) -> WidgetFile {
-        let projects = [
-            ("atlas-api", 1284.0), ("ml-pipeline", 892), ("payments-svc", 613), ("web-dashboard", 421),
-            ("docs-site", 90), ("search-index", 70), ("mobile-app", 55), ("infra", 45),
-            ("billing", 30), ("design-tokens", 22), ("cli-tools", 16), ("notebooks", 12),
+        let shares: KeyValuePairs = [
+            "storefront": 0.36, "billing-api": 0.18, "mobile-app": 0.14, "docs-site": 0.10,
+            "infra": 0.08, "docs-next": 0.045, "search-index": 0.03, "design-tokens": 0.02,
+            "cli-tools": 0.015, "notebooks": 0.01, "playground": 0.01, "dotfiles": 0.01,
         ]
+        let tokensPerUSD = 710_000.0
         let days = (0..<14).map { index -> Day in
             let date = calendar.date(byAdding: .day, value: index - 13, to: moment) ?? moment
             // Less at the weekend, and one day on which much was done.
             var cost = calendar.isDateInWeekend(date) ? 34.0 : 120
             cost *= 0.7 + 0.7 * Double((index * 7 + 3) % 11) / 11
             if index == 9 { cost *= 2.6 }
+            if index == 13 { cost = 124 }
             return Day(
-                date: DayKey.of(date, in: calendar), costUSD: index == 13 ? 124 : cost, totalTokens: 540_000,
-                models: ["claude-opus-4-7": 90, "claude-sonnet-4-6": 30, "claude-haiku-4-5": 4],
-                projects: index == 10 ? Dictionary(uniqueKeysWithValues: projects) : [:])
+                date: DayKey.of(date, in: calendar), costUSD: cost, totalTokens: Int64(cost * tokensPerUSD),
+                models: ["claude-opus-4-8": cost * 0.73, "claude-sonnet-5": cost * 0.24, "claude-haiku-4-5": cost * 0.03],
+                projects: Dictionary(uniqueKeysWithValues: shares.map { ($0.key, cost * $0.value) }))
         }
         let session = Session(
-            project: "atlas-api", model: "claude-opus-4-7", costUSD: 142, totalTokens: 9_400_000,
+            project: "storefront", model: "claude-opus-4-8", costUSD: 71, totalTokens: Int64(71 * tokensPerUSD),
             firstActiveAt: moment.addingTimeInterval(-6.5 * 3600), lastActiveAt: moment.addingTimeInterval(-30))
         let week: TimeInterval = 7 * 86_400
         let account = Account(
@@ -35,7 +38,7 @@ extension WidgetFile {
             session: session, days: days)
         return WidgetFile(
             version: version, activeAccountId: account.id, accounts: [account],
-            projects: projects.map { Project(id: $0.0, name: $0.0) })
+            projects: shares.map { Project(id: $0.key, name: $0.key) })
     }
 
     /// With about two thirds of its time gone.

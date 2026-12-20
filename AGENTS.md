@@ -485,8 +485,9 @@ and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
 ## Opening and landing pull requests
 
 - **CI is spent once per release, not once per feature** (owner, 2026-12-04).
-  The account's macOS runners take about one job at a time and a PR's CI is
-  about five of them (~50 min), so per-feature PRs queued for hours. `ci.yml`
+  The account's macOS runners take about one job at a time and a PR has up to
+  five of them (two of `ci.yml`, about 9 minutes each, the pictures, the update
+  test), so per-feature PRs queued for hours. `ci.yml`
   and `update-e2e.yml` skip every job while a PR is a draft and run on
   `opened`, `synchronize`, `reopened` and `ready_for_review`; `push` to
   `main` is unchanged. `ci.yml` ignores only paths nothing reads
