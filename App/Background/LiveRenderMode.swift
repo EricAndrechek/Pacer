@@ -38,6 +38,10 @@ enum LiveRenderMode {
         case project
         /// The sheets over the Projects tab, to join projects and to make collections.
         case projectSheets
+        /// The Settings tab.
+        case settings
+        /// The window that sets Pacer up and the banner at the top of the dashboard, in each state.
+        case setup
     }
 
     private struct Picture {
@@ -139,7 +143,7 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
-        case .sidebar, .feedback, .projectSheets:
+        case .sidebar, .feedback, .projectSheets, .setup:
             nil
         case .history:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
@@ -156,6 +160,8 @@ enum LiveRenderMode {
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ProjectsView()))
         case .project:
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
+        case .settings:
+            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4200)))
         }
     }
 
@@ -174,6 +180,12 @@ enum LiveRenderMode {
     private static func states(of page: Page) -> [Picture] {
         switch page {
         case .label, .menu, .frame, .models, .day, .session, .project: []
+        case .settings: SettingsRender.states.map {
+            Picture(name: $0.name, width: 720, scheme: $0.scheme, view: AnyView($0.view))
+        }
+        case .setup: SetupRender.states.map {
+            Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
+        }
         case .history: [Picture(name: "collection", width: 1200, view: AnyView(CollectionRender()))]
         case .sidebar: sidebars
         case .feedback: feedbackWindows

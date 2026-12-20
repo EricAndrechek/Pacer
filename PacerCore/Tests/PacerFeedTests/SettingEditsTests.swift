@@ -1,0 +1,176 @@
+import Foundation
+import PacerClient
+import PacerTestSandbox
+import Synchronization
+import Testing
+@testable import PacerFeed
+
+private let hour = SettingName.alertDaySummary
+
+private func said(_ value: String, revision: Int) throws -> Settings {
+    try Recorded.read(#"{"revision":\#(revision),"settings":[{"name":"alert.day_summary","here":false,"value":\#(value)}]}"#)
+}
+
+@MainActor
+@Suite("A change on its way to the daemon")
+struct SettingEditsTests {
+    /// Answers at once, with a revision that goes up, or holds the answer until it is let go.
+    private final class Slow: Sendable {
+        let isOpen = Mutex(true)
+        let revision = Mutex(10)
+        func daemon() -> FakeDaemon {
+            FakeDaemon { request in
+                while !self.isOpen.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.005) }
+                let now = self.revision.withLock { $0 += 1; return $0 }
+                request.answer(body: #"{"name":"alert.day_summary","here":false,"value":null,"revision":\#(now)}"#)
+            }
+        }
+    }
+
+    @Test("The control shows it at once, and the daemon's own once an answer has it")
+    func atOnce() async throws {
+        let (slow, before) = (Slow(), try said(#"{"hour":21,"on":false,"new":1}"#, revision: 3))
+        let daemon = slow.daemon()
+        let turned = Mutex<[String]>([])
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket)) { name, on in
+            turned.withLock { $0.append("\(name.word) \(on)") }
+        }
+        #expect(!edits.isOn(hour, in: before))
+        edits.turn(hour, true, in: before)
+        #expect(edits.isOn(hour, in: before))
+        #expect(turned.withLock { $0 } == ["alert.day_summary true"])
+        #expect(await until { daemon.changes.count == 1 })
+        // A field that this app does not know stays.
+        #expect(daemon.changes == [#"PUT /v1/settings/alert.day_summary {"hour":21,"new":1,"on":true}"#])
+        await aMoment()
+        // An answer from before it says nothing of it, one from after it does.
+        #expect(edits.isOn(hour, in: before))
+        #expect(!edits.isOn(hour, in: try said(#"{"hour":21,"on":false}"#, revision: 11)))
+    }
+
+    @Test("Of what is pulled quickly only the last is written")
+    func last() async throws {
+        let (slow, before) = (Slow(), try said(#"{"hour":21,"on":true}"#, revision: 3))
+        let daemon = slow.daemon()
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket))
+        slow.isOpen.withLock { $0 = false }
+        for hour in 1...9 { edits.change(.alertDaySummary, in: before) { $0["hour"] = .number(Double(hour)) } }
+        #expect(await until { daemon.changes.count == 1 })
+        for hour in 10...12 { edits.change(.alertDaySummary, in: before) { $0["hour"] = .number(Double(hour)) } }
+        slow.isOpen.withLock { $0 = true }
+        #expect(await until { daemon.changes.count == 2 })
+        await aMoment()
+        #expect(daemon.changes.count == 2)
+        #expect(daemon.changes.last?.hasSuffix(#"{"hour":12,"on":true}"#) == true)
+        #expect(edits.value(hour, in: before)?["hour"] == 12)
+    }
+
+    @Test("One that is refused says why, and the control goes back")
+    func refused() async throws {
+        let daemon = FakeDaemon { $0.answer("400 Bad Request", body: #"{"error":"The hour is 0 to 23."}"#) }
+        let before = try said(#"{"hour":21,"on":true}"#, revision: 3)
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket))
+        edits.change(hour, in: before) { $0["hour"] = 99 }
+        #expect(await until { edits.trouble(of: "alert.day_summary") != nil })
+        #expect(edits.trouble(of: "alert.day_summary")?.hasPrefix("Not saved: ") == true)
+        #expect(edits.trouble(of: "alert.reset") == nil)
+        #expect(edits.value(hour, in: before)?["hour"] == 21)
+    }
+}
+
+@Suite("What Settings shows")
+struct SettingsValuesTests {
+    @Test("The levels of a limit are in order, each once, and keep what else is in the setting")
+    func levels() {
+        let levels = LimitLevels(["at": [90, 75], "on": true, "new": "x"])
+        #expect(levels.at == [75, 90])
+        #expect(levels.withOneMore().at == [75, 90, 94])
+        #expect(LimitLevels(nil).withOneMore().at == [75])
+        #expect(levels.without(0).json == ["at": [90], "on": true, "new": "x"])
+        #expect(levels.with(90, at: 0).at == [90])
+        #expect(levels.with(0, at: 0).at == [1, 90])
+        // One that was switched off as a whole.
+        #expect(LimitLevels(["at": [75], "on": false]).at.isEmpty)
+    }
+
+    @Test("A rule is read and written as the setting has it")
+    func rule() throws {
+        let value: JSON = ["above": 300, "account": "a1", "metric": "week_cost", "name": "Busy week", "on": false, "new": 1]
+        let rule = try #require(AlertRule(.alertRule("r1"), value))
+        #expect(rule.name == "Busy week" && rule.measure == .weekCost && !rule.on && rule.account == "a1")
+        #expect(rule.json == value)
+        // Of a newer Pacer's.
+        #expect(AlertRule(.alertRule("r2"), ["above": 3, "metric": "moons"]) == nil)
+        let made = AlertRule(name: "Mine", measure: .dayTokens, above: 5, account: nil)
+        #expect(made.json == ["above": 5, "metric": "day_tokens", "name": "Mine", "on": true])
+    }
+
+    @Test("Every limit there is can be told of, also one that is gone and has an alert")
+    func limits() async throws {
+        let daemon = FakeDaemon { request in
+            switch request.path {
+            case "/": request.answer(body: #"{"name":"pacer","version":"1","schemaVersion":1,"notices":"shown"}"#)
+            case "/v1/accounts": request.answer(body: #"{"generatedAt":"2026-01-01T10:00:00Z","accounts":[]}"#)
+            case "/v1/settings": request.answer(body: #"""
+                {"revision":4,"settings":[
+                 {"name":"alert.limit","about":["claude-code","seven_day"],"here":false,"value":{"at":[50],"on":true}},
+                 {"name":"alert.limit","about":["claude-code","seven_day|Old|"],"here":false,"value":{"at":[60],"on":true}},
+                 {"name":"alert.limit","about":["claude-code","seven_day|Older|"],"here":false,"value":{"at":[],"on":true}}]}
+                """#)
+            case let path where path.hasPrefix("/v1/snapshot"):
+                request.answer(body: #"""
+                    {"generatedAt":"2026-10-15T20:00:00Z","cost":{"todayUSD":0,"weekUSD":0,"monthUSD":0,"allTimeUSD":0},
+                    "tokens":{"todayInput":0,"todayOutput":0,"todayCacheRead":0,"todayTotal":0},"dataSource":{},"limits":{}}
+                    """#)
+            default: request.answer(body: #"{"name":"alert.limit","about":["claude-code","x"],"here":false,"value":{"at":[75],"on":true}}"#)
+            }
+        }
+        let alerts = try await AlertSettings(PacerClient(socket: daemon.socket))
+        #expect(alerts.notices == "shown")
+        #expect(alerts.limits.prefix(2).map(\.title) == ["5-hour window", "7-day window"])
+        #expect(alerts.limits.prefix(2).map { LimitLevels($0.said).at } == [[75], [50]])
+        let gone = try #require(alerts.limits.last)
+        #expect(gone.title == "Old" && !gone.isPresent && gone.isOfOneModel)
+        #expect(!alerts.limits.contains { $0.title == "Older" })
+    }
+
+    @Test("The address is a draft until it is one")
+    func port() {
+        let said: JSON = ["on": true, "port": 7223, "address": "127.0.0.1", "new": 1]
+        var draft = PortDraft(said)
+        #expect(draft.isOn && draft.isHereAlone && draft.isLike(said))
+        draft.port = "72 23"
+        #expect(draft.number == nil && draft.json(on: true) == nil)
+        draft.port = "8080"
+        draft.address = "0.0.0.0"
+        #expect(!draft.isHereAlone && !draft.isLike(said))
+        #expect(draft.json(on: false) == ["on": false, "port": 8080, "address": "0.0.0.0", "new": 1])
+        draft.address = " "
+        #expect(draft.json(on: true)?["address"] == "127.0.0.1")
+        #expect(PortDraft(nil).port == "7223")
+    }
+
+    @Test("The old history can go only when all of it is here")
+    func oldHistory() throws {
+        func store(_ text: String) throws -> Store { try Recorded.read(#"{"bytes":1,"isRead":true\#(text)}"#) }
+        func imported(_ text: String) -> String { #","import":{"version":"1","beganAt":"2026-01-01T10:00:00Z",\#(text)}"# }
+        #expect(OldHistoryLine(try store(""), bytes: 5, trouble: nil).offer == .tryAgain)
+        #expect(OldHistoryLine(try store(imported(#""isWhole":false,"doing":"Requests""#)), bytes: 5, trouble: nil).offer == nil)
+        let half = OldHistoryLine(try store(imported(#""isWhole":false,"trouble":"A day is missing.""#)), bytes: 5, trouble: nil)
+        #expect(half.offer == .tryAgain && half.text == "A day is missing." && half.needsYou)
+        #expect(OldHistoryLine(try store(imported(#""isWhole":true"#)), bytes: 5, trouble: "x").offer == .free)
+    }
+
+    @Test("What the doctor says of the sources, each under its name once")
+    func sources() throws {
+        let answer: DoctorAnswer = try Recorded.read(#"""
+            {"checks":[{"about":"store","state":"ok","text":"Fine."},
+              {"about":"limits","state":"ok","text":"Read a minute ago."},
+              {"about":"limits","state":"note","text":"Answers are kept."},
+              {"about":"claude","state":"todo","text":"Not set up.","run":["pacer setup"]}],"accounts":[]}
+            """#)
+        let lines = SourceLines(answer).lines
+        #expect(lines.map(\.title) == ["Claude Code", "Limits", ""])
+        #expect(lines[0].commands == ["pacer setup"])
+    }
+}

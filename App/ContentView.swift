@@ -94,7 +94,8 @@ struct ContentView: View {
         case .history: HistoryView()
         case .projects: ProjectsView()
         case .models: ModelsView()
-        case .dashboard, .settings:
+        case .settings: SettingsView()
+        case .dashboard:
             Text("\(open.title) is not here yet.").foregroundStyle(.secondary)
         }
     }
