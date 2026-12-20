@@ -266,7 +266,8 @@ write in, a data folder on another disk) needs all of it. When one was, the repo
 says so, and to read it before pasting.
 
 Where Claude Desktop is too, one line says so, and how many sessions its agents had. Where it is
-not, nothing does.
+not, nothing does. Each folder that `desktop.folders` names has a line of its own: that it is read,
+that nothing of Desktop's is in it, or that it is not there.
 
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.

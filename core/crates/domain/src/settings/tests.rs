@@ -17,7 +17,7 @@ fn examples() -> Vec<(SettingName, SettingChange, &'static str)> {
 #[test]
 fn the_page_shows_settings_as_they_are_stored() {
     let examples = examples();
-    assert_eq!(examples.len(), 16);
+    assert_eq!(examples.len(), 17);
     for (name, change, line) in examples {
         let value = change.value.unwrap();
         let value = name
@@ -40,7 +40,7 @@ fn names() -> Vec<SettingName> {
 fn the_page_has_every_name() {
     let page = include_str!("../../../../docs/settings.md");
     let words: std::collections::BTreeSet<_> = names().iter().map(SettingName::word).collect();
-    assert_eq!(words.len(), 19);
+    assert_eq!(words.len(), 20);
     for word in words {
         let is_there = [format!("`{word}`"), format!("`{word}/")];
         assert!(is_there.iter().any(|it| page.contains(it)), "{word}");
@@ -194,6 +194,11 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
             "folders has one that is not a whole path",
         ),
         (
+            &SettingName::DesktopFolders,
+            json!({ "folders": ["~/Claude-Acme"] }),
+            "folders has one that is not a whole path",
+        ),
+        (
             &limit,
             json!({ "at": [0] }),
             "at is not a list of whole numbers from 1 to 100",
@@ -215,11 +220,6 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
         ),
         (
             &rule,
-            json!({ "name": "x", "metric": "day_cost", "above": 1, "account": "acme" }),
-            "account does not say whose it is, as in anthropic/acme",
-        ),
-        (
-            &rule,
             json!({ "name": "x", "metric": "day_tokens", "above": 1e19 }),
             "above is more than anybody can use",
         ),
@@ -237,6 +237,11 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
             &budget,
             json!({ "week_usd": 1e300 }),
             "week_usd is more than anybody can use",
+        ),
+        (
+            &rule,
+            json!({ "name": "x", "metric": "day_cost", "above": 1, "account": "acme" }),
+            "account does not say whose it is, as in anthropic/acme",
         ),
         (&day_cost, json!({ "on": true }), "usd is missing"),
         (

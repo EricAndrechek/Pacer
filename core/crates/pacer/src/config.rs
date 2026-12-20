@@ -45,6 +45,8 @@ VALUE is JSON, or on or off. These are all the names:
   alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
   alerts.on, online.limits, online.prices, online.keychain, update.automatic
   api.port                     on port=7223 address=127.0.0.1
+  desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude
+                               Desktop with a folder of its own
 
 With `api.port` on, other programs can ask Pacer at that address. Without a
 token, whoever can reach it can read what you used, when, in which projects and

@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use super::{
     AccountName, AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary,
-    EARLY_RESET_IS_ON, LimitAlert, ProjectBudget, ProjectColor, SettingValue, Switched,
+    DesktopFolders, EARLY_RESET_IS_ON, LimitAlert, ProjectBudget, ProjectColor, SettingValue,
+    Switched,
 };
 use crate::{
     AccountId, Extras, FactKey, Invalid, ProjectId, ProjectPair, ProviderId, SettingChange,
@@ -46,10 +47,12 @@ pub enum SettingName {
     /// Where the API answers beside the socket, if anywhere.
     ApiPort,
     AccountName(AccountId),
+    /// Where Claude Desktop keeps its sessions too, beside the usual place.
+    DesktopFolders,
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 10] = [
+pub const ONE_OF_EACH: [SettingName; 11] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
@@ -60,6 +63,7 @@ pub const ONE_OF_EACH: [SettingName; 10] = [
     SettingName::OnlineKeychain,
     SettingName::UpdateAutomatic,
     SettingName::ApiPort,
+    SettingName::DesktopFolders,
 ];
 
 const PAIR: &str = "project.pair";
@@ -173,6 +177,7 @@ impl SettingName {
             Self::OnlineKeychain => "online.keychain",
             Self::UpdateAutomatic => "update.automatic",
             Self::ApiPort => "api.port",
+            Self::DesktopFolders => "desktop.folders",
         }
     }
 
@@ -206,7 +211,8 @@ impl SettingName {
             | Self::OnlinePrices
             | Self::OnlineKeychain
             | Self::UpdateAutomatic
-            | Self::ApiPort => vec![],
+            | Self::ApiPort
+            | Self::DesktopFolders => vec![],
         }
     }
 
@@ -240,7 +246,8 @@ impl SettingName {
             | Self::OnlinePrices
             | Self::OnlineKeychain
             | Self::UpdateAutomatic
-            | Self::ApiPort => true,
+            | Self::ApiPort
+            | Self::DesktopFolders => true,
         }
     }
 
@@ -284,6 +291,7 @@ impl SettingName {
             | Self::UpdateAutomatic => settled::<bool>(value),
             Self::ApiPort => settled::<ApiPort>(value),
             Self::AccountName(_) => settled::<AccountName>(value),
+            Self::DesktopFolders => settled::<DesktopFolders>(value),
         }
     }
 
@@ -299,6 +307,7 @@ impl SettingName {
             Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),
             Self::OnlineLimits | Self::OnlinePrices => Some(true.into()),
             Self::ApiPort => Some(ApiPort::default().value()),
+            Self::DesktopFolders => Some(DesktopFolders::default().value()),
             // Depends on who put the program here.
             Self::UpdateAutomatic
             | Self::ProjectPair(..)

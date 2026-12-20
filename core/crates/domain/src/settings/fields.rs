@@ -66,7 +66,17 @@ impl Fields {
         }
     }
 
-    /// More than nothing.
+    /// Whole paths: `~` means something to a shell only.
+    pub fn folders(&mut self, field: &'static str) -> Result<Vec<String>, Invalid> {
+        let folders = self.texts(field)?;
+        match folders.iter().all(|folder| is_whole(folder)) {
+            true => Ok(folders),
+            false => Err(wrong(field, "has one that is not a whole path")),
+        }
+    }
+
+    /// Of dollars or tokens: more than nothing, and not more than there can be. Whoever reads
+    /// it may make a whole number of it.
     pub fn amount(&mut self, field: &'static str) -> Result<Option<f64>, Invalid> {
         let Some(value) = self.take(field) else {
             return Ok(None);
@@ -124,6 +134,13 @@ impl Fields {
     pub fn others(self) -> Extras {
         self.0.into_iter().collect()
     }
+}
+
+/// From the root on: `/w/acme`, `C:\w\acme`.
+fn is_whole(path: &str) -> bool {
+    let mut letters = path.chars();
+    let drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic());
+    path.starts_with('/') || path.starts_with("\\\\") || drive && letters.next() == Some(':')
 }
 
 /// For a field that has to be there.
