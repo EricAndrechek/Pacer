@@ -5,8 +5,10 @@
 
 Writes into FOLDER a home with transcripts and limits of three invented accounts that end now,
 starts Vendor/pacerd/pacerd (`make vendor`) on it, and prints the socket to give to the app as
-PACER_SOCKET, and the widgets' file for PACER_WIDGET_FILE. Ctrl-C ends it. What is in FOLDER already is used again as it is, so that two
-renders show the same history; delete FOLDER for another one.
+PACER_SOCKET, and the widgets' file for PACER_WIDGET_FILE. Then "ready" once all of it can be
+drawn: the widgets' file is empty for its first quarter of a minute. Ctrl-C ends it. What is in
+FOLDER already is used again as it is, so that two renders show the same history; delete FOLDER
+for another one.
 
     bin/dev-invented.py /tmp/acme
     PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \\
@@ -249,6 +251,17 @@ def set_up(socket: Path, goes_on) -> None:
         ask("PUT", f"/v1/settings/{name}", value)
 
 
+def wait_for_widgets(file: Path, is_alive) -> None:
+    """The daemon writes it as it starts, when it has read nothing yet, and then every 15 seconds at most."""
+    while is_alive():
+        try:
+            if json.loads(file.read_bytes())["accounts"]:
+                return
+        except (OSError, ValueError, KeyError):
+            pass
+        time.sleep(0.2)
+
+
 def main() -> int:
     asked = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     asked.add_argument("folder", type=Path)
@@ -274,9 +287,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, lambda *_: daemon.terminate())
     print(f"PACER_SOCKET={socket} PACER_WIDGET_FILE={widgets}", flush=True)
     try:
-        set_up(socket, lambda: daemon.poll() is None)
+        is_alive = lambda: daemon.poll() is None
+        set_up(socket, is_alive)
+        wait_for_widgets(widgets, is_alive)
+        print("ready", flush=True)
         if asked.busy:
-            history.work(lambda: daemon.poll() is None)
+            history.work(is_alive)
         return daemon.wait()
     except KeyboardInterrupt:
         daemon.terminate()

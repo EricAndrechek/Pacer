@@ -399,7 +399,7 @@ machine"). If a page you need is not in `LiveRenderMode.Page`, add a case.
 you just built:
 
 ```sh
-bin/dev-invented.py /tmp/acme &            # three accounts, 45 days, a daemon; --busy: one at work
+bin/dev-invented.py /tmp/acme &            # three accounts, 45 days, a daemon; --busy: one at work. Wait for "ready"
 make verify
 PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \
   make render-live PAGES=menu APP=$PWD/Build/Products/Debug/Pacer.app
