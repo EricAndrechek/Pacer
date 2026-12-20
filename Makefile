@@ -229,7 +229,7 @@ open:  ## Open Pacer.app from /Applications.
 	@if [ ! -d "$(INSTALLED_APP)" ]; then \
 		echo "ERROR: $(INSTALLED_APP) not installed. Run 'make install' first."; exit 1; \
 	fi
-	@open "$(INSTALLED_APP)"
+	@$(REPO_ROOT)/bin/clean-env.sh open "$(INSTALLED_APP)"
 
 perf-snapshot:  ## What the running Pacer and its engine cost: processor time, memory, where the app spends it. Only looks. Output: ~/Library/Logs/Pacer/perf-snapshots/<time>/summary.txt
 	@$(REPO_ROOT)/bin/dev-perf-snapshot.sh

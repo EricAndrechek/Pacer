@@ -97,7 +97,7 @@ reopen)
         mark "quit $i"
         "$ROOT/bin/dev-quit-app.sh" > /dev/null 2>&1
         mark "reopen $i"
-        open -g /Applications/Pacer.app
+        "$ROOT/bin/clean-env.sh" open -g /Applications/Pacer.app
         sleep 8
     done
     ;;

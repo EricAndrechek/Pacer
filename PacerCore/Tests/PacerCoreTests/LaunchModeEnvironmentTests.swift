@@ -100,6 +100,49 @@ struct LaunchModeEnvironmentTests {
         }
     }
 
+    // MARK: - The scripts
+
+    /// A Pacer that an agent's `make install` opened took the session's telemetry for the person's own.
+    @Test("what our scripts open has nothing of the shell that they run in")
+    func cleanEnvironment() throws {
+        let process = Process()
+        process.executableURL = Self.repo.appending(path: "bin/clean-env.sh")
+        process.arguments = ["env"]
+        process.environment = [
+            "HOME": "/Users/x", "USER": "x", "SHELL": "/bin/zsh", "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "TMPDIR": "/tmp/a b/",
+            "CLAUDECODE": "1", "CLAUDE_CODE_ENABLE_TELEMETRY": "1", "CLAUDE_CONFIG_DIR": "/tmp/x",
+            "OTEL_LOGS_EXPORTER": "otlp", "PACER_RENDER_LIVE": "all", "DYLD_INSERT_LIBRARIES": "",
+        ]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(Set(said.split(separator: "\n").map(String.init))
+                == ["HOME=/Users/x", "USER=x", "SHELL=/bin/zsh", "TMPDIR=/tmp/a b/", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"])
+    }
+
+    /// Not those for a Mac of their own: `vm-check.sh`, and `update-from-release.sh`, whose Pacer is to
+    /// have the variables that keep it from telling anybody of itself.
+    @Test("every script that opens the person's Pacer opens it so")
+    func everyOpenIsClean() throws {
+        let opens = try NSRegularExpression(pattern: #"\bopen (-[a-zA-Z]+ )*"?(/Applications/Pacer\.app|\$[{(]?INSTALLED_APP)"#)
+        let names = try FileManager.default.contentsOfDirectory(atPath: Self.repo.appending(path: "bin").path)
+            .filter { $0.hasSuffix(".sh") && !["vm-check.sh", "update-from-release.sh", "clean-env.sh"].contains($0) }
+        var found = 0
+        for path in names.map({ "bin/" + $0 }) + ["Makefile"] {
+            let text = try String(contentsOf: Self.repo.appending(path: path), encoding: .utf8)
+            for line in text.split(separator: "\n") where !line.drop(while: { $0 == " " }).hasPrefix("#") {
+                let range = NSRange(line.startIndex..., in: line)
+                guard opens.firstMatch(in: String(line), range: range) != nil else { continue }
+                found += 1
+                #expect(line.contains("bin/clean-env.sh"), "\(path): \(line)")
+            }
+        }
+        #expect(found >= 3)
+    }
+
     // MARK: - The command
 
     @Test("a background hand-off opens a new instance with -g")
