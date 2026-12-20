@@ -152,7 +152,7 @@ endpoint. Here several sessions tell, at different times, so:
 | --- | --- |
 | `schemaVersion`, `generatedAt`, `activeAccountId`, `parallelism` | Served. No `activeAccountId` while somebody is signed in of whom nobody knows who it is; what they use is in the `unattributed` one. |
 | `accounts[].id`, `isActive`, `unattributed`, `firstSeenAt`, `lastSeenAt` | Served. |
-| `accounts[].label`, `displayName` | Served as `Account ` and the end of the id; `label` is the organization's name where that is known. Names people gave in the app are the app's. |
+| `accounts[].label`, `displayName` | Served: what the person calls it ([`account.name`](settings.md#accounts)). Without that, `displayName` is `Account ` and the end of the id, and `label` the organization's name where that is known. |
 | `accounts[].usage` (all eight) | Served. |
 | `accounts[].limits` with the two windows' `…Percent` and `…ResetsAt`, and `polledAt` | Served. |
 | `accounts[].limits.overageUSD` | Absent, as `overageUSD` above. |
@@ -227,7 +227,7 @@ that one's, for a client that knows its own; everything else is of all.
 | `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
 | `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
 | `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
-| `pacer_account_info` with `name`, `plan`, `tier`, `active` | Served, where there are several. `name` is never an address: these numbers are sent to servers of others as a rule. |
+| `pacer_account_info` with `name`, `plan`, `tier`, `active` | Served, where there are several. `name` is what the person calls it, else the organization's, and never an address: these numbers are sent to servers of others as a rule. |
 | `pacer_account_client_active`, `pacer_api_data_age_seconds` | The app's. Nothing here is made ahead, so it has no age. |
 | `pacer_overage_usd`, `pacer_data_age_seconds`, `pacer_forecast_fresh`, `pacer_ingest_lag_seconds` | Served: `overageUSD` and `dataSource` of `/v1/snapshot`. |
 | `pacer_up`, `pacer_build_info` | Served. The second has the `version`, and no `build`, which is the app's. |
@@ -441,6 +441,31 @@ takes it away. Each answers with how it is then:
 
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
+
+### `/v1/store`
+
+How large what Pacer keeps is, and how far it is with reading: what a window shows while a long
+history is read for the first time, and while an older app's is taken in. It is looked at when you
+ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again after a second, until
+`isRead`.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z", "bytes": 191322832,
+  "isRead": false, "reading": { "files": 35, "of": 980 } }
+```
+
+| Field | |
+| --- | --- |
+| `bytes` | What the store takes on the disk, with the files that belong to it. |
+| `transcripts` with `files`, `bytes` | What agents wrote themselves, and Pacer reads and never changes. Once `isRead`: every one is looked at for it, which takes some milliseconds for a thousand. |
+| `isRead` | Everything that was there when the daemon began was looked at. Until then numbers are still growing. |
+| `reading` with `files`, `of` | Before that: how many files had something new, and how many of those are read. Absent until the first of it is stored, and again afterwards. |
+| `import` | The last `pacer import`, or the one that runs. Absent where there was none. |
+| `import.version`, `.beganAt` | The program that did it, and when it was started. |
+| `import.doing` | While it runs: what it is at, as `Requests: 120,000 rows so far`. A sentence for a person, and no promise of its words. |
+| `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
+| `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
+| `import.trouble` | Otherwise: why not, in a sentence. |
 
 ### `/v1/projects?inside=`
 

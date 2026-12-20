@@ -428,6 +428,7 @@ impl Dice {
             checkpoints: checkpoints.into_iter().collect(),
             gaps: gaps.into_iter().collect(),
             only_copy: false,
+            portion: None,
         }
     }
 

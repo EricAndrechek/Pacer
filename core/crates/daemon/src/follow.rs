@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pacer_api::source_name;
+use pacer_api::{Reading, source_name};
 use pacer_domain::{Fact, UtcMs};
-use pacer_engine::{Engine, Freshness, SourceReport, State, Work};
-use pacer_ports::{Batch, PlatformError, Provider, Wake, WatchGuard, Watcher, WriterRole};
+use pacer_engine::{Engine, Freshness, Progress, SourceReport, State, Work};
+use pacer_ports::{Batch, PlatformError, Portion, Provider, Wake, WatchGuard, Watcher, WriterRole};
 
 use crate::bell::MOST_PUSHED;
 use crate::hub::Hub;
@@ -267,7 +267,15 @@ impl<'a> Following<'a> {
             looking: LOOKING,
             stopping: self.hub.bell.pausing(),
         };
-        let fresh = self.with.engine.catch_up(&work, &mut |_| {});
+        let fresh = self.with.engine.catch_up(&work, &mut |progress| {
+            if let Progress::Reading {
+                files: Some(Portion { files, of }),
+                ..
+            } = progress
+            {
+                self.hub.is_reading(Reading { files, of });
+            }
+        });
         (self.with.after)(&fresh);
         fresh
     }

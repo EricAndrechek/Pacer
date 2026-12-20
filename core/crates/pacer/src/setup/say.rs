@@ -230,7 +230,7 @@ fn why(here: &Here, why: Option<&Why>) -> Vec<String> {
     ]
 }
 
-fn obstacle_text(here: &Here, obstacle: &Obstacle) -> String {
+pub fn obstacle_text(here: &Here, obstacle: &Obstacle) -> String {
     let key = obstacle.policy.plugins.or(obstacle.policy.statusline);
     format!(
         "“{}” in {} keeps plugins from working.",
@@ -470,6 +470,16 @@ Nothing was changed, as there is no terminal to ask at.
 `pacer setup --yes` does it without asking.
 ";
 
+pub fn silent(how: &apply::Silent) -> String {
+    match how {
+        apply::Silent::Ended(Some(why)) => format!("The background service ended: {why}."),
+        apply::Silent::Ended(None) => "The background service was started and ended.".into(),
+        apply::Silent::NotYet => {
+            "The background service was started and does not answer yet.".into()
+        }
+    }
+}
+
 pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
     let mut text = Text::default();
     for (path, kept) in &done.settings {
@@ -484,16 +494,9 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
             "Pacer works without it. `pacer setup` tries again.".into(),
         ]);
     }
-    if let Some(silent) = &done.silent {
-        let how = match silent {
-            apply::Silent::Ended(Some(why)) => format!("The background service ended: {why}."),
-            apply::Silent::Ended(None) => "The background service was started and ended.".into(),
-            apply::Silent::NotYet => {
-                "The background service was started and does not answer yet.".into()
-            }
-        };
+    if let Some(how) = &done.silent {
         text.part([
-            how,
+            silent(how),
             "Pacer works without it. `pacer doctor` looks again, and its log is here:".into(),
             format!("  {}", log_command(&here.places)),
         ]);

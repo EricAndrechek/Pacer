@@ -40,6 +40,7 @@ struct PacerApp: App {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
+        let _ = (DashboardWindow.make = { openWindow(id: "main") })
         // `Window` (vs `WindowGroup`) is the singleton-window scene
         // type. With a WindowGroup, every `openWindow(id: "main")`
         // call from the menu bar / Cmd+, / "Settings…" was creating a
@@ -57,7 +58,8 @@ struct PacerApp: App {
         // A diagnostic run is a second process beside the owner's Pacer, and SwiftUI opens this
         // window at launch, exactly over the owner's. Closing it then is a flash on his screen at
         // every render, so it is not opened.
-        .defaultLaunchBehavior(Self.hasNoWindow ? .suppressed : .automatic)
+        // The launch that begins with setting up has the other window (below) in its place.
+        .defaultLaunchBehavior(Self.hasNoWindow || SetupWindow.isAtLaunch ? .suppressed : .automatic)
         .restorationBehavior(Self.hasNoWindow ? .disabled : .automatic)
         // First-launch placement. These apply only when AppKit has no
         // autosaved frame to restore (genuinely first ever open or a
@@ -186,5 +188,13 @@ struct PacerApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+
+        // At the first launch, and from Settings. Never left open from the last time.
+        Window("Set Up Pacer", id: SetupWindow.id) { SetupWindow() }
+            .windowStyle(.hiddenTitleBar)
+            .windowResizability(.contentSize)
+            .defaultPosition(.center)
+            .defaultLaunchBehavior(SetupWindow.isAtLaunch ? .presented : .suppressed)
+            .restorationBehavior(.disabled)
     }
 }

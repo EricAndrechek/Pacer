@@ -38,6 +38,10 @@ public struct SettingName: Hashable, Sendable {
     public static let onlinePrices = Self("online.prices")
     public static let onlineKeychain = Self("online.keychain")
     public static let updateAutomatic = Self("update.automatic")
+    /// Where other programs can ask (`PacerClient.apiToken` has the rest).
+    public static let apiPort = Self("api.port")
+    /// What the person calls it. `account` is its id, as `Accounts` has it.
+    public static func accountName(_ account: String) -> Self { .init("account.name", about: [account]) }
 
     var path: String {
         // Everything else quoted, also a `/`, which would begin the next part.
@@ -58,8 +62,10 @@ public struct Setting: Decodable, Sendable, Equatable {
     public let saidAt: Date?
     /// Why what was said is not what holds, as when a newer Pacer wrote it.
     public let problem: String?
+    /// Of the store, in an answer of its own: every later one has at least this.
+    public let revision: Int?
 
-    private enum Field: String, CodingKey { case name, about, here, value, saidAt, problem }
+    private enum Field: String, CodingKey { case name, about, here, value, saidAt, problem, revision }
 
     public init(from decoder: any Decoder) throws {
         let fields = try decoder.container(keyedBy: Field.self)
@@ -69,12 +75,15 @@ public struct Setting: Decodable, Sendable, Equatable {
         value = try fields.decodeIfPresent(JSON.self, forKey: .value)
         saidAt = try fields.decodeIfPresent(Date.self, forKey: .saidAt)
         problem = try fields.decodeIfPresent(String.self, forKey: .problem)
+        revision = try fields.decodeIfPresent(Int.self, forKey: .revision)
     }
 }
 
 /// `/v1/settings`: what was said, and of which there is one also where nothing was.
 public struct Settings: Decodable, Sendable, Equatable {
     public let settings: [Setting]
+    /// Of the store that they were read from.
+    public let revision: Int?
 
     /// Nil where nothing was said. What holds then, of a limit, has to be asked for:
     /// `PacerClient.setting`.

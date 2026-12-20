@@ -21,8 +21,12 @@ struct DashboardView: View {
             lazy: false,
             trailing: { LimitSourceChip(account: account).layoutShiftProbe("header") }
         ) {
-            NowStrip(account: account, onToday: openToday) { modalRoot = .session(id: $0, project: $1) }
-                .layoutShiftProbe("now-strip")
+            // One place for both, as there is mostly no banner and then no gap for it either.
+            VStack(spacing: 0) {
+                WelcomeCard().layoutShiftProbe("welcome")
+                NowStrip(account: account, onToday: openToday) { modalRoot = .session(id: $0, project: $1) }
+                    .layoutShiftProbe("now-strip")
+            }
             PaceChartCard(scope: account).layoutShiftProbe("pace")
             TodayCards(account: account, onToday: openToday)
             LastDaysCards(account: account) { modalRoot = .day($0) }

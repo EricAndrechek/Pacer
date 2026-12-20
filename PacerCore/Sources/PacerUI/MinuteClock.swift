@@ -2,9 +2,8 @@ import SwiftUI
 import Observation
 import PacerCore
 
-/// The clocks the app's ages and countdowns are drawn on, held while every
-/// display sleeps or the screen is locked (#428, #616): `minute`, `PacerReadAge.Schedule`'s whole minutes,
-/// and `fifteenSeconds`, for the token pool's "just now" and cooling.
+/// The clock the app's ages and countdowns are drawn on, held while every
+/// display sleeps or the screen is locked (#428, #616): `PacerReadAge.Schedule`'s whole minutes.
 ///
 /// Every age, countdown and "limit in 40 min" on the dashboard and in the
 /// menu's dropdown used to sit in its own `TimelineView`. A `TimelineView`
@@ -13,14 +12,13 @@ import PacerCore
 /// ("3m ago" to "4m ago") laid the whole window out again, 0.1-0.2 s of main
 /// thread a minute in a time profile, for nobody.
 ///
-/// One task drives each clock. It sleeps until its next tick comes due on
+/// One task drives it. It sleeps until its next tick comes due on
 /// the app's clock (`PacerClock.now`), then waits in
 /// `ViewRefreshGate.untilAwake()`, which returns at once while anyone could be
 /// looking; while every display sleeps or the screen is locked it waits for
 /// the wake or the unlock. Either way it then
 /// publishes what the app's clock says at that moment. Views read `now` in
-/// their own `body` (`PacerMinuteTimeline`, `PacerFifteenSecondTimeline`), so
-/// each tick redraws exactly the views a `TimelineView` would have, and
+/// their own `body` (`PacerMinuteTimeline`), so each tick redraws exactly the views a `TimelineView` would have, and
 /// nothing else.
 ///
 /// **Never ahead of the app's clock.** A published value is always the
@@ -36,11 +34,6 @@ public final class PacerViewClock {
     /// Whole minutes of the wall clock: the shared age schedule.
     public static let minute = PacerViewClock(
         start: PacerClock.now, ticks: sleepUntil(PacerReadAge.nextChange(after:)),
-        source: { PacerClock.now }, gate: ViewRefreshGate.shared)
-
-    /// Every 15 s.
-    public static let fifteenSeconds = PacerViewClock(
-        start: PacerClock.now, ticks: sleepUntil { $0.addingTimeInterval(15) },
         source: { PacerClock.now }, gate: ViewRefreshGate.shared)
 
     /// The app's clock as of the latest tick (or the moment the clock
@@ -109,20 +102,5 @@ public struct PacerMinuteTimeline<Content: View>: View {
     public var body: some View {
         // Read here, so a tick redraws this view and not its parent.
         content(max(PacerViewClock.minute.now, appeared))
-    }
-}
-
-/// `TimelineView(.periodic(from: .now, by: 15))` on
-/// `PacerViewClock.fifteenSeconds`, held while every display sleeps (#428).
-public struct PacerFifteenSecondTimeline<Content: View>: View {
-    @State private var appeared = PacerClock.now
-    private let content: (Date) -> Content
-
-    public init(@ViewBuilder content: @escaping (Date) -> Content) {
-        self.content = content
-    }
-
-    public var body: some View {
-        content(max(PacerViewClock.fifteenSeconds.now, appeared))
     }
 }
