@@ -220,7 +220,13 @@ final class DashboardWindow {
             // and the front belongs to what the person works in.
             let front = NSApp.isActive ? nil : NSWorkspace.shared.frontmostApplication
             NSApp.setActivationPolicy(policy)
-            if policy == .regular, let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            if policy == .regular, let front, let setup = SetupWindow.unanswered {
+                // Nothing goes on before it is answered, so it is not left behind what else is open.
+                // Without the keyboard, which somebody may be typing on, unless they have opened
+                // Pacer in the Finder. `activate()` is refused at this point (macOS 27).
+                setup.orderFrontRegardless()
+                if front.bundleIdentifier == "com.apple.finder" { NSApp.activate(ignoringOtherApps: true) }
+            } else if policy == .regular, let front, front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
                 front.activate()
                 Log.write("Placement", "promoted to .regular without taking the front from "
                     + (front.localizedName ?? "the frontmost app"))

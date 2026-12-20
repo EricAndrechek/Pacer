@@ -10,6 +10,12 @@ struct SetupWindow: View {
     /// Whether this launch begins with it, and so without the dashboard.
     static let isAtLaunch = !LaunchMode.isDiagnosticRun && SetupState.now() == .due
 
+    /// The window itself, while it is open and nobody has answered it yet.
+    @MainActor static var unanswered: NSWindow? {
+        guard isAtLaunch, SetupSession.shared.state == .due else { return nil }
+        return NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.hasPrefix(id) == true }
+    }
+
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
