@@ -166,14 +166,15 @@ fn writer() -> impl Strategy<Value = WriterId> {
 }
 
 fn requests() -> impl Strategy<Value = Fact> {
-    // Only a transcript knows messages.
-    let id = (0u8..5, 0u8..4, 0u8..8).prop_map(|(request, message, kind)| {
+    // Only a transcript knows messages, and the Mac app's old store, which was made of some.
+    let id = (0u8..5, 0u8..4, 0u8..10).prop_map(|(request, message, kind)| {
         let name = format!("r{request}");
         let id = RequestId::new(&name, (message > 1).then(|| format!("m{message}")));
         match kind {
             0 => (TRANSCRIPT, RequestId::known_as(name)),
             1 => (TRANSCRIPT, id.part(0)),
             2 | 3 => ("telemetry", RequestId::new(name, None)),
+            4 | 5 => ("mac-store", id),
             _ => (TRANSCRIPT, id),
         }
     });
@@ -188,7 +189,7 @@ fn requests() -> impl Strategy<Value = Fact> {
         0u64..4,
         prop::option::of(0u64..3),
         // With neither, nothing is known of what was read.
-        prop::option::weighted(0.7, Just(10u64)),
+        prop::option::weighted(0.7, select(vec![0u64, 10])),
         prop::option::of(0u64..100),
     );
     (
@@ -303,7 +304,11 @@ pub fn facts() -> impl Strategy<Value = Fact> {
             }
             Fact::from(look)
         });
-    let evidence = select(vec![Evidence::Response, Evidence::ResetTime]);
+    let evidence = select(vec![
+        Evidence::Response,
+        Evidence::ResetTime,
+        Evidence::SessionRecord,
+    ]);
     let links = (
         writer(),
         at(),

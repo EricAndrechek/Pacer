@@ -45,8 +45,6 @@ from the facts, so it can change at any time and correct what came before.
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate
   also asks an account switcher, and with several logins and no word on it judges all
   (W1). claude-swap's switches are links now; another switcher's are not.
-- `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
-  and the files of `pacer mode` are obeyed.
 
 ## Claude Desktop
 
@@ -126,6 +124,15 @@ from the facts, so it can change at any time and correct what came before.
 - **Prices are not signed.** They come over TLS from our site or GitHub, and a list that
   loses a model, is dated ahead or has impossible rates is refused. A wrong one inside those
   bounds would count until the next.
+
+## Alerts
+
+- **What needs a forecast** (`crates/alerts`): that a limit is about to be hit, and that it is used
+  faster than it lasts. They come with the forecasts. `alert.limit` can have a field for them then.
+- **Two computers** that read one account both say that its limit fills, as each has its own memory
+  of what it said.
+- **A permission that changes** is seen the next time that the daemon looks, after a write or within
+  a quarter of an hour. Until then `pacer doctor` says what was so.
 
 ## Updates
 

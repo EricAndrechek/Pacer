@@ -112,6 +112,16 @@ impl GitFolders {
     }
 }
 
+/// The branch that is checked out around `folder` at this moment, or `HEAD` when it is none:
+/// what `git rev-parse --abbrev-ref HEAD` says there.
+pub fn branch(folder: &Path) -> Option<String> {
+    let mut around = folder.ancestors();
+    let checkout = around.find_map(|top| Checkout::at(top).ok().flatten())?;
+    let head = paths::read_line(&checkout.git_dir.join("HEAD")).ok()?;
+    let branch = head.strip_prefix("ref: refs/heads/");
+    Some(branch.unwrap_or("HEAD").to_owned())
+}
+
 /// Nothing is done under the lock that could leave the list half changed.
 fn lock(stuck: &Mutex<Vec<String>>) -> MutexGuard<'_, Vec<String>> {
     stuck.lock().unwrap_or_else(PoisonError::into_inner)

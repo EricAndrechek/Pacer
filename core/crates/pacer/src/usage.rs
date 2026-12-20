@@ -25,12 +25,12 @@ pub use table::{fit, grouped, plain};
 
 /// Two commands at once are usually a script's. The second is done as soon as the
 /// first, and after this long it answers from what is there and says so.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub const PATIENCE: Duration = Duration::from_secs(10);
 
 /// For folders nobody has looked at. A question about projects is worth a wait;
 /// any other is answered as well without.
 const LOOKING: Duration = Duration::from_millis(500);
-const LOOKING_FOR_PROJECTS: Duration = Duration::from_secs(5);
+pub const LOOKING_FOR_PROJECTS: Duration = Duration::from_secs(5);
 
 /// Before any agent, 2020-01-01: no change of the clocks before it is asked for.
 const LONG_AGO: UtcMs = UtcMs(1_577_836_800_000);

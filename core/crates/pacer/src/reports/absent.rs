@@ -10,6 +10,7 @@ use pacer_platform_native::Locations;
 use pacer_ports::StoreError;
 
 use crate::Failure;
+use crate::gate::Passed;
 use crate::open::Pacer;
 
 pub fn begin() {}
@@ -17,6 +18,10 @@ pub fn begin() {}
 pub fn end(_code: u8) {}
 
 pub fn pause_ended(_end: &End) {}
+
+pub fn feedback(_text: &str, _verdict: Option<&str>) -> Passed {
+    Passed::ToNobody
+}
 
 pub fn store_failed(_error: &StoreError) {}
 

@@ -1,0 +1,30 @@
+#!/bin/sh
+#
+# Runs Pacer's program, wherever it is. A plugin cannot carry a link to it.
+#
+#   1. $PACER_CLI, if it is set;
+#   2. the link that Pacer.app keeps to itself;
+#   3. `pacer` in PATH, or where the install script and Homebrew put it;
+#   4. Pacer.app where apps are: 1.0's program, and then 0.9's.
+#
+# In a copy of this skill the app puts a link in place of this file. Without Pacer it
+# ends with 2, as `pacer` does when there is nothing to read: no signal, go on ungated.
+for program in \
+  "${PACER_CLI:-}" \
+  "$HOME/Library/Application Support/Pacer/bin/pacer" \
+  "$(command -v pacer)" \
+  "$HOME/.local/bin/pacer" \
+  /usr/local/bin/pacer \
+  /opt/homebrew/bin/pacer \
+  "/Applications/Pacer.app/Contents/MacOS/pacerd" \
+  "$HOME/Applications/Pacer.app/Contents/MacOS/pacerd" \
+  "/Applications/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer" \
+  "$HOME/Applications/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer"
+do
+  # Somebody can have this file in their PATH: it must not run itself.
+  if [ -f "$program" ] && [ -x "$program" ] && ! [ "$program" -ef "$0" ]; then
+    exec "$program" "$@"
+  fi
+done
+echo "pacer: Pacer is not on this computer (https://pacer.andrechek.com). No signal: go on ungated." >&2
+exit 2

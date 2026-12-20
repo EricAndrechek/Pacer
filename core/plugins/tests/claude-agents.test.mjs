@@ -24,7 +24,7 @@ const settled = async () => {
 }
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer' } = {}) {
   const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
@@ -51,7 +51,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     command: { register: async command => void (it.command = command.name) },
     env: { get: async name => env[name], set: async (name, value) => void (env[name] = value) },
     fs: {
-      exists: async path => !it.isAbsent && path === '/opt/bin/pacer',
+      exists: async path => !it.isAbsent && path === program,
       read: async path => it.files[path],
     },
     process: {
@@ -482,6 +482,14 @@ test('the subagents of a run have as much time as without the pause', async () =
   const it = await session()
   await it.tool()
   assert.equal(it.env[CEILING], undefined)
+})
+
+// Nobody has that folder in their PATH.
+test('the program in Pacer.app is found by the link that the app keeps', async () => {
+  const program = '/home/acme/Library/Application Support/Pacer/bin/pacer'
+  const it = await session({ program })
+  assert.match(await it.tool(), /Stop here/)
+  assert.equal(it.child('wait').argv[0], program)
 })
 
 test('/pacer-go ends this pause for good, and not the next', async () => {

@@ -9,9 +9,10 @@ use serde_json::json;
 
 use crate::crash::{Crash, Place};
 use crate::daily::{Daily, Model, OfModel, Parts};
+use crate::feedback::Feedback;
 use crate::machine::Machine;
 use crate::problem::{Noticed, Problem};
-use crate::words::{Command, Function, Installed, Plan, Source, Thread, Version, Wrong};
+use crate::words::{Command, Function, Installed, Plan, Source, Thread, Verdict, Version, Wrong};
 
 /// Deleted at the end.
 pub struct Folder(PathBuf);
@@ -86,6 +87,15 @@ pub fn a_problem() -> Noticed {
         version: a_version(),
         problem: Problem::from(&failed),
     }
+}
+
+pub fn a_feedback() -> Feedback {
+    let text = format!(
+        "pacer gate said GO in /home/alice/acme. {}",
+        "Why? ".repeat(60)
+    );
+    let now = (UtcMs(1_798_160_523_004), a_version());
+    Feedback::new(now, &text, Some(Verdict::of("go")), "/home/alice").unwrap()
 }
 
 pub fn usage(requests: u64) -> Usage {

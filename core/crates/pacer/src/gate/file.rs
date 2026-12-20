@@ -6,7 +6,7 @@
 //! comes from an older Pacer still says what it can.
 
 use std::fs::{self, File, TryLockError};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -215,21 +215,8 @@ impl StateFile {
         self.replace(&whole)
     }
 
-    /// Beside it and then in its place, so that nobody reads half a verdict.
     fn replace(&self, whole: &str) -> bool {
-        let mut beside = self.path.clone().into_os_string();
-        beside.push(format!(".tmp.{}", std::process::id()));
-        let mut how = File::options();
-        how.write(true).create(true).truncate(true);
-        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
-        let written = how
-            .open(&beside)
-            .and_then(|mut file| file.write_all(whole.as_bytes()))
-            .and_then(|()| fs::rename(&beside, &self.path));
-        if written.is_err() {
-            let _ = fs::remove_file(&beside);
-        }
-        written.is_ok()
+        write_beside(&self.path, whole).is_ok()
     }
 
     /// Removes what sessions that are long over left beside this file: their verdict,
@@ -255,6 +242,23 @@ impl StateFile {
             }
         }
     }
+}
+
+/// Beside it and then in its place, so that nobody reads half a file.
+pub fn write_beside(path: &Path, whole: &str) -> io::Result<()> {
+    let mut beside = path.to_owned().into_os_string();
+    beside.push(format!(".tmp.{}", std::process::id()));
+    let mut how = File::options();
+    how.write(true).create(true).truncate(true);
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    let written = how
+        .open(&beside)
+        .and_then(|mut file| file.write_all(whole.as_bytes()))
+        .and_then(|()| fs::rename(&beside, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&beside);
+    }
+    written
 }
 
 fn is_of_a_session(name: &str) -> bool {

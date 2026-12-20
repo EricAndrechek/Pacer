@@ -99,6 +99,13 @@ pub fn plan(here: &Here, plan: &Plan, will_ask: bool) -> Text {
             "    Otherwise the background service ends with your last session here.",
         ]);
     }
+    match plan.alerts {
+        Some(true) => {
+            text.part(["  Turn alerts on: Pacer tells you when a limit fills"]);
+        }
+        Some(false) => text.part(["  Turn alerts off"]),
+        None => {}
+    }
     if let Some(variable) = plan.telemetry_off {
         text.part([format!(
             "  Tell Pacer's makers nothing, as {variable} says (`pacer telemetry on` undoes that)"

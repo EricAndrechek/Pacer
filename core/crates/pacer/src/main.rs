@@ -11,6 +11,7 @@ mod config;
 mod daemon;
 mod doctor;
 mod gate;
+mod import;
 mod missing;
 mod online;
 mod open;
@@ -24,6 +25,7 @@ mod reports;
 #[path = "reports/absent.rs"]
 mod reports;
 mod safe;
+mod sessions;
 mod setup;
 mod span;
 mod update;
@@ -33,6 +35,7 @@ use std::io::{self, ErrorKind, Write};
 use std::process::ExitCode;
 
 use args::Command;
+use gate::Task;
 
 /// The exit code of a command that makes no sense. The service of `pacer setup` is told not
 /// to start Pacer again after it: it would end the same way each time.
@@ -82,12 +85,20 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> Result<u8, Failure> {
     reports::trial_panic("command");
-    if let Command::Usage(_) | Command::Gate(..) = command {
+    if let Command::Usage(_) | Command::Gate(..) | Command::Nothing = command {
         update::after_an_update();
     }
     match command {
         // These end in more ways than two, and say why themselves.
         Command::Gate(task, words) => Ok(gate::run(task, words)),
+        Command::Mode(words) => gate::mode(&words),
+        Command::Feedback(words) => gate::feedback(&words),
+        // As 0.9 did, and where there is nothing to report yet, what else there is.
+        Command::Nothing => match open::locations() {
+            Ok(here) if open::Pacer::has_store(&here.data) => Ok(gate::run(Task::Report, vec![])),
+            _ => print(args::HELP),
+        },
+        Command::Sessions(asked) => print(&sessions::run(&asked)?),
         Command::Setup(words) => setup::run(words),
         Command::Doctor(words) => doctor::run(words),
         Command::Help(text) => print(text),
@@ -99,6 +110,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Projects(words) => print(&projects::run(words)?),
         Command::Config(words) => print(&config::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),
+        Command::Import(words) => import::run(words),
     }
 }
 

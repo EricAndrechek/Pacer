@@ -142,15 +142,19 @@ impl World {
     fn shown(&self) -> Vec<Window> {
         let shown = limits_now(&self.0.store, UtcMs(NOON)).unwrap().into_iter();
         shown
-            .map(|LimitNow { reading, window }| {
-                let percent = reading.amount.used_fraction().unwrap() * 100.0;
-                assert!((percent - window.percent).abs() < 1e-9);
-                assert_eq!(
-                    (reading.identity(), reading.name()),
-                    (window.id.clone(), window.label.clone())
-                );
-                window
-            })
+            .map(
+                |LimitNow {
+                     reading, window, ..
+                 }| {
+                    let percent = reading.amount.used_fraction().unwrap() * 100.0;
+                    assert!((percent - window.percent).abs() < 1e-9);
+                    assert_eq!(
+                        (reading.identity(), reading.name()),
+                        (window.id.clone(), window.label.clone())
+                    );
+                    window
+                },
+            )
             .collect()
     }
 
@@ -668,4 +672,43 @@ fn the_model_of_a_title_is_not_what_a_session_runs() {
     old.session = Some(SessionId::new("s1"));
     let behind = World::new([day(0, 40.0, "s1").into(), title, old.into()]);
     assert_eq!(behind.session("s1").models, [""; 0]);
+}
+
+#[test]
+fn the_other_accounts_have_levels_of_their_own() {
+    let other = |ago, percent| of("globex", week(ago, percent, "s2"));
+    let world = World::new(
+        [
+            of("acme", week(5, 50.0, "s1")),
+            other(200, 30.0),
+            other(50, 40.0),
+            other(40, 42.0),
+            // It comes late, and says what was before.
+            of("globex", week(39, 40.0, "s3")),
+            other(1, 60.0),
+            of("globex", day(30, 7.0, "s2")),
+            LimitReading {
+                scope: LimitScope::Model,
+                scope_of: Some("Saga".into()),
+                ..other(30, 9.0)
+            },
+        ]
+        .map(Fact::from),
+    );
+    let time = UtcMs(NOON - 60 * MINUTE)..UtcMs(NOON - 10 * MINUTE);
+    let acme = AccountId::in_realm("acme.com", "acme");
+    let found = levels_elsewhere(&world.0.store, &agent(), &acme, &time).unwrap();
+    let told: Vec<_> = found
+        .iter()
+        .map(|it| {
+            let levels = it.levels.iter();
+            let levels: Vec<_> = levels.map(|it| (NOON - it.at.0) / MINUTE).collect();
+            (it.limit.window.as_str(), it.length_ms / HOUR, levels)
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [("day", 5, vec![30]), ("week", 168, vec![50, 40, 39])]
+    );
+    assert!((found[1].levels[2].percent - 42.0).abs() < 1e-9);
 }

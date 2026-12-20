@@ -8,16 +8,18 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), [what people set up](docs/settings.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
-| `crates/store-sqlite` | the store in one SQLite file, and the only SQL |
-| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, and what git says about a folder |
+| `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one |
+| `crates/import-mac` | taking in what the Mac app's old store knows, once, and the check that all of it arrived ([the rules](docs/import-mac.md)) |
+| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, showing a notice, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
+| `crates/alerts` | what there is to tell somebody: facts and [settings](docs/settings.md#alerts) go in, notices come out, and what was said is said once |
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them, and of the file that its [widgets](docs/widget-file.md) are drawn from |
-| `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), and answering the API |
+| `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), answering the API, and having alerts shown |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
-| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), and `daemon`), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, `sessions`, `mode` and `feedback`, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
-| `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |
+| `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again. The skill in it is the one place of what agents are told of `pacer` |
 | `crates/online` | the one way to a server: HTTPS, with the only TLS in here. Absent from a build without the feature `online` |
 | `crates/reports` | what Pacer tells its makers when it crashes and once a day, and how somebody says no ([reports](docs/reports.md)). Absent without `online` too |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |
@@ -82,7 +84,8 @@ install/test/reports.sh OTHER             # crash reports and usage data, with a
   (`clippy.toml`). Everything else takes a `Clock`.
 - **No `unwrap`, `expect` or `panic`** outside tests.
 - **One provider's window names** appear only in `crates/source-claude`, and in
-  `testdata/gate` and `testdata/api`, which record what the Mac app says. A limit is data.
+  `testdata/gate`, `testdata/api` and `testdata/mac-store`, which record what the Mac app says
+  and stores. A limit is data.
 - **Network code is in `crates/online` and `crates/update`.** `pacer` without its default
   feature `online` has none, and nothing that would tell us anything, and only our release builds have the one that updates it
   (`self-update`). `cargo xtask check` looks at what each of the three builds is made of.

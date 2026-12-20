@@ -25,6 +25,30 @@ pub struct LimitNow {
     pub reading: LimitReading,
     /// The same, as it is judged.
     pub window: Window,
+    /// The numbers that its provider has for the model it counts, as far as they are known.
+    numbers: BTreeSet<String>,
+}
+
+impl LimitNow {
+    /// Whether `identity` is this limit's too, though it is not shown by that: a provider may
+    /// only number what a limit counts until it is asked, and somebody can have said something
+    /// of it before that, or after.
+    pub fn is_also(&self, identity: &str) -> bool {
+        let parts: Vec<_> = identity.split('|').collect();
+        let [window, of, ""] = parts[..] else {
+            return false;
+        };
+        // A number can be a part of a model's name, as 5 is. A name has a word in it.
+        let is_letter = |byte: &u8| byte.is_ascii_alphabetic();
+        let is_name = || of.as_bytes().windows(3).any(|it| it.iter().all(is_letter));
+        let is_named_so = || match &self.window.counts {
+            Counts::Models(models) => is_name() && models.iter().any(|it| names_match(it, of)),
+            Counts::Everything | Counts::SomeModel => false,
+        };
+        let reading = &self.reading;
+        (reading.scope == LimitScope::Model && window == reading.window.as_str())
+            && (self.numbers.contains(of) || reading.scope_is_number && is_named_so())
+    }
 }
 
 /// The models that each number was ever seen with. An answer names the one it was for and
@@ -174,6 +198,7 @@ fn is_alike(a: &LimitReading, b: &LimitReading) -> bool {
 
 /// The name that stays, with what was said last.
 fn together(a: LimitNow, b: LimitNow) -> LimitNow {
+    let numbers = a.numbers.union(&b.numbers).cloned().collect();
     let (named, other) = if a.reading.scope_is_number {
         (b, a)
     } else {
@@ -192,6 +217,7 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
                 refusing,
                 ..named.window
             },
+            numbers,
         };
     }
     LimitNow {
@@ -209,6 +235,7 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
             counts: named.window.counts,
             ..other.window
         },
+        numbers,
     }
 }
 
@@ -262,17 +289,12 @@ fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -
     ended <= now && since.any(|(other, its)| other.source == reading.source && its == whose)
 }
 
-fn standing(
-    history: &[&LimitReading],
-    whose: &Whose,
-    models: &Models,
-    now: UtcMs,
-) -> Option<LimitNow> {
-    let newest = *history.last()?;
-    let length_ms = length(newest);
-    let points = |fraction: Option<f64>| fraction.unwrap_or(0.0) * 100.0;
-    let low_by = points(newest.low_by);
-    let levels = history.iter().filter_map(|reading| {
+/// Of one limit, the oldest reading first: the levels to go by.
+pub fn levels(history: &[&LimitReading]) -> Vec<Reading> {
+    let Some(newest) = history.last() else {
+        return vec![];
+    };
+    let told = history.iter().filter_map(|reading| {
         let level = Reading {
             at: reading.at,
             percent: tidy(reading.amount.used_fraction()? * 100.0),
@@ -284,11 +306,27 @@ fn standing(
             undated: reading.undated,
         })
     });
-    let levels = if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
-        levels.map(|told| told.reading).collect()
-    } else {
-        believe(levels, length_ms, points(newest.step) + low_by)
-    };
+    if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
+        return told.map(|told| told.reading).collect();
+    }
+    let by_at_most = points(newest.step) + points(newest.low_by);
+    believe(told, length(newest), by_at_most)
+}
+
+fn points(fraction: Option<f64>) -> f64 {
+    fraction.unwrap_or(0.0) * 100.0
+}
+
+fn standing(
+    history: &[&LimitReading],
+    whose: &Whose,
+    models: &Models,
+    now: UtcMs,
+) -> Option<LimitNow> {
+    let newest = *history.last()?;
+    let length_ms = length(newest);
+    let low_by = points(newest.low_by);
+    let levels = levels(history);
     let refusal = refusal(history, now);
     let level = match (levels.last(), refusal) {
         (Some(level), _) => *level,
@@ -356,7 +394,20 @@ fn standing(
         read_every: burn.read_every,
         read_for: burn.read_for,
     };
-    Some(LimitNow { reading, window })
+    let numbers = match &reading.scope_of {
+        Some(number) if reading.scope_is_number => [number.clone()].into(),
+        Some(name) if reading.scope == LimitScope::Model => {
+            let is_its = |seen: &BTreeSet<String>| seen.iter().any(|it| names_match(it, name));
+            let its = models.iter().filter(|(_, seen)| is_its(seen));
+            its.map(|(number, _)| number.clone()).collect()
+        }
+        _ => BTreeSet::new(),
+    };
+    Some(LimitNow {
+        reading,
+        window,
+        numbers,
+    })
 }
 
 /// 0.57 is 56.99999999999999 hundredths.

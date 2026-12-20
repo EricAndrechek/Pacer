@@ -42,8 +42,12 @@ macro_rules! words {
 
 words!(
     /// What was typed after `pacer`.
-    Command: "accounts" "daemon" "doctor" "gate" "json" "online" "report" "safecap" "setup"
-        "status" "telemetry" "update" "usage" "wait"
+    Command: "accounts" "daemon" "doctor" "feedback" "gate" "json" "mode" "online" "report"
+        "safecap" "sessions" "setup" "status" "telemetry" "update" "usage" "wait"
+);
+words!(
+    /// What a gate said.
+    Verdict: "go" "paused" "unknown"
 );
 words!(
     /// A part of the program that works by itself.

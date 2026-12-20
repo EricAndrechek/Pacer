@@ -11,11 +11,13 @@ publish = false
 
 # Every dependency of every crate is named here once, with the reason it exists.
 [workspace.dependencies]
+pacer-alerts = { path = "crates/alerts" }
 pacer-domain = { path = "crates/domain" }
 pacer-api = { path = "crates/api" }
 pacer-client = { path = "crates/client" }
 pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
+pacer-import-mac = { path = "crates/import-mac" }
 pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }
 pacer-ports = { path = "crates/ports" }
@@ -32,12 +34,25 @@ memchr = "2.8.3"
 # The hash that chains batches and shows a damaged one, and by which a source
 # knows a file it has read part of.
 sha2 = { version = "0.11.3", default-features = false }
-# The store. `bundled` compiles SQLite in, so every machine runs the version the
-# tests ran on; `cache` keeps the statements a writer repeats for each fact.
+# The store, and reading the one the Mac app kept before. `bundled` compiles SQLite in,
+# so every machine runs the version the tests ran on; `cache` keeps the statements a
+# writer repeats for each fact.
 rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "cache"] }
 # The offset from UTC at a moment, which only the system's C library knows. The
 # standard library has nothing for it, and the crates that do bring a calendar too.
 libc = "0.2.191"
+# A Mac shows a notice only for whoever asks in Objective-C, and tells of a press on one only
+# to an object of that. These are the types of it and no code of their own; by hand it would
+# be a hundred lines of `unsafe` about who frees what.
+objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
+block2 = { version = "0.6.2", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSBundle", "NSEnumerator", "NSError", "NSSet", "NSString", "NSURL"] }
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationActionIcon", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+# A desktop on Linux shows a notice for whoever asks over D-Bus. Only with the runtime that it
+# brings for a program without one: 720 kB in the program on Linux, and not a thread until
+# there is something to show. `futures-core` is the one trait that its signals come by.
+zbus = { version = "6.7.0", default-features = false, features = ["default-rt"] }
+futures-core = { version = "0.3", default-features = false }
 # Splits a command line into its parts and nothing more: no dependency of its own, 17 kB
 # in the program, and no time to speak of. clap would be 230 kB.
 lexopt = "0.3.2"

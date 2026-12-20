@@ -87,10 +87,11 @@ pub struct ReportedCost {
 
 /// What tells one request from every other.
 ///
-/// Every source must name a request the same way, or it counts twice. Only the
-/// transcript sets the message: what another source takes for its id may not be
-/// the same one. Telemetry that names no request is dropped and not given another
-/// id, because the transcript has that request too.
+/// Every source must name a request the same way, or it counts twice. Only a
+/// transcript sets the message, or a store that was filled from one (the Mac app's
+/// old one): what another source takes for its id may not be the same one. Telemetry
+/// that names no request is dropped and not given another id, because the transcript
+/// has that request too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RequestId {
     /// The provider's id. Missing on a few old or foreign records.
@@ -147,6 +148,11 @@ impl RequestId {
 
     pub fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+
+    /// Which model call of its answer it is, when it is not the last: what [`Self::part`] set.
+    pub fn index(&self) -> Option<u32> {
+        self.part
     }
 }
 
@@ -233,11 +239,21 @@ impl Kind for Request {
     /// A streamed answer is written down several times while it grows, and a
     /// resumed session writes old ones again. The finished copy is kept, else what
     /// the newer reader made of it, which may well be less than an older one counted,
-    /// else the larger output (a later snapshot always is), else the earliest.
+    /// else the larger output (a later snapshot always is), else the earliest. But a copy
+    /// with nothing but zeros comes after any other: a session that was forked begins with
+    /// such ones, finished like the answer was, and the answer may be in no other transcript
+    /// any more.
     fn beats(&self, other: &Self) -> bool {
         let rank = |copy: &Self| {
-            let output = copy.tokens.output;
-            (copy.finished, copy.reader, output, Reverse(copy.at))
+            let Self {
+                tokens,
+                finished,
+                reader,
+                at,
+                ..
+            } = copy;
+            let has_any = !tokens.is_only_zeros();
+            (has_any, *finished, *reader, tokens.output, Reverse(*at))
         };
         rank(self)
             .cmp(&rank(other))
