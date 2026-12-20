@@ -194,7 +194,10 @@ private extension SetupScreen.Row {
             switch found.command {
             case .homebrew?: "Homebrew has added it."
             case .on?: "For the terminal and for agents."
-            default: "For the terminal and for agents." + (found.commandNeedsPassword ? " Asks for your password once." : "")
+            // macOS 27 says of every script that asks for it that it "could not verify this script is
+            // free of malware", and leaves out what the script is for.
+            default: "For the terminal and for agents." + (found.commandNeedsPassword
+                ? " Needs your password: macOS cannot verify the script, which only adds a link." : "")
             }
         case .agents: "They stop cleanly, and go on when there is room again."
         }

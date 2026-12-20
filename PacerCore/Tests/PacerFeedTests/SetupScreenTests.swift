@@ -36,7 +36,7 @@ struct SetupScreenTests {
         #expect(screen.rows.map(\.mark) == [true, true, true, true, false].map { .switch(on: $0, canChange: true) })
         #expect(row(.limits, screen).hasChanges)
         #expect(!row(.agents, screen).hasChanges)
-        #expect(row(.command, screen).detail.hasSuffix("Asks for your password once."))
+        #expect(row(.command, screen).detail.contains("Needs your password: macOS cannot verify the script"))
         #expect(screen.progress == nil)
     }
 
