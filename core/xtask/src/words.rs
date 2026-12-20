@@ -14,9 +14,10 @@ const HOME: &str = "crates/source-claude";
 
 /// What today's app said, word for word, and what is answered here of the same history. The
 /// crates that read it must not know the names any more than the others.
-const RECORDINGS: [&str; 3] = [
+const RECORDINGS: [&str; 4] = [
     "testdata/gate",
     "testdata/api",
+    "testdata/mac-store",
     "crates/pacer/tests/screens",
 ];
 

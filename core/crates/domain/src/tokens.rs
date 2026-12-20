@@ -36,7 +36,19 @@ pub struct Tokens {
 
 impl Tokens {
     /// Whether it says anything of what was read or written to a cache, zero included.
-    pub(crate) fn says_input(&self) -> bool {
+    pub fn says_input(&self) -> bool {
+        self.inputs().iter().any(Option::is_some)
+    }
+
+    /// Whether all that it says is zero. That is no news of a request that another copy has
+    /// tokens for: a session that was forked begins with such copies. One that says nothing
+    /// at all could not be read, which is something else.
+    pub fn is_only_zeros(&self) -> bool {
+        let mut said = self.inputs().into_iter().chain([self.output]).flatten();
+        said.next() == Some(0) && said.all(|count| count == 0)
+    }
+
+    fn inputs(&self) -> [Option<u64>; 5] {
         let Self {
             input,
             cache_read,
@@ -45,15 +57,14 @@ impl Tokens {
             input_mixed,
             output: _,
             thinking: _,
-        } = self;
-        let kinds = [
+        } = *self;
+        [
             input,
             cache_read,
             cache_write_5m,
             cache_write_1h,
             input_mixed,
-        ];
-        kinds.iter().any(|kind| kind.is_some())
+        ]
     }
 
     pub(crate) fn check(&self) -> Result<(), Invalid> {

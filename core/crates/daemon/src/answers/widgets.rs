@@ -192,7 +192,9 @@ impl Answers<'_> {
     ) -> StoreResult<Vec<WidgetWindow>> {
         let mut windows = Vec::new();
         for limit in limits {
-            let LimitNow { reading, window } = limit;
+            let LimitNow {
+                reading, window, ..
+            } = limit;
             let place = self.names.place(reading);
             let id = reading.limit();
             let mut points = vec![];

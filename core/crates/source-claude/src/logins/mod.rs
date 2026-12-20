@@ -20,6 +20,7 @@ mod file;
 mod files;
 mod kept;
 mod keychain;
+pub mod mac;
 mod plan;
 mod schedule;
 mod seen;

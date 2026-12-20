@@ -2,12 +2,14 @@
 //! what each field means.
 
 mod accounts;
+mod alerts;
 mod asked;
 mod limits;
 mod metrics;
 pub(crate) mod question;
 mod sessions;
 mod set_up;
+mod subfolders;
 mod understood;
 mod usage;
 mod widgets;

@@ -1,0 +1,17 @@
+[package]
+name = "pacer-alerts"
+description = "What there is to tell somebody of their limits and of what a day cost, and what was told already."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pacer-domain.workspace = true
+pacer-ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
