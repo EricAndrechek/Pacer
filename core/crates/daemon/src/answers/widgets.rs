@@ -23,6 +23,9 @@ const DAYS: i64 = 90;
 const POINTS: i64 = 120;
 /// As for the gate: what nobody read for this long can have been anything in between.
 const GAP_MS: i64 = 30 * 60 * 1000;
+/// Or nearly nothing. A limit only rises until it is reset, so with about the same share at both
+/// ends no line gets it wrong, and a week that only sessions tell of is one and no row of dots.
+const GAP_PERCENT: f64 = 2.0;
 const MOST_SESSIONS: usize = 200;
 
 /// Nobody is who made the requests that no account is known for.
@@ -210,6 +213,8 @@ impl Answers<'_> {
                 identity: reading.identity(),
                 label: self.names.label(reading),
                 group: self.names.group(reading),
+                scoped: place.is_none(),
+                is_active: reading.binding,
                 length_seconds: window.length_ms / 1000,
                 used_percent: window.percent,
                 resets_at: reading.resets.map(Moment),
@@ -252,9 +257,9 @@ impl Answers<'_> {
                 continue;
             }
             let nth = (reading.at.0 - start).div_euclid(each);
-            let after_gap = last.is_some_and(|last| reading.at.0 - last.at.0.0 > GAP_MS)
-                || points.get(&nth).is_some_and(|point| point.after_gap);
             let at = Moment(reading.at);
+            let after_gap = last.is_some_and(|last| is_gap(last, at, used_percent))
+                || points.get(&nth).is_some_and(|point| point.after_gap);
             points.insert(
                 nth,
                 WidgetPoint {
@@ -266,6 +271,11 @@ impl Answers<'_> {
         }
         Ok(())
     }
+}
+
+/// The app breaks its own lines at the same places (`ReadingCoverage`).
+fn is_gap(last: &WidgetPoint, at: Moment, used_percent: f64) -> bool {
+    at.0.0 - last.at.0.0 > GAP_MS && (used_percent - last.used_percent).abs() >= GAP_PERCENT
 }
 
 fn drawn(date: Day, used: Used) -> WidgetDay {
@@ -305,6 +315,21 @@ fn number(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_gap_is_long_and_hides_a_rise() {
+        let last = WidgetPoint {
+            at: Moment(UtcMs(0)),
+            used_percent: 40.0,
+            after_gap: false,
+        };
+        let is_gap = |after_ms, percent| is_gap(&last, Moment(UtcMs(after_ms)), percent);
+        assert!(is_gap(GAP_MS + 1, 42.0));
+        assert!(!is_gap(GAP_MS, 42.0));
+        assert!(!is_gap(GAP_MS * 48, 41.9));
+        // The provider took something back.
+        assert!(is_gap(GAP_MS + 1, 38.0));
+    }
 
     #[test]
     fn a_project_has_the_same_number_in_every_pacer() {
