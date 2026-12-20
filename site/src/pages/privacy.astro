@@ -48,7 +48,7 @@ import Base from '../layouts/Base.astro';
             <th scope="row">Crash reports and performance</th>
             <td>Sentry</td>
             <td>
-              Crashes, freezes, performance measurements, how accurate the forecasts were, and a small daily check-in
+              Crashes, freezes, performance measurements, and a small daily check-in
               (Pacer version, macOS version, Mac model) so crash rates can be counted per version.
             </td>
           </tr>
@@ -56,8 +56,8 @@ import Base from '../layouts/Base.astro';
             <th scope="row">Usage data</th>
             <td>PostHog</td>
             <td>
-              Which features and settings are used. Amounts of usage are sent only as broad ranges, never as exact token
-              counts or money.
+              Which features, settings and commands are used, your plans, and how much Claude Code is used: the requests
+              and tokens of each day and model, and what they would cost.
             </td>
           </tr>
         </tbody>
@@ -73,7 +73,7 @@ import Base from '../layouts/Base.astro';
         <li>error messages or log lines (an error is reported as a fixed code).</li>
       </ul>
       <p>
-        Every report goes through one scrubber before it leaves your Mac. Sentry and PostHog do see the IP address a
+        Every report is cleaned of such things before it leaves your Mac. Sentry and PostHog do see the IP address a
         report comes from, as any server does, and use it for an approximate location.
       </p>
     </section>
@@ -81,19 +81,19 @@ import Base from '../layouts/Base.astro';
     <section aria-labelledby="other">
       <h2 id="other">Other connections Pacer makes</h2>
       <ul>
-        <li><strong>Anthropic</strong>, with your Claude Code login, to read your rate limits.</li>
+        <li><strong>Anthropic</strong>, with your Claude Code login if you allow it, to read your rate limits.</li>
         <li>
           <strong>Update checks</strong>, from <a href="/appcast.xml">this website</a> (before 0.9.4, from GitHub), and
           the updates themselves, from GitHub.
         </li>
         <li>
           <strong>Prices</strong>: Pacer's own <a href="/claude-prices.json">dated price list</a> from this
-          website. The public price catalogs only when that list is out of date or lacks a model you use.
+          website, or from GitHub when it does not answer.
         </li>
-        <li><strong>Forecast models</strong>, downloaded once when first needed.</li>
       </ul>
       <p>
-        <code>pacer feedback</code> sends the text you give it to Pacer's issue tracker, with paths and names removed.
+        <code>pacer feedback</code> sends the text you give it to Sentry, without email addresses, your home folder's
+        name and anything that looks like a key.
         <code>pacer feedback --local</code>, or turning crash reports off, keeps it on your Mac.
       </p>
     </section>

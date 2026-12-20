@@ -3,8 +3,15 @@
 Python (uv) port of the rate-limit prediction pipeline, replayed **walk-forward**
 over the real store: every prediction is made with only the data that existed
 at prediction time, then scored against what actually happened. This is where
-model/parameter changes earn their way into the app — research in Python,
-ship in Swift.
+model/parameter changes earn their way into the app.
+
+**What it replays.** The engine of Pacer 0.9, which was in Swift and is gone
+from the tree: its last state is the tag `v0.9.23`
+(`PacerCore/Sources/PacerCore/Forecast/`), and the Swift names below are from
+there. Pacer 1.0 has no forecasts until they are written in Rust, and it keeps
+its history in another store. So the harness reads the store of a 0.9
+(`--store <copy>`, or the one that 1.0 leaves where it was until a person frees
+its space).
 
 ```
 uv run pacer_replay.py            # score the shipping configuration (fixed 5h/7d)
@@ -16,14 +23,12 @@ uv run sweep.py --full --json     # bigger grid, machine-readable
 uv run sweep.py --selection        # rate-limit selection knobs (#305), harness-only until adopted
 uv run selection_strategies.py    # rules vs a rule-picker vs combining models (~25 s)
 uv run gap_rules.py               # the reading-gap grading rule (#424), on and off, same cases
-uv run weekly_check.py            # the standing check (drift/sweep)
-uv run weekly_check.py --install-agent   # LaunchAgent: Mondays 09:23
 ```
 
-`weekly_check.py` is the loop's heartbeat: replay vs `baselines.json` and the
-default sweep —
-one line appended to `reports/log.jsonl` every run, a macOS notification only
-when something is actionable. Deterministic, no LLM in the loop.
+`baselines.json` has the scores of the last engine that shipped, which a new
+one has to beat. `fixtures/rl_displayed_parity.json` (from
+`pacer_replay.py --emit-parity-fixture`) has invented cycles and the scores both
+engines gave them: a port to another language can be held to it.
 
 The store (`pacer.sqlite` in the app group) is cloned (APFS `cp -c`, else
 copied) to a temp dir, opened read-only, and the copy is removed when the run
@@ -51,13 +56,10 @@ shipping baseline in ≥ 3 of 4 contiguous time folds, improves the overall
 median by ≥ 5%, and keeps coverage inside [0.70, 0.92]. A "no recommendation"
 result is the hysteresis working — noise doesn't move parameters.
 
-Winners land in Swift (`PacerCore/.../Forecast/Engine/EngineParams.swift`) as
-a reviewed code change. The `Params` dataclass here mirrors `EngineParams`
-exactly, including the canonical string and FNV version tag, so the tag the
-sweep prints is the tag the app will record into its prediction snapshots
-(`PredictionSnapshot.paramsVersion`, exported at `/v1/predictions/history`).
-`EngineParamsTests.versionTagMatchesPythonHarness` pins the cross-language
-parity — if either side drifts, CI fails.
+Winners land in the engine as a reviewed code change. The `Params` dataclass
+here mirrors `EngineParams` of 0.9 exactly, including the canonical string and
+FNV version tag, so the tag the sweep prints is the one that 0.9 recorded with
+its predictions (`PredictionSnapshot.paramsVersion`).
 
 ## Reading gaps
 

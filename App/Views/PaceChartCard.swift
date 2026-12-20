@@ -124,7 +124,7 @@ private struct NoReadingYet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Waiting for the first rate-limit reading")
                     .font(.body.weight(.medium))
-                Text("Pacer checks Anthropic every 10 minutes. If you're signed into Claude Code, the 5-hour and 7-day pace will appear within about 10 minutes.")
+                Text("Your limits come from your Claude Code sessions, once “Show your limits” is on in Pacer's setup. They appear here with the next answer.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

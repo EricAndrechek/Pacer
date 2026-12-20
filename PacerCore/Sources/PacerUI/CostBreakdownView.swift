@@ -434,45 +434,6 @@ func pacerPartHelp(_ part: CostBreakdown.Part) -> String {
         + part.component.billingNote
 }
 
-/// One labelled stacked bar — a model's or a project's parts — with a
-/// caller-supplied trailing slot.
-public struct PacerCostBreakdownRow<Trailing: View>: View {
-    private let label: String
-    private let labelWidth: CGFloat
-    private let breakdown: CostBreakdown
-    private let trailing: Trailing
-
-    public init(
-        label: String,
-        breakdown: CostBreakdown,
-        labelWidth: CGFloat = 130,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.label = label
-        self.labelWidth = labelWidth
-        self.breakdown = breakdown
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: labelWidth, alignment: .leading)
-            PacerCostBar(breakdown)
-            trailing
-        }
-    }
-}
-
-public extension PacerCostBreakdownRow where Trailing == EmptyView {
-    init(label: String, breakdown: CostBreakdown, labelWidth: CGFloat = 130) {
-        self.init(label: label, breakdown: breakdown, labelWidth: labelWidth) { EmptyView() }
-    }
-}
-
 /// The parts' colour key on one line, for a chart stacked by part:
 /// "● Cache reads  ● 1h cache writes  ● 5m cache writes  ● Uncached input
 /// ● Output", evenly spaced, as the bars' gaps are.

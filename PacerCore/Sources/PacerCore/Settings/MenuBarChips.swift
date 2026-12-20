@@ -109,12 +109,6 @@ public enum MenuBarChipItem: Equatable, Hashable, Identifiable, Sendable {
     /// collide with a `scoped_pct:`-prefixed token). Doubles as the CSV token.
     public var id: String { serialized }
 
-    /// The scoped identity, or nil for a fixed chip.
-    public var scopedIdentity: String? {
-        if case .scoped(let identity) = self { return identity }
-        return nil
-    }
-
     /// The account this chip is pinned to, or nil when it follows the scope.
     public var pinnedAccountId: String? {
         if case .account(let id, _) = self { return id }

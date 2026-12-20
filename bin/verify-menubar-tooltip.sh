@@ -25,7 +25,7 @@
 #
 # What you are looking for in the PNG: a tooltip beside the highlighted row of
 # the Pacer menu. Present = `.help` now works inside NSMenu. Absent = it does
-# not, and the backlog entry stands.
+# not, as docs/mac-app-design.md says ("Tooltips in the menu").
 set -euo pipefail
 
 OUT="${1:-$(pwd)/screenshots/live}"

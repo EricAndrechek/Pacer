@@ -86,8 +86,8 @@ public func pacerWeekdayShort(_ date: Date) -> String {
 /// scroll-lag contributor. Cached per `UnitsStyle` so the hot calls
 /// reuse the same instance.
 ///
-/// `now` is the instant shown: a label drawn on `PacerReadAge.Schedule`
-/// passes the schedule's date, so a countdown moves with every age beside it.
+/// `now` is the instant shown: a label drawn on `PacerMinuteTimeline`
+/// passes its date, so a countdown moves with every age beside it.
 public func pacerRelative(
     _ date: Date,
     style: RelativeDateTimeFormatter.UnitsStyle = .abbreviated,
@@ -155,7 +155,7 @@ public func pacerResetClock(_ resetsAt: Date, durationSeconds: TimeInterval, com
 
 /// `pacerResetCaption` for a widget: "resets in 2h · 9p", its countdown
 /// kept current by the system between timeline refreshes (a widget cannot
-/// run `PacerReadAge.Schedule`). The same words as the string form at the
+/// run `PacerMinuteTimeline`). The same words as the string form at the
 /// moment it is drawn, rounded to the unit the way the system's relative
 /// styles round.
 ///

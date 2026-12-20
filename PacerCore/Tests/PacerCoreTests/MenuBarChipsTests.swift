@@ -35,7 +35,6 @@ struct MenuBarChipsTests {
     @Test func scopedTokenParsesToScopedIdentity() {
         let item = MenuBarChipItem.parse(token: "scoped_pct:weekly_scoped|Fable|")
         #expect(item == .scoped(identity: "weekly_scoped|Fable|"))
-        #expect(item?.scopedIdentity == "weekly_scoped|Fable|")
         // And serializes back to the exact same token.
         #expect(item?.serialized == "scoped_pct:weekly_scoped|Fable|")
     }

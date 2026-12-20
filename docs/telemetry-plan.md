@@ -857,45 +857,6 @@ CLI crashes are not reported.
 - New secret `SENTRY_AUTH_TOKEN` (org token); add to `bin/setup-release-secrets.sh` and
   `docs/releasing.md`.
 
-## Settings UI
-
-New "Privacy" section with one `PacerCard`: two toggles ("Send crash reports", "Share usage
-data") and one line linking to the README's privacy section. Terse copy.
-
-## Text to rewrite
-
-README privacy section (exact list per toggle, IP + approximate location, Sentry as processor,
-how to turn off, corrected network list incl. `models.dev`, `raw.githubusercontent.com`, `huggingface.co` (forecast weights), `ericandrechek.github.io` (appcast + price history), Sentry),
-README:86, `AboutView.swift:96`, `Skills/pacer/SKILL.md:29` and `Pace.swift` "nothing is sent",
-`docs/ios-multidevice-sync.md:11`, release-note bullet, and a new AGENTS.md "Telemetry" section
-with the invariants (what may be sent, never forward `Log`, scrubber, `LaunchMode` gate, tests).
-
-## Build order (one PR, one commit per step)
-
-1. PacerCore foundations: `LaunchMode`, telemetry pref keys (absent = on), `TelemetryScrubber`,
-   `TelemetrySink`, daily scheduler + per-day caps, feedback envelope builder. Tests.
-2. App: Sentry package, `TelemetryController` (options, hooks, sessions, heartbeat), DSN plumbing,
-   start in `PacerAppDelegate.init` after `registerDefaults()` (normal launch only), flush on quit,
-   Privacy settings card.
-3. Signals: stall + click metrics, slow-scan transactions, daily summary, curated breadcrumbs.
-4. Release pipeline: dSYM upload + releases, secret setup docs.
-5. Problem reports: in-app sheet + `pacer feedback` send.
-6. Text: README, About, AGENTS.md, SKILL.md, release-note bullet.
-
-## Verification
-
-- `make test`, `make verify` after each step. No app launches by the builder.
-- Eric installs the branch build (sequenced with other sessions' installs), uses it normally, then
-  triggers a test crash (debug-only Help menu item). I check through the Sentry MCP: heartbeat with
-  location, session and crash-free rate, the crash, stall metrics, a test problem report. Idle CPU
-  compared with `make perf-snapshot` before and after.
-- Symbolication is confirmed on the first release build (dev builds have no uploaded dSYMs).
-
-## After it ships
-
-Apply at sentry.io/for/good; build the Sentry dashboard (active installs by version, installs by
-country, crash-free by version, stall p95 by version, slow scans by phase); then decide on PostHog.
-
 ## Update 2026-11-02: answers and the full metrics plan
 
 Answers: `pacer feedback` sends to Sentry by default; the CLI counts its commands; Help → "Report a

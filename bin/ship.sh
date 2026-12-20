@@ -589,10 +589,10 @@ cmd_soak() {
   local crashes
   # Compare mtimes directly: BSD find has no -newermt @epoch, and a quiet
   # failure there reported "no crashes" over a real one. Retired/ included.
-  crashes="$(find "$HOME/Library/Logs/DiagnosticReports" -name 'Pacer-*.ips' 2>/dev/null \
+  crashes="$(find "$HOME/Library/Logs/DiagnosticReports" \( -name 'Pacer-*.ips' -o -name 'pacerd-*.ips' \) 2>/dev/null \
     | while read -r f; do [ "$(stat -f %m "$f")" -ge "$installed" ] && echo "$f"; done || true)"
   if [ -n "$crashes" ]; then bad "crash report(s) since the install:"; printf '      %s\n' $crashes; rc=1
-  else ok "no Pacer crash reports since the install"; fi
+  else ok "no crash reports of Pacer or its engine since the install"; fi
 
   local log="$HOME/Library/Logs/Pacer/Pacer.err.log" since hangs stalls_awake
   if [ -f "$log" ]; then

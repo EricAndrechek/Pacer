@@ -44,14 +44,15 @@ export const OG_IMAGE = {
 
 /** For JSON-LD's featureList and llms.txt. Plain, one line each. */
 export const FEATURES = [
-  'Pace charts for the 5-hour, weekly and per-model rate-limit windows Anthropic reports for your account, with a forecast for each',
-  "Cost as Claude Code reports it, or priced by Pacer from tokens at the rate in effect when each request was made",
+  'Pace charts for the 5-hour, weekly and per-model rate-limit windows Anthropic reports for your account, each against an even burn',
+  'Cost priced from tokens at the rate in effect when each request was made, with budgets for projects',
   'Usage by project (with your own collections), by model and by day, and a six-month activity heatmap',
-  'A live burn rate and an end-of-day cost projection',
+  'What the last hour cost, and what today came to so far',
+  'An engine that counts in the background, also while the app is closed, with one switch to turn that off',
   'Several Claude accounts, each token attributed to the account that used it; works with claude-swap',
   'A configurable menu-bar readout and six home-screen and Notification Center widgets',
-  'Optional local notifications at rate-limit thresholds or a daily spending limit',
-  'A pacer command and a Claude Code skill that pause agents before a rate limit and resume them after',
+  'Optional local notifications at rate-limit thresholds, at a reset or at a spending limit',
+  'A Claude Code plugin and a pacer command that pause agents before a rate limit and resume them after',
   'CSV export',
 ];
 

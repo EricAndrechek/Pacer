@@ -23,7 +23,7 @@ export const FAQ: Faq[] = [
   {
     id: 'install',
     q: 'How do I install it?',
-    a: `Download the DMG, open it and drag Pacer into Applications. Or run <code>${BREW_COMMAND}</code>. Pacer lives in the menu bar, with no Dock icon. The first time, macOS asks whether Pacer may read Claude Code's files: click Allow, because that is how Pacer sees your usage.`,
+    a: `Download the DMG, open it and drag Pacer into Applications. Or run <code>${BREW_COMMAND}</code>. The first time, press <strong>Set Up</strong>: its window has a switch for each thing Pacer would add to your Mac and to Claude Code, and nothing is added before that. Pacer lives in the menu bar.`,
   },
   {
     id: 'updates',
@@ -38,7 +38,7 @@ export const FAQ: Faq[] = [
   {
     id: 'limits-source',
     q: 'Where do the rate-limit percentages come from?',
-    a: 'From Anthropic, using your Claude Code login, refreshed every few minutes. Between readings Pacer estimates the meter from what you have spent since the last one: an estimate has a decimal (42.6%), a reading does not (42%).',
+    a: 'From Anthropic. Your Claude Code sessions get them with each answer, and Pacer reads them there with a small plugin that Set Up adds. If you allow it, Pacer also asks Anthropic with your Claude Code login, every five to ten minutes, so that it knows about use elsewhere too.',
   },
   {
     id: 'ccusage',
@@ -48,7 +48,7 @@ export const FAQ: Faq[] = [
   {
     id: 'accounts',
     q: 'Does it work with more than one Claude account?',
-    a: 'Yes. Every token and dollar is attributed to the account that used it, and a toolbar menu scopes the whole app to one account or all of them. Rate limits show the account you are signed into. Pacer follows a switch made with <a href="https://github.com/realiti4/claude-swap">claude-swap</a>, <code>/logout</code> or a <code>CLAUDE_CONFIG_DIR</code> profile.',
+    a: 'Yes. Every token and dollar is attributed to the account that used it, and a toolbar menu scopes the whole app to one account or all of them. Pacer follows a switch made with <a href="https://github.com/realiti4/claude-swap">claude-swap</a>, <code>/logout</code> or a <code>CLAUDE_CONFIG_DIR</code> profile.',
   },
   {
     id: 'ultra',
@@ -63,12 +63,12 @@ export const FAQ: Faq[] = [
   {
     id: 'cli',
     q: 'How do I get the pacer command?',
-    a: 'A Homebrew install puts <code>pacer</code> on your PATH. With the download, use Settings → Integrations → Command line. The Claude Code plugin is a switch in Settings too. See <a href="/cli/">For agents</a>.',
+    a: 'A Homebrew install puts <code>pacer</code> on your PATH. With the download it is a switch in Set Up, and in Settings → Integrations → Command line. The Claude Code plugin is one too. See <a href="/cli/">For agents</a>.',
   },
   {
     id: 'notifications',
     q: 'Will it send me notifications?',
-    a: 'Only if you turn them on. Pacer can alert you when a rate-limit window crosses 50, 75 or 90%, on any window, or when you pass a daily spending limit you set. Notifications are off by default.',
+    a: 'Only if you leave that switch on in Set Up and macOS allows it. Then Pacer tells you when a limit passes 75%. You can choose other percentages for each window, and add alerts for resets and for a spending limit. They come whether or not the app is open.',
   },
   {
     id: 'anthropic',
@@ -76,9 +76,19 @@ export const FAQ: Faq[] = [
     a: 'No. Pacer reads data from Anthropic\'s Claude Code but is not affiliated with or endorsed by Anthropic.',
   },
   {
-    id: 'early',
-    q: 'Is it stable?',
-    a: 'Pacer is before 1.0 and under active development. It works and is useful today, but expect the occasional rough edge. Report problems from the app (Report a Problem) or on <a href="https://github.com/EricAndrechek/Pacer/issues">GitHub</a>.',
+    id: 'forecasts',
+    q: 'Where are the forecasts of Pacer 0.9?',
+    a: 'Pacer 1.0 has none. Its counting was written anew as an engine in the background, and the forecasts have not been written for it yet.',
+  },
+  {
+    id: 'remove',
+    q: 'How do I remove it?',
+    a: 'Open Set Up Pacer Again… in Settings → General, switch everything off and press Set Up: that takes Pacer out of your login items, Claude Code\'s settings and the terminal. Then put Pacer in the Trash. <a href="https://github.com/EricAndrechek/Pacer#removing-pacer">The folders it leaves</a> are yours to delete.',
+  },
+  {
+    id: 'problem',
+    q: 'Something is wrong. Where do I report it?',
+    a: 'From the app (Report a Problem) or on <a href="https://github.com/EricAndrechek/Pacer/issues">GitHub</a>.',
   },
 ];
 

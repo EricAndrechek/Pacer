@@ -101,11 +101,6 @@ public struct AppVersionLabel: Sendable, Equatable {
         return String(raw.prefix(7))
     }
 
-    public var isRelease: Bool {
-        if case .release = kind { return true }
-        return false
-    }
-
     /// "0.9.4"; "0.9.4+14 · dev (9eb8c89)", "0.9.4 · dev (9eb8c89*)" on the
     /// tag itself with uncommitted changes, "dev (9eb8c89)" with no tag in
     /// reach, or "dev".

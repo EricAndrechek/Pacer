@@ -3,7 +3,8 @@ import Observation
 import PacerCore
 
 /// The clock the app's ages and countdowns are drawn on, held while every
-/// display sleeps or the screen is locked (#428, #616): `PacerReadAge.Schedule`'s whole minutes.
+/// display sleeps or the screen is locked (#428, #616): the whole minutes
+/// of the wall clock.
 ///
 /// Every age, countdown and "limit in 40 min" on the dashboard and in the
 /// menu's dropdown used to sit in its own `TimelineView`. A `TimelineView`
@@ -84,11 +85,10 @@ public final class PacerViewClock {
     }
 }
 
-/// `TimelineView(PacerReadAge.Schedule()) { context in … }` on
-/// `PacerViewClock.minute`, so it holds while every display sleeps (#428).
+/// Draws its content on `PacerViewClock.minute`, so it holds while every display sleeps (#428).
 ///
 /// `content` gets the instant to draw at: the moment this view appeared, then
-/// each whole minute, exactly the schedule's entries; after a hold, the
+/// each whole minute; after a hold, the
 /// moment a display woke. For the app's own views only: the widget extension
 /// draws its own timelines.
 public struct PacerMinuteTimeline<Content: View>: View {
