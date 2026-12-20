@@ -21,6 +21,9 @@ name: Release
 # <enclosure>. Undoing deltas already published: docs/releasing.md,
 # "Rolling back delta updates".
 #
+# A manual run ends with the published release updating itself to the build it just made
+# (bin/update-from-release.sh), after the keys are gone from the runner.
+#
 # Required secrets (configure under Settings → Secrets and variables →
 # Actions). See docs/releasing.md for the exact value formats and
 # step-by-step setup.
@@ -752,8 +755,32 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Clean up keys and ephemeral keychain
+        # Before the update test below, and `always()` so that a failed step leaves nothing either:
+        # the test installs and runs programs that nobody has read, and gets no secret. With the
+        # keychain gone and the key files removed, what it could reach of the release is nothing
+        # (it checks that itself, bin/update-from-release.sh `secrets_in_reach`).
         if: always()
         run: |
           # Belt and braces: each step removes its own key file on exit.
           security delete-keychain "${RUNNER_TEMP}/build.keychain-db" 2>/dev/null || true
           rm -f "${RUNNER_TEMP}/cert.p12" "${RUNNER_TEMP}/notary-key.p8" "${RUNNER_TEMP}/sparkle.key"
+          # The search list and the default keychain pointed at the ephemeral one.
+          security list-keychain -d user -s "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null || true
+          security default-keychain -s "${HOME}/Library/Keychains/login.keychain-db" 2>/dev/null || true
+
+      - name: Update from the published release (dry run)
+        # The last published Pacer updates itself to this build, on this runner, with nobody
+        # clicking, and everything it knew intact (bin/update-from-release.sh has the plan and
+        # the checks). Only where the two publish steps do not run, as the preview before it.
+        # No secret: not the signing key, not a token. The release it starts from is downloaded
+        # from its public page, and the variables below are public ones (read from the program).
+        if: "!(github.event_name == 'push' && github.event.inputs.dry_run != 'true')"
+        timeout-minutes: 25
+        env:
+          SPARKLE_SIGNATURE: ${{ steps.sparkle.outputs.signature }}
+          CORE_SENTRY_DSN: ${{ vars.CORE_SENTRY_DSN }}
+          CORE_POSTHOG_HOST: ${{ vars.CORE_POSTHOG_HOST }}
+        run: |
+          bin/update-from-release.sh "${DMG_PATH}" \
+            "${{ steps.version.outputs.version }}" "${{ steps.stamp.outputs.build }}" \
+            "${SPARKLE_SIGNATURE}" "${{ steps.sparkle.outputs.size }}"
