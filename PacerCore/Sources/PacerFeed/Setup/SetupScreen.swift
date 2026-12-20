@@ -179,6 +179,15 @@ extension SetupPart {
     }
 }
 
+extension SetupScreen {
+    /// macOS 27 says of every script that asks for the password that it "could not verify this script is
+    /// free of malware", and leaves out what the script is for. Before, it showed Pacer's words.
+    static var passwordWarning: String {
+        if #available(macOS 27, *) { return "Needs your password: macOS cannot verify the script, which only adds a link." }
+        return "Asks for your password once."
+    }
+}
+
 private extension SetupScreen.Row {
     init(_ part: SetupPart, _ detail: String, _ mark: SetupScreen.Mark, needsYou: Bool = false, hasChanges: Bool = false) {
         self.init(part: part, title: part.title, detail: detail, needsYou: needsYou, hasChanges: hasChanges, mark: mark)
@@ -194,10 +203,7 @@ private extension SetupScreen.Row {
             switch found.command {
             case .homebrew?: "Homebrew has added it."
             case .on?: "For the terminal and for agents."
-            // macOS 27 says of every script that asks for it that it "could not verify this script is
-            // free of malware", and leaves out what the script is for.
-            default: "For the terminal and for agents." + (found.commandNeedsPassword
-                ? " Needs your password: macOS cannot verify the script, which only adds a link." : "")
+            default: "For the terminal and for agents." + (found.commandNeedsPassword ? " " + SetupScreen.passwordWarning : "")
             }
         case .agents: "They stop cleanly, and go on when there is room again."
         }
