@@ -132,41 +132,49 @@ pub(super) fn place(name: &ProjectId) -> &str {
     }
 }
 
-/// The last part of each project's place. Where two are the same, both get one
-/// more part in front, until they differ; the same path on two machines gets the
-/// machine's name.
-pub(super) fn distinct(
-    all: &BTreeMap<ProjectId, Project>,
+/// What to call each project: as the folder that `folder` says it is in, so the last part of
+/// that. One that no folder is known of is called as its address ends, `owner/name`. Where two
+/// are the same, both get one more part in front, until they differ; the same path on two
+/// machines gets the machine's name.
+pub(super) fn distinct<'p>(
+    all: &'p BTreeMap<ProjectId, Project>,
+    folder: impl Fn(&ProjectId) -> Option<&'p str>,
     machine: impl Fn(&str) -> String,
-) -> BTreeMap<&ProjectId, String> {
+) -> BTreeMap<&'p ProjectId, String> {
     let mut names = BTreeMap::new();
-    let mut open: Vec<_> = all.iter().collect();
+    let open = all.iter().map(|(id, project)| match folder(id) {
+        Some(folder) => (id, folder, 1),
+        None if id.is_address() => (id, project.place.as_str(), 2),
+        None => (id, project.place.as_str(), 1),
+    });
+    let mut open: Vec<_> = open.collect();
     let mut length = 1;
     while !open.is_empty() {
+        // Names are only ever compared with those of the same length, so none comes before
+        // its own.
+        let (now, later): (Vec<_>, _) = open.into_iter().partition(|(.., least)| *least <= length);
+        open = later;
         let mut same: BTreeMap<String, Vec<_>> = BTreeMap::new();
-        for (id, project) in open {
-            let name = last_parts(&project.place, length);
-            same.entry(name.to_lowercase())
-                .or_default()
-                .push((id, project, name));
+        for (id, place, least) in now {
+            let name = last_parts(place, length).to_lowercase();
+            same.entry(name).or_default().push((id, place, least));
         }
-        open = Vec::new();
         for alike in same.into_values() {
-            let whole = alike
-                .iter()
-                .all(|(_, it, _)| length >= parts(&it.place).count());
-            if let [(id, _, name)] = &alike[..] {
-                names.insert(*id, (*name).to_owned());
-            } else if whole {
-                for (id, _, name) in alike {
+            let mut places = alike.iter().map(|(_, place, _)| place);
+            if let [(id, place, _)] = alike[..] {
+                names.insert(id, last_parts(place, length).to_owned());
+            } else if places.all(|place| length >= parts(place).count()) {
+                for (id, place, _) in alike {
+                    // Two repositories that were in one folder, one after the other, have only
+                    // their addresses to tell them apart.
                     let name = match id.on_machine() {
-                        Some((writer, _)) => format!("{name} on {}", machine(writer)),
-                        None => name.to_owned(),
+                        Some((writer, _)) => format!("{place} on {}", machine(writer)),
+                        None => all[id].place.clone(),
                     };
                     names.insert(id, name);
                 }
             } else {
-                open.extend(alike.into_iter().map(|(id, project, _)| (id, project)));
+                open.extend(alike);
             }
         }
         length += 1;
@@ -251,10 +259,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_name_is_as_long_as_it_takes_to_tell_two_apart() {
-        let project = |id: &str| {
-            let id = ProjectId::new(id);
+    /// The names of projects, of which some are in a folder here.
+    fn named(all: &[(&'static str, Option<&'static str>)]) -> Vec<(String, String)> {
+        let project = |(id, _): &(&str, _)| {
+            let id = ProjectId::new(*id);
             let place = place(&id).to_owned();
             let project = Project {
                 names: BTreeSet::new(),
@@ -263,36 +271,79 @@ mod tests {
             };
             (id, project)
         };
-        let all = BTreeMap::from(
-            [
-                "git:github.com/acme/site",
-                "git:github.com/acme/app",
-                "git:github.com/globex/app",
-                "git:git.example/globex/app",
-                "folder:w1:/w/notes",
-                "folder:w2:/w/notes",
-                "folder:w1:/tmp/notes",
-                "folder:w1:/",
-            ]
-            .map(project),
-        );
-        let names = distinct(&all, |writer| format!("machine {writer}"));
-        let names: Vec<_> = names
-            .iter()
-            .map(|(id, name)| (id.as_str(), name.as_str()))
-            .collect();
-        assert_eq!(
-            names,
-            [
-                ("folder:w1:/", "/"),
-                ("folder:w1:/tmp/notes", "/tmp/notes"),
-                ("folder:w1:/w/notes", "/w/notes on machine w1"),
-                ("folder:w2:/w/notes", "/w/notes on machine w2"),
-                ("git:git.example/globex/app", "git.example/globex/app"),
-                ("git:github.com/acme/app", "acme/app"),
-                ("git:github.com/acme/site", "site"),
-                ("git:github.com/globex/app", "github.com/globex/app"),
-            ]
-        );
+        let projects: BTreeMap<_, _> = all.iter().map(project).collect();
+        let folder = |id: &ProjectId| all.iter().find(|(it, _)| *it == id.as_str())?.1;
+        let names = distinct(&projects, folder, |writer| format!("machine {writer}"));
+        let names = names.into_iter();
+        names.map(|(id, name)| (id.to_string(), name)).collect()
+    }
+
+    fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+        let all = all.iter();
+        all.map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_name_is_as_long_as_it_takes_to_tell_two_apart() {
+        let names = named(&[
+            ("git:github.com/acme/site", None),
+            ("git:github.com/acme/app", None),
+            ("git:github.com/globex/app", None),
+            ("git:git.example/globex/app", None),
+            ("folder:w1:/w/notes", None),
+            ("folder:w2:/w/notes", None),
+            ("folder:w1:/tmp/notes", None),
+            ("folder:w1:/", None),
+        ]);
+        let expected = pairs(&[
+            ("folder:w1:/", "/"),
+            ("folder:w1:/tmp/notes", "/tmp/notes"),
+            ("folder:w1:/w/notes", "/w/notes on machine w1"),
+            ("folder:w2:/w/notes", "/w/notes on machine w2"),
+            ("git:git.example/globex/app", "git.example/globex/app"),
+            ("git:github.com/acme/app", "acme/app"),
+            ("git:github.com/acme/site", "acme/site"),
+            ("git:github.com/globex/app", "github.com/globex/app"),
+        ]);
+        assert_eq!(names, expected);
+    }
+
+    /// As `pacerDisambiguatedNames` in the app called them up to 0.9.23.
+    #[test]
+    fn a_project_in_a_folder_here_is_called_as_that_is() {
+        let names = named(&[
+            ("git:github.com/acme/website", Some("/Users/me/site")),
+            ("git:github.com/acme/app", Some("/Users/me/acme/app")),
+            ("git:github.com/globex/app", Some("/Users/me/globex/app")),
+            ("folder:w1:/Users/me/notes", Some("/Users/me/notes")),
+            // Only on another computer, so nobody here knows it by a folder.
+            ("git:github.com/acme/notes", None),
+            ("git:github.com/initech/app", None),
+            ("folder:w1:/Users/me/initech/app", Some("/Users/me/initech/app")),
+        ]);
+        let expected = pairs(&[
+            ("folder:w1:/Users/me/initech/app", "me/initech/app"),
+            ("folder:w1:/Users/me/notes", "notes"),
+            ("git:github.com/acme/app", "acme/app"),
+            ("git:github.com/acme/notes", "acme/notes"),
+            ("git:github.com/acme/website", "site"),
+            ("git:github.com/globex/app", "globex/app"),
+            ("git:github.com/initech/app", "github.com/initech/app"),
+        ]);
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn two_repositories_that_were_in_one_folder_have_two_names() {
+        let names = named(&[
+            ("git:github.com/acme/old", Some("/w/app")),
+            ("git:github.com/acme/new", Some("/w/app")),
+        ]);
+        let expected = pairs(&[
+            ("git:github.com/acme/new", "github.com/acme/new"),
+            ("git:github.com/acme/old", "github.com/acme/old"),
+        ]);
+        assert_eq!(names, expected);
     }
 }

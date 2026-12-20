@@ -19,7 +19,7 @@ pub use api::ApiPort;
 pub use collections::{Collection, CollectionFolders, is_in};
 pub use desktop::DesktopFolders;
 pub use name::{ONE_OF_EACH, SettingName};
-pub use projects::{ProjectBudget, ProjectColor};
+pub use projects::{COLOR_SEED, ProjectBudget, ProjectColor};
 
 use serde::Serialize;
 use serde_json::Value;

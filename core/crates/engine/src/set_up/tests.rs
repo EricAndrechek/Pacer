@@ -1,6 +1,6 @@
 use pacer_domain::WriterId;
 use pacer_domain::price::PriceFile;
-use pacer_ports::WriterRole;
+use pacer_ports::{Batch, WriterRole};
 use serde_json::{Value, json};
 
 use super::*;
@@ -85,6 +85,24 @@ impl World {
             name,
             json!({ "project": project, "other": other, "one": one }),
         );
+    }
+
+    /// What an import brought of a project that nobody chose a colour for.
+    fn import_seed(&self, project: &str, seed: &str) {
+        let here = self.machine.store.id().clone();
+        let change = color(project).change(Some(json!({ "seed": seed })), UtcMs(0), here);
+        let batch = Batch {
+            settings: vec![change],
+            ..Batch::default()
+        };
+        let mut ledger = self.machine.store.writer(WriterRole::Command).unwrap();
+        ledger.apply(batch, &self.rules).unwrap();
+    }
+
+    fn seed(&self, project: &str) -> Option<String> {
+        let (set_up, known) = (self.set_up(), self.known());
+        let seed = set_up.color_seed(&known, &ProjectId::new(project));
+        seed.map(str::to_owned)
     }
 
     fn known(&self) -> KnownProjects {
@@ -172,6 +190,34 @@ fn a_color_is_of_the_name_that_is_shown_or_else_the_last_one_said() {
     // Said of it too: that it has none.
     world.take_back(color(ACME));
     assert_eq!(world.color(ACME), None);
+}
+
+#[test]
+fn a_seed_is_no_color_and_is_in_the_way_of_none() {
+    const ONE: &str = "00000000000000a1";
+    const OTHER: &str = "00000000000000b2";
+    let world = World::new();
+    world.import_seed(ACME, ONE);
+    world.import_seed(GLOBEX, OTHER);
+    assert_eq!((world.color(ACME), world.seed(ACME)), (None, Some(ONE.into())));
+    assert_eq!(world.seed(SITE), None);
+
+    world.say(color(GLOBEX), json!({ "hex": "#000001" }));
+    assert_eq!(world.color(GLOBEX).as_deref(), Some("#000001"));
+    assert_eq!(world.seed(GLOBEX).as_deref(), Some(OTHER));
+    // It has the colour that somebody chose for what is part of it now, and its own seed.
+    world.pair(GLOBEX, ACME, true);
+    assert_eq!(world.color(ACME).as_deref(), Some("#000001"));
+    assert_eq!(world.seed(ACME).as_deref(), Some(ONE));
+    // Until somebody says of it that it has none.
+    world.machine.clock.set(UtcMs(NOON + 1000));
+    world.take_back(color(ACME));
+    assert_eq!(world.color(ACME), None);
+    assert_eq!(world.seed(ACME).as_deref(), Some(ONE));
+
+    world.import_seed(SITE, ONE);
+    world.pair(SITE, &world.folder("/w/notes"), true);
+    assert_eq!(world.seed(&world.folder("/w/notes")).as_deref(), Some(ONE));
 }
 
 #[test]

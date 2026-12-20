@@ -339,6 +339,14 @@ impl SettingName {
         }
     }
 
+    /// `value`, with what was there `before` and nobody knows who sets another.
+    pub fn going_on(&self, value: Option<Value>, before: Option<&Value>) -> Option<Value> {
+        match self {
+            Self::ProjectColor(_) => ProjectColor::keeping_seed(value, before),
+            _ => value,
+        }
+    }
+
     /// `None` takes back whatever was said.
     pub fn change(&self, value: Option<Value>, at: UtcMs, writer: WriterId) -> SettingChange {
         SettingChange {
