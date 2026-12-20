@@ -108,8 +108,6 @@ targets:
           - "Views/SettingsView.swift"                      # settings
           - "Background/AdminShell.swift"                   # settings
           - "Views/WelcomeCard.swift"                       # setup
-          - "AppIntents/PacerAppIntents.swift"              # App Intents
-          - "Export/CSVExporter.swift"                      # export
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The widgets' views, for what draws them off-screen: `make render-live PAGES=widgets` and

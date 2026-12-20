@@ -42,6 +42,8 @@ enum LiveRenderMode {
         case projectSheets
         /// Every widget in every size.
         case widgets
+        /// The pictures of the pace charts that can be shared.
+        case share
     }
 
     private struct Picture {
@@ -165,6 +167,8 @@ enum LiveRenderMode {
         case .widgets:
             Picture(name: "", width: WidgetsRender.width, isAlsoLight: true,
                     view: AnyView(WidgetsRender.sheet(account: UsageScope.shared.accountId)))
+        case .share:
+            Picture(name: "", width: 700, isAlsoLight: true, view: AnyView(await ShareRender.current()))
         }
     }
 
@@ -182,7 +186,7 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .frame, .models, .day, .session, .project: []
+        case .label, .menu, .frame, .models, .day, .session, .project, .share: []
         case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
         case .history: HistoryRender.states.map { Picture(name: $0.name, width: 1200, view: $0.view) }
         case .sidebar: sidebars

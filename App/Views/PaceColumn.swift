@@ -23,7 +23,7 @@ struct PaceColumn: View {
         let cycle = limit.cycle(at: now)
         let line = limit.line(at: now)
         VStack(alignment: .leading, spacing: 8) {
-            header(cycle, line, now)
+            header(cycle, now)
             VStack(alignment: .leading, spacing: 0) {
                 number(cycle, now)
                 age(cycle)
@@ -37,7 +37,7 @@ struct PaceColumn: View {
 
     // MARK: - The line at the top
 
-    private func header(_ cycle: DisplayCycle?, _ line: PaceChartView.Data?, _ now: Date) -> some View {
+    private func header(_ cycle: DisplayCycle?, _ now: Date) -> some View {
         HStack(spacing: 8) {
             if limit.isActive {
                 Circle()
@@ -52,7 +52,7 @@ struct PaceColumn: View {
                 Chip(text: severity.word, tint: severity.band.color, size: .compact)
             }
             Spacer(minLength: 8)
-            shareButton(cycle, line)
+            shareButton(now)
             resetCaption(cycle, now)
         }
     }
@@ -190,8 +190,8 @@ struct PaceColumn: View {
     // MARK: - The chart as a picture
 
     @ViewBuilder
-    private func shareButton(_ cycle: DisplayCycle?, _ line: PaceChartView.Data?) -> some View {
-        if let picture = picture(cycle, line) {
+    private func shareButton(_ now: Date) -> some View {
+        if let picture = PaceSharePayload(limit, at: now) {
             Button { sharing = true } label: {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 11, weight: .semibold))
@@ -215,16 +215,5 @@ struct PaceColumn: View {
 
     private var kind: AnalyticsEvent.ShareChart {
         limit.isScoped ? .scoped : limit.duration <= 6 * 3600 ? .fiveHour : .sevenDay
-    }
-
-    private func picture(_ cycle: DisplayCycle?, _ line: PaceChartView.Data?) -> PaceSharePayload? {
-        guard let line, let cycle, let used = limit.used, let resetsAt = limit.resetsAt else { return nil }
-        // "5-hour" as a title is "5-Hour".
-        let name = limit.isScoped ? limit.name : limit.name.capitalized
-        let word = limit.name.lowercased().replacingOccurrences(of: " ", with: "-")
-            .filter { $0.isLetter || $0.isNumber || $0 == "-" }
-        return PaceSharePayload(
-            title: "\(name) Usage Pace", data: line, duration: limit.duration, resetsAt: resetsAt, usedPct: used,
-            paceEndPct: cycle.paceFraction * 100, fileName: "pacer-\(word.isEmpty ? "window" : word)-pace.png")
     }
 }
