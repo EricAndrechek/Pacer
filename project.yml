@@ -79,8 +79,9 @@ packages:
     exactVersion: 2.11.0
   Sentry:
     # Crash reports and usage telemetry (docs/telemetry-plan.md). App target
-    # only: the widget and the engine never run the SDK; their crashes reach
-    # Sentry through the app (CrashReportForwarder).
+    # only: the widget and the engine never run the SDK. Crashes of the widget,
+    # and of an engine that a signal ended, reach Sentry through the app
+    # (CrashReportForwarder); all else of the engine it sends itself.
     #
     # Pinned to what the last release shipped (0.9.13 built 9.36.1; the release
     # log says "Checking out sentry-cocoa @ 9.36.1"). With `from:` every build
@@ -106,7 +107,6 @@ targets:
           # that rewrites it takes its line off this list, which then is gone
           # (docs/mac-app-design.md, "The order of work").
           - "Background/ScreenshotMode.swift"               # pictures
-          - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The skill for agents, for a copy of it that Pacer 0.9 put into
       # ~/.claude/skills and that is renewed with the app (`SkillCopy`). pacerd
       # has the same files inside for the plugin that it sets up. A folder

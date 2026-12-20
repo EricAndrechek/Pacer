@@ -7,16 +7,17 @@ model, migration and full PostHog event list are in "Two toggles" and
 where they say "Share usage data" about Sentry, read "Crash reports and
 performance".
 
-**On the Rust core (branch `mac/core`, 2026-12-19):** the app sends only what it
-sees itself: that it runs and quits, its hangs and crashes, updates, and what
-people open, choose and send. What the scan, the store, the archive, the
-poller, the forecasts, the local API, the alerts and the command line said went
-with them, and the daemon in the app has no address to send to. The daily
-check-in is out until the two have one sender (`docs/mac-app-design.md`, "The
-order of work", step 9), so nothing below that says `daily_checkin`,
-`checkin.*` or "drained by the check-in" is sent until then.
-The daemon fetches the price history, without any `X-Pacer-*` header: on this
-branch a Mac is counted by its request for the appcast alone ("Feed requests").
+**Since Pacer 1.0, the app on the Rust core:** each tells of itself. The app sends what only the app
+sees: that it runs and quits, its hangs and crashes, updates, and what people open, choose and send.
+The engine in it (`pacerd`) sends what only it knows, with the code that Linux has ("Linux" below):
+its crashes, what went wrong with the store or a transcript, and a day's use and commands. Nothing is
+passed from one to the other, and nothing is counted by both. So an engine that falls over while the
+app is closed is heard of. The two toggles are the app's and hold for both ("The engine's switches").
+"The check-in" has every field of `daily_checkin` as it is now. Where an older section says that the
+app reports the scan, the store, the archive, polling, forecasts, the local API or the command line,
+it is the record of 0.9.
+The daemon fetches the price history, without any `X-Pacer-*` header: a Mac is counted by its
+request for the appcast alone ("Feed requests").
 
 ## Two toggles
 
@@ -58,6 +59,80 @@ delay, slow scans, rebuilds, downloads, arena passes, CLI durations, widget
 timeline times, `energy.cpu_seconds`), forecast accuracy, and the health
 counters (`data.*`, `oauth.*`, `cred.*`, `telemetry.*`, `main_thread.*`,
 `api.snapshot_ms.*`, `ui.click.delay.*`, `accounts.*`).
+
+## The engine's switches (since 1.0)
+
+The app says to its engine what its two toggles are, with `pacerd telemetry crashes|usage on|off`: at
+each launch, and at each click (`EngineSwitches`). What is off is said first. The command also deletes
+what the engine has not sent yet. If it fails, Settings shows why under the toggles, and the app says
+it again every minute until it is heard.
+
+Nothing depends on that being in time: in an app, the engine sends and notes nothing until it has been
+told once (`core/docs/reports.md`, "In the Mac app"). That covers the first launch, an update from 0.9
+with a toggle off, and an engine that macOS starts before the app. `PACER_TELEMETRY=off` is both off.
+Only the release workflow builds an engine that has anywhere to send to (`bin/build-pacerd.sh both
+release`).
+
+## The check-in (since 1.0)
+
+Once on each day that the app runs, half a minute after it starts and within the hour after midnight,
+and once more after an update (`checkin.reason` is `day` or `version`). PostHog gets all of it as
+`daily_checkin`; Sentry gets a metric and a span with `checkin.day`, `checkin.reason`, `env.macos`,
+`env.model`, `env.model_name` and `build.config`, the health counters and the widgets' times. Values:
+`CheckIn` in PacerFeed, sent by `CheckInSender` in the app. Exact names, as dashboards read them:
+
+| Field | |
+| --- | --- |
+| `checkin.day`, `checkin.reason`, `build.config` | |
+| `install.first_seen`, `install.age_days` | the day of the first launch, kept since 0.8.2 |
+| `lifecycle.restarts`, `.unclean_exits`, `.launches_login`, `.launches_manual` | since the last check-in |
+| `lifecycle.uptime_hours`, `.login_item`, `.sparkle_last_check_hours`, `.update_result`, `.update_result_hours`, `.update_version`, `.update_error`, `.update_delta` | as in "Lifecycle" below |
+| `env.macos`, `.model`, `.model_name`, `.ram_gb`, `.timezone_utc_offset_hours`, `.free_disk_gb_bucket`, `.has_dot_claude`, `.has_config_claude`, `.claude_config_dir_set` | |
+| `env.language`, `.region`, `.currency`, `.measurement`, `.hour_cycle`, `.app_language` | "Locale and language" |
+| `settings.menu_bar_chips`, `.menu_bar_scoped_chips`, `.menu_bar_icon_style`, `.time_range` | chips for one model are only counted |
+| `settings.api_server_on`, `.notifications_on`, `.notify_daily_cost_on`, `.notify_reset_on`, `.notify_global_reset_on`, `.notify_daily_summary_on` | the engine's settings (`/v1/settings`) |
+| `settings.skill_delivery` | `none`, `copied` (0.9's copy of the skill), `plugin`, `both` |
+| `setup.state` | `due`, `later`, `done`: the screen that sets Pacer up |
+| `setup.background` | `on`, `off`, `needs_approval` (off in macOS's Login Items): whether the engine counts while the app is closed |
+| `setup.old_history` | 0.9's history: `none`, `waiting`, `running`, `broken_off`, `not_whole`, `whole` |
+| `setup.readings_plugin`, `.agents_plugin`, `.statusline_step` | on or off, from `pacer setup --json` |
+| `accounts.count`, `.plans`, `.tier.<tier>`, `.subscription.<kind>` | `/v1/accounts` |
+| `collections.count` | |
+| `usage.five_hour.peak_band`, `.hit_100`, `usage.seven_day.…` | yesterday's highest, of any account, in tens of percent. Without the 5-hour window where no account has one |
+| `usage.models_used`, `usage.tokens_magnitude` | yesterday's |
+| `env.store_mb_bucket`, `env.transcript_files_bucket` | powers of two |
+| `storage.database_size_band` | `lt10mb`, `10_100mb`, `100mb_1gb`, `1_5gb`, `gt5gb` |
+| `storage.transcript_count_band`, `_size_band`, `_avg_size_band` | `lt100`, `100_1k`, `1k_5k`, `5k_20k`, `gt20k`; `lt1gb`, `1_5gb`, `5_20gb`, `20_50gb`, `gt50gb`; `lt100kb`, `100kb_1mb`, `1_5mb`, `5_20mb`, `gt20mb` |
+| `storage.logs_size_band` | `lt1mb`, `1_10mb`, `10_100mb`, `100mb_1gb`, `gt1gb` |
+| `energy.cpu_seconds` | of the app since the last one, without the engine |
+| `widgets.installed`, `widgets.count` | kinds and sizes; `widget_inventory` has the rest |
+| `counter.<name>` | what `TelemetryCounters` counted since the last one |
+
+The daemon is asked for what it knows only while "Usage data" is on. An answer that fails leaves its
+fields out, and the rest is sent. For a daemon that is still starting the app waits five minutes.
+
+**What the engine's own daily message has too:** accounts, plans and what is set up. They are person
+properties here (`AnalyticsProfile.savedKeys`, with the installation's age, the widgets and some
+settings), so that every other event of the app can be grouped by them, and the two have different ids.
+The bands of usage and storage keep their names for the charts that read them; `core_daily` has the
+exact numbers.
+
+**Gone with 0.9:** `settings.cost_mode`, `.desktop_credentials_on`, `.switcher_on`, `.alert_source`,
+`.notify_burn_rate_on`, `.crash_relaunch_on`; `clients.*`; `usage.*.forecast_hit`; `models.present`;
+`cli.*`, and the events `cli_command` and `api_request` (the engine counts its commands);
+`env.archive_mb_bucket`, `storage.archive_size_band`, `.oldest_transcript_age_band`,
+`.transcript_max_size_band`.
+
+### Crashes of the widget and the engine
+
+The SDK is in the app alone. macOS writes a crash report (`.ips`) for every program that a signal ends,
+and the app sends those of two, at its launch and once a day (`CrashReportForwarder`): the widgets,
+which have no network, and `pacerd`, also when somebody typed `pacer`. A panic of the engine it tells
+itself; a fault in C code or no memory left ends it before it can, and those are what the app sends
+(`process:pacerd`). A panic that ended by a signal is left out, as it has been told. Only reports of
+programs that Pacer's own team signed are taken, so nobody else's `pacerd` and no build of somebody's
+own. Functions are named as a person reads them (`std::alloc::rust_oom`, `RustSymbol`), as the names in
+the report change with every version. What crashed while the toggle was off is not sent later.
 
 ## Linux
 
@@ -173,7 +248,7 @@ still have to wrap every call for the caps, the scrubber, the live toggle and
 per-event timestamps. So: no session recording, no autocapture, no surveys or
 feature flags, no SDK lifecycle events; every event below is ours.
 
-**Person profile on every event.** Every event carries the install's stable profile as `$set` person properties, not only `daily_checkin`: Mac model and name, macOS, version, build config, plan tiers, account count, client counts, install date and age, widget count and kinds:families, settings summaries, menu bar settings and the three toggles. The check-in saves the part it gathers (`PostHog/profile.json` in the App Group container, `AnalyticsProfile.savedKeys`); the cheap part (`AnalyticsProfile.liveKeys`: defaults, bundle, `hw.model`) is read live per event and wins over the saved copy. A first launch before any check-in sends the live part. Everything stays under the Usage data toggle, the caps and `AnalyticsPayload` cleaning. These keys are all already sent by the check-in, so no new kind of data leaves. **Check-in only, never on other events:** per-day tallies and `counter.*`, `refreshes.*`, `cli.*`, forecast accuracy, usage bands, `lifecycle.*` counters and timings (except `lifecycle.login_item`), `energy.*`, `env.*_bucket`, `models.present`, `checkin.*`. Repeating them would double count, and several need store reads that must never run per click.
+**Person profile on every event.** Every event carries the install's stable profile as `$set` person properties, not only `daily_checkin`: Mac model and name, macOS, version, build config, plan tiers, account count, install date and age, widget count and kinds:families, settings summaries, how it is set up, menu bar settings and the three toggles. The check-in saves the part it gathers (`PostHog/profile.json` in the App Group container, `AnalyticsProfile.savedKeys`); the cheap part (`AnalyticsProfile.liveKeys`: defaults, bundle, `hw.model`) is read live per event and wins over the saved copy. A first launch before any check-in sends the live part. Everything stays under the Usage data toggle, the caps and `AnalyticsPayload` cleaning. These keys are all already sent by the check-in, so no new kind of data leaves. **Check-in only, never on other events:** per-day tallies and `counter.*`, `refreshes.*`, usage bands, `lifecycle.*` counters and timings (except `lifecycle.login_item`), `energy.*`, `env.*_bucket`, `storage.*`, `checkin.*`. Repeating them would double count, and several are asked of the daemon, which must never happen per click.
 
 **Config.** `PacerPostHogToken` / `PacerPostHogHost` in Info.plist from
 `PACER_POSTHOG_TOKEN` / `PACER_POSTHOG_HOST` in `project.yml` (the token is
@@ -248,7 +323,7 @@ frame or forecast):
 | `widget_inventory` | daily check-in, `WidgetCenter.getCurrentConfigurations` | `widgets`: list of {`kind`, `family`, `primary_window` / `secondary_window` (window kind or `default`), `range`, `pinned_project` (bool)}; `count`; `refreshes.<Kind>` (yesterday's granted timelines, `WidgetRefreshLog`) |
 | `widget_tapped` | app opened by `pacer://widget?kind=&family=` (widgets carry `widgetURL`) | `kind`, `family` |
 | `shortcut_run` | each App Intent's `perform` | `intent` (struct name, allow-listed) |
-| `daily_checkin` | daily check-in | every field the Sentry `checkin.snapshot` carried until 2026-11 (settings, clients, accounts and plans, usage bands, lifecycle, environment, install, widgets, models present, `counter.*`) |
+| `daily_checkin` | daily check-in | "The check-in" above has them all |
 
 **Locale and language (2026-12-04).** `daily_checkin` carries six `env.*`
 fields so the owner can decide whether translations and a display currency
@@ -275,13 +350,9 @@ so the README's promise is unchanged and its "Privacy" section is not edited.
 The `chart_image_copy`, `chart_image_save` and `chart_image_share` names above are `flavor` values of `export_used`, not event names: query `export_used` filtered on `flavor`, not `chart_image_*` events. `chart_image_share` is the Share… click (before a service is chosen); `chart_image_shared` is the outcome.
 
 **Doors.** PacerCore code calls `Analytics.capture` (no-op until the app
-installs `PostHogAnalyticsSink`). The widget and the CLI never link PostHog:
-the widget's taps arrive as URLs and its refreshes through `WidgetRefreshLog`;
-the CLI's runs through `CLIRunLog` (start lines carry flag names,
-`CLIRunLog.flagNames`, known names only). A run with `PACER_RUN_LOG=skip` in
-its environment is not logged, so not counted in `cli.*` or `cli_command`:
-it is for a caller that runs `pacer` many times a minute, which would fill the
-log's 512 KB cap within hours and trim away the runs it counts.
+installs `PostHogAnalyticsSink`). The widget never links PostHog:
+the widget's taps arrive as URLs and its refreshes through `WidgetRefreshLog`.
+The command line is the engine, which counts its own runs and sends them itself.
 
 
 Status: PLAN, not built. Branch `exp/sentry-telemetry`, rebased on main aa7fbf7a (2026-11-02). Written 2026-10-21 from a code survey of
@@ -605,10 +676,10 @@ Debug is `#if DEBUG` (`build.config` debug).
 - **Where applied**: `beforeSend` (errors, hangs, crashes, MetricKit; returns
   nil over budget), `tracesSampler` (root transactions; over budget samples at
   0), `beforeSendMetric` (per name; stall has its own), the Send Feedback
-  window (its endpoint POST; over the cap it offers the GitHub issue instead),
-  `FeedbackForwardingService` (`pacer feedback`), and
-  `CrashReportForwardingService` (widget/CLI crash envelopes; these bypass the
-  SDK's hooks, so they spend the crash budget directly).
+  window (its endpoint POST; over the cap it offers the GitHub issue instead), and
+  `CrashReportForwardingService` (crash envelopes of the widget and the engine; these bypass
+  the SDK's hooks, so they spend the crash budget directly). The engine has caps of its own
+  (`core/docs/reports.md`).
 - **State**: two dictionaries (UTC day + counts), so a relaunch loop cannot
   reset them (#505). The feedback count, which the CLI's `pacer feedback`
   and the app's sheet share, is in the App Group defaults
@@ -658,8 +729,8 @@ Debug is `#if DEBUG` (`build.config` debug).
   (`PacerPreferences.isTestProcess`), or with `PACER_TELEMETRY=off` in the environment.
 - New central `LaunchMode` classifier replaces the four hand-written lists in
   `PacerAppDelegate` (`:92`, `:138`, `:317`, `:379`); telemetry gates on `.normal`.
-- Not in the widget (sandboxed, no network entitlement) and not in the CLI process: what
-  `pacer feedback` says is passed on by the app, with the install ID that its other messages have.
+- Not in the widget (sandboxed, no network entitlement). Not in the engine, which is also `pacer` in
+  a terminal and tells of itself, `pacer feedback` included ("Linux").
 - Debug builds (`make install`) report as environment `development`, release `com.ericandrechek.pacer@dev+<CFBundleVersion>` (the per-build timestamp, so each dev build is its own release and issues can resolve and regress); release
   builds as `production`, `com.ericandrechek.pacer@<version>+<build>`.
 - DSN lives in `project.yml` as an Info.plist value (`PacerSentryDSN`); empty disables telemetry
@@ -765,12 +836,8 @@ CLI crashes are not reported.
    characters), the email is shape-checked before sending, and a send the server did not keep (no
    answer, 400, 413, 415, other errors) gives its budget take back (`TelemetryBudget.refund`):
    only a 2xx or a 429 spends one of the day's five.
-   Only a normal launch sends (`LaunchMode.isNormalLaunch`). And
-   `pacer feedback` writes a line with `"send": true` into `~/.claude/pace/feedback.jsonl`, and the
-   app sends its text as a `feedback` envelope within an hour (`FeedbackForwardingService`: scrubbed,
-   ≤ 4096 chars, the last verdict's kind as a tag, the same five a day; what does not arrive is
-   tried again). Not with `--local` or `PACER_FEEDBACK=local`. What was said while the crash-reports
-   toggle was off is never sent. This replaces #290's Worker + GitHub App design.
+   Only a normal launch sends (`LaunchMode.isNormalLaunch`). `pacer feedback` is sent by the engine
+   itself ("Linux"), under the crash-reports toggle. This replaces #290's Worker + GitHub App design.
 
 ## Scrubbing (`PacerCore/Util/TelemetryScrubber.swift`, pure, unit-tested)
 

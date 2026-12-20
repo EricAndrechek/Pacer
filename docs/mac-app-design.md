@@ -138,7 +138,8 @@ On the branch `mac/core`:
 7. `PacerClient` and `CoreFeed`.
 8. The menu bar and the dashboard; then History, Projects, Models and their sheets; then Settings
    and the setup screen; then the widgets.
-9. Renders, pictures, telemetry from one sender.
+9. Renders, pictures, telemetry: the app and the engine each tell of themselves, under the app's two
+   switches (`docs/telemetry-plan.md`, "Since Pacer 1.0").
 
 ## When it is ready
 

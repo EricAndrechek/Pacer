@@ -41,5 +41,14 @@ enum AppLaunch {
         store.set(true, forKey: runningKey)
     }
 
+    /// Since the last time that this was asked.
+    static func takeCounts() -> (launches: Int, unclean: Int) {
+        let store = PacerPreferences.store
+        let counts = (store.integer(forKey: launchesKey), store.integer(forKey: uncleanKey))
+        store.set(0, forKey: launchesKey)
+        store.set(0, forKey: uncleanKey)
+        return counts
+    }
+
     static func markCleanExit() { PacerPreferences.store.set(false, forKey: runningKey) }
 }

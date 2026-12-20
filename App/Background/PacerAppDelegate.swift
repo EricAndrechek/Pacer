@@ -76,7 +76,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         MainThreadStallWatchdog.shared.start()
         ClickLatencyProbe.shared.start()
         CrashReportForwardingService.shared.start()
-        FeedbackForwardingService.start()
+        EngineSwitches.shared.bring()
+        CheckInSender.shared.start()
         AppLaunch.record()
         Task { AnalyticsUsage.shared.appLaunched(loginOrigin: await AppLaunch.origin) }
         // Not on this thread: it asks another process, which has taken seconds (PACER-N).

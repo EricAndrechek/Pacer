@@ -358,10 +358,12 @@ promise). Read this before adding any signal.
   a read on a send's thread could still find the value from before the
   write. Off in either is off. Respect that in new sinks.
 - **The widget** reports through the App Group: it adds `ms=` to `WidgetRefreshLog`, and the
-  app forwards its macOS crash reports (`CrashReportForwarder`). Do not give it the SDK.
-- **The engine sends nothing of its own from a Mac** (`core/docs/reports.md`: the build for
-  Pacer.app has no address to send to). One sender for both is a later step of
-  `docs/mac-app-design.md`; until then do not add a second one.
+  app forwards its macOS crash reports (`CrashReportForwarder`), and those of an engine that a
+  signal ended. Do not give either the SDK.
+- **The engine tells of itself, the app of itself** (`core/docs/reports.md`, "In the Mac app"):
+  nothing is passed on and nothing counted by both. The app's two toggles hold for both, and
+  `EngineSwitches` says them to the engine at each launch and click; until it has, the engine in an
+  app sends nothing. Only a release's engine has an address to send to.
 - **PostHog carries usage data** (since 2026-11-03; "Usage data" toggle;
   Sentry keeps crashes and performance under "Crash reports and
   performance"; `TelemetryConsent` says what each allows). The door is
