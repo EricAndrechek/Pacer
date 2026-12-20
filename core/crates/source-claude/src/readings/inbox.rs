@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
+use pacer_domain::{Fact, LimitReading, SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
 
 use super::{Decoder, Origin, Received, Said, Unused, plugin};
@@ -83,6 +83,15 @@ impl Inbox {
 
     pub fn folder(&self) -> &Path {
         &self.folder
+    }
+
+    /// What was said last of the limits that have not moved since they were stored. That is in
+    /// no store, so whoever answers from one has to be told when a limit was looked at last.
+    pub fn said_again(&self) -> Vec<LimitReading> {
+        let known = self.decoder.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = known.iter().flat_map(|decoder| decoder.seen.held());
+        // Without a date it says nothing of when.
+        held.filter(|reading| !reading.undated).cloned().collect()
     }
 
     /// What is in the messages that wait, for whoever cannot take them or should not, as

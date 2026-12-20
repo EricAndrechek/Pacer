@@ -11,7 +11,7 @@ use pacer_api::{
     Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, UtcMs, Zone};
+use pacer_domain::{Fact, LimitReading, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
 use serde_json::Value;
@@ -109,6 +109,7 @@ struct State {
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
     online: Arc<LimitsOnline>,
+    said_again: Arc<Vec<LimitReading>>,
     notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
     /// followed.
@@ -120,6 +121,7 @@ struct State {
 #[derive(Clone)]
 struct Kept {
     of: Revision,
+    said_again: Arc<Vec<LimitReading>>,
     made: UtcMs,
     until: UtcMs,
     now: Now,
@@ -348,6 +350,15 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// What was heard last of limits that did not move since they were stored. Every answer says
+    /// from now on when that was. It is no news: nobody who shows them has to ask again.
+    pub fn limits_said_again(&self, last: Vec<LimitReading>) {
+        let mut state = self.state();
+        if *state.said_again != last {
+            state.said_again = Arc::new(last);
+        }
+    }
+
     pub(crate) fn token(&self) -> &TokenFile {
         &self.parts.token
     }
@@ -439,7 +450,10 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
-        let online = Arc::clone(&self.state().online);
+        let (online, said_again) = {
+            let state = self.state();
+            (Arc::clone(&state.online), Arc::clone(&state.said_again))
+        };
         ask(&Answers {
             store: self.parts.store.as_ref(),
             names: &self.parts.names,
@@ -448,6 +462,7 @@ impl Hub {
             now,
             lag: self.lag(now),
             online: &online,
+            said_again: &said_again,
             version: &self.parts.about.version,
         })
     }
@@ -541,8 +556,10 @@ impl Hub {
         // Held while one is made, so that of many who ask at once the first makes it.
         let mut kept = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
         let revision = self.parts.store.revision()?;
+        let said_again = Arc::clone(&self.state().said_again);
         if let Some(kept) = kept.as_ref()
             && kept.of == revision
+            && Arc::ptr_eq(&kept.said_again, &said_again)
             && (kept.made..kept.until).contains(&now)
         {
             let mut told = kept.now.clone();
@@ -563,6 +580,7 @@ impl Hub {
         let resets = made.snapshot.resets().filter(|at| *at > now);
         *kept = Some(Kept {
             of: revision,
+            said_again,
             made: now,
             until: resets.chain([tomorrow, soon]).min().unwrap_or(soon),
             now: made.clone(),

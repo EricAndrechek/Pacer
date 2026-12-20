@@ -11,5 +11,8 @@ publish.workspace = true
 pacer-api.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+pacer-domain.workspace = true
+
 [lints]
 workspace = true

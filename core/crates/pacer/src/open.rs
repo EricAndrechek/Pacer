@@ -342,6 +342,7 @@ impl Pacer {
             now,
             lag: None,
             online: &LimitsOnline::default(),
+            said_again: &[],
             version: VERSION,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))

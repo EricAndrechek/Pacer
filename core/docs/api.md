@@ -124,7 +124,7 @@ Each window in `limits`:
 | --- | --- |
 | `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `resetsInSeconds` | Served. |
 | `lengthSeconds` | New: from one reset to the next. Absent when nobody said it, as in `/v1/limits/readings`. |
-| `sampledAt`, `sampleAgeSeconds` | Served. |
+| `sampledAt`, `sampleAgeSeconds` | Served: when the limit was read last, also where it had not moved since the time before. That alone is no change: `/v1/changes` and the stream say nothing of it. |
 | `willHitLimit` | Always false until there are forecasts. `forecastFresh` tells the two apart. |
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
 | `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |

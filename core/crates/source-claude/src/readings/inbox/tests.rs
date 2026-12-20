@@ -220,22 +220,28 @@ fn a_statuslines_file_stays_for_a_minute_and_is_told_once() {
 }
 
 /// A daemon makes a pass for each message. A limit that does not move is not stored for
-/// each, and the last time it was seen comes with the next move.
+/// each, and the last time it was seen comes with the next move. Until then that is for
+/// whoever asks.
 #[test]
 fn repeats_are_held_from_one_pass_to_the_next() {
     let folder = Folder::new();
     let inbox = inbox(&folder, now());
-    let mut stored = Vec::new();
+    let (mut stored, mut again) = (Vec::new(), Vec::new());
     for (minute, percent) in [(0, 41), (1, 41), (2, 41), (3, 42)] {
         let file = format!("inbox/plugin-{minute}-a-b.json");
         folder.file(&file, message(1_000_000 + minute * 60_000, percent));
         let facts = pass(&inbox).0;
-        let hours = limits(&facts)
-            .into_iter()
-            .filter(|limit| limit.window.as_str() == "five_hour");
-        stored.extend(hours.map(|limit| (limit.at.0 - 1_000_000) / 60_000));
+        let hours = |limits: Vec<&LimitReading>| {
+            let hours = limits.into_iter();
+            let hours = hours.filter(|limit| limit.window.as_str() == "five_hour");
+            let minutes = hours.map(|limit| (limit.at.0 - 1_000_000) / 60_000);
+            minutes.collect::<Vec<_>>()
+        };
+        stored.extend(hours(limits(&facts)));
+        again.extend(hours(inbox.said_again().iter().collect()));
     }
     assert_eq!(stored, [0, 2, 3]);
+    assert_eq!(again, [1, 2]);
 }
 
 /// A command makes one pass and ends: it keeps nothing to itself.
