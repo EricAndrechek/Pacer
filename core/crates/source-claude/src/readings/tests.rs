@@ -169,6 +169,56 @@ fn a_numbered_limit_gets_the_name_of_the_model_seen_to_use_it() {
     assert_eq!(labels, named);
 }
 
+/// Found on a Mac: "Fable 7%, claude-fable-5-2 6%". An answer to Fable has its limit twice,
+/// numbered and as a window of its own.
+#[test]
+fn the_week_of_the_model_that_was_asked_is_one_limit_under_both_its_names() {
+    let told = |change: fn(&mut Value)| {
+        let message = plugin(|message| {
+            let limits = &mut message["limits"];
+            limits["unified-7d_oi-reset"] = json!("1798189200");
+            limits["unified-7d_oi-status"] = json!("allowed");
+            limits["unified-7d_oi-utilization"] = json!("0.03");
+            change(message);
+        });
+        let (facts, pass) = readings().plugin(&message, RECEIVED);
+        assert_eq!(pass, Pass::default());
+        facts
+    };
+    let windows = |facts: &[Fact]| -> Vec<_> {
+        let of = |it: &&LimitReading| format!("{} {:?}", it.window, it.amount.used_fraction());
+        limits(facts).iter().map(of).collect()
+    };
+    let without = readings().plugin(PLUGIN.as_bytes(), RECEIVED).0;
+    assert_eq!(told(|_| ()), without);
+
+    // What only one of the two says is kept with the other.
+    let facts = told(|message| {
+        message["limits"]["unified-7d_oi-utilization"] = json!("0.02");
+        message["limits"]["unified-7d_oi-status"] = json!("rejected");
+        message["limits"]["unified-status"] = json!("rejected");
+    });
+    assert_eq!(windows(&facts), windows(&without));
+    let claimed = limits(&facts)[2];
+    assert_eq!(claimed.scope_of.as_deref(), Some("0123456789ab"));
+    assert_eq!(claimed.refusing, Some(true));
+    let other = claimed.extras.get(&crate::provider(), "7d_oi_utilization");
+    assert_eq!(other, Some(&json!("0.02")));
+
+    // Another end is another limit, and without a numbered one it is the only word there is.
+    let another_end = told(|message| {
+        message["limits"]["unified-7d_oi-reset"] = json!("1798200000");
+    });
+    let alone = told(|message| {
+        let limits = message["limits"].as_object_mut().unwrap();
+        limits.remove("unified-usage-scopes");
+    });
+    for facts in [another_end, alone] {
+        let its = "seven_day_overage_included Some(0.03)".to_owned();
+        assert!(windows(&facts).contains(&its));
+    }
+}
+
 #[test]
 fn a_refusal_says_which_limit_refuses() {
     let refused = plugin(|message| {
