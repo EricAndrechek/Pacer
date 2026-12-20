@@ -5,12 +5,13 @@
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Seek, Write};
 use std::path::Path;
+use std::process;
 use std::sync::OnceLock;
 
 use pacer_domain::UtcMs;
 
-/// A line for each run that did not say that it ends: when it began. The last is of the one
-/// that runs, if one does.
+/// A line for each run that did not say that it ends: when it began, and its process. The last
+/// is of the one that runs, if one does.
 const FILE: &str = "daemon.running";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -40,6 +41,18 @@ pub fn only_one(folder: &Path) -> io::Result<Option<OnlyOne>> {
     }
 }
 
+/// Whether a daemon keeps this folder now, for somebody who only looks.
+pub fn is_running(folder: &Path) -> bool {
+    folder.join(FILE).is_file() && only_one(folder).is_ok_and(|only| only.is_none())
+}
+
+/// The process that keeps it.
+pub fn kept_by(folder: &Path) -> Option<u32> {
+    let text = fs::read_to_string(folder.join(FILE)).ok()?;
+    let process = text.lines().last()?.split(' ').nth(1)?.parse().ok()?;
+    is_running(folder).then_some(process)
+}
+
 impl OnlyOne {
     /// A run that falls over, is killed or loses its power says nothing any more, so each says
     /// it first. It goes on if that fails.
@@ -52,10 +65,10 @@ impl OnlyOne {
         let mut text = String::new();
         // What is no text is nothing of ours.
         let _ = file.read_to_string(&mut text);
-        let earlier: String = of_a_day(&text, now).map(|at| format!("{at}\n")).collect();
+        let earlier: String = of_a_day(&text, now).flat_map(|line| [line, "\n"]).collect();
         file.set_len(0)?;
         file.rewind()?;
-        file.write_all(format!("{earlier}{}\n", now.0).as_bytes())?;
+        file.write_all(format!("{earlier}{} {}\n", now.0, process::id()).as_bytes())?;
         let _ = self.before.set(earlier.len() as u64);
         Ok(())
     }
@@ -68,18 +81,17 @@ impl OnlyOne {
     }
 }
 
-/// How many runs of the last day ended that nobody had asked to. `is_running`: one runs now
-/// (`only_one`).
-pub fn fell_over(folder: &Path, is_running: bool, now: UtcMs) -> usize {
+/// How many runs of the last day ended that nobody had asked to.
+pub fn fell_over(folder: &Path, now: UtcMs) -> usize {
     let text = fs::read_to_string(folder.join(FILE)).unwrap_or_default();
-    of_a_day(&text, now)
-        .count()
-        .saturating_sub(usize::from(is_running))
+    let that_runs = usize::from(is_running(folder));
+    of_a_day(&text, now).count().saturating_sub(that_runs)
 }
 
-fn of_a_day(text: &str, now: UtcMs) -> impl Iterator<Item = i64> {
-    let began = text.lines().filter_map(|line| line.parse().ok());
-    began.filter(move |at| (now.0 - DAY_MS..=now.0).contains(at))
+fn of_a_day(text: &str, now: UtcMs) -> impl Iterator<Item = &str> {
+    let began = |line: &str| line.split(' ').next()?.parse::<i64>().ok();
+    text.lines()
+        .filter(move |line| began(line).is_some_and(|at| (now.0 - DAY_MS..=now.0).contains(&at)))
 }
 
 #[cfg(test)]
@@ -95,10 +107,12 @@ mod tests {
         let begin = |at| {
             let only = only_one(&folder).unwrap().unwrap();
             only.begins(UtcMs(at));
-            assert!(only_one(&folder).unwrap().is_none());
             only
         };
-        let fell_over = |is_running, at| fell_over(&folder, is_running, UtcMs(at));
+        let fell_over = |runs, at| {
+            assert_eq!(is_running(&folder), runs);
+            fell_over(&folder, UtcMs(at))
+        };
         assert_eq!(fell_over(false, NOW), 0);
         // As with each new version.
         for at in NOW..NOW + 9 {
@@ -113,7 +127,9 @@ mod tests {
             drop(begin(NOW + 10));
             assert_eq!(fell_over(false, NOW + 10), killed + 1);
         }
+        assert_eq!(kept_by(&folder), None);
         let only = begin(NOW + 11);
+        assert_eq!(kept_by(&folder), Some(process::id()));
         assert_eq!(fell_over(true, NOW + 11), 3);
         only.ends_as_meant();
         only.ends_as_meant();
@@ -132,7 +148,7 @@ mod tests {
         );
         fs::write(folder.join(FILE), [0xff, b'\n']).unwrap();
         drop(begin(NOW));
-        assert_eq!(fell_over(true, NOW), 0);
+        assert_eq!(fell_over(false, NOW), 1);
         fs::remove_dir_all(folder).unwrap();
     }
 }

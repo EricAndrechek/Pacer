@@ -3,7 +3,12 @@
 # whoever runs them. It does what Pacer uses, with the words and the exit codes of the real one
 # (macOS 27), and starts a service again after a moment, not after ten seconds. What it knows is
 # in a folder beside it.
+#
+# A service gets the home folder that this is in (`bin/launchctl` there), whoever calls it, and a
+# proxy that is nowhere. With those of whoever runs the tests it would read what they have, and ask
+# servers with their login.
 set -u
+home=$(cd "$(dirname "$0")/.." && pwd)
 all=$(cd "$(dirname "$0")" && pwd)/launchd
 mkdir -p "$all"
 [ "$1" = keep ] || echo "$*" >> "$all/asked"
@@ -71,7 +76,7 @@ keep)
     done
     while [ ! -e "$one/ending" ]; do
         echo $(($(cat "$one/runs") + 1)) > "$one/runs"
-        env -i HOME="$HOME" "$@" > /dev/null 2>> "$(cat "$one/log")" &
+        env -i HOME="$home" ALL_PROXY=http://127.0.0.1:1 "$@" > /dev/null 2>> "$(cat "$one/log")" &
         echo $! > "$one/pid"
         wait $!
         code=$?

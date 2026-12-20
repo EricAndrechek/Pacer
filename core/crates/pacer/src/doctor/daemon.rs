@@ -4,7 +4,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use pacer_api::{About, SOCKET, source_name};
-use pacer_daemon::{fell_over, only_one};
+use pacer_daemon::{fell_over, is_running};
 use pacer_platform_native::services::{self, Manager, Service};
 use pacer_platform_native::{SystemClock, SystemWatcher};
 use pacer_ports::{Clock, Store, Wake, Watcher};
@@ -16,7 +16,7 @@ use crate::MAKES_NO_SENSE;
 use crate::open::{Pacer, VERSION};
 use crate::setup::{
     Differs, Here, RESTART, Record, SERVICE, STARTS, WITHIN, has_no_program, is_in_app,
-    is_in_windows, log_command, manager, why_it_ended,
+    is_in_windows, is_kept_by_app, log_command, manager, why_it_ended,
 };
 
 const ABOUT: &str = "daemon";
@@ -42,13 +42,11 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
         log: log_command(&here.places),
     };
     let service = &seen.service;
-    let is_running = here.data.join("daemon.running").is_file()
-        && only_one(&here.data).is_ok_and(|only| only.is_none());
     let (data, claude) = (Differs::data(), Differs::claude());
     let is_elsewhere = data.as_ref().is_some_and(Differs::is_named_here);
     match pacer_client::any_daemon(&here.data) {
         Some(about) => answering(here, pacer, &about, &seen, checks),
-        None if is_running => checks.push(restart(
+        None if is_running(&here.data) => checks.push(restart(
             Check::todo(ABOUT, "It runs and does not answer."),
             &seen,
         )),
@@ -67,12 +65,16 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
         let commands = commands.chain([differs.for_the_service()]);
         checks.push(commands.fold(check, Check::run));
     }
-    let times = fell_over(&here.data, is_running, SystemClock.now());
+    let times = fell_over(&here.data, SystemClock.now());
     if (service.is_running || is_in_app()) && times >= OFTEN {
         let text = format!("It ended {times} times in the last day, and nobody had asked it to.");
         checks.push(Check::todo(ABOUT, text).run(&seen.log));
     }
-    if service.is_loaded && !service.is_enabled {
+    if service.is_loaded && !is_in_app() && is_kept_by_app(&here.data, &manager) {
+        let text = "Pacer.app counts in the background already. The service of `pacer setup` is \
+                    started again every ten seconds, and ends each time.";
+        checks.push(Check::todo(ABOUT, text).run("pacer setup"));
+    } else if service.is_loaded && !service.is_enabled {
         checks.push(Check::todo(ABOUT, "It does not start by itself.").run("pacer setup"));
     }
     if service.is_running && !is_in_windows() && !services::has_screen() && !services::lingers() {

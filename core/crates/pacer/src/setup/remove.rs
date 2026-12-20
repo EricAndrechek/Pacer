@@ -235,11 +235,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         return Ok(done);
     }
     if let Some(unit) = &plan.unit {
-        done.service = stop(unit).err();
-        if plan.made_config && done.service.is_none() {
-            // Somebody else may have something in it by now.
-            let _ = fs::remove_dir(service::folder(&here.places));
-        }
+        done.service = take_away(here, unit, plan.made_config).err();
         moment("service");
     }
     if plan.lingering {
@@ -276,7 +272,8 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
     Ok(done)
 }
 
-fn stop(unit: &Unit) -> Result<(), String> {
+/// Ends the service, and the folder it is in goes with it if setup made that.
+pub fn take_away(here: &Here, unit: &Unit, made_folder: bool) -> Result<(), String> {
     let manager = manager();
     // One of another file is not ours to end, and of ours it then knows nothing.
     if let Manager::Here(user) = &manager
@@ -287,6 +284,10 @@ fn stop(unit: &Unit) -> Result<(), String> {
     unit.remove()?;
     if let Manager::Here(user) = &manager {
         user.reload()?;
+    }
+    if made_folder {
+        // Somebody else may have something in it by now.
+        let _ = fs::remove_dir(service::folder(&here.places));
     }
     Ok(())
 }
