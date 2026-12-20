@@ -19,6 +19,9 @@ use common::{DAY, Mac, NOON, Rules, TOKEN};
 
 const APP: &str = "git:git.example.com/acme/app";
 const SITE: &str = "folder:this-mac:/work/globex/site";
+/// What the app's `pacerFNV1a` gives for `app` and `site`, which it had written down of them.
+const SEED_OF_APP: &str = "f86888009b0399d1";
+const SEED_OF_SITE: &str = "7be91b9424ed4425";
 
 fn project(id: &str) -> ProjectId {
     ProjectId::new(id)
@@ -86,6 +89,7 @@ fn everything_has_a_setting_here() {
         [
             (Kind::Pair, 1),
             (Kind::Color, 1),
+            (Kind::Seed, 1),
             (Kind::Budget, 2),
             (Kind::Collection, 2),
             (Kind::Folders, 2),
@@ -121,7 +125,11 @@ fn everything_has_a_setting_here() {
         ),
         (
             SettingName::ProjectColor(project(APP)),
-            json!({"hex": "#2f80ed"}),
+            json!({"hex": "#2f80ed", "seed": SEED_OF_APP}),
+        ),
+        (
+            SettingName::ProjectColor(project(SITE)),
+            json!({"seed": SEED_OF_SITE}),
         ),
         (
             SettingName::ProjectBudget(project(APP)),
@@ -190,13 +198,13 @@ fn everything_has_a_setting_here() {
         assert_eq!(value(&mac, &name), Some(expected), "{}", name.key());
     }
     // The app still says its alerts itself. And nobody has to say what holds anyway.
-    assert_eq!(said(&mac).len(), 21);
+    assert_eq!(said(&mac).len(), 22);
     assert!(mac.token.is(Some(TOKEN)));
 
     let check = mac.check_as_it_is();
     assert!(check.holds(), "{check:#?}");
     // The pair needs no word any more: they are one. And the token is in none of them.
-    assert_eq!(check.settings.there, 22);
+    assert_eq!(check.settings.there, 23);
     assert!(!format!("{:?}", said(&mac)).contains(TOKEN));
 }
 
@@ -243,17 +251,114 @@ fn what_was_said_here_stays() {
     for (name, value) in names.iter().zip(values) {
         say(&mac, name, value, UtcMs(1));
     }
-    let before = said(&mac);
+    let mut before = said(&mac);
     let done = mac.set_up();
     // The pair is not even looked for.
     assert_eq!(done.otherwise, 3);
     let after = said(&mac);
+    // The colour stays too, and gets the one thing that nobody could say here.
+    let color = before.get_mut(&names[1].key()).unwrap();
+    color.value = Some(json!({"hex": "#000000", "seed": SEED_OF_APP}));
+    color.at = UtcMs(2);
     for name in &names {
         assert_eq!(after[&name.key()], before[&name.key()], "{}", name.key());
     }
     assert!(!after.contains_key(&SettingName::ProjectColor(project(APP)).key()));
     let check = mac.check_as_it_is();
     assert!(check.holds(), "{check:#?}");
+}
+
+/// The first import is from before there were seeds. The second is of the same old store, some
+/// days later.
+#[test]
+fn a_second_import_adds_the_seeds_and_changes_nothing_that_was_set_since() {
+    let (first, mac) = (Mac::new(), Mac::new());
+    first.take_in();
+    first.set_up();
+    mac.take_in();
+    let home = |mac: &Mac| mac.file().parent().unwrap().display().to_string();
+    let without_seeds = said(&first).into_values().filter_map(|mut change| {
+        let value = change.value?.to_string().replace(&home(&first), &home(&mac));
+        let mut value: Value = serde_json::from_str(&value).unwrap();
+        value.as_object_mut()?.remove("seed");
+        let is_empty = value == json!({});
+        change.value = Some(value);
+        (!is_empty).then_some(change)
+    });
+    let batch = Batch {
+        settings: without_seeds.collect(),
+        ..Batch::default()
+    };
+    let mut ledger = mac.store.writer(WriterRole::Command).unwrap();
+    ledger.apply(batch, &Rules::default()).unwrap();
+    drop(ledger);
+    let color = |id: &str| SettingName::ProjectColor(project(id));
+    assert_eq!(value(&mac, &color(APP)), Some(json!({"hex": "#2f80ed"})));
+    assert_eq!(value(&mac, &color(SITE)), None);
+
+    let later = UtcMs(NOON + DAY);
+    let app = json!({"hex": "#111111"});
+    say(&mac, &color(APP), Some(app), later);
+    let mine = json!({"name": "mine"});
+    say(&mac, &name_of("acme"), Some(mine), later);
+    let budget = SettingName::ProjectBudget(project(APP));
+    say(&mac, &budget, None, later);
+    let before = said(&mac);
+
+    let facts = |mac: &Mac| (mac.requests(), mac.readings());
+    let stored = facts(&mac);
+    mac.take_in();
+    assert_eq!(facts(&mac), stored);
+    let done = mac.set_up();
+    assert_eq!(done.stored, [(Kind::Seed, 2)].into());
+    assert_eq!(done.otherwise, 3);
+    let mut after = said(&mac);
+    let seeded = |after: &mut BTreeMap<String, SettingChange>, id: &str| {
+        after.remove(&color(id).key()).unwrap().value
+    };
+    let app = json!({"hex": "#111111", "seed": SEED_OF_APP});
+    assert_eq!(seeded(&mut after, APP), Some(app));
+    assert_eq!(
+        seeded(&mut after, SITE),
+        Some(json!({"seed": SEED_OF_SITE}))
+    );
+    let mut others = before;
+    others.remove(&color(APP).key());
+    assert_eq!(after, others);
+
+    // And a third one finds nothing to do, also of a colour that was taken back since.
+    assert!(mac.check_as_it_is().holds());
+    let revision = mac.store.revision().unwrap();
+    assert_eq!(mac.set_up().stored, BTreeMap::new());
+    assert_eq!(mac.store.revision().unwrap(), revision);
+    say(&mac, &color(SITE), None, UtcMs(NOON + 2 * DAY));
+    assert_eq!(mac.set_up().stored, [(Kind::Seed, 1)].into());
+    let site = value(&mac, &color(SITE));
+    assert_eq!(site, Some(json!({"seed": SEED_OF_SITE})));
+}
+
+/// Two copies of a repository were two projects in the app, and are one here. That has the
+/// colour of the one with most work, as it is what somebody knows it by.
+#[test]
+fn the_seed_is_of_the_project_with_most_of_the_work() {
+    const COPY: &str = "/work/acme/copy";
+    let mac = Mac::new();
+    work(&mac, &[(COPY, COPY); 50]);
+    mac.change(
+        "INSERT INTO ZPROJECTPATHPROBE (Z_PK, ZPROBEDAT, ZPATH, ZGITROOT, ZORIGINURL) VALUES \
+         (9, 794590200, '/work/acme/copy', '/work/acme/copy', 'git@git.example.com:acme/app.git')",
+    );
+    // The app had not written down what it makes the colour of. Then that is the folder.
+    mac.change(
+        "INSERT INTO ZPROJECTMETA (Z_PK, ZPROJECTPATH, ZCOLORHEX, ZUPDATEDAT) VALUES \
+         (9, '/work/acme/copy', NULL, 794590400)",
+    );
+    mac.take_in();
+    mac.set_up();
+    assert_eq!(projects(&mac)[COPY], [APP]);
+    let color = value(&mac, &SettingName::ProjectColor(project(APP)));
+    let of_copy = "11868aafbe5bbdd4";
+    assert_eq!(color, Some(json!({"hex": "#2f80ed", "seed": of_copy})));
 }
 
 /// Until it is gone the app can still be changed, and the import be run again.

@@ -138,6 +138,7 @@ fn called(kind: Kind) -> &'static str {
     match kind {
         Kind::Pair => "pair of projects",
         Kind::Color => "color",
+        Kind::Seed => "color of the app's own",
         Kind::Budget => "budget",
         Kind::Collection => "collection",
         Kind::Folders => "list of a collection's folders",

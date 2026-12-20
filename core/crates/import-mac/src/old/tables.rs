@@ -145,7 +145,7 @@ pub const COLORS: Table = Table {
     name: "ZPROJECTMETA",
     entity: "ProjectMeta",
     needed: &[],
-    more: &["ZPROJECTPATH", "ZCOLORHEX", "ZUPDATEDAT"],
+    more: &["ZPROJECTPATH", "ZCOLORHEX", "ZCOLORSEED", "ZUPDATEDAT"],
 };
 pub const BUDGETS: Table = Table {
     name: "ZPROJECTBUDGET",
