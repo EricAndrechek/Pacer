@@ -1,0 +1,131 @@
+import Foundation
+import PacerClient
+import PacerCore
+import Testing
+@testable import PacerFeed
+
+/// What the program says, with what a test is about.
+func setupAnswer(limits: (on: Bool, trouble: String?) = (false, nil), agents: (on: Bool, trouble: String?) = (false, nil),
+                 changes: String = "", byHand: String = "", done: String? = nil) throws -> SetupAnswer {
+    func plugin(_ it: (on: Bool, trouble: String?)) -> String {
+        #"{"on":\#(it.on)\#(it.trouble.map { #","trouble":"\#($0)""# } ?? "")}"#
+    }
+    let text = #"{"limits":\#(plugin(limits)),"agents":\#(plugin(agents)),"changes":[\#(changes)],"byHand":[\#(byHand)]\#(done.map { #","done":\#($0)"# } ?? "")}"#
+    return try JSONDecoder().decode(SetupAnswer.self, from: Data(text.utf8))
+}
+
+private func row(_ part: SetupPart, _ screen: SetupScreen) -> SetupScreen.Row { screen.rows.first { $0.part == part }! }
+
+@Suite("The screen that sets Pacer up")
+struct SetupScreenTests {
+    private var found: SetupFound {
+        var found = SetupFound()
+        found.background = .off
+        found.notices = .notAsked
+        found.command = .off
+        return found
+    }
+
+    @Test("Before anything is done it says what each switch would do, and agents are off")
+    func choosing() throws {
+        var found = found
+        found.program = try setupAnswer(changes: #"{"path":"~/.claude/settings.json","adds":["\"a\": 1"],"removes":[]}"#)
+        let screen = SetupScreen(stage: .choosing, choices: .usual, found: found)
+        #expect(screen.title == "Set up Pacer")
+        #expect(screen.rows.map(\.part) == SetupPart.allCases)
+        #expect(screen.rows.map(\.mark) == [true, true, true, true, false].map { .switch(on: $0, canChange: true) })
+        #expect(row(.limits, screen).hasChanges)
+        #expect(!row(.agents, screen).hasChanges)
+        #expect(row(.command, screen).detail.hasSuffix("Asks for your password once."))
+        #expect(screen.progress == nil)
+    }
+
+    @Test("With limits off the link to what changes is at the switch that still changes something")
+    func changesOfAgents() throws {
+        var found = found
+        found.program = try setupAnswer(changes: #"{"path":"~/.claude/settings.json","adds":["\"a\": 1"],"removes":[]}"#)
+        let screen = SetupScreen(stage: .choosing, choices: SetupChoices([.command, .agents]), found: found)
+        #expect(!row(.limits, screen).hasChanges)
+        #expect(row(.agents, screen).hasChanges)
+    }
+
+    @Test("What was decided elsewhere is shown and cannot be changed here")
+    func fixed() {
+        var found = found
+        found.command = .homebrew(path: "/opt/homebrew/bin/pacer")
+        var command = row(.command, SetupScreen(stage: .choosing, choices: .init([]), found: found))
+        #expect(command.mark == .switch(on: true, canChange: false))
+        found.command = .taken(path: "/usr/local/bin/pacer")
+        command = row(.command, SetupScreen(stage: .choosing, choices: .usual, found: found))
+        #expect(command.mark == .switch(on: false, canChange: false))
+        #expect(command.detail == "Another pacer is at /usr/local/bin/pacer. It stays.")
+    }
+
+    @Test("Agents that wait need the command")
+    func agentsNeedTheCommand() {
+        let screen = SetupScreen(stage: .choosing, choices: .init([.agents]), found: found)
+        #expect(row(.agents, screen).needsYou)
+    }
+
+    @Test("While it works, what is done, what it is at and what comes next")
+    func working() {
+        var found = found
+        found.background = .on
+        let screen = SetupScreen(stage: .working(.notices), choices: .usual, found: found)
+        #expect(screen.rows.map(\.mark) == [.done, .done, .working, .next, .switch(on: false, canChange: false)])
+        #expect(row(.notices, screen).detail == "Waiting for your answer to macOS.")
+    }
+
+    @Test("At its end it asks for what is left, each with its own button")
+    func done() throws {
+        var found = found
+        found.background = .needsApproval
+        found.notices = .refused
+        found.command = .on
+        found.program = try setupAnswer(limits: (true, nil))
+        let progress = HistoryProgress(text: "Reading your history", share: 0.4)
+        let failed = [SetupPart.command: "It needs your password once."]
+        let screen = SetupScreen(stage: .done, choices: .usual, found: found, failed: failed, progress: progress)
+        #expect(screen.title == "Almost done")
+        #expect(screen.subtitle == "3 things need you.")
+        #expect(screen.rows.filter(\.needsYou).map(\.mark) ==
+                [.button(.openLoginItems), .button(.openNoticeSettings), .button(.tryAgain(.command))])
+        #expect(screen.progress == progress)
+
+        found.background = .on
+        found.notices = .allowed
+        let all = SetupScreen(stage: .done, choices: .usual, found: found)
+        #expect(all.title == "All set")
+        #expect(!all.rows.contains { $0.needsYou })
+    }
+
+    @Test("A settings file that Pacer left alone is the person's to change")
+    func byHand() throws {
+        var found = found
+        found.background = .on
+        found.notices = .allowed
+        found.command = .on
+        found.program = try setupAnswer(byHand: #"{"path":"~/.claude/settings.json","why":"it is not JSON","adds":"\"a\": 1"}"#)
+        let screen = SetupScreen(stage: .done, choices: .usual, found: found)
+        #expect(row(.limits, screen).mark == .button(.showChanges))
+        #expect(screen.subtitle == "One thing needs you.")
+    }
+
+    @Test("Somebody who had 0.9 gets what they had switched on")
+    func after09() {
+        let choices = SetupChoices.after09(notices: false, command: false, agents: true)
+        #expect(choices == SetupChoices([.background, .limits, .command, .agents]))
+        #expect(SetupChoices.after09(notices: true, command: false, agents: false)
+                == SetupChoices([.background, .limits, .notices]))
+    }
+
+    @Test("What changes is said file by file")
+    func changes() throws {
+        let change = #"{"path":"~/.claude/settings.json","linkTo":"~/dotfiles/claude.json","adds":["\"a\": 1"],"removes":["\"b\": 2"],"inFront":"~/data/step"}"#
+        let parts = SetupChanges(try setupAnswer(changes: change)).parts
+        #expect(parts.map(\.title) == ["Added to ~/.claude/settings.json (~/dotfiles/claude.json)",
+                                       "Taken out of ~/.claude/settings.json (~/dotfiles/claude.json)"])
+        #expect(parts[0].lines == ["\"a\": 1", "statusLine: ~/data/step…"])
+        #expect(SetupChanges(try setupAnswer()).parts.map(\.title) == ["Nothing. All of it is there."])
+    }
+}

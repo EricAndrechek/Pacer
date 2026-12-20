@@ -63,7 +63,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         CoreFeed.shared.start()
 
         MainWindowPlacement.noteLaunch()
-        MainWindowPlacement.reopenIfPreviouslyOpen()
+        // Else the window that sets Pacer up comes first, and opens the other.
+        if !SetupWindow.isAtLaunch { MainWindowPlacement.reopenIfPreviouslyOpen() }
         dashboard.follow()
         statusItem.follow()
         HotkeyManager.shared.register { [dashboard] in dashboard.toggle() }
@@ -76,6 +77,10 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Task { AnalyticsUsage.shared.appLaunched(loginOrigin: await AppLaunch.origin) }
         // Not on this thread: it asks another process, which has taken seconds (PACER-N).
         Task.detached(priority: .utility) { LoginItemController.reconcileAtLaunch() }
+        // The app can have been moved, or be another one now.
+        Task.detached(priority: .utility) { MacSetup.follow() }
+        // And what was not read in yet goes on.
+        MacSetup.intake.start()
     }
 
     private func runDiagnostic() {
@@ -115,6 +120,10 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
             return false
         }
         dashboard.noteDockOpen(hasVisibleWindows: hasVisibleWindows)
+        if SetupWindow.isAtLaunch, !hasVisibleWindows {
+            dashboard.show()
+            return false
+        }
         return true
     }
 

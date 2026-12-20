@@ -15,6 +15,9 @@ final class DashboardWindow {
     }
     static let request = Request()
 
+    /// Makes it, which only SwiftUI can. Nil until the app has its scenes.
+    static var make: (() -> Void)?
+
     private var observers: [NSObjectProtocol] = []
 
     private var window: NSWindow? { NSApp.windows.first { MainWindowPlacement.isDashboard($0) } }
@@ -43,6 +46,8 @@ final class DashboardWindow {
             Log.write("Placement", "not reopening the dashboard: quitting")
             return
         }
+        // Where the launch began with another window, macOS has none to open again.
+        if SetupWindow.isAtLaunch, let make = Self.make { return make() }
         NSWorkspace.shared.open(Bundle.main.bundleURL)
     }
 
