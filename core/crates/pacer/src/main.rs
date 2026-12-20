@@ -38,6 +38,10 @@ use std::process::ExitCode;
 use args::Command;
 use gate::Task;
 
+/// The licence notices of everything built in, made by `cargo xtask licences` and checked by
+/// `cargo xtask check`.
+const LICENSES: &str = include_str!("../../../licenses.txt");
+
 /// The exit code of a command that makes no sense. The service of `pacer setup` is told not
 /// to start Pacer again after it: it would end the same way each time.
 pub const MAKES_NO_SENSE: u8 = 1;
@@ -112,6 +116,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Config(words) => print(&config::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),
         Command::Import(words) => imported::run(words),
+        Command::Licenses => print(LICENSES),
     }
 }
 
