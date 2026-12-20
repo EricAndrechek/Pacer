@@ -54,25 +54,11 @@ pub struct CollectionFolders {
 impl SettingValue for CollectionFolders {
     fn read(value: &Value) -> Result<Self, Invalid> {
         let mut fields = Fields::of(value)?;
-        let folders = fields.texts("folders")?;
-        if !folders.iter().all(|folder| is_whole(folder)) {
-            return Err(Invalid {
-                field: "folders",
-                problem: "has one that is not a whole path",
-            });
-        }
         Ok(Self {
-            folders,
+            folders: fields.folders("folders")?,
             extras: fields.others(),
         })
     }
-}
-
-/// From the root on: `/w/acme`, `C:\w\acme`.
-fn is_whole(path: &str) -> bool {
-    let mut letters = path.chars();
-    let drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic());
-    path.starts_with('/') || path.starts_with("\\\\") || drive && letters.next() == Some(':')
 }
 
 /// Whether a project in the folder `path` belongs to what `folder` says: that folder or one

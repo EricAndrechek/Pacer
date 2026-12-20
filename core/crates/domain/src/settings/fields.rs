@@ -4,6 +4,10 @@ use serde_json::{Map, Value};
 
 use crate::{Extras, Invalid};
 
+/// No week comes near it, in dollars or in tokens. Up to here a number like this one is exact
+/// to the last digit, and fits in every integer that somebody makes of it.
+const TOO_MUCH: f64 = 1e15;
+
 /// What is left of it once every field that has a name here was taken.
 pub struct Fields(Map<String, Value>);
 
@@ -62,15 +66,26 @@ impl Fields {
         }
     }
 
-    /// More than nothing.
+    /// Whole paths: `~` means something to a shell only.
+    pub fn folders(&mut self, field: &'static str) -> Result<Vec<String>, Invalid> {
+        let folders = self.texts(field)?;
+        match folders.iter().all(|folder| is_whole(folder)) {
+            true => Ok(folders),
+            false => Err(wrong(field, "has one that is not a whole path")),
+        }
+    }
+
+    /// Of dollars or tokens: more than nothing, and not more than there can be. Whoever reads
+    /// it may make a whole number of it.
     pub fn amount(&mut self, field: &'static str) -> Result<Option<f64>, Invalid> {
         let Some(value) = self.take(field) else {
             return Ok(None);
         };
         let amount = value.as_f64().ok_or(wrong(field, "is not a number"))?;
-        match amount > 0.0 && amount.is_finite() {
-            true => Ok(Some(amount)),
-            false => Err(wrong(field, "is not more than 0")),
+        match amount {
+            _ if amount <= 0.0 => Err(wrong(field, "is not more than 0")),
+            _ if amount < TOO_MUCH => Ok(Some(amount)),
+            _ => Err(wrong(field, "is more than anybody can use")),
         }
     }
 
@@ -119,6 +134,13 @@ impl Fields {
     pub fn others(self) -> Extras {
         self.0.into_iter().collect()
     }
+}
+
+/// From the root on: `/w/acme`, `C:\w\acme`.
+fn is_whole(path: &str) -> bool {
+    let mut letters = path.chars();
+    let drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic());
+    path.starts_with('/') || path.starts_with("\\\\") || drive && letters.next() == Some(':')
 }
 
 /// For a field that has to be there.

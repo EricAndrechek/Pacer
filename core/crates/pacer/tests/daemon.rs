@@ -317,3 +317,26 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     let _ = silent[0].read_to_string(&mut answer);
     assert_eq!(status(&answer).unwrap(), "408");
 }
+
+/// The app's script compiles one in: two engines of one version are told apart by it.
+#[test]
+fn which_of_two_builds_is_the_newer_one_is_told_where_it_is_known() {
+    let home = Home::new();
+    let daemon = Daemon::start(&home);
+    assert!(daemon.json("/").get("build").is_none());
+    drop(daemon);
+    let mut command = home.command("daemon");
+    command.env("PACER_TEST_BUILD", "1766300000");
+    let daemon = Daemon::started(command, &home);
+    assert_eq!(daemon.json("/")["build"], 1_766_300_000);
+    let mut asked = home.command("--version");
+    let said = asked
+        .env("PACER_TEST_BUILD", "1766300000")
+        .output()
+        .unwrap();
+    let said = String::from_utf8(said.stdout).unwrap();
+    assert_eq!(
+        said,
+        concat!("pacer ", env!("CARGO_PKG_VERSION"), "\nbuild 1766300000\n")
+    );
+}

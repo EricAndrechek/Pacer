@@ -88,7 +88,7 @@ impl<'a, 'h> Projects<'a, 'h> {
                 }
             }
             if is_in_anothers {
-                wishes.leave(Left::InAnothers);
+                wishes.leave(Left::InAnothers, Some((*project).to_owned()));
             }
         }
         self.say(pairs, wishes);
@@ -136,7 +136,7 @@ impl<'a, 'h> Projects<'a, 'h> {
                 }
             }
             if has_one_name {
-                wishes.leave(Left::OneRepository);
+                wishes.leave(Left::OneRepository, Some(one.folder.clone()));
             }
         }
         self.say(pairs, wishes);

@@ -18,6 +18,8 @@ pub struct Places {
     /// Where programs keep what is theirs, on a system where it is known that Claude Desktop
     /// does too. Whatever `CLAUDE_CONFIG_DIR` says: Desktop does not go by it.
     pub apps: Option<PathBuf>,
+    /// Folders in which somebody said that a Claude Desktop keeps what is its, on any system.
+    pub desktops: Vec<PathBuf>,
 }
 
 /// A folder with transcripts in it.

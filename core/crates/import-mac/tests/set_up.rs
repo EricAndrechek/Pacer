@@ -95,10 +95,17 @@ fn everything_has_a_setting_here() {
             (Kind::Alert, 4),
             (Kind::Port, 1),
             (Kind::Token, 1),
+            (Kind::Desktops, 1),
         ]
     );
     assert_eq!(done.otherwise, 0);
-    assert_eq!(done.left, [(Left::OfOneAccount, 1)].into());
+    let only = |name: &str| vec![Some(name.to_owned())];
+    let left = [
+        (Left::OfOneAccount, only("Saga 70%")),
+        (Left::OfDesktops, only("/work/initech/claude")),
+        (Left::Pace, vec![None]),
+    ];
+    assert_eq!(done.left, left.into());
 
     let home = mac.file().parent().unwrap().display().to_string();
     let old_site = "folder:this-mac:/work/globex/old-site";
@@ -174,17 +181,22 @@ fn everything_has_a_setting_here() {
             SettingName::ApiPort,
             json!({"on": true, "port": 7300, "address": "192.0.2.7"}),
         ),
+        (
+            SettingName::DesktopFolders,
+            json!({"folders": [format!("{home}/Acme/Desk"), "/work/globex/desk",
+                               "/work/initech/desk"]}),
+        ),
     ] {
         assert_eq!(value(&mac, &name), Some(expected), "{}", name.key());
     }
     // The app still says its alerts itself. And nobody has to say what holds anyway.
-    assert_eq!(said(&mac).len(), 20);
+    assert_eq!(said(&mac).len(), 21);
     assert!(mac.token.is(Some(TOKEN)));
 
     let check = mac.check_as_it_is();
     assert!(check.holds(), "{check:#?}");
     // The pair needs no word any more: they are one. And the token is in none of them.
-    assert_eq!(check.settings.there, 21);
+    assert_eq!(check.settings.there, 22);
     assert!(!format!("{:?}", said(&mac)).contains(TOKEN));
 }
 
@@ -311,7 +323,8 @@ fn two_projects_of_the_apps_do_not_become_one() {
     );
     mac.take_in();
     let done = mac.set_up();
-    assert_eq!(done.left[&Left::InAnothers], 2);
+    let both = ["/work/globex/lib", "/work/globex/site"].map(|it| Some(it.to_owned()));
+    assert_eq!(done.left[&Left::InAnothers], both);
     let projects = projects(&mac);
     assert_eq!(projects["/work/globex/site"].len(), 2);
     assert_eq!(projects["/work/globex/lib"].len(), 2);
@@ -331,7 +344,10 @@ fn what_somebody_took_apart_stays_apart_where_it_has_two_names() {
     );
     mac.take_in();
     let done = mac.set_up();
-    assert_eq!(done.left[&Left::OneRepository], 1);
+    assert_eq!(
+        done.left[&Left::OneRepository],
+        [Some("/work/acme/copy".to_owned())]
+    );
 
     let mac = Mac::new();
     mac.change(
@@ -378,7 +394,16 @@ fn what_cannot_be_is_left_out() {
     mac.take_in();
     let done = mac.set_up();
     // A budget of nothing is none, and no mistake.
-    assert_eq!(done.left[&Left::Unreadable], 6);
+    let left = done.left[&Left::Unreadable].iter().flatten();
+    let expected = [
+        "git.example.com/acme/app",
+        "git.example.com/acme/app",
+        "Clients",
+        "Busy day",
+        "Busy week",
+        "Saga 90%",
+    ];
+    assert_eq!(left.collect::<Vec<_>>(), expected);
     assert_eq!(done.stored.get(&Kind::Budget), None);
     assert_eq!(done.stored.get(&Kind::Pair), None);
     // Every one that was switched off is kept for when somebody switches them on.
@@ -400,7 +425,7 @@ fn a_store_without_its_preferences_is_taken_as_it_is() {
     assert!(!mac.old().has_preferences());
     mac.take_in();
     let done = mac.set_up();
-    for kind in [Kind::Alert, Kind::Port, Kind::Token] {
+    for kind in [Kind::Alert, Kind::Port, Kind::Token, Kind::Desktops] {
         assert_eq!(done.stored.get(&kind), None);
     }
     assert_eq!(done.stored[&Kind::Limit], 1);
@@ -431,9 +456,9 @@ fn only_what_somebody_called_an_account_is_its_name() {
     mac.take_in();
     let done = mac.set_up();
     assert_eq!(done.stored[&Kind::Name], 3);
-    assert_eq!(done.left[&Left::OfTheSwitcher], 1);
+    assert_eq!(done.left[&Left::OfTheSwitcher], [Some("green".to_owned())]);
     // Of one that no server had named there is no account here.
-    assert_eq!(done.left[&Left::Unreadable], 1);
+    assert_eq!(done.left[&Left::Unreadable], [Some("somebody".to_owned())]);
     let names: Vec<_> = ["acme", "globex", "umbrella"]
         .map(|id| value(&mac, &name_of(id)).unwrap()["name"].clone())
         .into();
@@ -494,14 +519,14 @@ fn the_token_comes_with_the_port_and_only_once() {
 
     // Taken away here, or never wanted.
     mac.token.set(None);
-    assert_eq!(without_token(&mac).left[&Left::Token], 1);
+    assert_eq!(without_token(&mac).left[&Left::Token], [None]);
     assert!(mac.token.is(None));
     let open = Mac::new();
     open.take_in();
     let port = json!({"port": 7400});
     say(&open, &SettingName::ApiPort, Some(port), UtcMs(NOON));
     let done = without_token(&open);
-    assert_eq!((done.otherwise, done.left[&Left::Token]), (1, 1));
+    assert_eq!((done.otherwise, done.left[&Left::Token].len()), (1, 1));
     assert!(open.token.is(None));
     say(&open, &SettingName::ApiPort, None, UtcMs(NOON + 1));
     assert_eq!(without_token(&open).left.get(&Left::Token), None);

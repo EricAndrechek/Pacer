@@ -107,7 +107,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Setup(words) => setup::run(words),
         Command::Doctor(words) => doctor::run(words),
         Command::Help(text) => print(text),
-        Command::Version => print(concat!("pacer ", env!("CARGO_PKG_VERSION"), "\n")),
+        Command::Version => print(&version()),
         Command::Usage(asked) => print(&usage::run(&asked)?),
         Command::Daemon(asked) => daemon::run(&asked).map(|()| 0),
         Command::Update(words) => print(&update::run(words)?),
@@ -118,6 +118,12 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Import(words) => imported::run(words),
         Command::Licenses => print(LICENSES),
     }
+}
+
+/// On the first line nothing else: that is what others read of it.
+fn version() -> String {
+    let build = open::build().map(|build| format!("build {build}\n"));
+    format!("pacer {}\n{}", open::VERSION, build.unwrap_or_default())
 }
 
 fn print(text: &str) -> Result<u8, Failure> {
