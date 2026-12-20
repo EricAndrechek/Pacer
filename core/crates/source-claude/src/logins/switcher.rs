@@ -106,6 +106,7 @@ struct Member<'a> {
     email: Text<'a>,
     organization_uuid: Text<'a>,
     organization_name: Text<'a>,
+    alias: Text<'a>,
 }
 
 #[derive(Default, Deserialize)]
@@ -179,6 +180,20 @@ pub fn read(folder: &Path, zone: &Zone) -> Option<Seen> {
         active: roster.active_account_number.get(),
         switches: switches(&folder.join(LOG), zone),
     })
+}
+
+/// What `cswap alias` named its accounts, each by its organization. It is no name for an account
+/// here: it is what the Mac app took for one where nobody had typed any.
+pub fn aliases(folder: &Path) -> Vec<(String, String)> {
+    let Ok((text, _)) = file::content(&folder.join(ROSTER)) else {
+        return vec![];
+    };
+    let roster: Roster = serde_json::from_slice(&text).unwrap_or_default();
+    let members = roster.accounts.values().filter_map(|member| {
+        let member = member.0.get()?;
+        Some((member.organization_uuid.owned()?, member.alias.owned()?))
+    });
+    members.collect()
 }
 
 /// The id of an organization, as the server writes it into each answer.
