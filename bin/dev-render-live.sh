@@ -12,6 +12,8 @@
 #   PACER_RENDER_APP     the Pacer.app to draw with, instead of the installed one. make: APP=
 #   PACER_RENDER_HOLD    draw nothing to a file: keep each page mounted for so many seconds and say
 #                        what that cost. make: HOLD=
+#   PACER_RENDER_SETTINGS settings for this run only, which it does not keep:
+#                        `pacer.models.grouping=family pacer.history.range=7d`. make: SETTINGS=
 #   PACER_SOCKET         another daemon than this Mac's own. Nothing is ever written to either.
 #
 # A build that nobody signed may not read Pacer's settings, and macOS would ask the person at the
@@ -33,11 +35,14 @@ mkdir -p "$OUT"
 # the folder can be any.
 rm -f "$OUT"/live-*.png
 
+settings=()
+for setting in ${PACER_RENDER_SETTINGS:-}; do settings+=("-${setting%%=*}" "${setting#*=}"); done
+
 echo "==> Rendering scopes [$SCOPES] to $OUT"
 PACER_SCREENSHOT_MODE=1 \
 PACER_RENDER_LIVE="$SCOPES" \
 PACER_SCREENSHOT_DIR="$OUT" \
-  "$BIN" > "$OUT/.render.log" 2>&1 && status=0 || status=$?
+  "$BIN" ${settings[@]+"${settings[@]}"} > "$OUT/.render.log" 2>&1 && status=0 || status=$?
 grep -E '^\[Pacer (render|live-render)\]|\[render:Handoff\]' "$OUT/.render.log" || true
 rm -f "$OUT/.render.log"
 

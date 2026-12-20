@@ -249,7 +249,8 @@ record-relaunch:
 ##        make render-live SCOPES=all
 ##        make render-live PAGES=menu,label
 ##        make render-live PAGES=menu HOLD=60   (what the page costs while it is open)
+##        make render-live PAGES=history SETTINGS=pacer.history.range=7d
 ##        make render-live APP=<a Pacer.app> PACER_SOCKET=<a daemon's socket>
 ## bin/dev-invented.py starts a daemon with an invented history.
 render-live:
-	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_APP="$(APP)" PACER_RENDER_HOLD="$(HOLD)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
+	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_APP="$(APP)" PACER_RENDER_HOLD="$(HOLD)" PACER_RENDER_SETTINGS="$(SETTINGS)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"

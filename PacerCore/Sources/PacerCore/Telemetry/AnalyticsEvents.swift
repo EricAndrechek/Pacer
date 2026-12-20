@@ -51,7 +51,6 @@ extension AnalyticsEvent {
         case project
         case session
         case aliasManager = "alias_manager"
-        case aliasEditor = "alias_editor"
         case collectionsManager = "collections_manager"
         case collectionEditor = "collection_editor"
         case bulkMerge = "bulk_merge"

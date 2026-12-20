@@ -6,7 +6,7 @@ import Foundation
 /// One definition of which number each column is, shared by the table that
 /// draws them (`PacerUsageTable` in PacerUI), the short list beside a donut
 /// (`PacerDonutListCard`) and anything that ranks rows the way a table sorts
-/// them (History's Top days, `DayRanking`). A column that read the wrong
+/// them (History's Top days). A column that read the wrong
 /// `TokenBreakdown` field or cost part would be wrong on every screen at once,
 /// and `UsageColumnTests` gives each field and each part a distinct value so a
 /// swap fails.

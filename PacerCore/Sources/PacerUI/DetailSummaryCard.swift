@@ -120,7 +120,7 @@ public extension PacerSummaryCard where Trailing == EmptyView {
 /// What a `PacerSummaryCard` shows, as plain values. Outside the card's
 /// generic type so a screen can build it before it knows what goes in the
 /// title row.
-public struct PacerSummaryModel: Equatable {
+public struct PacerSummaryModel: Equatable, Sendable {
     /// The period's cost by part: its total is the big figure, its
     /// tokens the line under it, and the breakdown below draws it.
     public var breakdown: CostBreakdown

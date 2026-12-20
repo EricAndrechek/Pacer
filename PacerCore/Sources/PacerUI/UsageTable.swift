@@ -423,9 +423,7 @@ public struct PacerUsageComparator<Extra: PacerUsageExtra>: SortComparator {
 
     public func compare(_ lhs: PacerUsageRow<Extra>, _ rhs: PacerUsageRow<Extra>) -> ComparisonResult {
         // The id tiebreak flips with the direction, as every per-screen sort
-        // it replaces did (ascending sort, then `reversed()`), and as
-        // `DayRanking` does: the Top days card ranks with one and shows the
-        // result in the other, so they must break ties the same way.
+        // it replaces did (ascending sort, then `reversed()`).
         let ascending = PacerUsageOrdering.ascending(lhs, rhs, column: column)
         guard order == .reverse else { return ascending }
         switch ascending {
@@ -442,8 +440,7 @@ enum PacerUsageOrdering {
     }
 
     /// Ascending by `column`, then by id so equal values never reshuffle
-    /// between refreshes. A standard column compares through
-    /// `UsageColumn.compare`, the one `DayRanking` uses too.
+    /// between refreshes.
     static func ascending<Extra: PacerUsageExtra>(
         _ lhs: PacerUsageRow<Extra>, _ rhs: PacerUsageRow<Extra>, column: String
     ) -> ComparisonResult {

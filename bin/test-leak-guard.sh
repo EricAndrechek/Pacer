@@ -21,17 +21,20 @@ snapshot() {
 }
 
 # A leak-shaped name: pacer-*, *Tests-<UUID>, <UUID>[.ext], and a defaults plist
-# made by a test. A pacer-tests root whose process is still running is another
-# live run's, not a leak.
+# made by a test. What is named after a process that still runs is another run's,
+# not a leak: a Swift test root, or a folder of the core's tests (`pacer-cli-<pid>-0`).
 suspect() {
   local where="${1%%/*}" name="${1#*/}"
   case "$where" in
     tmp)
       case "$name" in
-        pacer-tests-*)
-          local pid="${name#pacer-tests-}"; pid="${pid%%-*}"
-          kill -0 "$pid" 2>/dev/null && return 1; return 0 ;;
-        pacer-*|*Tests-[0-9A-F]*-*-*-*-*) return 0 ;;
+        pacer-*)
+          local part
+          for part in ${name//-/ }; do
+            case "$part" in *[!0-9]*|?|??) ;; *) kill -0 "$part" 2>/dev/null && return 1 ;; esac
+          done
+          return 0 ;;
+        *Tests-[0-9A-F]*-*-*-*-*) return 0 ;;
       esac
       [[ "$name" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(\..*)?$ ]] ;;
     prefs)

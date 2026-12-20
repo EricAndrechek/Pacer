@@ -68,6 +68,9 @@ pub struct Asked<'a, Rows: Serialize> {
     /// And of each session in `rows`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sessions: Option<&'a [SessionIs]>,
+    /// And of each subfolder in `rows`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subfolders: Option<&'a [SubfolderIs]>,
     /// In that time.
     #[serde(flatten)]
     pub understood: &'a Understood,
@@ -219,6 +222,23 @@ pub struct SessionIs {
     /// The id of the one it was in last.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+}
+
+/// A place in a project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SubfolderIs {
+    /// Below the top of the repository, and empty at the top.
+    pub id: String,
+    /// That folder on this computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// In how many worktrees of the repository it was used.
+    #[serde(skip_serializing_if = "is_none")]
+    pub worktrees: u64,
+}
+
+fn is_none(number: &u64) -> bool {
+    *number == 0
 }
 
 /// `/v1/limits/readings`.

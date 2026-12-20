@@ -1320,7 +1320,7 @@ struct UsageTableRender {
                                        cacheWrite5m: 9 * s, cacheWrite1h: 14 * s)
             return PacerUsageRow(
                 id: "/tmp/\(name)", label: name, subtitle: "~/Code/\(name)",
-                color: pacerProjectColor(path: "/tmp/\(name)"),
+                color: pacerProjectColor(seed: "/tmp/\(name)"),
                 tokens: TokenBreakdown(inputTokens: 9_000 * Int64(8 - i), outputTokens: 400_000 * Int64(8 - i),
                                        cacheReadTokens: 90_000_000 * Int64(8 - i),
                                        cacheCreation5mTokens: 1_100_000 * Int64(8 - i),
