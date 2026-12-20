@@ -54,10 +54,11 @@ impl KnownProjects {
                 }
             })
         };
-        let names = projects.display_names(called).into_iter();
-        let names = names.map(|(id, name)| (id.to_string(), name)).collect();
         let this_one = folders.iter().filter(|it| it.writer == *store.id());
         let here = here(this_one, &projects);
+        let folder = |id: &ProjectId| Some(here.get(id)?.folder.as_str());
+        let names = projects.display_names(folder, called).into_iter();
+        let names = names.map(|(id, name)| (id.to_string(), name)).collect();
         Ok(Self {
             projects,
             names,

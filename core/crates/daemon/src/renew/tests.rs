@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 use pacer_api::{About, WindowNames};
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{Switcher, UtcMs, Zone};
 use pacer_ports::Clock;
 use pacer_ports::testing::{ManualClock, MemoryStore};
 
@@ -78,6 +78,7 @@ impl World {
             names: WindowNames::new([]),
             about: About::new("0", "w".to_owned(), &[]),
             token: TokenFile::of("/nowhere".as_ref()),
+            switcher: Box::new(Switcher::default),
             say: Box::new(move |sentence| said.lock().unwrap().push(sentence.to_owned())),
         });
         let (replaced, clock) = (Arc::clone(&self.replaced), Arc::clone(&self.clock));

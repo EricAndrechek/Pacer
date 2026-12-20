@@ -356,6 +356,12 @@ pub trait Views: Send + Sync {
     /// differently each time.
     fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>>;
 
+    /// How full each limit was in those of its windows that ended in this stretch of time,
+    /// sorted by limit and then by end: the highest that any source ever said, also in a copy
+    /// that a better one replaces elsewhere. A window that nobody said a share of is absent.
+    /// Ends are one as in [`Views::open_limits`], and each is said as that minute.
+    fn ended_limits(&self, ended: Range<UtcMs>) -> StoreResult<Answer<Vec<EndedLimit>>>;
+
     /// Every reading of one limit from `since` on, from all sources. When `limit`
     /// has no account, those no account is known for: they may be about several,
     /// which their session and login tell apart.
@@ -410,6 +416,15 @@ pub trait Views: Send + Sync {
     /// cursor it returns; an empty page is the end. A record improved meanwhile
     /// comes again.
     fn records_after(&self, cursor: Cursor, limit: usize) -> StoreResult<(Vec<Record>, Cursor)>;
+}
+
+/// A window of a limit that is over.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndedLimit {
+    pub limit: LimitId,
+    pub ended: UtcMs,
+    /// As [`pacer_domain::Amount::used_fraction`].
+    pub highest: f64,
 }
 
 /// A page of [`Views::readings`].

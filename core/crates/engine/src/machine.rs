@@ -6,6 +6,7 @@ use std::sync::{Mutex, PoisonError};
 use pacer_domain::{MachineObservation, UtcMs};
 use pacer_ports::{Batch, Ledger, StoreResult};
 
+use crate::catch_up::Reach;
 use crate::{Engine, News};
 
 /// A daemon runs for weeks, and meanwhile a laptop travels and a system is updated.
@@ -40,7 +41,7 @@ impl Engine<'_> {
                 facts: vec![seen.into()],
                 ..Batch::default()
             };
-            news.add(&ledger.apply(batch, self.rules)?, None);
+            news.add(&ledger.apply(batch, self.rules)?, Reach::default());
         }
         *asked = Some(now);
         Ok(())

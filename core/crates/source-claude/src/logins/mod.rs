@@ -37,6 +37,7 @@ pub use file::NoLogin;
 pub use files::Place;
 pub use kept::{Last, Outcome};
 pub use keychain::service as keychain_item;
+pub use switcher::now as switcher_now;
 
 use crate::Places;
 

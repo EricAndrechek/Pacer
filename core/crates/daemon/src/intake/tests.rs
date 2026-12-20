@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use pacer_api::{About, WindowNames};
-use pacer_domain::{SourceId, UtcMs, WriterId, Zone};
+use pacer_domain::{SourceId, Switcher, UtcMs, WriterId, Zone};
 use pacer_ports::testing::{ManualClock, MemoryStore};
 use pacer_ports::{SourceError, Told};
 
@@ -64,6 +64,7 @@ impl World {
             names: WindowNames::new([]),
             about: About::new("0", "w".to_owned(), &[]),
             token: TokenFile::of("/nowhere".as_ref()),
+            switcher: Box::new(Switcher::default),
             say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
         });
         let words = Arc::new(Words::default());

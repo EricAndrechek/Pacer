@@ -115,7 +115,8 @@ fn projects_that_are_one_are_added_up_and_shown_by_name() {
     drop(ledger);
 
     let report = usage(&machine.store, &question(&[Dim::Project])).unwrap();
-    let expected = [("Acme/app", 3), ("globex/app", 2)];
+    // As the folders that they are in here.
+    let expected = [("acme", 3), ("globex", 2)];
     let found = rows(&report);
     assert_eq!(found.len(), 2, "{found:?}");
     for (name, count) in expected {

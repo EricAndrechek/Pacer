@@ -14,10 +14,10 @@ mod projects;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use pacer_domain::settings::SettingName;
+use pacer_domain::settings::{COLOR_SEED, SettingName};
 use pacer_domain::{SettingChange, UtcMs};
 use pacer_ports::{Batch, Deriver, Secret, Store};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::check::Held;
 use crate::error::{Error, Result};
@@ -41,6 +41,8 @@ pub enum Kind {
     /// Projects that are one, or two.
     Pair,
     Color,
+    /// What the app made a project's colour of, as nobody chose one.
+    Seed,
     Budget,
     Collection,
     Folders,
@@ -201,10 +203,15 @@ impl<'a> Wishes<'a> {
 enum Fate {
     /// With this time.
     Store(UtcMs),
+    /// What somebody said here stays, and gets with it what nobody can say: the seed of a
+    /// colour.
+    Add(SettingChange),
     /// It is so already.
     Holds,
     Otherwise,
 }
+
+const HEX: &str = "hex";
 
 /// Every setting that was ever said and holds here, if only that it is taken back.
 struct Said(BTreeMap<SettingName, SettingChange>);
@@ -219,17 +226,54 @@ impl Said {
 
     fn fate(&self, wish: &Wish) -> Fate {
         let is_ours = |change: &SettingChange| is_marked(&change.extras);
-        let mut also = wish.also.iter().filter_map(|name| self.0.get(name));
+        let also = wish.also.iter().filter_map(|name| self.0.get(name));
+        let also = also.filter(|said| !is_ours(said));
         match self.0.get(&wish.name) {
             Some(said) if said.value.as_ref() == Some(&wish.value) => Fate::Holds,
             // The app was changed since the last import, and nobody said anything here.
             Some(said) if is_ours(said) => Fate::Store(wish.at.max(UtcMs(said.at.0 + 1))),
-            Some(_) => Fate::Otherwise,
-            None if also.any(|said| !is_ours(said)) => Fate::Otherwise,
-            None if wish.name.unless_said().as_ref() == Some(&wish.value) => Fate::Holds,
-            None => Fate::Store(wish.at),
+            Some(said) => beside(wish, said),
+            None => match also.max_by_key(|said| said.at) {
+                Some(said) => beside(wish, said),
+                None if wish.name.unless_said().as_ref() == Some(&wish.value) => Fate::Holds,
+                None => Fate::Store(wish.at),
+            },
         }
     }
+
+    /// What is stored of one that is: whether somebody chose that colour, or the app did.
+    fn kind(&self, wish: &Wish) -> Kind {
+        let kind = Kind::of(&wish.name);
+        let hex = wish.value.get(HEX);
+        let said = self.0.get(&wish.name).and_then(|said| said.value.as_ref());
+        match kind {
+            Kind::Color if hex.is_none() || said.and_then(|it| it.get(HEX)) == hex => Kind::Seed,
+            kind => kind,
+        }
+    }
+}
+
+/// What becomes of `wish` where somebody `said` something here.
+fn beside(wish: &Wish, said: &SettingChange) -> Fate {
+    let Some(seed) = wish.value.get(COLOR_SEED) else {
+        return Fate::Otherwise;
+    };
+    let is_there = |value: &Value| value.get(COLOR_SEED).is_some();
+    if said.value.as_ref().is_some_and(is_there) {
+        // Nobody chose that colour in the app, so nothing is otherwise.
+        return match wish.value.get(HEX) {
+            Some(_) => Fate::Otherwise,
+            None => Fate::Holds,
+        };
+    }
+    let mut value = said.value.clone().unwrap_or_else(|| json!({}));
+    value[COLOR_SEED] = seed.clone();
+    // Without the mark: it is still what somebody said, and no import changes that.
+    Fate::Add(SettingChange {
+        value: Some(value),
+        at: UtcMs(said.at.0 + 1),
+        ..said.clone()
+    })
 }
 
 /// Stores what the app has that nobody has said here. The requests have to be in the store,
@@ -285,13 +329,19 @@ fn store(
     for (name, wish) in wishes {
         match said.fate(&wish) {
             Fate::Store(at) => {
-                *done.stored.entry(Kind::of(&name)).or_default() += 1;
+                *done.stored.entry(said.kind(&wish)).or_default() += 1;
                 let mut change = name.change(Some(wish.value), at, into.store.id().clone());
                 mark(&mut change.extras);
                 // A time that cannot be is no reason to lose what somebody set up.
                 if change.check().is_err() {
                     change.at = NO_TIME;
                 }
+                settings.push(change);
+            }
+            Fate::Add(mut change) => {
+                *done.stored.entry(Kind::Seed).or_default() += 1;
+                change.writer = into.store.id().clone();
+                done.otherwise += u64::from(wish.value.get(HEX).is_some());
                 settings.push(change);
             }
             Fate::Holds => {}
@@ -321,7 +371,7 @@ pub fn check(
     let said = Said::read(store)?;
     let is_token_missing = matches!(Token::of(&wishes, &said, token), Token::Put(_));
     let missing = wishes.all.values();
-    let missing = missing.filter(|wish| matches!(said.fate(wish), Fate::Store(_)));
+    let missing = missing.filter(|wish| matches!(said.fate(wish), Fate::Store(_) | Fate::Add(_)));
     Ok(Held {
         there: wishes.all.len() as u64 + u64::from(wishes.token.is_some()),
         missing: missing.count() as u64 + u64::from(is_token_missing),

@@ -223,11 +223,15 @@ impl Projects {
         &self.suggestions
     }
 
-    /// What to call each project: the last part of where it is, and as much of
-    /// what is in front as it takes to tell two apart. `machine` names a writer,
-    /// for folders at the same path on two machines.
-    pub fn display_names(&self, machine: impl Fn(&str) -> String) -> BTreeMap<&ProjectId, String> {
-        name::distinct(&self.all, machine)
+    /// What to call each project: as the folder it is in, or `owner/name` of its address where
+    /// `folder` knows none, with as much of what is in front as it takes to tell two apart.
+    /// `machine` names a writer, for folders at the same path on two machines.
+    pub fn display_names<'p>(
+        &'p self,
+        folder: impl Fn(&ProjectId) -> Option<&'p str>,
+        machine: impl Fn(&str) -> String,
+    ) -> BTreeMap<&'p ProjectId, String> {
+        name::distinct(&self.all, folder, machine)
     }
 
     fn suggest(

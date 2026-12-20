@@ -4,6 +4,8 @@
 mod accounts;
 mod alerts;
 mod asked;
+mod compared;
+mod cycles;
 mod limits;
 mod metrics;
 pub(crate) mod question;
@@ -15,7 +17,7 @@ mod usage;
 mod widgets;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
-use pacer_domain::{AccountId, Day, LimitReading, UtcMs, Zone};
+use pacer_domain::{AccountId, Day, LimitReading, Switcher, UtcMs, Zone};
 use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
@@ -36,6 +38,8 @@ pub struct Answers<'a> {
     pub said_again: &'a [LimitReading],
     /// Of this Pacer.
     pub version: &'a str,
+    /// Asks the program that switches between accounts, if there is one.
+    pub switcher: &'a dyn Fn() -> Switcher,
 }
 
 /// Whose use to answer about.
@@ -72,3 +76,6 @@ impl Answers<'_> {
         Ok(answer)
     }
 }
+
+#[cfg(test)]
+mod tests;

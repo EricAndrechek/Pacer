@@ -307,7 +307,8 @@ said.
 | The app's | Here |
 | --- | --- |
 | `ProjectPathAlias`, by hand and found by the app | `project.pair`, see below |
-| `ProjectMeta.colorHex`, which somebody picked | `project.color`. The colour that the app made up of a name is not one |
+| `ProjectMeta.colorHex`, which somebody picked | `project.color`, the `hex` in it |
+| `ProjectMeta.colorSeed`, or the name that the app has for the project where that is empty | the `seed` in `project.color`: what the app made its own colour of, so that the project keeps that too. Only a number comes over, as the text can have a folder in it: 64-bit FNV-1a of its UTF-8 and then the last step of MurmurHash3, as `pacerFNV1a` in the app has it, in 16 hexadecimal digits. Of several projects of the app that are one here it is that of the one with most requests |
 | `ProjectBudget` | `project.budget` |
 | `ProjectCollection` | `collection`, with its id, its order, and its projects by their names here; its rules are `collection.folders`, with `~` written out |
 | `AlertRule` for a limit, one row for each percentage | `alert.limit`, all of them in one. Where each was switched off: all of them, with `on` false |

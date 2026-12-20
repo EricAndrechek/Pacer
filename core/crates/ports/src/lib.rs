@@ -38,9 +38,9 @@ pub use platform::{
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use store::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, Filter, FolderLooks, Grain,
-    Ledger, Portion, Readings, Rederive, Revision, SessionPlace, SessionQuery, SessionSummary,
-    Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,
+    FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision, SessionPlace, SessionQuery,
+    SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 pub use web::{Letter, NetworkError, Post, Question, Reply, Web};
 

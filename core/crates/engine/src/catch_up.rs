@@ -134,14 +134,33 @@ pub struct News {
     pub topics: BTreeSet<Topic>,
     /// The earliest use that was added or is counted anew.
     pub oldest: Option<UtcMs>,
+    /// The earliest end of a window that a new reading of a limit is of.
+    pub ends: Option<UtcMs>,
     /// How many folders were looked at: projects may have other names now.
     pub looked: usize,
 }
 
+/// How far back some change reaches. `None` where it is about nothing of that.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Reach {
+    /// The first use.
+    pub used: Option<UtcMs>,
+    /// The first end of a limit's window.
+    pub ends: Option<UtcMs>,
+}
+
+impl Reach {
+    fn add(&mut self, used: Option<UtcMs>, ends: Option<UtcMs>) {
+        self.used = self.used.into_iter().chain(used).min();
+        self.ends = self.ends.into_iter().chain(ends).min();
+    }
+}
+
 impl News {
-    pub(crate) fn add(&mut self, changes: &ChangeSet, oldest: Option<UtcMs>) {
+    pub(crate) fn add(&mut self, changes: &ChangeSet, to: Reach) {
         self.topics.extend(&changes.topics);
-        self.oldest = self.oldest.into_iter().chain(oldest).min();
+        self.oldest = self.oldest.into_iter().chain(to.used).min();
+        self.ends = self.ends.into_iter().chain(to.ends).min();
     }
 }
 
@@ -285,14 +304,15 @@ impl Engine<'_> {
         // dated by a clock that was ahead.
         let moved = ledger.clock_says(self.clock.now(), self.rules)?;
         // Requests may be another account's now, of any day.
-        let oldest = moved.topics.contains(&Topic::Usage);
-        fresh.news.add(&moved, oldest.then_some(UtcMs(i64::MIN)));
+        let all = |topic| moved.topics.contains(&topic).then_some(UtcMs(i64::MIN));
+        let (used, ends) = (all(Topic::Usage), all(Topic::Limits));
+        fresh.news.add(&moved, Reach { used, ends });
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
         for batch in work.pushed {
             let noted = note(&batch.facts, &mut named);
             let changes = ledger.apply(batch.clone(), self.rules)?;
-            fresh.news.add(&changes, noted.oldest);
+            fresh.news.add(&changes, noted.reach);
         }
         let mut requests = 0;
         let mut stored = Ok(());
@@ -321,7 +341,7 @@ impl Engine<'_> {
                     progress(Progress::Reading { requests, files });
                     match ledger.apply(batch, self.rules) {
                         Ok(changes) => {
-                            fresh.news.add(&changes, noted.oldest);
+                            fresh.news.add(&changes, noted.reach);
                             Ok(())
                         }
                         Err(error) => {
@@ -371,8 +391,7 @@ fn inside(source: &dyn UsageSource, changed: &[PathBuf]) -> Vec<PathBuf> {
 #[derive(Default)]
 struct Noted {
     requests: usize,
-    /// When the first use among them was.
-    oldest: Option<UtcMs>,
+    reach: Reach,
 }
 
 /// Counts the requests among `facts` and remembers where they ran, and where sessions
@@ -381,7 +400,10 @@ fn note(facts: &[Fact], named: &mut Named) -> Noted {
     let mut noted = Noted::default();
     for fact in facts {
         if matches!(fact, Fact::Request(_) | Fact::Total(_)) {
-            noted.oldest = noted.oldest.into_iter().chain([fact.at()]).min();
+            noted.reach.add(Some(fact.at()), None);
+        }
+        if let Fact::Limit(reading) = fact {
+            noted.reach.add(None, reading.resets);
         }
         if let Fact::Request(request) = fact {
             noted.requests += 1;

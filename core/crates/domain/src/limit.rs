@@ -188,6 +188,22 @@ pub struct LimitId {
     pub scope_of: Option<String>,
 }
 
+impl LimitId {
+    /// [`LimitReading::identity`] of its readings.
+    pub fn identity(&self) -> String {
+        identity(&self.window, &self.scope, self.scope_of.as_deref())
+    }
+}
+
+fn identity(window: &WindowId, scope: &LimitScope, of: Option<&str>) -> String {
+    let (window, of) = (window.as_str(), of.unwrap_or_default());
+    match scope {
+        LimitScope::Account => window.to_owned(),
+        LimitScope::Model => format!("{window}|{of}|"),
+        _ => format!("{window}||{of}"),
+    }
+}
+
 /// A model that was seen to count towards a limit that its provider only numbers. The two
 /// belong together for good, and for every account.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -233,13 +249,7 @@ impl LimitReading {
     /// Names the limit among those of its account, the same from reading to reading:
     /// `window`, `window|model|` or `window||group`.
     pub fn identity(&self) -> String {
-        let window = self.window.as_str();
-        let of = self.scope_of.as_deref().unwrap_or_default();
-        match self.scope {
-            LimitScope::Account => window.to_owned(),
-            LimitScope::Model => format!("{window}|{of}|"),
-            _ => format!("{window}||{of}"),
-        }
+        identity(&self.window, &self.scope, self.scope_of.as_deref())
     }
 
     /// What people are told it is. Of one that does not count everything that is what it

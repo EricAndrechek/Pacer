@@ -10,7 +10,7 @@ const ABOUT: &str = "requests";
 const SETUP: &str = "pacer setup";
 
 pub fn look(here: &Here, claude: &Claude, record: Option<&Record>, checks: &mut Vec<Check>) {
-    checks.extend(claude.tells().then(|| quiet(claude)).flatten());
+    checks.extend(claude.tells().then(|| quiet(here, claude)).flatten());
     let is_wanted = record.is_some_and(|record| record.service && !record.requests_declined);
     for settings in &claude.settings {
         let Ok(there) = &settings.there else { continue };
@@ -93,12 +93,12 @@ fn told(here: &Here, settings: &Settings, port: u16) -> Check {
 
 /// Setup sees the shell it runs in and no other. Somebody can have telemetry set up for one
 /// folder alone.
-fn quiet(claude: &Claude) -> Option<Check> {
-    let other = Other::here(claude)?;
+fn quiet(here: &Here, claude: &Claude) -> Option<Check> {
+    let Other { name, file } = Other::here(here, claude)?;
+    let place = file.map_or_else(|| "this shell".to_owned(), |file| here.short(&file));
     let text = format!(
-        "“{}” is set in this shell, and Claude Code's settings go before it: with Pacer's in \
-         them, what it is for gets nothing.",
-        other.name
+        "“{name}” is set in {place}, and Claude Code's settings go before it: with Pacer's in \
+         them, what it is for gets nothing."
     );
     Some(Check::todo(ABOUT, text).run("pacer setup --no-background-requests"))
 }

@@ -128,8 +128,8 @@ fn it_sets_up_what_was_set_up_in_the_app() {
     let mine = r#"{"metric":"day_cost","above":5,"name":"Mine"}"#;
     home.text(&format!("config set alert.rule/r1 {mine}"));
     let said = home.text("import mac-store");
-    let expected = "Set up as in the app: 1 pair of projects, 1 color, 2 budgets, 2 collections, \
-                    2 lists of a collection's folders, 2 accounts that you named, 2 limits with \
+    let expected = "Set up as in the app: 1 pair of projects, 1 color, \
+                    1 color of the app's own, 2 budgets, 2 collections, 2 lists of a collection's folders, 2 accounts that you named, 2 limits with \
                     alerts, 2 rules for alerts, 4 alerts for days or resets, 1 port of the local \
                     API, 1 token of the local API, 1 list of Claude Desktop's folders.";
     assert!(said.contains(expected), "{said}");

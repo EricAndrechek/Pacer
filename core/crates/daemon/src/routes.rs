@@ -12,7 +12,7 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 12] = [
+pub const FROM_THE_STORE: [&str; 14] = [
     "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
@@ -20,8 +20,10 @@ pub const FROM_THE_STORE: [&str; 12] = [
     "/v1/sessions",
     "/v1/limits",
     "/v1/limits/history",
+    "/v1/limits/cycles",
     "/v1/usage/daily",
     "/v1/usage/models",
+    "/v1/usage/compared",
     "/v1/settings",
     "/v1/projects",
     "/v1/collections",
@@ -154,8 +156,10 @@ fn answer(
             let bucket = given("bucket");
             Reply::json(&answers.limit_history(number("hours"), bucket, whose()?.as_ref())?)
         }
+        "/v1/limits/cycles" => Reply::json(&answers.limit_cycles(whose()?.as_ref())?),
         "/v1/usage/daily" => Reply::json(&answers.daily(number("days"), whose()?.as_ref())?),
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
+        "/v1/usage/compared" => Reply::json(&answers.compared(whose()?.as_ref())?),
         "/v1/settings" => Reply::json(&answers.settings()?),
         "/v1/projects" => Reply::json(&answers.projects(given("inside"))?),
         "/v1/collections" => Reply::json(&answers.collections()?),

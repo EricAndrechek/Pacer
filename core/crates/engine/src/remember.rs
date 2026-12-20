@@ -7,6 +7,7 @@ use std::time::Duration;
 use pacer_domain::SourceId;
 use pacer_ports::{Batch, Checkpoint, StoreError, StoreResult, WriterRole};
 
+use crate::catch_up::Reach;
 use crate::{Engine, News};
 
 /// One text for each part, so it needs no name of its own.
@@ -56,7 +57,7 @@ impl Engine<'_> {
             only_copy: true,
             ..Batch::default()
         };
-        news.add(&ledger.apply(batch, self.rules)?, None);
+        news.add(&ledger.apply(batch, self.rules)?, Reach::default());
         news.to = self.store.revision()?;
         Ok(news)
     }

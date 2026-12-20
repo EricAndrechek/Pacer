@@ -29,7 +29,7 @@ mod time;
 mod tokens;
 mod total;
 
-pub use account::{AccountLink, AccountLinks, Evidence};
+pub use account::{AccountLink, AccountLinks, Evidence, Switcher};
 pub use batch_file::{BatchError, BatchFile, BatchHeader, read_batch, write_batch};
 pub use clock::{CLOCK_SLACK_MS, FromLater, nobody_after, put_back};
 pub use error::{ErrorKind, ProviderError, settle_errors};

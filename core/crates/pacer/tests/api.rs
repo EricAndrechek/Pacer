@@ -14,7 +14,7 @@ use pacer_daemon::answers::Answers;
 use pacer_daemon::{Hub, Keep, LimitsOnline, Parts, TokenFile, keep_port};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{Switcher, UtcMs, Zone};
 use pacer_engine::Rules;
 use pacer_ports::testing::ManualClock;
 use pacer_ports::{Batch, Store, WriterRole};
@@ -39,6 +39,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         online: &LimitsOnline::default(),
         said_again: &[],
         version: "0",
+        switcher: &Switcher::default,
         zone: &Zone::utc(),
         now: ms(&history.now),
     };
@@ -72,6 +73,7 @@ fn every_question_at_the_port_is_answered_as_the_app_answers_it() {
         names: names(),
         about: About::new("0", "w1".to_owned(), &[]),
         token: TokenFile::of(&home.path("")),
+        switcher: Box::new(Switcher::default),
         say: Box::new(|_| {}),
     });
     keep_port(&hub, Duration::from_millis(20)).unwrap();

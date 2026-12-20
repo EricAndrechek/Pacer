@@ -11,7 +11,7 @@ use pacer_api::{
     Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, LimitReading, UtcMs, Zone};
+use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
 use serde_json::Value;
@@ -49,9 +49,14 @@ pub struct Parts {
     pub about: About,
     /// Of the API's port.
     pub token: TokenFile,
+    /// Asks the program that switches between accounts.
+    pub switcher: AskSwitcher,
     /// Writes a sentence to the log.
     pub say: Box<dyn Fn(&str) + Send + Sync>,
 }
+
+/// In a few files of its own, so only for who lists the accounts.
+pub type AskSwitcher = Box<dyn Fn() -> Switcher + Send + Sync>;
 
 /// Looks at them, and at what takes longer only once everything is read: until then it is asked
 /// every second.
@@ -464,6 +469,7 @@ impl Hub {
             online: &online,
             said_again: &said_again,
             version: &self.parts.about.version,
+            switcher: &self.parts.switcher,
         })
     }
 

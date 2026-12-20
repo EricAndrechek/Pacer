@@ -11,13 +11,15 @@ use std::ffi::OsString;
 use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
-use pacer_daemon::{Errand, Looked, NowAndThen};
+use pacer_daemon::{AskSwitcher, Errand, Looked, NowAndThen};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{AccountId, Day, Slot, SlotSpan, UtcMs};
 use pacer_engine::holds;
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, Keychain, Store, StoreResult, UsageQuery, Web};
-use pacer_source_claude::{Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at};
+use pacer_source_claude::{
+    Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at, switcher_now,
+};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::Failure;
@@ -105,6 +107,12 @@ fn web() -> Option<Box<dyn Web>> {
 #[cfg(not(feature = "online"))]
 fn web() -> Option<Box<dyn Web>> {
     None
+}
+
+/// Asks claude-swap how it numbers the accounts.
+pub fn switcher(here: &Locations) -> AskSwitcher {
+    let home = here.home.clone();
+    Box::new(move || switcher_now(&home, std::env::var_os("XDG_DATA_HOME").as_ref()))
 }
 
 /// What the daemon does of it.

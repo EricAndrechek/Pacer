@@ -156,6 +156,37 @@ fn whoever_writes_is_waited_for_but_not_forever() {
     assert_eq!(requests(&machine), 1);
 }
 
+/// Who keeps the windows that are over has to look again from that end on.
+#[test]
+fn a_reading_says_from_which_end_on_windows_are_others() {
+    let machine = Machine::new();
+    let reading = |at: i64, resets: Option<i64>| {
+        let reading = serde_json::json!({ "provider": "agent", "writer": machine.store.id(),
+            "at": at, "source": "plugin", "account": "maker/acme", "window": "week",
+            "window_kind": "fixed", "scope": "account", "fraction": 0.5, "resets": resets });
+        Batch {
+            facts: vec![Fact::Limit(serde_json::from_value(reading).unwrap())],
+            ..Batch::default()
+        }
+    };
+    let ends = |pushed: &[Batch]| {
+        let work = Work {
+            pushed,
+            ..machine.work()
+        };
+        machine.engine().catch_up(&work, &mut |_| {}).news.ends
+    };
+    let (open, over) = (NOON + HOUR, NOON - 24 * HOUR);
+    let all = [
+        reading(NOON, Some(open)),
+        reading(over - HOUR, Some(over)),
+        reading(NOON + 1, None),
+    ];
+    assert_eq!(ends(&all), Some(UtcMs(over)));
+    assert_eq!(ends(&all[..1]), Some(UtcMs(open)));
+    assert_eq!(ends(&all[2..]), None);
+}
+
 /// A short history is counted anew in one step. Whoever shows it has to hear of that too.
 #[test]
 fn it_is_news_that_everything_costs_something_else() {
@@ -163,7 +194,7 @@ fn it_is_news_that_everything_costs_something_else() {
     machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
     machine.catch_up();
     let news = machine.catch_up().news;
-    assert_eq!((news.topics.len(), news.oldest), (0, None));
+    assert_eq!((news.topics.len(), news.oldest, news.ends), (0, None, None));
 
     machine.rules.nano_per_token += 1;
     let news = machine.catch_up().news;

@@ -53,7 +53,10 @@ Removed, Pacer's own rule decides.
 {"name":"project.color/git:github.com%2Facme%2Fapp","scope":"everywhere","value":{"hex":"#2f80ed"},"at":1766000000000,"writer":"w1"}
 ```
 
-Without one a client has a colour of its own making for each project.
+`hex` is the colour that somebody chose. Without it a client has one of its own making for each
+project. `seed`, 16 hexadecimal digits, is what the Mac app before this core made that of, as a number:
+`{"seed":"85944171f73967e8"}` alone says no more than that. [The import](import-mac.md) writes it beside
+what is there. A change that does not say it keeps it, and so does taking the colour back.
 
 ### `project.budget/<project>`
 

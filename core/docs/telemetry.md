@@ -91,6 +91,13 @@ printed, while a command that fails has Claude Code write a line each time (2.1.
   one for everything. Somebody set telemetry up, or turned it off, and adding to it could send the event
   log, and Pacer's token with it, to a collector that only asked for metrics. One line says that it is
   left alone. What Pacer wrote earlier is then taken out.
+- What a session of Claude Code's passes on to the programs that it starts is nobody's word. That is
+  `CLAUDE_CODE_ENABLE_TELEMETRY` and nothing of `OTEL_*`, and it can be Pacer's own from before its
+  lines were taken out: setup would do nothing then, in the app too, until the last such session is
+  over. So where `CLAUDECODE` is there as well, a 1 alone does not count. But it can also be the
+  person's, from the shell that they started Claude Code in, and that must not go quiet. So the files
+  that set up their shells are looked through for it and for `OTEL_*`, and what is in one of them counts.
+  What only a program like direnv sets is not seen from inside a session, and is from the shell itself.
 - What is Pacer's is known by what it says: the command by the name of the file, and the variables by
   the command, or by being all as Pacer writes them where another command took its place.
 - Setup sees only the shell that it runs in, and Claude Code's settings go before any shell. So where
