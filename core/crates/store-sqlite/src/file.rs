@@ -152,10 +152,10 @@ pub fn make_if_missing_and(folder: &Path, pause: &mut dyn FnMut()) -> StoreResul
 /// Whether no file of some size can be made here for lack of room. Found out by making one,
 /// as what the system says is free can be for others than this user.
 pub fn has_no_room(folder: &Path) -> bool {
-    const SOME: [u8; 32 * 1024] = [1; 32 * 1024]; // as long as what SQLite wants to share
+    let some = vec![1; 32 * 1024]; // as long as what SQLite wants to share
     let name = folder.join(format!("room-{}", std::process::id()));
     let file = private(OpenOptions::new().write(true).create_new(true)).open(&name);
-    let made = file.and_then(|mut file| file.write_all(&SOME).and_then(|()| file.sync_all()));
+    let made = file.and_then(|mut file| file.write_all(&some).and_then(|()| file.sync_all()));
     let _ = std::fs::remove_file(name);
     made.is_err_and(|error| {
         matches!(

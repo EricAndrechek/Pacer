@@ -183,44 +183,48 @@ fn add(file: &Path, line: &Value) -> io::Result<()> {
 }
 
 /// A link that opens GitHub with an issue filled in. Everybody can read one once it is
-/// filed, so it has nothing about this machine or session in it, and what was said goes
-/// through what cleans it for Pacer's makers too. What cannot be cleaned is left out.
+/// filed, so all of it goes through what cleans a text for Pacer's makers too. Without that
+/// nothing is in it that anybody typed.
 fn issue(
     text: &str,
     last: Option<&super::file::Entry>,
     clean: &dyn Fn(&str) -> Option<String>,
 ) -> String {
-    let text = clean(text);
-    let said = text.as_deref().unwrap_or(SAY_IT_HERE);
-    let mut body = format!("{said}\n\n---\npacer {VERSION}");
-    if let Some(last) = last {
-        // It can name a login.
-        let note = clean(last.text("note")).filter(|note| !note.is_empty());
-        let note = note.map_or_else(String::new, |note| format!(" — {note}"));
-        let model = match last.text("model") {
-            "" => "every",
-            model => model,
-        };
-        let _ = write!(
-            body,
-            "\nLast verdict: {}{note} (model {model}, cap {}, margin {})",
-            last.text("status"),
-            last.cap(),
-            last.bare("margin").unwrap_or("0"),
-        );
-    }
-    body += "\nReported with `pacer feedback`.";
-    let body: String = body.chars().take(LONGEST_ISSUE).collect();
-    let mut title = "pacer feedback".to_owned();
-    if let Some(text) = text {
-        title += ": ";
-        title.extend(text.chars().take(LONGEST_TITLE));
-        if text.chars().count() > LONGEST_TITLE {
-            title.pop();
-            title.push('…');
+    let last = last.map_or_else(String::new, verdict);
+    let (said, title) = match clean(text) {
+        Some(text) => {
+            let mut title: String = text.chars().take(LONGEST_TITLE).collect();
+            if title.len() < text.len() {
+                title.pop();
+                title.push('…');
+            }
+            (text, format!(": {title}"))
         }
-    }
+        None => (SAY_IT_HERE.to_owned(), String::new()),
+    };
+    let last = clean(&last).unwrap_or_default();
+    let body = format!("{said}\n\n---\npacer {VERSION}{last}\nReported with `pacer feedback`.");
+    let body: String = body.chars().take(LONGEST_ISSUE).collect();
+    let title = format!("pacer feedback{title}");
     format!("{ISSUES}?title={}&body={}", encoded(&title), encoded(&body))
+}
+
+/// A line with what the last gate said.
+fn verdict(last: &super::file::Entry) -> String {
+    let note = match last.text("note") {
+        "" => String::new(),
+        note => format!(" — {note}"),
+    };
+    let model = match last.text("model") {
+        "" => "every",
+        model => model,
+    };
+    format!(
+        "\nLast verdict: {}{note} (model {model}, cap {}, margin {})",
+        last.text("status"),
+        last.cap(),
+        last.bare("margin").unwrap_or("0"),
+    )
 }
 
 /// For a part of an address: only what always stands for itself stays.

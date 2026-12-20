@@ -101,7 +101,8 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert!(said.starts_with(&start), "{said}");
     // A build for tests has no address.
     assert!(said.contains("nothing was sent anywhere"), "{said}");
-    assert!(said.contains("Last%20verdict%3A%20go%20%E2%80%94%205h%2012%25%20%28model%20opus"));
+    let verdict = "Last%20verdict%3A%20go%20%E2%80%94%205h%2012%25%20%28model%20opus";
+    assert_eq!(said.contains(verdict), HAS_REPORTS, "{said}");
     assert_eq!(run(&home, "feedback -- --help", &[]).status.code(), Some(0));
     let lines = fs::read_to_string(&inbox).unwrap();
     let lines: Vec<Value> = lines
@@ -115,6 +116,9 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert!(lines[0]["ts"].as_str().unwrap().ends_with('Z'));
     assert_eq!(lines[1]["text"], "--help");
 }
+
+/// A build without the code that sends anything has none that cleans a text either.
+const HAS_REPORTS: bool = cfg!(feature = "online");
 
 /// Third review, finding 6. Anybody can read an issue once it is filed.
 #[test]
@@ -136,8 +140,9 @@ fn the_link_to_an_issue_names_nobody() {
             assert!(!link.contains(secret), "{secret}: {link}");
         }
         assert!(!link.contains(&mine.replace('/', "%2F")), "{link}");
-        assert!(link.contains("in%20~%2Fcode%2Facme%20and"), "{link}");
-        assert!(link.contains("said%20GO"), "{link}");
+        for words in ["in%20~%2Fcode%2Facme%20and", "said%20GO"] {
+            assert_eq!(link.contains(words), HAS_REPORTS, "{link}");
+        }
     }
     // Here all of it stays as it was said.
     let kept = fs::read_to_string(pace.join("feedback.jsonl")).unwrap();
