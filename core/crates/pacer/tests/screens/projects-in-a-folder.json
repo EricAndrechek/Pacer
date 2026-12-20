@@ -1,0 +1,31 @@
+{
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "others": [],
+  "pairs": [
+    {
+      "one": false,
+      "other": "folder:w1:/work/acme/site",
+      "project": "folder:w1:/work/globex/api",
+      "saidAt": "2026-10-15T19:59:53Z"
+    }
+  ],
+  "projects": [
+    {
+      "budget": {
+        "dayUSD": 1.5,
+        "on": true,
+        "usedInWeekUSD": 0.560517,
+        "usedTodayUSD": 0.404489,
+        "weekUSD": 10
+      },
+      "hex": "#2f80ed",
+      "id": "folder:w1:/work/acme/site",
+      "name": "site",
+      "path": "/work/acme/site",
+      "state": "repository"
+    }
+  ],
+  "revision": 1,
+  "schemaVersion": 1,
+  "suggestions": []
+}
