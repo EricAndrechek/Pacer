@@ -29,8 +29,8 @@
 #      (UpdateInstallPolicy.noWindow). Should that not have happened by minute 13 and the update be
 #      downloaded, it is quit with the quit Apple event, which Sparkle installs at. The line says which.
 #   6. Checks, one line each, exit 1 on any FAIL: the bundle is the new version, signed and notarized; the
-#      app runs; the engine answers; it counts the old history to the same totals by day and model; the old
-#      store is where it was; what the person set is still set and `pacer import mac-store` takes it in;
+#      app runs; the engine answers; it counts the old history to the same totals by day and model; from 0.9
+#      the old store is where it was, and `pacer import mac-store` takes it in with what the person set;
 #      no crash report; no [Hang] in the log since the update; no key of the release in reach.
 #   7. Everything it made is taken away, also when it fails, which also prints the end of both logs.
 set -uo pipefail
@@ -523,18 +523,6 @@ check "the engine is the new app's own program" bash -c "ps -axo command= | grep
 check "it counted the old history: ${OLD_REQUESTS} answers, as the old app did" test "${got:-}" = "${OLD_REQUESTS} True"
 check "totals by day and model are the old app's (${BEFORE_KIND})" \
     python3 -I "${WORK}/compare.py" "${BEFORE_KIND}" "${WORK}/before.$([ "${BEFORE_KIND}" = usage ] && echo json || echo tsv)" "${WORK}/after.json"
-if [ "${BEFORE_KIND}" = store ]; then
-    check "the old store is where it was, and holds what it did" test -f "${STORE}" \
-        -a "$(sql 'select count(*) from ZTOKENSAMPLE' 2>/dev/null)" = "${STORE_SAMPLES_BEFORE}" \
-        -a "$(sql 'select count(*) from ZDAILYAGGREGATE' 2>/dev/null)" = "${STORE_DAILY_BEFORE}"
-    check "and still says the same by day and model" bash -c \
-        "diff <(sqlite3 -readonly 'file:${STORE}?mode=ro' -separator '|' 'select ZDATE, ZMODEL, ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, ZCACHECREATION1HTOKENS, ZTOTALCOSTUSD from ZDAILYAGGREGATE order by 1, 2') '${WORK}/before.tsv'"
-else
-    check "the old store is where it was" test -f "${STORE}"
-fi
-check "what the person set is still in its preferences" python3 -I -c \
-    'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); sys.exit(0 if d.get("pacer.notifications.dailyCost") is True and d.get("pacer.notifications.dailyCostThreshold") == float(sys.argv[2]) else 1)' \
-    "${PREFS}" "${DAY_COST_USD}"
 run_import() {
     # What a person's Set Up runs. It can wait on the engine's own reading, so not for ever.
     limited 240 "${APP}/Contents/MacOS/pacerd" import mac-store >"${WORK}/import.log" 2>&1
@@ -542,9 +530,20 @@ run_import() {
     tail -n 12 "${WORK}/import.log"
     return "${status}"
 }
-check "pacer import mac-store takes in the store and the alert, and says it is whole" run_import
-check "the alert for a day's cost is there, at ${DAY_COST_USD}" bash -c \
-    "'${APP}/Contents/MacOS/pacerd' config get alert.day_cost | tee /dev/stderr | grep -q '${DAY_COST_USD}'"
+if [ "${BEFORE_KIND}" = store ]; then
+    check "the old store is where it was, and holds what it did" test -f "${STORE}" \
+        -a "$(sql 'select count(*) from ZTOKENSAMPLE' 2>/dev/null)" = "${STORE_SAMPLES_BEFORE}" \
+        -a "$(sql 'select count(*) from ZDAILYAGGREGATE' 2>/dev/null)" = "${STORE_DAILY_BEFORE}"
+    check "and still says the same by day and model" bash -c \
+        "diff <(sqlite3 -readonly 'file:${STORE}?mode=ro' -separator '|' 'select ZDATE, ZMODEL, ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, ZCACHECREATION1HTOKENS, ZTOTALCOSTUSD from ZDAILYAGGREGATE order by 1, 2') '${WORK}/before.tsv'"
+    # What only 0.9 leaves behind: its store and its preferences, which Set Up takes in.
+    check "what the person set is still in its preferences" python3 -I -c \
+        'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); sys.exit(0 if d.get("pacer.notifications.dailyCost") is True and d.get("pacer.notifications.dailyCostThreshold") == float(sys.argv[2]) else 1)' \
+        "${PREFS}" "${DAY_COST_USD}"
+    check "pacer import mac-store takes in the store and the alert, and says it is whole" run_import
+    check "the alert for a day's cost is there, at ${DAY_COST_USD}" bash -c \
+        "'${APP}/Contents/MacOS/pacerd' config get alert.day_cost | tee /dev/stderr | grep -q '${DAY_COST_USD}'"
+fi
 crash_reports() {
     local found
     found="$(find "${HOME}/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -maxdepth 2 -type f \
