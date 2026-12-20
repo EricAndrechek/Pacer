@@ -49,6 +49,7 @@ enum MacSetup {
             ("the text of 0.9's skill", { try SkillCopy.ofTheApp()?.renew() }),
         ]
         for (what, follow) in steps {
+            ("Homebrew's link", { try CommandLink.ofTheApp().mendHomebrews() }),
             do { try follow() } catch let error as NSError {
                 Log.write("Setup", "\(what) is still that of another app: \(error.domain) \(error.code)")
             }
