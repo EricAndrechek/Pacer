@@ -199,7 +199,10 @@ fn a_seed_is_no_color_and_is_in_the_way_of_none() {
     let world = World::new();
     world.import_seed(ACME, ONE);
     world.import_seed(GLOBEX, OTHER);
-    assert_eq!((world.color(ACME), world.seed(ACME)), (None, Some(ONE.into())));
+    assert_eq!(
+        (world.color(ACME), world.seed(ACME)),
+        (None, Some(ONE.into()))
+    );
     assert_eq!(world.seed(SITE), None);
 
     world.say(color(GLOBEX), json!({ "hex": "#000001" }));

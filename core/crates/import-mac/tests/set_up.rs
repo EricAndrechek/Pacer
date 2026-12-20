@@ -278,7 +278,10 @@ fn a_second_import_adds_the_seeds_and_changes_nothing_that_was_set_since() {
     mac.take_in();
     let home = |mac: &Mac| mac.file().parent().unwrap().display().to_string();
     let without_seeds = said(&first).into_values().filter_map(|mut change| {
-        let value = change.value?.to_string().replace(&home(&first), &home(&mac));
+        let value = change
+            .value?
+            .to_string()
+            .replace(&home(&first), &home(&mac));
         let mut value: Value = serde_json::from_str(&value).unwrap();
         value.as_object_mut()?.remove("seed");
         let is_empty = value == json!({});

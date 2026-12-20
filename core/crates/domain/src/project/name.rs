@@ -320,7 +320,10 @@ mod tests {
             // Only on another computer, so nobody here knows it by a folder.
             ("git:github.com/acme/notes", None),
             ("git:github.com/initech/app", None),
-            ("folder:w1:/Users/me/initech/app", Some("/Users/me/initech/app")),
+            (
+                "folder:w1:/Users/me/initech/app",
+                Some("/Users/me/initech/app"),
+            ),
         ]);
         let expected = pairs(&[
             ("folder:w1:/Users/me/initech/app", "me/initech/app"),
