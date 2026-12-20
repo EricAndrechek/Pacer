@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import PacerCore
+import PacerFeed
 import PacerUI
 
 /// Shareable-image layout constants. The card renders at a fixed point
@@ -210,19 +211,6 @@ private struct HairLine: Shape {
 
 // MARK: - Pace-chart specialization
 
-/// Everything the share sheet needs to render and name a pace-chart
-/// image. Built by `PaceColumn` from what the live chart draws, so the share
-/// image is the live chart, blown up.
-struct PaceSharePayload {
-    let title: String
-    let data: PaceChartView.Data
-    let duration: TimeInterval
-    let resetsAt: Date
-    let usedPct: Double
-    let paceEndPct: Double
-    let fileName: String
-}
-
 /// Pours a `PaceSharePayload` into the branded chrome: the blown-up
 /// `PaceChartView`, a used%/pace% headline colored by pace band, a
 /// plain-language status chip, and a "resets …" caption a friend who's
@@ -232,14 +220,14 @@ struct PaceShareCard: View {
     let scheme: ColorScheme
 
     var body: some View {
-        let band = PaceBand(usedPct: payload.usedPct, paceEndPct: payload.paceEndPct)
+        let band = payload.band
         ShareCardChrome(
             title: payload.title,
-            headline: "\(SafeInt.value(payload.usedPct, rounding: .toNearestOrAwayFromZero))%",
-            headlineSub: "/ \(SafeInt.value(payload.paceEndPct, rounding: .toNearestOrAwayFromZero))% pace",
+            headline: payload.used,
+            headlineSub: payload.evenPace,
             headlineColor: band.color,
-            status: status(for: band),
-            caption: caption,
+            status: ShareStatus(text: payload.standing, color: band == .white ? onPace : band.color),
+            caption: payload.caption(),
             legend: [
                 ShareLegendItem(label: "Your usage", color: band.color, style: .solid),
                 // The reference line renders as Swift Charts' default
@@ -256,31 +244,9 @@ struct PaceShareCard: View {
         }
     }
 
-    /// Plain-language pace standing. The dashboard codes this purely by
-    /// color; a shared image goes to people without that context, so we
-    /// spell it out. `.white` (on pace) uses ink rather than the band's
-    /// `.primary` so the chip text/dot stay legible against its own wash.
-    private func status(for band: PaceBand) -> ShareStatus {
-        switch band {
-        case .green:  return ShareStatus(text: "Under pace", color: band.color)
-        case .white:  return ShareStatus(
-            text: "On pace",
-            color: scheme == .dark ? Color(white: 0.85) : Color(white: 0.25)
-        )
-        case .yellow: return ShareStatus(text: "Ahead of pace", color: band.color)
-        case .red:    return ShareStatus(text: "Near the limit", color: band.color)
-        }
-    }
-
-    /// "Resets Mon 3 PM · in 4 days" (7-day) / "Resets 9:14 PM · in 2 hours"
-    /// (5-hour). Reuses the shared locale-aware formatters.
-    private var caption: String {
-        let when: String
-        if payload.duration <= 6 * 3600 {
-            when = pacerClockTime(payload.resetsAt)
-        } else {
-            when = pacerWeekdayClock(payload.resetsAt)
-        }
-        return "Resets \(when) · \(pacerRelative(payload.resetsAt, style: .full))"
+    /// Ink rather than the band's `.primary`, so the chip's text and dot stay
+    /// legible against their own wash.
+    private var onPace: Color {
+        scheme == .dark ? Color(white: 0.85) : Color(white: 0.25)
     }
 }
