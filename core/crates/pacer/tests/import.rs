@@ -255,9 +255,8 @@ fn the_daemon_says_how_an_import_went() {
         "{import}"
     );
     // By what somebody called them in the app.
-    let accounts = daemon.json("/v1/accounts").to_string();
-    assert!(accounts.contains("the big one"), "{accounts}");
-    assert!(!accounts.contains("Acme Corp"), "{accounts}");
+    let accounts = &daemon.json("/v1/accounts")["accounts"];
+    assert_eq!(accounts[0]["label"], "the big one", "{accounts}");
 
     // One that was killed: it neither ended nor runs.
     let half = r#"{"version":"1.0.0","began":1772798400000,"doing":"Requests"}"#;

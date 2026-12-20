@@ -126,10 +126,10 @@ began last, as the app looked it up. A link is written where that differs from b
 `imported` is a new word and the weakest: the app had worked it out, and nobody saw it. The
 app's own word is kept beside it (`mac-store.source`).
 
-`name` is the organization's name. What somebody typed over it is [a setting](#what-somebody-set-up),
-and the app's email address is never taken in. `plan` is the one known at that
-moment from `AccountPlanEvent`; before the first of those it is not known and not said. When
-a plan changes while its account is logged in, that is one more link.
+`name` is the organization's name. What somebody typed over it is
+[a setting](#what-somebody-set-up), and the app's email address is never taken in. `plan` is the
+one known at that moment from `AccountPlanEvent`; before the first of those it is not known and
+not said. When a plan changes while its account is logged in, that is one more link.
 
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
