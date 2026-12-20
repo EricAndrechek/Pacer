@@ -42,7 +42,7 @@ struct DayDetailView: View {
         let name = DayNames.full(day)
         PacerModalContent(title: name, subtitle: day, minWidth: 580, idealWidth: 660,
                           minHeight: 480, idealHeight: 620) {
-            if let shown = used.value {
+            if let shown = used.shown {
                 Group {
                     PacerSummaryCard(model: shown.summary) {
                         if shown.isEmpty {

@@ -12,6 +12,17 @@ public struct Answer<Value: Equatable & Sendable>: Sendable {
     /// Why there is nothing newer than `value`. Nil again with the next answer.
     public internal(set) var trouble: PacerClientError?
 
+    /// Why nothing can be shown: there is no answer to what is asked now, and the daemon said why.
+    /// Nil while one waits, and while the daemon is silent, which the window says for all of it.
+    public var refusal: PacerClientError? {
+        guard value == nil || isOfAnother, let trouble, !trouble.isSilence else { return nil }
+        return trouble
+    }
+
+    /// What a page draws: the value, but not one to another question once the new one was refused.
+    /// That would stay there as if it were the answer.
+    public var shown: Value? { refusal == nil ? value : nil }
+
     public init() {}
 
     /// With a value already, as for a preview or a test.
@@ -73,6 +84,8 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
                       colors: PacerModelPaletteSignal.shared.generation)
         content.task(id: key) {
             if answer.value != nil, asked != question { answer.isOfAnother = true }
+            // Why the question before had none is nothing about this one. A silent daemon is.
+            if asked != question, answer.trouble?.isSilence == false { answer.trouble = nil }
             asked = question
             let reading = Reading(
                 feed: feed, topics: topics, question: question, read: read, pace: .init(least: least))
@@ -151,7 +164,17 @@ private extension PacerClientError {
     var canPass: Bool {
         switch self {
         case .away, .noAnswer, .busy, .brokenOff, .unexpected: true
-        case .refused, .notFound, .unreadable: false
+        case .refused, .unknownAccount, .notFound, .unreadable: false
+        }
+    }
+}
+
+extension PacerClientError {
+    /// Nothing came back. Anything else is an answer, and why there is none to the question.
+    public var isSilence: Bool {
+        switch self {
+        case .away, .noAnswer, .brokenOff: true
+        case .busy, .refused, .unknownAccount, .notFound, .unreadable, .unexpected: false
         }
     }
 }

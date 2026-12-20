@@ -48,6 +48,7 @@ private struct NowTile: View {
         }
         // By what the value is about: the question changes each minute, as the hour moves on.
         .opacity(shown == nil || shown?.account == account ? 1 : 0.5)
+        .unlessRefused(happening.refusal)
         .reads($happening, on: [.usage], for: HappeningNow.Question(account: account, minute: now)) {
             try await HappeningNow($0, $1)
         }
@@ -61,6 +62,7 @@ private struct NowTile: View {
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                PacerPricePendingMark(models: shown.pricePendingModels, size: 13)
                 Text("/hr")
                     .font(.system(size: 18, weight: .medium, design: .rounded))
                     .foregroundStyle(.secondary)
@@ -155,6 +157,7 @@ private struct TodayTile: View {
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
     }
+        .unlessRefused(today.refusal)
 }
 
 /// What was spent of what may be spent in a day: green, orange from 80%, red from 100%.

@@ -29,12 +29,12 @@ struct ProjectsView: View {
         // would redraw that one alone (AGENTS.md, "SwiftUI state and data flow").
         let account = UsageScope.shared.accountId
         let range = range
-        let shown = tab.value
+        let shown = tab.shown
         // One that is gone counts as none.
         let collection = shown?[page.collectionFilter]?.id ?? ""
         let typed = page.searchText
         let trouble = tab.trouble
-        let isOfAnother = tab.isOfAnother
+        let isOfAnother = tab.isOfAnother && shown != nil
         let search = search
         let _ = (showsJoins, collectionsSheet?.id, joining?.id)
         PageScaffold(

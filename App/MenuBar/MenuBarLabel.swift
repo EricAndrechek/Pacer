@@ -28,7 +28,7 @@ struct MenuBarLabel: View {
         let account = scope.accountId
         // A number that is another account's by now is worse than none.
         let line = MenuBarLine(
-            settings: settings, limits: limits.value,
+            settings: settings, limits: limits.isOfAnother ? nil : limits.value,
             today: today.isOfAnother ? nil : today.value, now: PacerViewClock.minute.now)
         let showsToday = chips.contains { [.fixed(.todayCost), .fixed(.todayTokens), .fixed(.activeModel)].contains($0) }
         return Chips(items: line.items).equatable()

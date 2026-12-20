@@ -3,21 +3,20 @@ import PacerCore
 import PacerFeed
 import SwiftUI
 
-/// Whose numbers the window shows: one account's, or everybody's. Nothing with one account.
+/// Whose numbers the window shows: one account's, or everybody's. Nothing where there is no choice.
 struct AccountScopeControl: View {
     @State private var accounts = Answer<[ScopeChoice]>()
 
     var body: some View {
         // Read here, and not in the menu's closures, which are not this view's.
         let scope = UsageScope.shared
-        let choices = accounts.value ?? []
-        let chosen = scope.accountId
+        let menu = ScopeMenu(accounts.value, chosen: scope.accountId)
         Group {
-            if choices.count > 1 {
+            if menu.isShown {
                 Menu {
-                    Picker("Account", selection: Binding { chosen } set: { scope.select($0) }) {
+                    Picker("Account", selection: Binding { menu.chosen } set: { scope.select($0) }) {
                         Text("All accounts").tag(nil as String?)
-                        ForEach(choices) { choice in
+                        ForEach(menu.choices) { choice in
                             // Here one asks which account one is in, as it may have been switched
                             // by a program.
                             Text(choice.isSignedIn ? "\(choice.name)  ·  signed in" : choice.name)
@@ -26,7 +25,7 @@ struct AccountScopeControl: View {
                     }
                     .pickerStyle(.inline)
                 } label: {
-                    Label(choices.first { $0.id == chosen }?.name ?? "All accounts", systemImage: "person.2")
+                    Label(menu.label, systemImage: "person.2")
                 }
                 .help("Which account the spend and token views show")
             } else {

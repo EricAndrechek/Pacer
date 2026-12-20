@@ -31,7 +31,7 @@ struct HistoryView: View {
                 .labelsHidden()
             }
         ) {
-            if let shown = history.value {
+            if let shown = history.shown {
                 HistoryCards(
                     history: shown, filter: filter, isOfAnother: history.isOfAnother,
                     openCollections: { collectionsSheet = .init(mode: $0) },

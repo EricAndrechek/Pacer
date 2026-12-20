@@ -161,7 +161,8 @@ struct ReadsTests {
             stage.drawn.append(name)
             return Text(name.value ?? "—")
                 .reads($name, on: [.accounts], for: stage.account, feed: feed) { daemon, account in
-                    _ = try await daemon.version()
+                    _ = try await daemon.about()
+                    if account == "gone" { throw PacerClientError.unknownAccount }
                     return account ?? "all"
                 }
         }
@@ -191,12 +192,23 @@ struct ReadsTests {
         #expect(stage.drawn.contains { $0.value == "acme" && $0.isOfAnother })
         #expect(stage.drawn.last?.isOfAnother == false)
 
+        // Refused: the answer before is not shown as if it were this one's, and why is there. It
+        // goes with the question.
+        stage.account = "gone"
+        #expect(await until { stage.drawn.last?.refusal == .unknownAccount })
+        #expect(stage.drawn.last?.value == "all" && stage.drawn.last?.shown == nil)
+        stage.account = nil
+        #expect(await until { stage.drawn.last?.shown == "all" && stage.drawn.last?.isOfAnother == false })
+        #expect(stage.drawn.last?.trouble == nil)
+
         // The daemon goes: what is there stays, with why there is nothing newer.
         rig.daemon.stop()
         rig.changes.hangUp()
         stage.account = "globex"
         #expect(await until { stage.drawn.last?.trouble == .away })
         #expect(stage.drawn.last?.value == "all")
+        // The window says that one, and no page does.
+        #expect(stage.drawn.last?.refusal == nil)
         window.contentView = nil
         rig.feed.stop()
     }

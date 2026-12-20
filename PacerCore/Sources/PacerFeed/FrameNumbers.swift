@@ -34,6 +34,30 @@ public struct ScopeChoice: Equatable, Sendable, Identifiable {
     }
 }
 
+/// The toolbar's menu of accounts. Not there while there is nothing to choose.
+public struct ScopeMenu: Equatable, Sendable {
+    public let choices: [ScopeChoice]
+    /// Nil is all of them.
+    public let chosen: String?
+
+    /// `accounts` is nil until the daemon has answered.
+    public init(_ accounts: [ScopeChoice]?, chosen: String?) {
+        var choices = accounts ?? []
+        // One that was chosen in an older Pacer, before the daemon knows of it. Without it the menu
+        // would say that all are shown.
+        if accounts != nil, let chosen, !choices.contains(where: { $0.id == chosen }) {
+            choices.append(ScopeChoice(id: chosen, name: "Unknown account", isSignedIn: false))
+        }
+        self.choices = choices
+        self.chosen = chosen
+    }
+
+    /// Also with one account, where that one is chosen: nothing else leads back to all.
+    public var isShown: Bool { choices.count > 1 || chosen != nil && !choices.isEmpty }
+
+    public var label: String { choices.first { $0.id == chosen }?.name ?? "All accounts" }
+}
+
 /// When Pacer last heard of anything.
 public struct LastHeard: Equatable, Sendable {
     /// From a session.

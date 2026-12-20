@@ -98,6 +98,7 @@ public struct PacerClient: Sendable {
             asked += 1
             switch status {
             case 200: return body
+            case 400 where sentence.hasPrefix("Unknown account "): throw PacerClientError.unknownAccount
             case 400: throw PacerClientError.refused(sentence)
             case 404: throw PacerClientError.notFound
             case 503 where asked < Self.attempts:
@@ -146,6 +147,9 @@ public enum PacerClientError: Error, Equatable, Sendable {
     case busy
     /// The question is wrong, in the daemon's words.
     case refused(String)
+    /// The question is about an account that it knows nothing of. It can come to know it, as once
+    /// what an older Pacer kept was taken in.
+    case unknownAccount
     /// No such session, or no such route: an older daemon.
     case notFound
     /// The answer ended before it was whole.
@@ -161,6 +165,7 @@ public enum PacerClientError: Error, Equatable, Sendable {
         case .busy: "Pacer's engine is busy. Try again in a moment."
         case .noAnswer, .brokenOff: "Pacer's engine stopped answering."
         case .refused(let why): why
+        case .unknownAccount: "Pacer knows nothing of this account yet."
         case .notFound: "This Pacer's engine is older than the app and does not know that."
         case .unreadable, .unexpected: "Pacer's engine said something the app does not understand."
         }
