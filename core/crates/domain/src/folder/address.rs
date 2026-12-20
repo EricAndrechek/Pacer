@@ -1,6 +1,6 @@
 //! A git remote's address, reduced to what says which repository it is.
 //!
-//! The cases are in `core/testdata/git-remotes.json`, shared with the Swift app:
+//! The cases are in `core/testdata/git-remotes.json`, which Pacer 0.9 was tested with too:
 //! change a rule there first. Whatever could be part of a password makes the whole
 //! address unreadable, because a wrong guess would either keep the password or
 //! make two repositories one.
@@ -241,9 +241,8 @@ mod tests {
         normalized: Option<String>,
     }
 
-    /// The Swift tests read the same file.
     #[test]
-    fn the_cases_shared_with_swift() {
+    fn the_cases_of_the_file() {
         let file = include_str!("../../../../testdata/git-remotes.json");
         let cases: Vec<Case> = serde_json::from_str(file).unwrap();
         assert!(cases.len() > 50);

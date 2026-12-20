@@ -238,7 +238,9 @@ struct SettingsValuesTests {
             """#)
         let lines = SourceLines(answer).lines
         #expect(lines.map(\.title) == ["Claude Code", "Limits", ""])
-        #expect(lines[0].commands == ["pacer setup"])
+        // The app has a window for it. Any other command is for a terminal.
+        #expect(lines[0].isForSetup && lines[0].commands.isEmpty)
+        #expect(!lines[1].isForSetup)
     }
 
     @Test("An account in the doctor's words has the name it has everywhere else")

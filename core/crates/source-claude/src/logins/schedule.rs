@@ -1,6 +1,5 @@
 //! When to ask for an account's limits, and with which of its tokens. Only arithmetic on
-//! times: measured on the Mac, and the same there (`docs/oauth-usage-endpoint.md`,
-//! `OAuthPollScheduler.swift`).
+//! times, as they were measured (`docs/oauth-usage-endpoint.md`).
 //!
 //! The server allows each token about one question in five minutes and says nothing of it.
 //! Whoever asks more often is refused for half an hour. Three rules follow:

@@ -1,5 +1,5 @@
 //! What a person calls their plan, from the two words a login has for it. The same
-//! answers as the Mac's (`PlanLabel.swift`).
+//! answers as Pacer 0.9's.
 
 use pacer_domain::AccountLink;
 

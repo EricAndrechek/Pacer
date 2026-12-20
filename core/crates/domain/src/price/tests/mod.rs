@@ -102,7 +102,7 @@ fn costs(prices: &Prices, request: &Request, dollars: f64) {
 }
 
 // ---- Worked out by hand from Anthropic's price page and release notes. The same
-// cases as `CuratedPriceHistoryTests.swift` and `PriceTierVariantTests.swift`.
+// cases as Pacer 0.9 was tested with.
 
 #[test]
 fn sonnet_5_cost_two_and_ten_dollars_throughout() {

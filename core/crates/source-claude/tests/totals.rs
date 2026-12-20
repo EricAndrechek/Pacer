@@ -1,5 +1,5 @@
 //! Small transcripts whose totals were worked out by hand. The same ones as in
-//! the Swift app's `JSONLScannerFixtureTests`, which is where the rules come from.
+//! Pacer 0.9's tests, which is where the rules come from.
 
 mod common;
 

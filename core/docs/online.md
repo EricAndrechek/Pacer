@@ -72,7 +72,7 @@ wrong one, and a new login gets no name until the server's answer shows the same
 asks the same server with the same token, and the server refuses one for half an hour that is asked
 with more than once in about five minutes. On another system nothing is said of it.
 
-- **Through `/usr/bin/security` only,** as the Mac app does (`KeychainOAuth.swift` says why): the
+- **Through `/usr/bin/security` only,** as Pacer 0.9 did: the
   system's own interface would bring up a dialog about us, also where somebody said "always" before.
   It gets five seconds, and no argument of it is secret.
 - **Read when it is another.** Every five seconds the daemon looks at the date of

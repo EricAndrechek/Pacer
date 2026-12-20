@@ -3,10 +3,9 @@
 //!
 //! Claude Code puts its login there so that Apple's own tools may have it and nobody else.
 //! The system would ask the person at the screen about every other program, also one that
-//! they always allowed, and about ours each time that it looks (the Mac app's
-//! `KeychainOAuth.swift` has the whole story). `security` is one of Apple's and reads it
-//! without a word. Only a locked keychain can still make it ask: then it is ended after a
-//! while. So is one that is slow for another reason, and nobody can tell the two apart.
+//! they always allowed, and about ours each time that it looks. `security` is one of Apple's
+//! and reads it without a word. Only a locked keychain can still make it ask: then it is ended
+//! after a while. So is one that is slow for another reason, and nobody can tell the two apart.
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::fs;

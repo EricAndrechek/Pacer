@@ -1,5 +1,5 @@
 //! Claude Desktop's sessions: which are counted, whose they are and under which project, as
-//! the Mac app has it (`DesktopVectorTests.swift` reads the same file), and what comes late.
+//! Pacer 0.9 had it, and what comes late.
 
 // These tests are of files, and a helper that fails is a failed test.
 #![allow(clippy::panic, clippy::unwrap_used)]

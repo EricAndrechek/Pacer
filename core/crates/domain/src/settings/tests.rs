@@ -332,7 +332,7 @@ fn taking_it_back_is_a_change_of_the_same_setting() {
     assert_eq!(said.slot(), back.slot());
 }
 
-/// As the Mac app has it (`CollectionTests.swift`).
+/// As Pacer 0.9 had it.
 #[test]
 fn a_folder_has_what_is_in_it_and_a_pattern_what_is_like_it() {
     for (folder, path, is_its) in [

@@ -88,6 +88,7 @@ private struct SourceRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if line.isForSetup { Text("“Change…” puts it right.").font(.caption) }
                 ForEach(line.commands, id: \.self) { command in
                     Text(command)
                         .font(.system(size: 11, design: .monospaced))

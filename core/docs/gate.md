@@ -1,9 +1,8 @@
 # The gate: when `pacer` says stop
 
-What today's Swift command line (`PacerCore/Sources/PacerPace/`) does, so the
-Rust core can do the same (#691). It describes what the Swift code does after the
-fixes decided in #691; where the core differs on purpose, it is listed at the end. Every rule has an id and at least one vector in
-`core/testdata/gate/`, whose expected answers the Swift code wrote.
+What the command line of Pacer 0.9 did, so that the core does the same (#691). Where it differs on
+purpose is listed at the end. Every rule has an id and at least one vector in `core/testdata/gate/`,
+whose expected answers the Swift code of 0.9 wrote.
 
 A rule is marked **now** (needed on headless Linux) or **stage 4** (waits for
 forecasts or the live estimate; until then the core says it runs without them).

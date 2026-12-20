@@ -11,9 +11,13 @@ public struct SourceLines: Equatable, Sendable {
         public let state: DoctorAnswer.Check.State
         /// What to type in a terminal.
         public let commands: [String]
+        /// The window that sets Pacer up puts it right, which is what `pacer setup` does there.
+        public let isForSetup: Bool
     }
 
     public let lines: [Line]
+
+    private static let setup = "pacer setup"
 
     /// In this order. What else it looks at has a card of its own, or is the engine's.
     private static let shown: [(about: String, title: String)] = [
@@ -37,7 +41,8 @@ public struct SourceLines: Equatable, Sendable {
                 lines.append(Line(
                     id: lines.count, title: place == 0 ? title : "",
                     text: Self.named(check.text, answer.accounts, accounts), state: check.state,
-                    commands: check.run ?? []))
+                    commands: (check.run ?? []).filter { $0 != Self.setup },
+                    isForSetup: check.run?.contains(Self.setup) == true))
             }
         }
         self.lines = lines

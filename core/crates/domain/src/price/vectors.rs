@@ -1,5 +1,4 @@
-//! The same answers as the Mac app. `core/testdata/prices/` is written by the
-//! Swift rules (`PriceVectorTests.swift`), which are tested on the same files.
+//! The same answers as Pacer 0.9, whose rules, in Swift, wrote `core/testdata/prices/`.
 
 use std::collections::{HashMap, HashSet};
 
