@@ -1,8 +1,7 @@
-use pacer_api::{WindowName, WindowNames, write};
-use pacer_domain::{AccountId, Fact, Request, SessionId, WriterId, Zone};
+use pacer_api::write;
+use pacer_domain::{AccountId, Fact, Request, SessionId, Switcher, WriterId, Zone};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, Views, WriterRole};
-use serde_json::json;
 
 use super::*;
 use crate::answers::{Answers, Whose};
@@ -24,6 +23,11 @@ impl World {
         let facts: Vec<_> = facts.into_iter().collect();
         let used = facts.iter().filter(|it| matches!(it, Fact::Request(_)));
         let oldest = used.map(Fact::at).min();
+        let ends = facts.iter().filter_map(|it| match it {
+            Fact::Limit(reading) => reading.resets,
+            _ => None,
+        });
+        let ends = ends.min();
         let batch = Batch {
             facts,
             ..Batch::default()
@@ -36,6 +40,7 @@ impl World {
             to: changes.revision,
             topics: changes.topics.into_iter().collect(),
             oldest,
+            ends,
             looked: 0,
         };
         self.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
@@ -43,12 +48,7 @@ impl World {
 
     /// Everything that is answered from what `keep` has.
     fn answers(&self, keep: &Keep, now: i64) -> Vec<String> {
-        let names = WindowNames::new([WindowName {
-            window: "week",
-            field: "week",
-            label: "Week",
-            group: "weekly",
-        }]);
+        let names = testing::names();
         let answers = Answers {
             store: &self.store,
             names: &names,
@@ -59,6 +59,7 @@ impl World {
             online: &LimitsOnline::default(),
             said_again: &[],
             version: "0",
+            switcher: &Switcher::default,
         };
         let account = |name: &str| Some(Whose::Account(AccountId::new(name)));
         let mut all = vec![text(&answers.accounts().unwrap())];
@@ -69,6 +70,8 @@ impl World {
             Some(Whose::Nobody),
         ] {
             all.push(text(&answers.snapshot(whose.as_ref()).unwrap()));
+            all.push(text(&answers.limit_cycles(whose.as_ref()).unwrap()));
+            all.push(text(&answers.compared(whose.as_ref()).unwrap()));
         }
         all
     }
@@ -87,17 +90,17 @@ fn request(id: &str, hours: i64, session: &str) -> Fact {
 }
 
 fn link(session: &str, account: &str) -> Fact {
-    let link = json!({ "provider": "agent-a", "writer": "w1", "at": NOW - 900 * HOUR,
-        "account": format!("maker/{account}"), "session": session, "evidence": "response" });
-    Fact::Account(serde_json::from_value(link).unwrap())
+    testing::link(session, account, NOW - 900 * HOUR)
 }
 
 fn reading(account: &str, minutes: i64, percent: u32) -> Fact {
-    let reading = json!({ "provider": "agent-a", "writer": "w1", "at": NOW - minutes * 60_000,
-        "source": "plugin", "account": format!("maker/{account}"), "window": "week",
-        "window_kind": "fixed", "length_ms": 168 * HOUR, "scope": "account",
-        "fraction": f64::from(percent) / 100.0, "resets": NOW + HOUR });
-    Fact::Limit(serde_json::from_value(reading).unwrap())
+    testing::reading(account, NOW - minutes * 60_000, percent, NOW + HOUR)
+}
+
+/// Of the week that ended so many weeks before the one that is open.
+fn of_old(account: &str, weeks: i64, percent: u32) -> Fact {
+    let ends = NOW + HOUR - weeks * 168 * HOUR;
+    testing::reading(account, ends - 2 * HOUR, percent, ends)
 }
 
 /// Whatever comes, what is answered from what was kept is what is in the store.
@@ -121,6 +124,16 @@ fn what_is_kept_is_never_wrong() {
         // A transcript of another day turns up.
         vec![request("r7", 30, "s1"), request("r8", 130, "s3")],
         vec![reading("acme", 3, 30), reading("globex", 2, 70)],
+        // Weeks that were over are heard of for the first time, the older one last.
+        vec![of_old("acme", 1, 95)],
+        vec![of_old("acme", 2, 60), reading("acme", 1, 40)],
+        // And somebody says more of one that was looked at.
+        vec![testing::reading(
+            "acme",
+            NOW - 400 * HOUR,
+            100,
+            NOW + HOUR - 336 * HOUR,
+        )],
     ];
     let mut told = world.answers(&world.keep, NOW);
     for (nth, facts) in steps.into_iter().enumerate() {

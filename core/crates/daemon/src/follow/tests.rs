@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use pacer_api::{About, Changed, WindowNames};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{
-    Extras, Fact, FolderObservation, FolderState, ProviderId, SourceId, WriterId, Zone,
+    Extras, Fact, FolderObservation, FolderState, ProviderId, SourceId, Switcher, WriterId, Zone,
 };
 use pacer_ports::testing::{FlatRules, ManualClock, ManualWatcher, MemoryStore};
 use pacer_ports::{
@@ -163,6 +163,7 @@ impl World {
                 names: WindowNames::new([]),
                 about: About::new("0", "w".to_owned(), &[]),
                 token: TokenFile::of("/nowhere".as_ref()),
+                switcher: Box::new(Switcher::default),
                 say: Box::new(move |sentence| log.lock().unwrap().push(sentence.to_owned())),
             }),
             agents: [Provider {

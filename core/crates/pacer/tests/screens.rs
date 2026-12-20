@@ -20,7 +20,9 @@ use pacer_api::About;
 use pacer_daemon::{Door, Hub, Parts, Server, TokenFile};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Extras, Fact, FolderObservation, FolderState, Repository, UtcMs, Zone};
+use pacer_domain::{
+    Extras, Fact, FolderObservation, FolderState, Repository, Switcher, UtcMs, Zone,
+};
 use pacer_engine::Rules;
 use pacer_ports::testing::ManualClock;
 use pacer_ports::{Batch, Deriver, Store, WriterRole};
@@ -140,6 +142,7 @@ impl Window {
             names: names(),
             about: About::new("0", "w1".to_owned(), &[]),
             token: TokenFile::of(&home.path("")),
+            switcher: Box::new(Switcher::default),
             say: Box::new(|_| {}),
         });
         let socket = home.path("pacer.sock");

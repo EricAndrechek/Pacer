@@ -24,7 +24,7 @@ use common::{Daemon, Home, OPUS, PACER, line, wait_for};
 use pacer_api::{Moment, write};
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{Switcher, UtcMs, Zone};
 use serde_json::Value;
 
 /// What is drawn of the history at its end, after this was asked at other times before.
@@ -42,6 +42,7 @@ fn drawn_after(times: &[&str]) -> Value {
             online: &LimitsOnline::default(),
             said_again: &[],
             version: "0",
+            switcher: &Switcher::default,
             zone: &Zone::utc(),
             now: ms(time),
         };

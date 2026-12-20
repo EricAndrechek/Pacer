@@ -75,6 +75,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         zone: zone(),
         names: window_names(),
         token: TokenFile::of(&pacer.data),
+        switcher: online::switcher(&places),
         say: Box::new(say),
     });
 

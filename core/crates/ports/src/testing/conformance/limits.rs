@@ -1,6 +1,6 @@
 use pacer_domain::{
-    AccountLink, Fact, LimitModel, LimitReading, LimitScope, LoginId, Record, SessionId, SourceId,
-    UtcMs, WindowId, WriterId,
+    AccountLink, Amount, Fact, LimitModel, LimitReading, LimitScope, LoginId, Record, SessionId,
+    SourceId, UtcMs, WindowId, WriterId,
 };
 
 use super::super::generate::{self, START};
@@ -133,6 +133,66 @@ pub fn every_window_that_is_open_has_its_last_reading(open: Open) {
     assert_eq!(last(30), [Some(0.07), Some(0.99)]);
     assert_eq!(last(100), [Some(0.99)]);
     assert_eq!(last(121), []);
+}
+
+pub fn a_window_that_is_over_has_the_highest_that_was_said(open: Open) {
+    let store = open();
+    const MINUTE: i64 = 60_000;
+    let read = |minute: i64, percent, ends: i64| LimitReading {
+        resets: Some(UtcMs(START + ends)),
+        ..generate::reading(START + minute * MINUTE, percent)
+    };
+    let (one, two) = (START + 300 * MINUTE, START + 600 * MINUTE);
+    let (one, two) = (UtcMs(one).nearest_minute(), UtcMs(two).nearest_minute());
+    let (first, second) = (one.0 - START, two.0 - START);
+    let not_ours = LimitReading {
+        account: None,
+        session: Some(SessionId::new("s1")),
+        ..read(20, 77, first)
+    };
+    let amounts = LimitReading {
+        amount: Amount {
+            used: Some(45.0),
+            total: Some(50.0),
+            ..Amount::default()
+        },
+        ..read(320, 0, second)
+    };
+    let without_an_end = LimitReading {
+        resets: None,
+        ..generate::reading(START + 330 * MINUTE, 99)
+    };
+    let facts = [
+        read(10, 40, first),
+        // The server is not exact, and another source says less of it later.
+        read(30, 93, first - 300),
+        LimitReading {
+            source: SourceId::new("another"),
+            ..read(40, 92, first + 400)
+        },
+        not_ours,
+        read(310, 60, second),
+        amounts,
+        without_an_end,
+    ];
+    apply(&*store, batch(facts.map(Fact::from)));
+    let ended = |from: i64, to: i64| {
+        let found = ok(store.ended_limits(UtcMs(from)..UtcMs(to))).value;
+        let found = found.into_iter();
+        let found = found.map(|it| (it.limit.account.is_some(), it.ended, it.highest));
+        found.collect::<Vec<_>>()
+    };
+    // Those that nobody knows the account of come first.
+    let of_one = [(false, one, 0.77), (true, one, 0.93)];
+    let of_two = (true, two, 0.9);
+    assert_eq!(ended(i64::MIN, one.0), []);
+    assert_eq!(ended(i64::MIN, one.0 + 1), of_one);
+    assert_eq!(
+        ended(i64::MIN, i64::MAX),
+        [of_one.to_vec(), vec![of_two]].concat()
+    );
+    assert_eq!(ended(one.0, two.0), of_one);
+    assert_eq!(ended(one.0 + 1, two.0 + 1), [of_two]);
 }
 
 /// What a number counts stays known when a later copy of the same minute does not say it.

@@ -68,6 +68,7 @@ pub fn check(open: Open) {
         limits::a_reading_from_the_future_hides_nothing,
         limits::a_number_keeps_every_model_seen,
         limits::every_window_that_is_open_has_its_last_reading,
+        limits::a_window_that_is_over_has_the_highest_that_was_said,
         limits::a_clock_that_was_ahead_hides_nothing_later,
         limits::a_clock_that_is_behind_changes_nothing,
         limits::a_session_that_is_unheard_has_no_account,

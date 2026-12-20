@@ -1,4 +1,5 @@
-//! `/v1/usage/daily` and `/v1/usage/models`: what was used, by day and by model.
+//! `/v1/usage/daily` and `/v1/usage/models`: what was used, by day and by model, and
+//! `/v1/usage/compared`: how that is beside one's own days.
 
 use pacer_domain::{Day, Usage};
 use serde::Serialize;
@@ -93,4 +94,44 @@ impl AccountUsage {
             last_date,
         }
     }
+}
+
+/// Today and yesterday beside one's own days. Each is left out where too little is known.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Compared {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub today: Option<TodayCompared>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yesterday: Option<YesterdayCompared>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayCompared {
+    #[serde(serialize_with = "day")]
+    pub date: Day,
+    /// So far.
+    pub cost_usd: f64,
+    /// What such a day had cost by the end of this hour: the median of them.
+    pub usual_by_now_usd: f64,
+    /// The first of the two by the second.
+    pub ratio: f64,
+    /// How many days that median is of.
+    pub days: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct YesterdayCompared {
+    #[serde(serialize_with = "day")]
+    pub date: Day,
+    pub cost_usd: f64,
+    /// 1 for the day that cost most.
+    pub rank: usize,
+    /// Of so many days: every one since the first use, with those on which nothing was used.
+    pub of: usize,
 }

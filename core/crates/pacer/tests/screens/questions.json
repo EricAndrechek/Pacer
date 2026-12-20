@@ -6,6 +6,8 @@
   "usage-of-accounts-today.json": "/v1/usage?from=2026-10-15&by=account",
   "usage-of-nothing.json": "/v1/usage?from=2020-01-01&to=2020-01-31&grain=month&by=model",
   "limits.json": "/v1/limits",
+  "limit-cycles.json": "/v1/limits/cycles",
+  "compared.json": "/v1/usage/compared",
   "readings.json": "/v1/limits/readings?from=2026-10-15T19:00:00Z",
   "readings-of-a-window.json": "/v1/limits/readings?from=2026-10-15&account=bbbb&window=seven_day",
   "settings.json": "/v1/settings",

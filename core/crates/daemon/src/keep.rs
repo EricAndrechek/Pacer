@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pacer_domain::{Day, NanoUsd, ProjectId, Slot, Usage, UtcMs};
+use pacer_domain::{Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs};
 use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
 use pacer_ports::{Revision, Store, StoreResult, Topic};
@@ -29,6 +29,46 @@ pub struct UsedBefore {
     pub last: Day,
 }
 
+/// What each day before today cost, by the hour that a clock on the wall showed.
+#[derive(Debug, Clone)]
+pub struct Hours {
+    pub midnight: Slot,
+    /// By the account, and what nobody is known for.
+    pub by: BTreeMap<Option<String>, DaysByHour>,
+}
+
+/// Only those on which anything was used.
+pub type DaysByHour = BTreeMap<Day, [NanoUsd; 24]>;
+
+/// How full each limit was in every window of it that ended before `until`.
+#[derive(Debug, Clone)]
+pub struct Cycles {
+    until: UtcMs,
+    /// By the minute in which each ended.
+    pub of: BTreeMap<LimitId, BTreeMap<UtcMs, f64>>,
+}
+
+impl Default for Cycles {
+    fn default() -> Self {
+        Self {
+            until: UtcMs(i64::MIN),
+            of: BTreeMap::new(),
+        }
+    }
+}
+
+impl Cycles {
+    /// Those that ended at `end` or later can be others now.
+    fn forget_since(&mut self, end: UtcMs) {
+        if end < self.until {
+            self.until = end;
+            for windows in self.of.values_mut() {
+                windows.split_off(&end);
+            }
+        }
+    }
+}
+
 /// So long the limits are as they were, while nothing is heard of them. Each question needs
 /// all of them, several come at once, and time alone changes little in a moment.
 const AS_THEY_WERE_MS: i64 = 1000;
@@ -47,6 +87,8 @@ struct Kept {
     accounts: Option<Arc<KnownAccounts>>,
     projects: Option<Arc<KnownProjects>>,
     before: Option<Arc<Before>>,
+    hours: Option<Arc<Hours>>,
+    cycles: Arc<Cycles>,
     /// And when they were looked at.
     limits: Option<(UtcMs, Arc<Vec<LimitNow>>)>,
     /// Only where somebody asked for the widgets' file.
@@ -80,10 +122,17 @@ impl Keep {
         }
         if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
             kept.before = None;
+            kept.hours = None;
             kept.past = None;
+        }
+        // A session says now and then what it last heard of a window that is long over.
+        if let Some(end) = news.ends {
+            Arc::make_mut(&mut kept.cycles).forget_since(end.nearest_minute());
         }
         if news.topics.contains(&Topic::Accounts) {
             kept.before = None;
+            kept.hours = None;
+            kept.cycles = Arc::default();
         }
         // Before today another account did it, or it was in another project.
         if kept.projects.is_none() || news.topics.contains(&Topic::Accounts) {
@@ -159,6 +208,39 @@ impl Keep {
         let before = Arc::new(count()?);
         kept.before = Some(Arc::clone(&before));
         Ok(before)
+    }
+
+    pub fn hours(
+        &self,
+        store: &dyn Store,
+        midnight: Slot,
+        count: impl FnOnce() -> StoreResult<Hours>,
+    ) -> StoreResult<Arc<Hours>> {
+        let mut kept = self.current(store)?;
+        if let Some(hours) = kept.hours.as_ref().filter(|it| it.midnight == midnight) {
+            return Ok(Arc::clone(hours));
+        }
+        let hours = Arc::new(count()?);
+        kept.hours = Some(Arc::clone(&hours));
+        Ok(hours)
+    }
+
+    /// Every window that is over, and it can be that some of them ended after `now`, where the
+    /// clock was set back. Only the first time it looks at every reading there is, and then at
+    /// those of the windows that ended since.
+    pub fn cycles(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Cycles>> {
+        let mut kept = self.current(store)?;
+        let after_now = UtcMs(now.0 + 1);
+        if kept.cycles.until < after_now {
+            let ended = store.ended_limits(kept.cycles.until..after_now)?.value;
+            let cycles = Arc::make_mut(&mut kept.cycles);
+            for one in ended {
+                let windows = cycles.of.entry(one.limit).or_default();
+                windows.insert(one.ended, one.highest);
+            }
+            cycles.until = after_now;
+        }
+        Ok(Arc::clone(&kept.cycles))
     }
 
     pub fn past(

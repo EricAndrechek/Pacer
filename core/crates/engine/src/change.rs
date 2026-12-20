@@ -8,6 +8,7 @@ use pacer_domain::settings::SettingName;
 use pacer_ports::{Batch, StoreError, StoreResult, WriterRole};
 use serde_json::Value;
 
+use crate::catch_up::Reach;
 use crate::{Engine, News};
 
 impl Engine<'_> {
@@ -46,7 +47,7 @@ impl Engine<'_> {
             ..Batch::default()
         };
         let changes = ledger.apply(batch, self.rules)?;
-        news.add(&changes, None);
+        news.add(&changes, Reach::default());
         news.to = self.store.revision()?;
         Ok(news)
     }

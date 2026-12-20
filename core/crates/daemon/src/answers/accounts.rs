@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use pacer_api::{
     Account, AccountLimits, Accounts, Activity, Moment, SCHEMA_VERSION, UNATTRIBUTED, public_id,
 };
-use pacer_domain::{AccountId, UtcMs};
+use pacer_domain::{AccountId, Switcher, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_engine::{KnownAccounts, sessions_now};
+use pacer_engine::{Heard, KnownAccounts, sessions_now};
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -65,8 +65,9 @@ impl Answers<'_> {
             }
         }
         let limits = self.keep.limits(self.store, self.now)?;
+        let switcher = (self.switcher)();
         let mut accounts = Vec::new();
-        for (id, heard) in &known.heard {
+        for (id, heard) in in_order(&known, &switcher) {
             let used = usage.remove(&Some(id.to_string()));
             let (active_sessions, recent_sessions) = sessions.remove(id).unwrap_or_default();
             let given = known.named.get(id).cloned();
@@ -92,7 +93,6 @@ impl Answers<'_> {
                 clients: [],
             });
         }
-        accounts.sort_by(|a, b| (!a.is_active, &a.id).cmp(&(!b.is_active, &b.id)));
         if let Some(used) = usage.remove(&None) {
             accounts.push(nobody(used));
         }
@@ -102,6 +102,8 @@ impl Answers<'_> {
             active_account_id: current.map(|current| public_id(&current.account).to_owned()),
             parallelism: match (known.heard.len(), used_now.len()) {
                 (..=1, _) => "single",
+                // Between two such sessions nothing runs, and they are still used that way.
+                _ if switcher.has_sessions_apart => "concurrent",
                 (_, ..=1) => "sequential",
                 _ => "concurrent",
             },
@@ -124,6 +126,17 @@ impl Answers<'_> {
         }
         limits
     }
+}
+
+/// The accounts as every answer lists them.
+pub(super) fn in_order<'a>(
+    known: &'a KnownAccounts,
+    switcher: &Switcher,
+) -> Vec<(&'a AccountId, &'a Heard)> {
+    let current = known.current().map(|current| &current.account);
+    let mut accounts: Vec<_> = known.heard.iter().collect();
+    accounts.sort_by_key(|(id, _)| switcher.place(id, current == Some(*id), public_id(id)));
+    accounts
 }
 
 /// What people call an account.

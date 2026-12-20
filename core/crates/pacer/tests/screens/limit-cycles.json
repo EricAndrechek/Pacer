@@ -1,0 +1,14 @@
+{
+  "cycles": [
+    {
+      "account": "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "finished": 2,
+      "full": 0,
+      "over90": 1,
+      "window": "five_hour"
+    }
+  ],
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "revision": 1,
+  "schemaVersion": 1
+}

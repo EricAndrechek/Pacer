@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pacer_api::{About, WindowName, WindowNames};
-use pacer_domain::{Fact, ModelId, Request, SessionId, WriterId, Zone};
+use pacer_domain::{Fact, ModelId, Request, SessionId, Switcher, WriterId, Zone};
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
 use pacer_ports::{Batch, Store, WriterRole};
 use serde_json::{Value, json};
@@ -65,6 +65,7 @@ impl World {
             names,
             about: About::new("0", "w1".to_owned(), &[]),
             token: TokenFile::of("/nowhere".as_ref()),
+            switcher: Box::new(Switcher::default),
             say: Box::new(|_| {}),
         });
         let world = Self { store, hub };
@@ -352,6 +353,7 @@ fn what_changed_is_told_until_a_revision() {
             to: Revision(to),
             topics: topics.iter().copied().collect(),
             oldest: None,
+            ends: None,
             looked,
         };
         let fresh = Freshness {

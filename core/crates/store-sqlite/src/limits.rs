@@ -5,6 +5,7 @@
 //! in is kept for each one, and changes when a link is learned. The latest of every
 //! series is then one step in an index for each, however many readings there are.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -12,6 +13,7 @@ use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, LIMIT_BUCKET_MS, LimitId, LimitModel,
     LimitReading, ProviderId, SessionId, UtcMs, settle_limits,
 };
+use pacer_ports::EndedLimit;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::counting::Writing;
@@ -21,6 +23,8 @@ use crate::{pack, said, texts};
 /// The fields of a reading with a column of their own, by their names in a record.
 const COLUMNS: [&str; 4] = ["at", "session", "fraction", "resets"];
 const VARIES: [&str; 3] = ["used", "left", "starts"];
+/// What is nearest to a minute is less than this from it.
+const HALF_A_MINUTE: i64 = 30_000;
 /// How many different things said to remember.
 const REMEMBERED: usize = 2_000;
 
@@ -439,6 +443,86 @@ pub fn open(db: &Connection, readings: &mut Readings, now: UtcMs) -> Result<Vec<
     }
     open.sort_by_cached_key(|reading| (reading.series(), reading.resets));
     Ok(open)
+}
+
+/// See [`pacer_ports::Views::ended_limits`].
+pub fn ended(
+    db: &Connection,
+    readings: &mut Readings,
+    time: &Range<UtcMs>,
+) -> Result<Vec<EndedLimit>> {
+    // All that is nearest to them.
+    let (from, to) = (
+        time.start.0.saturating_sub(HALF_A_MINUTE),
+        time.end.0.saturating_add(HALF_A_MINUTE),
+    );
+    // Of all there ever was, from the table as it lies: the index of the ends would have each
+    // looked up there by itself.
+    let sql = match time.start.0 {
+        i64::MIN => {
+            "SELECT n, series, resets, fraction FROM reading WHERE +resets >= ?1 AND +resets < ?2"
+        }
+        _ => "SELECT n, series, resets, fraction FROM reading WHERE resets >= ?1 AND resets < ?2",
+    };
+    let mut select = db.prepare_cached(sql)?;
+    let mut rows = select.query([from, to])?;
+    let mut windows: HashMap<(i64, UtcMs), f64> = HashMap::new();
+    let mut without = Vec::new();
+    let mut add = |series: i64, resets: i64, used: f64| {
+        let end = UtcMs(resets).nearest_minute();
+        if time.contains(&end) {
+            let highest = windows.entry((series, end)).or_insert(used);
+            *highest = used.max(*highest);
+        }
+    };
+    while let Some(row) = rows.next()? {
+        match row.get(3)? {
+            Some(used) => add(row.get(1)?, row.get(2)?, used),
+            // It may say how much was used and how much is left.
+            None => without.push(row.get::<_, i64>(0)?),
+        }
+    }
+    for n in without {
+        for stored in readings.all(db, select!("n = ?1"), &[&n])? {
+            let used = stored.reading.amount.used_fraction();
+            if let Some((used, resets)) = used.zip(stored.reading.resets) {
+                add(stored.series, resets.0, used);
+            }
+        }
+    }
+    // Every source has a series of its own for one limit, and each session while nobody knows
+    // whose it is.
+    let mut limits: HashMap<i64, LimitId> = HashMap::new();
+    let mut all: BTreeMap<(LimitId, UtcMs), f64> = BTreeMap::new();
+    for ((series, end), used) in windows {
+        let limit = match limits.entry(series) {
+            Entry::Occupied(known) => known.get().clone(),
+            Entry::Vacant(new) => new.insert(limit_of(db, series)?).clone(),
+        };
+        let highest = all.entry((limit, end)).or_insert(used);
+        *highest = used.max(*highest);
+    }
+    let all = all.into_iter().map(|((limit, ended), highest)| EndedLimit {
+        limit,
+        ended,
+        highest,
+    });
+    Ok(all.collect())
+}
+
+/// What [`limit_text`] was made of.
+fn limit_of(db: &Connection, series: i64) -> Result<LimitId> {
+    let mut select = db.prepare_cached("SELECT \"limit\" FROM series WHERE id = ?1")?;
+    let text = texts::read(db, select.query_row([series], |row| row.get(0))?)?;
+    let (provider, account, window, scope, scope_of) =
+        serde_json::from_str(&text).map_err(|_| UNREADABLE)?;
+    Ok(LimitId {
+        provider,
+        account,
+        window,
+        scope,
+        scope_of,
+    })
 }
 
 /// See [`pacer_ports::Views::limit_history`].
