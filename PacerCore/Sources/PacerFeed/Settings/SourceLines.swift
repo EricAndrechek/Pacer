@@ -49,8 +49,8 @@ public struct SourceLines: Equatable, Sendable {
     }
 
     /// The doctor's own words, up to the account's: "Account 0000ac3e: 5h 74%." A text that does
-    /// not begin so, as one of a newer engine's, stays as it is. The proper fix is the label in the
-    /// doctor's answer, which is the engine's to give.
+    /// not begin so, as one of a newer engine's, stays as it is. The doctor gives no names on purpose:
+    /// what it says gets pasted into issues.
     private static func named(_ text: String, _ seen: [DoctorAnswer.Account], _ accounts: [Accounts.Account]) -> String {
         for short in seen.map(\.name) {
             let start = "Account \(short): "
