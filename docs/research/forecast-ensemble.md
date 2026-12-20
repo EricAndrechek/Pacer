@@ -1,18 +1,19 @@
 # Forecast ensemble — a self-selecting tournament of predictors
 
-> Status: **foundation landed (pure, tested, offline-validated); not yet
-> wired to any displayed surface.** Originating idea (Eric): instead of
-> hand-picking one projection method, keep a set of algorithms, score each,
-> and use whichever is performing best — swapping dynamically as one starts
-> outperforming the others. This note records the design + what's built.
+*Why Pacer 0.9 let its forecast methods compete (June 2026), for whoever writes forecasts in Rust.
+What it became is in [`intelligence-engine.md`](intelligence-engine.md). The Swift code is in git, up
+to 0.9.23.*
+
+The idea: instead of picking one projection method by hand, keep a set of them, score each, and use
+the one that does best at the time.
 
 ## Why
 
-The predictions redesign (`docs/predictions-redesign.md`) proved that **no
+The predictions redesign ([`predictions-redesign.md`](predictions-redesign.md)) proved that **no
 single projection method wins everywhere** — naive beat the 2nd-derivative
 estimator for end-of-day/monthly, profiles beat naive, the estimator beat
 linear for the 7-day window. Those choices were made by hand, by backtesting
-on Eric's real store. The ensemble *systematizes and automates* that: run
+on one real store. The ensemble *systematizes and automates* that: run
 every candidate against the user's own realized history and let the data pick
 the winner, per surface, per user, re-evaluated as behavior drifts.
 
@@ -65,7 +66,7 @@ So the tournament reproduces the right choice with no human in the loop.
    (7932540, #64).
 2. **Wire it in (gated) — done by the engine.** The usage-intelligence engine
    (887ec2f, #65) selects per surface from its persisted record (53d9511, #66),
-   and the cards ask it (`docs/intelligence-engine.md`). Originally: have the
+   and the cards ask it ([`intelligence-engine.md`](intelligence-engine.md)). Originally: have the
    cards read "the selected forecaster for this surface" instead of a
    hardcoded method. Run the selector *offline /
    logging-only* first to confirm its live picks beat the hardcoded ones,
@@ -85,8 +86,6 @@ So the tournament reproduces the right choice with no human in the loop.
    winning (more history, or better features — stacking the simple
    forecasters' outputs as features is the obvious next lever).
 4. **Uncertainty — #203, closed (not planned).** The spread of candidate
-   predictions as a cheap interval ("$10.5k–$12k") is uncalibrated, so it is
-   not built. Calibrated bands are the engine's conformal ones, and they are
+   predictions as a cheap interval is uncalibrated, so it is not built. Calibrated bands are the engine's conformal ones, and they are
    shown one step in (hover, click, a detail sheet), never on a glanceable
-   surface: see AGENTS.md, "Forecasts and estimates: a point by default, the
-   range one step in".
+   surface (AGENTS.md, "Forecasts and estimates").

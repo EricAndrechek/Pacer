@@ -1,14 +1,13 @@
 # The usage-intelligence engine
 
-*Last rewritten overnight 2026-06-11 → 06-12. This is the reference for how
-Pacer's predictions work, why they work that way, and what the evidence is.
-Read this before touching anything under `PacerCore/Sources/PacerCore/Forecast/`.*
+*How Pacer 0.9 made its forecasts, in Swift, and what the evidence was: for whoever writes them in
+Rust. The code is not in the app any more (git has it, up to 0.9.23: `PacerCore/Forecast/`).*
 
 ## What problem this actually is
 
 Per-user, on-device forecasting of one person's Claude usage from **tiny,
 violent data**: ~50 active days (gaps are real $0 days), a 269× day-to-day
-cost spread ($5–$1,394), a 7× weekday/weekend activity regime, a strong
+cost spread, a 7× weekday/weekend activity regime, a strong
 diurnal shape, ~80 completed 5-hour rate-limit cycles, ~5 seven-day cycles,
 and exactly **one** historical cap-hit.
 
