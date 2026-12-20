@@ -5,7 +5,7 @@ import PacerUI
 import SwiftUI
 
 /// What Pacer opens with, the most urgent first: what happens now, how full the limits are, then
-/// what today, this week and the last 30 days were made of.
+/// what today, this week, the last 30 days and this month were made of.
 struct DashboardView: View {
     @State private var scope = UsageScope.shared
     @State private var modalRoot: PacerModalDestination?
@@ -21,7 +21,7 @@ struct DashboardView: View {
             // All at once: there are few cards, and one that is made as it comes into view makes
             // the scrolling stutter.
             lazy: false,
-            trailing: { LimitSourceChip(account: account).layoutShiftProbe("header") }
+            trailing: { HeaderChips(account: account).layoutShiftProbe("header") }
         ) {
             ForEach(why, id: \.whyNoAnswer) { FirstAnswer(trouble: $0) }
             // One place for both, as there is mostly no banner and then no gap for it either.
@@ -40,6 +40,24 @@ struct DashboardView: View {
     }
 
     private func openToday() { modalRoot = .day(DayKey.of(PacerClock.now)) }
+}
+
+/// What stands out about today, and where the limits are from, beside the title. With several the
+/// chips go on in a second row, each whole.
+private struct HeaderChips: View {
+    let account: String?
+    @State private var said = Answer<DashboardRemarks>()
+
+    var body: some View {
+        let remarks = said.isOfAnother ? [] : said.value?.remarks ?? []
+        FlowLayout {
+            ForEach(remarks) { RemarkChip(remark: $0) }
+            LimitSourceChip(account: account)
+        }
+        .reads($said, on: [.usage], for: account, atMostEvery: .seconds(60)) {
+            try await DashboardRemarks($0, account: $1)
+        }
+    }
 }
 
 /// "Acme · via oauth · 3m ago" beside the title, as it is about the whole page. Yellow when there
@@ -100,7 +118,7 @@ private struct TodayCards: View {
     }
 }
 
-/// The two cards about the days before.
+/// The three cards about the days before.
 private struct LastDaysCards: View {
     let account: String?
     let onDay: (String) -> Void
@@ -111,6 +129,7 @@ private struct LastDaysCards: View {
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
             WeeklyComparisonCard(days: days).layoutShiftProbe("weekly")
             DailyCostChartCard(last: days, onDay: onDay).layoutShiftProbe("daily-cost")
+            PacerMonthSummary(days?.month).layoutShiftProbe("month")
         }
         .opacity(last.isOfAnother ? 0.5 : 1)
         .unlessRefused(last.refusal)

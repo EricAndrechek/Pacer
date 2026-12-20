@@ -11,6 +11,8 @@ struct PaceColumn: View {
     let limit: PaceCard.Limit
     /// Nil where it is said elsewhere, or there is only one.
     let owner: PaceCard.Account?
+    /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
+    let past: String?
     @State private var hovering = false
     @State private var sharing = false
 
@@ -30,6 +32,13 @@ struct PaceColumn: View {
             }
             chips(now)
             chart(cycle, line)
+            // Held open, as it comes after the chart and everything below would move.
+            if cycle?.isAwaiting == false {
+                Text(past ?? " ")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { hovering = $0 }
@@ -146,10 +155,17 @@ struct PaceColumn: View {
             Chip(text: "·", systemImage: "circle", tint: .clear, size: .compact)
                 .hidden()
                 .accessibilityHidden(true)
-            if let burn = limit.burn(at: now) {
-                Chip(text: burn, systemImage: "arrow.up.right", tint: .secondary, size: .compact)
-                    .fixedSize()
-                    .help("Over the last 30 minutes of readings.")
+            HStack(spacing: 6) {
+                if let burn = limit.burn(at: now) {
+                    Chip(text: burn, systemImage: "arrow.up.right", tint: .secondary, size: .compact)
+                        .fixedSize()
+                        .help("Over the last 30 minutes of readings.")
+                }
+                if limit.isFull(at: now) {
+                    Chip(text: "at the limit", tint: UsageBand.red.color, size: .compact)
+                        .fixedSize()
+                        .help("You're at the top of this window — usage can't climb further until it resets.")
+                }
             }
         }
     }

@@ -113,7 +113,7 @@ import Testing
         let said = try await said { [draft] in try await $0.save(draft) }
         let home = NSHomeDirectory()
         #expect(said == [
-            #"PUT /v1/settings/collection/\#(draft.id) {"except":[],"inside":[],"name":"Mine","order":0,"projects":["p1"]}"#,
+            #"PUT /v1/settings/collection/\#(draft.id) {"except":[],"inside":[],"name":"Mine","order":5,"projects":["p1"]}"#,
             #"PUT /v1/settings/collection.folders/\#(draft.id) {"folders":["\#(home)/Code","/w/**/web-*"]}"#,
         ])
     }

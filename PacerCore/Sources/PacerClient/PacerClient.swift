@@ -59,8 +59,18 @@ public struct PacerClient: Sendable {
         try await answer("/v1/usage", question.parameters)
     }
 
+    /// Today and yesterday beside the days before them, of `account` or of all together.
+    public func usageCompared(account: String? = nil) async throws -> UsageCompared {
+        try await answer("/v1/usage/compared", [("account", account)])
+    }
+
     public func limits() async throws -> AllLimits {
         try await answer("/v1/limits")
+    }
+
+    /// How often each limit was nearly or fully used, of `account` or of every one.
+    public func limitCycles(account: String? = nil) async throws -> LimitCycles {
+        try await answer("/v1/limits/cycles", [("account", account)])
     }
 
     public func readings(_ question: ReadingsQuestion) async throws -> Readings {

@@ -4,6 +4,7 @@ import PacerCore
 @testable import PacerFeed
 import PacerTestSandbox
 import PacerUI
+import SwiftUI
 import Testing
 
 /// The Projects tab and the detail of a project, of the answers that the Rust tests check too and
@@ -51,6 +52,36 @@ import Testing
         #expect(tab.rows.map(\.extra.collections) == [["c1"], ["c2"], []])
         #expect(tab.rows[1].extra.lastActive == Date(timeIntervalSince1970: 1_792_090_800))
         #expect(tab.rows[1].color == pacerProjectColor(seed: "", hex: "#2f80ed"))
+    }
+
+    private func tab(projects: String = "[]", collections: String = "[]") throws -> ProjectsTab {
+        ProjectsTab(
+            used: try Recorded.read(answer(row("p1", cost: 1))),
+            projects: try Recorded.read(#"{"projects":\#(projects),"others":[],"pairs":[],"suggestions":[]}"#),
+            collections: try Recorded.read(#"{"collections":\#(collections)}"#))
+    }
+
+    /// The hash of what an older Pacer made it of, which the import took along.
+    @Test func aProjectKeepsItsColourUntilSomebodyChoosesAnother() throws {
+        func color(_ more: String) throws -> Color? {
+            try tab(projects: #"[{"id":"p1","name":"site","path":"/work/acme/site"\#(more)}]"#).rows[0].color
+        }
+        // FNV-1a of "/work/acme/old-site", its bits mixed as `pacerFNV1a` does.
+        let seed = #","colorSeed":"1528d6912e9d6793""#
+        #expect(try color(seed) == pacerProjectColor(seed: "/work/acme/old-site"))
+        #expect(try color(seed) != color(""))
+        #expect(try color("") == pacerProjectColor(seed: "/work/acme/site"))
+        #expect(try color(seed + ##","hex":"#2f80ed""##) == pacerProjectColor(seed: "", hex: "#2f80ed"))
+    }
+
+    @Test func collectionsAreListedWithTheNewestFirst() throws {
+        func collection(_ id: String, order: Int) -> String {
+            #"{"id":"\#(id)","name":"\#(id)","order":\#(order),"projects":[],"inside":[],"folders":[],"except":[],"holds":["p1"]}"#
+        }
+        let all = [collection("a", order: 1), collection("b", order: 2), collection("c", order: 2)]
+        let tab = try tab(collections: "[\(all.joined(separator: ","))]")
+        #expect(tab.collections.map(\.id) == ["b", "c", "a"])
+        #expect(tab.rows[0].extra.collections == ["b", "c", "a"])
     }
 
     @Test func aRangeBeginsWithItsFirstDay() async throws {

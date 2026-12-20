@@ -132,9 +132,12 @@ private struct TodayTile: View {
     let account: String?
     let onToday: () -> Void
     @State private var today = Answer<TodaysSum>()
+    /// Asked apart: the sum is needed each second, and this compares it with weeks of days.
+    @State private var pace = Answer<TodaysPace>()
 
     var body: some View {
         let shown = today.value
+        let remark = pace.isOfAnother ? nil : pace.value?.remark
         StripTile(label: "Today", onTap: onToday, tapHelp: "Open today's breakdown") {
             if let shown {
                 VStack(alignment: .leading, spacing: 8) {
@@ -146,11 +149,21 @@ private struct TodayTile: View {
                             .minimumScaleFactor(0.7)
                         PacerPricePendingMark(models: shown.used.unpricedModels, size: 13)
                     }
-                    Text("\(pacerTokens(Int64(shown.used.tokens))) tokens")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help("\(pacerTokensExact(Int64(shown.used.tokens))) tokens")
+                    // Always as high as a chip: it comes after the number, and all the cards below
+                    // would move down with it.
+                    ZStack(alignment: .leading) {
+                        Chip(text: "·", systemImage: "circle", tint: .clear, size: .compact)
+                            .hidden()
+                            .accessibilityHidden(true)
+                        HStack(spacing: 6) {
+                            if let remark { RemarkChip(remark: remark, size: .compact).fixedSize() }
+                            Text("\(pacerTokens(Int64(shown.used.tokens))) tokens")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .help("\(pacerTokensExact(Int64(shown.used.tokens))) tokens")
+                        }
+                    }
                     Spacer(minLength: 0)
                     if let budget = shown.budgetUSD { BudgetBar(spent: shown.used.costUSD, budget: budget) }
                 }
@@ -160,6 +173,17 @@ private struct TodayTile: View {
         .unlessRefused(today.refusal)
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
+        .reads($pace, on: [.usage], for: account, atMostEvery: .seconds(30)) { try await TodaysPace($0, account: $1) }
+    }
+}
+
+/// What stands out, as a chip with its sentence behind it.
+struct RemarkChip: View {
+    let remark: Remark
+    var size: Chip.Size = .regular
+
+    var body: some View {
+        Chip(text: remark.text, systemImage: remark.symbol, tint: remark.tint, size: size).help(remark.help)
     }
 }
 

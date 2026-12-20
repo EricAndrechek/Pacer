@@ -16,10 +16,12 @@ struct PaceChartCard: View {
     /// Nothing shows it: it is what `card` need not ask for again.
     @State private var lines = PaceLines()
     @State private var used = Answer<AccountsUsed>()
+    @State private var past = Answer<PastCycles>()
 
     var body: some View {
         let shown = card.value
         let turns = used.value
+        let cycles = past.value
         let isLoading = shown == nil && card.trouble == nil
         PacerCard("Rate-limit pace") {
             if let shown, shown.hasReading {
@@ -28,7 +30,8 @@ struct PaceChartCard: View {
                         PaceAccountHeader(account: account, used: turns?.byId[id])
                     }
                 } cell: { limit, arrangement in
-                    PaceColumn(limit: limit, owner: Self.owner(of: limit, in: shown, arrangement))
+                    PaceColumn(limit: limit, owner: Self.owner(of: limit, in: shown, arrangement),
+                               past: cycles?.byLimit[limit.id])
                 }
                 .modifier(RememberedHeight(scope: shown.scope))
             } else if shown != nil {
@@ -47,7 +50,7 @@ struct PaceChartCard: View {
             }
         } footer: {
             if shown.map(\.hasScoped) ?? RememberedHeight.lastHadScoped(scope: scope) {
-                Text("Per-model windows Anthropic reports for this account. A dot marks the window currently in effect.")
+                Text("Per-model windows Anthropic reports for this account, shown the same way as the 5-hour and 7-day pace: used, an even pace by now, and how past cycles ended. A dot marks the window currently in effect.")
             }
         }
         .opacity(card.isOfAnother ? 0.5 : 1)
@@ -61,6 +64,10 @@ struct PaceChartCard: View {
             try await PaceCard($0, scope: $1, lines: lines)
         }
         .background {
+            // It moves only when a window ends.
+            Color.clear.reads($past, on: [.limits, .accounts], for: scope, atMostEvery: .seconds(300)) {
+                try await PastCycles($0, account: $1)
+            }
             // Only the headers of several accounts say it.
             if (shown?.accounts.count ?? 0) > 1 {
                 Color.clear.reads($used, on: [.usage, .accounts], for: true, atMostEvery: .seconds(60)) { daemon, _ in

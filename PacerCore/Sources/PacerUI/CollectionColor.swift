@@ -88,24 +88,18 @@ func pacerRidge(_ hue: Double) -> (l: Double, c: Double) {
 /// impossible. An independent hash slice adds a light/deep jitter so two
 /// identities that land on nearby hues still separate (light vs deep teal).
 public func pacerGeneratedColor(_ seed: String) -> Color {
-    let g = pacerGeneratedComponents(seed)
-    return pacerOKLCH(l: g.l, c: g.c, hueDegrees: g.hue)
+    pacerGeneratedColor(hash: pacerFNV1a(seed))
 }
 
-/// The pre-de-collision OKLCH components for a generated seed. Continuous
-/// hue from the hash; lightness+chroma from the pretty ridge; a hue-safe
-/// light/deep jitter from an independent hash slice. Returned as parts so
-/// both the `Color` and its OKLab coordinates (for perceptual-distance
-/// checks in `pacerDistinctColors`) come from one place.
-private func pacerGeneratedComponents(_ seed: String) -> (hue: Double, l: Double, c: Double) {
-    let h = pacerFNV1a(seed)
+/// The same of the hash of an identity (`pacerFNV1a`), where that is all that is known of it.
+public func pacerGeneratedColor(hash h: UInt64) -> Color {
     let hue = Double(h % 360)
     let (l, c) = pacerRidge(hue)
     var lift = [-0.055, 0.0, 0.055][Int((h / 360) % 3)]
     // Never *darken* the already-light yellow band — that re-introduces the
     // mustard/olive mud a flat scheme suffers from. Lightening is always safe.
     if l > 0.76 && lift < 0 { lift = 0 }
-    return (hue, l + lift, c)
+    return pacerOKLCH(l: l + lift, c: c, hueDegrees: hue)
 }
 
 /// FNV-1a 64-bit hash with a murmur-style avalanche finalizer. The

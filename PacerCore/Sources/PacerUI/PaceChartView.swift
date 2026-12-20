@@ -297,9 +297,11 @@ private struct AxisModifier: ViewModifier {
     @AxisContentBuilder
     private var xAxisMarks: some AxisContent {
         let isShortCycle = durationSeconds <= 6 * 3600
+        let ticks = self.ticks
         AxisMarks(values: ticks) { value in
             AxisValueLabel(centered: !isShortCycle) {
-                if let d = value.as(Date.self) {
+                if let d = value.as(Date.self),
+                   PaceChartView.axisHasLabel(at: d, of: ticks, durationSeconds: durationSeconds) {
                     Text(isShortCycle
                         ? pacerHour(d, style: .compact)
                         : pacerWeekdayShort(d))
@@ -334,6 +336,15 @@ public extension PaceChartView {
     /// this reason and has done for a while; this is the same rule for the one
     /// axis that did not have it.
     nonisolated static let tickEdgeMargin = 0.08
+
+    /// Whether a tick has its label. In a long window a day's name is under the middle of its day, and
+    /// the reset cuts the last day off, so that one has none.
+    ///
+    /// Said here and not left to the chart: built with the macOS 26 SDK it leaves that label out by
+    /// itself, and built with the 27 one it pushes it in beside the day before.
+    nonisolated static func axisHasLabel(at tick: Date, of ticks: [Date], durationSeconds: TimeInterval) -> Bool {
+        durationSeconds <= 6 * 3600 || tick != ticks.last
+    }
 
     /// The x-axis ticks for a cycle: hourly inside a short window, midnight
     /// inside a long one, with any tick too close to the reset dropped.

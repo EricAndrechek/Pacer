@@ -1,0 +1,119 @@
+import Foundation
+import PacerClient
+import PacerCore
+import PacerUI
+import SwiftUI
+
+// What stands out in how much was used, as a chip says it. There are few, and each is there only
+// when it is clearly so: with many, nobody would read them.
+
+/// A chip, and the sentence behind it.
+public struct Remark: Equatable, Sendable, Identifiable {
+    public let text: String
+    public let symbol: String
+    public let tint: Color
+    public let help: String
+
+    public var id: String { text }
+}
+
+/// The chips beside the dashboard's title.
+public struct DashboardRemarks: Equatable, Sendable {
+    public let remarks: [Remark]
+
+    public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now,
+                calendar: Calendar = .current) async throws {
+        let first = DayKey.of(calendar.date(byAdding: .day, value: -6, to: now) ?? now, in: calendar)
+        let week = try await daemon.usage(UsageQuestion(
+            from: .day(first), grain: .day, by: [.model], only: .ofAccount(account))).rows
+        let today = week.filter { $0.date == DayKey.of(now, in: calendar) }
+        let yesterday = try await daemon.compared(account: account)?.yesterday
+        remarks = [yesterday.flatMap(Self.rank), Self.premium(today, week: week), Self.cache(today)].compactMap(\.self)
+    }
+
+    /// Yesterday, when it was among the three that cost most or in the top tenth.
+    private static func rank(_ yesterday: UsageCompared.Yesterday) -> Remark? {
+        let (rank, of) = (yesterday.rank, yesterday.of)
+        guard of >= 14, rank <= max(3, of / 10) else { return nil }
+        let weeks = max(1, SafeInt.value(Double(of) / 7, rounding: .toNearestOrAwayFromZero))
+        return Remark(
+            text: "Yesterday: \(ordinal(rank))-highest in \(weeks)w", symbol: "chart.bar.fill",
+            tint: rank == 1 ? .orange : .secondary,
+            help: "\(pacerCostExact(yesterday.costUSD)) — higher than \(of - rank) of your \(of) tracked days.")
+    }
+
+    private static func ordinal(_ number: Int) -> String {
+        let format = NumberFormatter()
+        // As the words around it.
+        format.locale = Locale(identifier: "en_US")
+        format.numberStyle = .ordinal
+        return format.string(from: NSNumber(value: number)) ?? "\(number)"
+    }
+
+    /// Most of a day's cost is of the dear models, and Sonnet was used this week. To somebody who
+    /// never tried it nothing is said.
+    private static func premium(_ today: [Usage.Row], week: [Usage.Row]) -> Remark? {
+        func has(_ names: [String], _ row: Usage.Row) -> Bool {
+            let model = row.model?.lowercased() ?? ""
+            return names.contains(where: model.contains)
+        }
+        let cost = today.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        let dear = today.filter { has(["opus", "fable", "mythos"], $0) }.reduce(0) { $0 + ($1.costUSD ?? 0) }
+        guard cost >= 5, dear / cost >= 0.7, week.contains(where: { has(["sonnet"], $0) && $0.tokens > 0 })
+        else { return nil }
+        return Remark(
+            text: "Mostly premium models", symbol: "cpu", tint: .orange,
+            help: "Sonnet 4.6 handles most coding tasks at a fraction of the per-token cost of Opus, Fable, or Mythos. "
+                + "Today's premium-model spend so far: \(pacerCost(dear)).")
+    }
+
+    /// A day of Claude Code reads 97 to 99% of its prompts from the cache, as each turn writes only
+    /// what is new.
+    private static func cache(_ today: [Usage.Row]) -> Remark? {
+        // Of what an agent does not say, nobody knows whether a cache served it.
+        let tokens = today.filter { $0.inputMixed == nil }.reduce(TokenBreakdown.zero) { $0 + $1.breakdown.tokens }
+        guard tokens.all >= 100_000, let ratio = tokens.cacheHitRatio, ratio < 0.9 else { return nil }
+        return Remark(
+            text: "Low cache hit rate", symbol: "bolt.horizontal", tint: .yellow,
+            help: "The cache expires after 5 idle minutes (an hour on the 1-hour tier), "
+                + "so long pauses between turns write the whole context again.")
+    }
+}
+
+/// What today cost so far beside the same day of the weeks before, by this hour.
+public struct TodaysPace: Equatable, Sendable {
+    /// Nil where there are too few such days.
+    public let remark: Remark?
+
+    public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now,
+                calendar: Calendar = .current) async throws {
+        let day = now.formatted(Date.FormatStyle(timeZone: calendar.timeZone).weekday(.wide))
+        remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, on: day) }
+    }
+
+    private static func remark(_ today: UsageCompared.Today, on day: String) -> Remark? {
+        guard today.ratio > 0 else { return nil }
+        let isLess = today.ratio <= 0.7 && today.costUSD > 1
+        guard today.ratio >= 1.3 || isLess else {
+            return Remark(
+                text: "on your usual \(day) pace", symbol: "equal", tint: .secondary,
+                help: "Spend so far vs the median spend by this hour on your \(day)s")
+        }
+        let times = String(format: today.ratio >= 10 ? "%.0f×" : "%.1f×", today.ratio)
+        return Remark(
+            text: "\(times) usual \(day) spend", symbol: isLess ? "arrow.down.right" : "arrow.up.right",
+            tint: isLess ? .green : today.ratio >= 3 ? .red : .orange,
+            help: "Dollars spent so far today vs the median spent by this hour on your \(day)s")
+    }
+}
+
+private extension PacerClient {
+    /// Nil from an engine that does not know the question yet, which is no trouble of what asks it.
+    func compared(account: String?) async throws -> UsageCompared? {
+        do {
+            return try await usageCompared(account: account)
+        } catch PacerClientError.notFound {
+            return nil
+        }
+    }
+}

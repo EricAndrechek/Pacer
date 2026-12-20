@@ -122,7 +122,23 @@ public struct Projects: Decodable, Sendable, Equatable {
         public let also: [String]?
         /// Its colour, if somebody chose one.
         public let hex: String?
+        /// What its colour was made of before the import, so that it keeps it.
+        public let colorSeed: ColorSeed?
         public let budget: Budget?
+    }
+
+    /// A hash of what a project was first known by, which can be an address and is not told.
+    public struct ColorSeed: Decodable, Sendable, Equatable {
+        public let hash: UInt64
+
+        public init(from decoder: any Decoder) throws {
+            let said = try decoder.singleValueContainer()
+            // In hexadecimal digits, as a number this large is another one after some readers.
+            guard let hash = UInt64(try said.decode(String.self), radix: 16) else {
+                throw DecodingError.dataCorruptedError(in: said, debugDescription: "No hash")
+            }
+            self.hash = hash
+        }
     }
 
     public struct Other: Decodable, Sendable, Equatable, Identifiable {

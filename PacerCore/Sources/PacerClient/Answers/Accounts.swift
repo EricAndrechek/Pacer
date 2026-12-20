@@ -5,7 +5,7 @@ public struct Accounts: Decodable, Sendable, Equatable {
     public let generatedAt: Date
     /// Nil while somebody is signed in of whom nobody knows who it is.
     public let activeAccountId: String?
-    /// Whether several are used at once: `sequential` or `parallel`.
+    /// Whether sessions of several can run at once: `concurrent`, or else `sequential`.
     public let parallelism: String?
     public let accounts: [Account]
 

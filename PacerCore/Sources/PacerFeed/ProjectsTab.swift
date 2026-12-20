@@ -22,7 +22,7 @@ public struct ProjectsTab: Equatable, Sendable {
     /// Every project that was used, the most expensive first. The id is the daemon's, and
     /// `Usage.unknown` where nobody knows the project.
     public let rows: [Row]
-    /// As they are listed.
+    /// The newest first.
     public let collections: [Collection]
 
     public struct Collection: Equatable, Sendable, Identifiable {
@@ -62,9 +62,10 @@ public struct ProjectsTab: Equatable, Sendable {
 
     init(used: Usage, projects: Projects, collections: Collections) {
         let known = Dictionary(projects.projects.map { ($0.id, $0) }) { first, _ in first }
+        let collections = collections.newestFirst
         rows = used.rows.map { row in
             let project = row.project.flatMap { known[$0] }
-            let holding = collections.collections.filter { $0.holds.contains(row.project ?? "") }
+            let holding = collections.filter { $0.holds.contains(row.project ?? "") }
             let amounts = row.breakdown
             return Row(
                 id: row.project ?? Usage.unknown, label: project?.name ?? Usage.unknown,
@@ -83,13 +84,12 @@ public struct ProjectsTab: Equatable, Sendable {
             let held = rows.filter { holds.contains($0.id) }
             return (held.count, held.reduce(0) { $0 + $1.cost }, held.reduce(0) { $0 + $1.tokens.all })
         }
-        let all = collections.collections
-        self.collections = all.map { collection in
+        self.collections = collections.map { collection in
             let holds = Set(collection.holds)
             let whole = sum(of: holds)
             var parts: [Part] = []
             var rest = holds
-            for inner in all where collection.inside.contains(inner.id) && whole.costUSD > 0 {
+            for inner in collections where collection.inside.contains(inner.id) && whole.costUSD > 0 {
                 let cost = sum(of: Set(inner.holds)).costUSD
                 parts.append(Part(id: inner.id, name: inner.name, color: pacerCollectionColor(inner),
                                   costUSD: cost, share: cost / whole.costUSD))
@@ -143,7 +143,7 @@ public struct ProjectExtra: PacerUsageExtra, Equatable, Sendable {
     public let place: ProjectPlace?
     /// Its folder on this computer.
     public let path: String?
-    /// The collections that hold it, as they are listed.
+    /// The collections that hold it, the newest first.
     public let collections: [String]
 
     public func sortKey(forColumn id: String) -> PacerUsageSortKey? {
@@ -170,11 +170,20 @@ public extension Projects.Project {
     }
 }
 
-/// The chosen colour, or one made of what is the same wherever the project is: its repository's
-/// address, or else its folder.
+/// The chosen colour, or else the one that it had in an older Pacer, or one made of what is the same
+/// wherever the project is: its repository's address, or else its folder.
 func pacerProjectColor(_ project: Projects.Project?) -> Color {
-    pacerProjectColor(seed: project?.repository ?? project?.path ?? project?.id ?? Usage.unknown,
-                      hex: project?.hex)
+    if let project, project.hex == nil, let seed = project.colorSeed { return pacerGeneratedColor(hash: seed.hash) }
+    return pacerProjectColor(seed: project?.repository ?? project?.path ?? project?.id ?? Usage.unknown,
+                             hex: project?.hex)
+}
+
+extension Collections {
+    /// As every list of them is, in the order of older Pacers too, whose numbers the import took over:
+    /// the one that was made last has the largest.
+    var newestFirst: [Collection] {
+        collections.sorted { $0.order != $1.order ? $0.order > $1.order : $0.name < $1.name }
+    }
 }
 
 extension Collections.Collection {

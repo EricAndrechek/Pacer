@@ -25,12 +25,15 @@ public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
     public let group: String
     /// Of one model, not of the account.
     public let isScoped: Bool
+    /// Of those of one model, the one that binds now, as the server last said it. Never one of the
+    /// account's two: what the server says of those is not what the dot means.
+    public let isActive: Bool
 
     public var id: String { key }
 
     public init(
         key: String, displayName: String, usedPercentage: Double?, sampledAt: Date? = nil,
-        resetsAt: Date?, duration: TimeInterval, group: String, isScoped: Bool
+        resetsAt: Date?, duration: TimeInterval, group: String, isScoped: Bool, isActive: Bool = false
     ) {
         self.key = key
         self.displayName = displayName
@@ -40,6 +43,7 @@ public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
         self.duration = duration
         self.group = group
         self.isScoped = isScoped
+        self.isActive = isScoped && isActive
     }
 
     /// Where this window sits in the sorted run — reusing the dashboard's

@@ -38,7 +38,7 @@ public struct History: Equatable, Sendable {
 
     public init(_ daemon: PacerClient, _ question: Question, now: Date = PacerClock.now) async throws {
         range = question.range
-        let all = try await daemon.collections().collections
+        let all = try await daemon.collections().newestFirst
         let chosen = question.collection.flatMap { id in all.first { $0.id == id } }
         collections = all.map { .init(id: $0.id, name: $0.name, hue: pacerCollectionColor($0), cost: nil) }
         collection = chosen?.id

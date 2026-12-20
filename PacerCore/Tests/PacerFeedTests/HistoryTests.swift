@@ -51,7 +51,8 @@ import Testing
         #expect(history.months.map(\.id) == ["2026-12"])
         #expect(history.monthsCost == 5)
         #expect(history.collection == nil)
-        #expect(history.collections.map(\.name) == ["Acme", "Nothing yet"])
+        // The one that was made last is the first.
+        #expect(history.collections.map(\.name) == ["Nothing yet", "Acme"])
     }
 
     @Test func aLifetimeHasNoBeginningAndBeginsWithItsFirstDay() async throws {

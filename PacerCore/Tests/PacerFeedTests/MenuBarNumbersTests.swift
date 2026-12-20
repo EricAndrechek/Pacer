@@ -31,10 +31,11 @@ import Testing
         """
     }
 
-    private static func window(_ identity: String, _ label: String, _ group: String, _ used: Double) -> String {
+    private static func window(_ identity: String, _ label: String, _ group: String, _ used: Double,
+                               isActive: Bool? = nil) -> String {
         """
         {"identity":"\(identity)","label":"\(label)","group":"\(group)","usedPercent":\(used),
-        "sampledAt":"2026-10-15T19:58:00Z"}
+        "sampledAt":"2026-10-15T19:58:00Z"\(isActive.map { #","isActive":\#($0)"# } ?? "")}
         """
     }
 
@@ -90,6 +91,18 @@ import Testing
         #expect(byId.last?.displayName == "Fable 5")
     }
 
+    /// The dot beside the one of one model that binds now, as in 0.9: never beside the account's two,
+    /// whatever the server says of those, and not where only a session told of it.
+    @Test func ofThoseOfOneModelTheOneThatBindsIsMarked() async throws {
+        let fable = Self.window("weekly_scoped|Fable|", "Fable", "weekly", 49, isActive: true)
+        let opus = Self.window("weekly_scoped|Opus|", "Opus", "weekly", 20, isActive: false)
+        let told = Self.window("seven_day_overage_included|claude-sonnet-5|", "claude-sonnet-5", "weekly", 9)
+        let week = Self.window("seven_day", "7-day", "weekly", 12, isActive: true)
+        let items = try await items(#""scoped":[\#(fable),\#(opus),\#(told)],"sevenDay":\#(week)"#)
+        #expect(Dictionary(uniqueKeysWithValues: items.map { ($0.displayName, $0.isActive) })
+            == ["7-day": false, "Fable": true, "Opus": false, "Sonnet 5": false])
+    }
+
     // MARK: - Today
 
     private static func usage(_ rows: [String]) -> String {
@@ -133,8 +146,14 @@ import Testing
     // MARK: - The accounts in the menu
 
     private func blocks(_ accounts: String, scope: String? = nil) async throws -> ([MenuBlock], [String]) {
-        try await asking({ request in
-            request.answer(body: request.path == "/v1/accounts" ? accounts : Self.recorded("snapshot.json"))
+        let week = Self.window("seven_day", "7-day", "weekly", 12)
+        let limits = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"account":"c","limits":{"sevenDay":\#(week)}}]}"#
+        return try await asking({ request in
+            switch request.path {
+            case "/v1/accounts": request.answer(body: accounts)
+            case "/v1/limits": request.answer(body: limits)
+            default: request.answer(body: Self.recorded("snapshot.json"))
+            }
         }) { try await MenuBlock.read($0, .init(scope: scope, opening: 1)) }
     }
 
@@ -172,10 +191,28 @@ import Testing
         #expect(questions.last == "/v1/snapshot?account=b")
     }
 
-    @Test func accountsThatAreWorkedOnAtOnceHaveABlockEach() async throws {
+    /// The daemon's order, and one question for the limits of all of them.
+    @Test func whereSessionsHaveLoginsOfTheirOwnEveryAccountHasABlock() async throws {
+        let (blocks, questions) = try await blocks(
+            Self.accounts("concurrent", [("b", false, 0), ("a", true, 1), ("c", false, 2)]), scope: "b")
+        #expect(blocks.map(\.id) == ["b", "a", "c"])
+        #expect(blocks.map(\.name) == ["Login b", "Login a", "Login c"])
+        #expect(blocks.map(\.signedIn) == [nil, true, nil])
+        // One that was never read has its bars without a number, and Ultra has no session.
+        #expect(blocks.map { $0.windows.map(\.usedPercentage) } == [[nil, nil], [nil, nil], [12]])
+        #expect(questions == ["/v1/accounts", "/v1/limits"])
+    }
+
+    @Test func elseThoseThatAreWorkedOnAtOnce() async throws {
         let (blocks, _) = try await blocks(
-            Self.accounts("concurrent", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
+            Self.accounts("sequential", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
         #expect(blocks.map(\.id) == ["a", "c"])
         #expect(blocks.map(\.signedIn) == [true, nil])
+    }
+
+    @Test func oneAccountNeedsNoNameWithLoginsOfTheirOwnEither() async throws {
+        let (blocks, questions) = try await blocks(Self.accounts("concurrent", [("a", true, 1)]))
+        #expect(blocks.map(\.name) == [nil])
+        #expect(questions == ["/v1/accounts", "/v1/snapshot"])
     }
 }

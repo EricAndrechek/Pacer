@@ -128,13 +128,22 @@ private struct LimitRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(window.barLabel)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(.secondary)
-                .tracking(0.4)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: 38, alignment: .leading)
+            HStack(spacing: 3) {
+                // Of the limits of single models, the one that stops somebody now.
+                if window.isActive {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 5, height: 5)
+                        .pacerToolTip("Currently in effect")
+                }
+                Text(window.barLabel)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .tracking(0.4)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(width: 38, alignment: .leading)
             PacerFuelBar(reading: fuel.filled, pace: fuel.pace)
             value.frame(minWidth: 44, alignment: .trailing)
         }

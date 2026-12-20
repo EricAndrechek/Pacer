@@ -50,4 +50,17 @@ struct PaceAxisTicksTests {
         let kept = ticks(cycleStart: start, duration: 7 * 86_400)
         #expect(kept.count == 6)   // Sep 2…7; Sep 8's midnight is past the reset
     }
+
+    /// The reset cuts the last day off. Its label would be pushed in beside the one before.
+    @Test func theDayOfTheResetHasALineAndNoName() {
+        let start = calendar.date(from: DateComponents(
+            year: 2026, month: 9, day: 1, hour: 16, minute: 0))!
+        let week = ticks(cycleStart: start, duration: 7 * 86_400)
+        let named = week.filter { PaceChartView.axisHasLabel(at: $0, of: week, durationSeconds: 7 * 86_400) }
+        #expect(week.map { calendar.component(.day, from: $0) } == [2, 3, 4, 5, 6, 7, 8])
+        #expect(named == Array(week.dropLast()))
+        // An hour's name is beside its line, which is far enough from the reset.
+        let hours = ticks(cycleStart: start, duration: 5 * 3600)
+        #expect(hours.allSatisfy { PaceChartView.axisHasLabel(at: $0, of: hours, durationSeconds: 5 * 3600) })
+    }
 }
