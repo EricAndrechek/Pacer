@@ -1,19 +1,9 @@
 import Foundation
 import ServiceManagement
 
-/// Wraps `SMAppService.mainApp` — the modern Apple-blessed API for
-/// "register the app to open at login." Replaces the old
-/// `SMAppService.agent`-based installer that managed a separate
-/// LaunchAgent for the retired `PacerDaemon` binary.
-///
-/// **Why mainApp, not agent**: agent registration assumes a separate
-/// helper binary embedded in `Contents/Library/LaunchServices/`.
-/// Pacer no longer has one — collection runs inside the main app
-/// process. `SMAppService.mainApp.shared` registers the app *itself*
-/// for login-time launch, which is the right primitive when the app
-/// is its own background service. Stats and Raycast use this same
-/// shape (visible as `Library/LoginItems/<helper>.app` in their
-/// bundles when registered).
+/// "Open Pacer at Login": the app itself as a login item, through
+/// `SMAppService.mainApp`. The engine, which counts whether or not the app is
+/// open, is a login item of its own (`BackgroundAgent`).
 ///
 /// **Pacer never registers on its own initiative.** The user has to flip
 /// "Open at Login" in Settings explicitly. This matches the project's

@@ -3,6 +3,10 @@
 What Pacer's forecasting research left behind, where each piece lives now, and
 how to get it back. Nothing here ships in the app; what shipped is linked.
 
+**"Ships" below means Pacer 0.9.** Its engine was in Swift; the last state is
+the tag `v0.9.23`. Pacer 1.0 has no forecasts until they are written in Rust,
+and this folder is what they will be written from.
+
 **The rule (owner, 2026-12-04).** Everything worth keeping lives in `main`:
 
 - **Public-safe material is committed:** code, configs, the models agents
@@ -23,7 +27,7 @@ backed up by git: `git clean -x` (or `-X`) in the main checkout deletes it.
 
 | Item | When | Public, in git | Status | Private data (`research/private/`) |
 |---|---|---|---|---|
-| [Replay harness](harness/README.md) | Oct 2026 onward | `research/harness/` | in use for sweeps; the weekly LaunchAgent was retired 2026-12-04 | none: reads a clone of the live store |
+| [Replay harness](harness/README.md) | Oct 2026 onward | `research/harness/` | for sweeps; the weekly check was retired 2026-12-04 | none: reads a clone of 0.9's store |
 | [Prediction lab](#prediction-lab-researchlab) | 20–24 Oct 2026 | `research/lab/` | parked; its findings shipped through the live meter and the arena | none kept (snapshot dropped); branch history in `git-bundles/` |
 | [Forecast arena, rounds 1 and 1b](#forecast-arena-researcharena) | 24–26 Oct 2026 | `research/arena/` | contenders shipped on-device (#356); prospective re-run open | `pacer-arena/` (937 MB) |
 | [Agent fleet, generations 1 and 2](#agent-fleet-generations-1-and-2) | 24–26 Oct 2026 | `research/arena/models/g1-*`, `g2-*`, `research/arena/fleet/generations/` | models imported and scored | `arena-fleet/` (193 MB) |

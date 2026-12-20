@@ -98,7 +98,7 @@ private struct NowTile: View {
                 .foregroundStyle(.tertiary)
             }
         } else {
-            Text("No samples yet. This tile lights up as Claude Code activity hits the store.")
+            Text("Nothing yet. This tile fills in once you use Claude Code.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

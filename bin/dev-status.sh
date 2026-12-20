@@ -9,10 +9,6 @@ LOG_DIR="$HOME/Library/Logs/Pacer"
 ENGINE_DIR="$HOME/Library/Application Support/pacer-core"
 ENGINE_LABEL="com.ericandrechek.pacer.engine"
 
-# Of the Swift daemon that Pacer had long ago.
-LEGACY_DEV_LABEL="com.ericandrechek.pacer.daemon.dev"
-LEGACY_SMAPP_LABEL="com.ericandrechek.pacer.daemon"
-
 bold() { printf "\033[1m%s\033[0m\n" "$1"; }
 ok()   { printf "  \033[32mok\033[0m  %s\n" "$1"; }
 warn() { printf "  \033[33m??\033[0m  %s\n" "$1"; }
@@ -52,19 +48,6 @@ else
 fi
 if [ -d "${ENGINE_DIR}" ]; then
     ok "its data: $(du -sh "${ENGINE_DIR}" 2>/dev/null | cut -f1 | tr -d ' ') in ${ENGINE_DIR}"
-fi
-
-echo
-bold "Migration check (legacy daemon should NOT be present)"
-legacy_found=0
-for label in "${LEGACY_DEV_LABEL}" "${LEGACY_SMAPP_LABEL}"; do
-    if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
-        fail "${label} is still registered — run 'make reinstall' to clean up"
-        legacy_found=1
-    fi
-done
-if [ ${legacy_found} -eq 0 ]; then
-    ok "no legacy daemon registrations"
 fi
 
 # Logs

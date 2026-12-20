@@ -226,7 +226,6 @@ final class DashboardWindow {
                     + (front.localizedName ?? "the frontmost app"))
             }
         }
-        PacerWindowVisibility.shared.setMainWindowVisible(hasWindow)
         AppPresenceTracker.shared.refresh()
     }
 

@@ -7,13 +7,14 @@ const commands = [
   ['report', 'Every window for the account this session is signed into, then a line about your other logins.'],
   ['accounts', 'Every login: its plan, the sessions drawing on it, its windows, and whether it has room.'],
   ['sessions', 'Where the live Claude Code sessions are, with their branches.'],
+  ['usage', 'Tokens and cost, by day, month, model, project, session and more.'],
   ['json', 'The same as report, for scripts.'],
   ['gate', 'Read Pacer once and write a verdict for this run: go (exit 0) or pause (exit 10).'],
   ['status', 'Read that verdict: a file read, cheap enough for every subagent. A stale one is re-gated, by one reader for all.'],
   ['wait', 'Block until there is room again, then exit 0. Exit 20 when the reset is further out than a wait sleeps through (6 hours).'],
   ['safecap', 'The limit gate applies to each window, one per line, for scripts.'],
   ['mode', 'Show the pacing mode and where it came from, or set it for this session.'],
-  ['feedback "…"', 'Tell Pacer’s makers of a wrong verdict or a missing option. Keys, emails and home folders are taken out; --local keeps it on your Mac.'],
+  ['feedback "…"', 'Tell Pacer’s makers of a wrong verdict or a missing option. Names, keys and home folders are taken out; --local keeps it on your Mac.'],
 ];
 
 const exits = [
@@ -23,7 +24,7 @@ const exits = [
   ['3', 'status: the verdict is unknown or stale. Proceed, and say so.'],
   ['2', 'No Pacer on this Mac. No signal, not no budget: proceed ungated.'],
   ['4', 'Pacer answered that it cannot say, and why. The run is not paced: tell the user.'],
-  ['1', 'A --window that matches nothing.'],
+  ['1', 'A wrong option, such as a --window that matches nothing.'],
 ];
 ---
 
@@ -52,16 +53,16 @@ const exits = [
       <h2 id="install">Set it up</h2>
       <ul>
         <li>
-          <strong>The plugin:</strong> turn it on in Pacer's Settings → Integrations, which shows what it adds to Claude
-          Code's settings first. Every session then stops by itself before a limit, subagents and
+          <strong>The plugin:</strong> turn it on in Set Up, or later in Settings → Integrations. Both show first what they
+          add to Claude Code's settings. Every session then stops by itself before a limit, subagents and
           <code>claude -p</code> included, with nothing to add to your <code>CLAUDE.md</code>. Or get it from GitHub:
         </li>
       </ul>
       <pre>claude plugin install pacer --marketplace EricAndrechek/Pacer</pre>
       <ul>
         <li>
-          <strong>The command:</strong> a Homebrew install puts <code>pacer</code> on your PATH. With the download, use
-          Settings → Integrations → Command line. The plugin finds Pacer either way.
+          <strong>The command:</strong> a Homebrew install puts <code>pacer</code> on your PATH. With the download, it is a
+          switch in Set Up and in Settings → Integrations. The plugin finds Pacer either way.
         </li>
       </ul>
     </section>
@@ -124,16 +125,15 @@ pace: GO — 5h 40%, 7d 32% (safe limit 5h 96%, 7d 99%).</pre>
     <section aria-labelledby="report">
       <h2 id="report">Seeing the numbers</h2>
       <p>
-        <code>pacer report</code> shows every window for the account you're on. A whole number is Anthropic's reading; a
-        decimal is Pacer's estimate since that reading.
+        <code>pacer report</code> shows every window for the account you're on, as Anthropic said it last.
       </p>
       <pre class="wide"><span class="dim">$</span> pacer report
-5h         15.6% est · read 15% 1m ago · +33%/h now (+0 avg) · resets in 4h 48m  (Thu 6:39 PM)
-7d           81% used · +7%/h now (+2 avg) · resets in 3d 16h  (Mon 5:59 AM)
-Fable        99% used · +8%/h now (+2 avg) · full in 6h 24m · resets in 3d 16h</pre>
+5h               14% used · +13%/h now · resets in 2h 49m  (Sat 10:30 PM)
+7d               81% used · +7%/h now · read 6m ago · resets in 3d 16h  (Wed 11:59 AM)
+Fable            99% used · resets in 3d 16h  (Wed 11:59 AM)  — only for Fable
+other logins: 1 with room (5h 0%, 7d 4%), 2 full until Sat 6:00 PM</pre>
       <p>
-        <code>now</code> is the rate over the last half hour; <code>avg</code> is a longer average, shown only when the two
-        disagree. A gap between them means you are in a burst.
+        <code>now</code> is how fast it grew over the last half hour, from all sessions of that login together.
       </p>
     </section>
 

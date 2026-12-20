@@ -46,11 +46,6 @@ public struct PeriodActivity: Equatable, Sendable {
         public var costPerSlot: Double {
             span > 0 ? cost / Double(span) : 0
         }
-
-        /// The share of the cell's slots that had activity, 0...1.
-        public var activeShare: Double {
-            span > 0 ? Double(active) / Double(span) : 0
-        }
     }
 
     public let unit: Unit

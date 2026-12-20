@@ -1,8 +1,10 @@
 # Third-party notices
 
-Pacer's own code is MIT-licensed (see `LICENSE`). The forecasting models below
-are third-party work that Pacer ports to Swift and/or downloads. Weights are
-pinned to the exact revision Pacer was scored against.
+Pacer's own code is MIT-licensed (see `LICENSE`). The forecasting models below are
+third-party work. Pacer 0.9 (until 0.9.23) had them in the app or downloaded them, and
+its About window links here. Pacer 1.0 has no forecasts and none of them. The research
+on them is in `research/arena`, with what it copied, and its licences, in `kit/fm/_vendor`.
+The paths below are those of the 0.9 releases.
 
 ## Timestral (Mistral AI)
 

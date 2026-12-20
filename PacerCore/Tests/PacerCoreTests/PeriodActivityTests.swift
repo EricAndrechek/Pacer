@@ -159,7 +159,7 @@ struct PeriodActivityTests {
         #expect(a.active == 183)
         // A week of alternate days: 3 or 4 of 7 active, $4 each; its height
         // is its cost a day, $4 × that share.
-        let share: Double = newest.activeShare
+        let share: Double = Double(newest.active) / Double(newest.span)
         let expectedTotal: Double = 4 * Double(newest.active)
         let expectedPerDay: Double = 4 * share
         #expect(abs(newest.cost - expectedTotal) < 1e-9)
@@ -179,7 +179,7 @@ struct PeriodActivityTests {
         #expect(a.cells[0].span == 2)
         #expect(a.cells[0].cost == 8)
         #expect(a.cells[0].costPerSlot == 4)
-        #expect(a.cells[0].activeShare == 1)
+        #expect(a.cells[0].active == 2)
     }
 
     // MARK: Hours

@@ -16,8 +16,7 @@ import ServiceManagement
 /// trip to another process, which has taken seconds (PACER-N).
 public actor BackgroundAgent {
     /// Not `com.ericandrechek.pacer.core`: that is the service of a `pacer` that is in no app
-    /// (`pacer setup`), which can be on the same Mac. Nor a name of the retired Swift daemon's,
-    /// which `bin/dev-install.sh` takes away.
+    /// (`pacer setup`), which can be on the same Mac. Nor a name of the retired Swift daemon's.
     public static let label = "com.ericandrechek.pacer.engine"
     /// In `Contents/Library/LaunchAgents`.
     public static let plistName = label + ".plist"

@@ -3,8 +3,7 @@ import Testing
 @testable import PacerCore
 
 extension Trait where Self == TimeLimitTrait {
-    /// For a suite whose tests wait on background work (the arena's scorer
-    /// and live lane, a poller's loop): a test still waiting after this long
+    /// For a suite whose tests wait on background work: a test still waiting after this long
     /// is *named* in the log as over its time limit, where a hang used to
     /// leave the run silent (#431). It names the hang; it does not end it.
     /// Swift Testing records the issue and cancels the test, but a body stuck

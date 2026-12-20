@@ -1,14 +1,10 @@
 #!/bin/bash
-# Quit the GUI and remove Pacer.app from /Applications, its engine's login
-# agent, and what is left of the Swift daemon that Pacer had long ago. What
-# Pacer has stored and its logs stay.
+# Quit the GUI and remove Pacer.app from /Applications and its engine's login
+# agent. What Pacer has stored and its logs stay.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ENGINE_LABEL="com.ericandrechek.pacer.engine"
-LEGACY_DEV_LABEL="com.ericandrechek.pacer.daemon.dev"
-LEGACY_SMAPP_LABEL="com.ericandrechek.pacer.daemon"
-LEGACY_DEV_PLIST="$HOME/Library/LaunchAgents/${LEGACY_DEV_LABEL}.plist"
 INSTALLED_APP="/Applications/Pacer.app"
 
 echo "==> Pacer dev uninstall"
@@ -19,17 +15,10 @@ echo "==> Pacer dev uninstall"
 echo "==> Quitting any running Pacer.app GUI"
 "${REPO_ROOT}/bin/dev-quit-app.sh" >/dev/null
 
-echo "==> Ending the engine, and a legacy daemon (if present)"
-for label in "${ENGINE_LABEL}" "${LEGACY_DEV_LABEL}" "${LEGACY_SMAPP_LABEL}"; do
-    if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
-        launchctl bootout "gui/$(id -u)/${label}" 2>/dev/null || true
-        echo "    bootout: ${label}"
-    fi
-done
-
-if [ -f "${LEGACY_DEV_PLIST}" ]; then
-    echo "    removed: ${LEGACY_DEV_PLIST}"
-    rm "${LEGACY_DEV_PLIST}"
+echo "==> Ending the engine"
+if launchctl print "gui/$(id -u)/${ENGINE_LABEL}" >/dev/null 2>&1; then
+    launchctl bootout "gui/$(id -u)/${ENGINE_LABEL}" 2>/dev/null || true
+    echo "    bootout: ${ENGINE_LABEL}"
 fi
 
 if [ -d "${INSTALLED_APP}" ]; then

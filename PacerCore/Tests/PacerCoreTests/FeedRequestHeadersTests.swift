@@ -104,7 +104,6 @@ struct FeedRequestHeadersTests {
         r.setValue("Sparkle", forHTTPHeaderField: "User-Agent")
         FeedRequestHeaders.strip(r)
         #expect(r.allHTTPHeaderFields == ["User-Agent": "Sparkle"])
-        #expect(FeedRequestHeaders.strippingPacerHeaders(["X-Pacer-Id": "a", "Accept": "*/*"]) == ["Accept": "*/*"])
     }
 
     @Test("only our own site counts for release notes")

@@ -19,7 +19,7 @@ keeps all of your data on your own Mac.
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dashboard-dark.png">
     <img src="docs/screenshots/dashboard.png" width="760"
-         alt="Pacer dashboard — today's cost, 5-hour / 7-day / per-model rate-limit pacing, live burn rate, and a projected end-of-day total">
+         alt="Pacer dashboard — today's cost, what the last hour cost, and the 5-hour, 7-day and per-model limits against an even pace">
   </picture>
 </p>
 
@@ -71,20 +71,17 @@ keeps all of your data on your own Mac.
 </p>
 </details>
 
-> **Heads up — early days.** Pacer is pre-1.0 and under active development. It
-> works and it's useful today, but expect the occasional rough edge, and your
-> saved history may need to be rebuilt between 0.x versions.
-
 ## Download & install
 
 1. **[Download the latest version →](https://pacer.andrechek.com/download/)**
    (or grab the `Pacer-x.y.z.dmg` file under "Assets" on the
    [latest release](https://github.com/EricAndrechek/Pacer/releases/latest)).
 2. Open the downloaded file and drag **Pacer** into your **Applications** folder.
-3. Launch Pacer. It lives in your **menu bar** — look for the little gauge icon
-   up top (there's no Dock icon). Click it to open the dashboard.
-4. The first time, macOS asks permission for Pacer to read Claude Code's files.
-   Click **Allow** — that's how Pacer sees your usage. It stays on your Mac.
+3. Launch Pacer and press **Set Up**. Its window has a switch for each thing
+   Pacer would add to your Mac and to Claude Code, and shows you the lines.
+   Nothing is added before you press it.
+4. Pacer lives in your **menu bar** — look for the little gauge icon up top.
+   Click it for your limits, and **Open Pacer** there for the dashboard.
 
 Or with Homebrew:
 
@@ -92,8 +89,8 @@ Or with Homebrew:
 brew install --cask ericandrechek/tap/pacer
 ```
 
-That's all. **Pacer keeps itself up to date automatically:** when a new version
-ships, it offers to install it for you — no re-downloading, no reinstalling.
+That's all. It reads the history Claude Code already has, and **keeps itself up
+to date:** when a new version ships, it offers to install it for you.
 
 **You'll need** macOS 15 (Sequoia) or newer, on either Apple Silicon or Intel.
 Tested on macOS 15, 26 (Tahoe) and 27. One build serves all of them: on macOS 26
@@ -104,32 +101,28 @@ exactly as it always has.
 
 - **Rate-limit pacing.** Your 5-hour, weekly, and any **per-model** windows —
   the scoped caps Anthropic reports for your account, like a weekly Fable
-  limit — as easy-to-read pace charts. Are you ahead, on track, or about to hit
-  the wall? Color bands (behind / on track / ahead / nearly maxed) tell you at a
-  glance, and *every* window gets the same forecast: projected fill,
-  time-to-limit, and calibrated bands. Refreshed every few minutes from
-  Anthropic's usage data. On an Ultra plan, which has no 5-hour limit, Pacer
-  shows the weekly and per-model windows only.
-- **Costs, your way.** See spend the way Claude Code reports it, or have Pacer
-  price it from tokens itself — switchable in Settings. Daily, monthly, and
-  all-time totals included.
+  limit — as easy-to-read pace charts, each against an even burn. Color bands
+  (behind / on track / ahead / nearly maxed) tell you at a glance. The numbers
+  are Anthropic's own: they come with your Claude Code sessions, and from
+  Anthropic if you let Pacer ask. On an Ultra plan, which has no 5-hour limit,
+  Pacer shows the weekly and per-model windows only.
+- **Costs at the price of the day.** Each request is priced from its tokens at
+  the rate that was in effect when it was made. Daily, monthly, and all-time
+  totals included, with a budget for a project if you want one.
 - **Where it's going.** Break usage down by project — grouped into your own
   non-destructive **collections** — and by model, with every Claude model in its
-  own color and groupable by class. Drill into any single day, and see a
-  GitHub-style activity heatmap of the last six months.
-- **Live "today" view.** Your current burn rate plus a running "at this pace,
-  today will end at about $X" projection.
+  own color and groupable by class. Drill into any single day, project or
+  session, and see a GitHub-style activity heatmap of the last six months.
+- **It counts in the background.** A small engine reads what Claude Code writes,
+  also while the app is closed, and answers the app, the widgets, your terminal
+  and your agents. One switch in Settings turns that off; then Pacer counts
+  while it is open, and catches up on what it missed.
 - **Multiple accounts.** Signed into more than one Claude account? Every token
   and dollar is attributed to the account that earned it, and a toolbar menu
-  scopes the whole app — dashboard, history, projects, models, widgets, menu
-  bar — to one account or all of them. Rate limits always show the account
-  you're signed into, since that's what your next message is billed against.
-- **Works with [claude-swap](https://github.com/realiti4/claude-swap).** Switch
-  accounts with `cswap` — or `/logout`, or a `CLAUDE_CONFIG_DIR` profile — and
-  Pacer follows, because it watches Claude Code's own record of who is signed
-  in rather than any one tool. It also reads cswap's usage cache instead of
-  asking Anthropic the same question with the same token: that budget is
-  per-token, and two clients polling it independently rate-limit each other.
+  scopes the whole app to one account or all of them. Switch with
+  [claude-swap](https://github.com/realiti4/claude-swap), `/logout` or a
+  `CLAUDE_CONFIG_DIR` profile, and Pacer follows: it watches Claude Code's own
+  record of who is signed in.
 - **At a glance, always.** A configurable menu-bar readout — an activity-ring
   icon, percent chips, and an explicit choice of which window drives the icon —
   plus home-screen-style widgets, each pickable to whichever window you care
@@ -139,9 +132,9 @@ exactly as it always has.
   updates and a monitor that was asleep at login. Summoning it from the menu
   bar takes you to it rather than dragging it to you, and a dashboard you
   closed stays closed.
-- **Optional nudges.** Local notifications when you cross a rate-limit threshold
-  (50 / 75 / 90%) — on any window, including a per-model cap — or blow past a
-  daily spending limit you set. Off by default.
+- **Optional nudges.** Local notifications when you cross a threshold you chose
+  on any window, when a limit resets, or when you blow past a spending limit you
+  set. They come whether or not the app is open.
 - **Pace your agents, not just yourself.** Pacer ships a Claude Code plugin.
   With it, every session, its subagents and `claude -p` stop with their work
   saved just before a limit, per-model caps included, and go on by themselves
@@ -155,11 +148,10 @@ exactly as it always has.
 
   A skill in it tells agents how to ask Pacer themselves.
 - **`pacer` in your terminal.** `pacer report` shows every window for the
-  account you're on; `pacer gate` and `pacer wait` stop and start your own
-  scripts the same way. It reads Pacer directly, so the local API
-  can stay off. A Homebrew install puts `pacer` on your PATH; with the
-  download, Settings → Integrations → Command line does it (no password if
-  `/usr/local/bin` is already yours).
+  account you're on, `pacer usage` what was used, by day, project or model;
+  `pacer gate` and `pacer wait` stop and start your own scripts the same way.
+  Homebrew puts `pacer` on your PATH; with the download, Set Up or Settings →
+  Integrations does (no password if `/usr/local/bin` is already yours).
 - **Export.** Send daily totals, daily-by-model, or per-project numbers to a
   CSV for your own spreadsheets.
 
@@ -181,7 +173,7 @@ the honest lay of the land.
 | Limit % read from Anthropic, not estimated | ✓ | ◐ | ✓ | ✓ | – | ✓ |
 | Per-model limit windows | ✓ | ? | ✓ | – | – | ? |
 | Usage paced against an even burn | ✓ | ◐ | ◐ | – | – | – |
-| End-of-day spend projection | ✓ | ◐ | ◐ | ◐ | ? | – |
+| End-of-day spend projection | – | ◐ | ◐ | ◐ | ? | – |
 | Activity heatmap | ✓ | ? | ✓ | ? | ? | ◐ |
 | Per-project and per-model breakdown | ✓ | ✓ | ✓ | ✓ | ✓ | ◐ |
 | Other agents (Codex, opencode, …) | – | ✓ | ? | – | ✓ | n/a |
@@ -208,20 +200,18 @@ all move fast, so corrections are welcome via an issue or PR.</sub>
   session. The speedometer in one car vs. the dashboard that logs every trip.
   `/usage` does attribute your plan usage to skills, subagents, plugins and MCP
   servers, which Pacer doesn't.
-- **vs. `ccusage`** — a great CLI for scriptable numbers (Pacer's tests even
-  cross-check their scanner against it), and it now reads Codex and about twenty
-  other agents too; Pacer is the GUI you glance at instead of a command you
-  re-run, and it reads your *actual* limit % from Anthropic rather than
-  estimating from logs.
+- **vs. `ccusage`** — a great CLI for scriptable numbers, and it now reads Codex
+  and about twenty other agents too; Pacer is the GUI you glance at instead of a
+  command you re-run, and it has your *actual* limit % from Anthropic rather than
+  an estimate from logs.
 - **vs. Claude God / ccseva** — the closest rivals, and genuinely nice. Claude
   God now covers much of the same ground (per-model quotas, a heatmap, widgets)
   and goes further on cost-per-commit ROI and a Claude Code plugin manager;
   ccseva keeps to a small, free native app with the 5-hour and weekly gauges and
   a predicted cutoff. Pacer leans into *pacing* (every window against an
-  even-burn line, "will I run out before the reset?"), native + quiet-by-default,
-  signed/notarized self-update, and a skill that pauses your agents before a
-  limit. Pick the one that thinks about your usage the way you do — they coexist
-  happily.
+  even-burn line), native + quiet-by-default, signed/notarized self-update, and a
+  plugin that pauses your agents before a limit. Pick the one that thinks about
+  your usage the way you do — they coexist happily.
 - **vs. Token Pacer** — the close namesake: also a macOS menu-bar
   tracker, and it reaches *wider*, covering Codex and opencode alongside Claude
   Code, with "next action" nudges. Its Pro tier is $29 one-time at launch (there
@@ -244,19 +234,34 @@ stats to [PostHog](https://posthog.com) so I can find bugs and see what gets use
 Never your prompts, projects, files or accounts. Turn either off in
 **Settings → Privacy**.
 
+## Removing Pacer
+
+Open **Set Up Pacer Again…** (Settings → General), switch everything off and press
+**Set Up**: that takes Pacer out of your login items, Claude Code's settings and
+the terminal. Then quit it and put it in the Trash. What it kept stays in your
+Library folder until you delete it:
+
+| In `~/Library` | |
+| --- | --- |
+| `Application Support/pacer-core` | your history, what you set up, the engine's log |
+| `Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer` | how the app looks on this Mac, the widgets' numbers, the database of Pacer 0.9 |
+| `Application Support/Pacer`, `Logs/Pacer`, `Caches/com.ericandrechek.pacer`, `Preferences/com.ericandrechek.pacer.plist` | a link to the `pacer` command, the app's log, small files |
+
+`~/.claude/pace` has notes about agents' waits, and can go too.
+
 ---
 
 ## For developers
 
-Pacer is a Rust engine and a SwiftUI app that shows what it knows, signed with Developer ID and notarized,
-auto-updating via [Sparkle](https://sparkle-project.org). Contributions welcome —
-see [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Pacer is a Rust engine and a SwiftUI app that shows what it knows, signed with
+Developer ID and notarized, auto-updating via [Sparkle](https://sparkle-project.org).
+Contributions welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Components
 
 | Component | Role |
 | --- | --- |
-| `core/` | The engine, in Rust: reads what the agents write, asks for the limits, counts, and answers the app and the command line. In the app at `Contents/MacOS/pacerd`; macOS keeps it running (a login item of the app). It is also `pacer`, the command line. |
+| `core/` | The engine, in Rust: reads what the agents write, asks for the limits, counts, and answers the app and the command line. In the app at `Contents/MacOS/pacerd`, kept running by macOS as a login item of the app. It is also `pacer`, the command line. |
 | `Pacer.app` | The menu bar item and the window, in SwiftUI. A client of the engine's socket. |
 | `PacerWidgets` | The WidgetKit extension. |
 | `PacerCore` | The Swift package beneath the app: the client of the engine, what the screens draw, and the views they share. |
@@ -264,12 +269,9 @@ see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ### Building from source
 
-For everyday use, the [released DMG](https://github.com/EricAndrechek/Pacer/releases/latest)
-is what you want — this section is only for hacking on Pacer.
-
-**Requirements:** Xcode 26 or newer, `xcodegen` (`brew install xcodegen`), and Rust from
-[rustup](https://rustup.rs) for the engine.
-CI and releases build on `macos-26` runners; this is developed against Xcode 27.
+**Requirements:** Xcode 26 or newer, `xcodegen` (`brew install xcodegen`), and Rust
+from [rustup](https://rustup.rs) for the engine. CI and releases build on `macos-26`
+runners; this is developed against Xcode 27.
 
 The deployment target is macOS 15.0 whichever SDK you build against, so one
 binary runs everywhere from Sequoia up — the SDK never decides compatibility.
@@ -278,17 +280,14 @@ Liquid Glass on macOS 26+, and there is no opting back out
 (`UIDesignRequiresCompatibility` is ignored from the 27 SDK on). macOS 15 users
 are unaffected, because their AppKit has no new design to draw.
 
-Older Xcodes still compile the project — the PacerCore tests run on macOS 15
-with Xcode 16 in CI — but an app built that way renders in the old appearance
-and will not match a release.
-The Xcode project is generated from `project.yml` — never edit the `.xcodeproj`
-directly.
+Older Xcodes still compile the project — CI does it with Xcode 16 on macOS 15 — but
+an app built that way has the old appearance. The Xcode project is generated from
+`project.yml` — never edit the `.xcodeproj` directly.
 
 ```sh
 make verify       # unsigned compile-only check (no Apple account needed)
 make test         # the Swift package's tests (the engine's: core/README.md)
 make install      # signed + notarized build → /Applications/Pacer.app
-make screenshots APPROVED=1  # local preview of the README screenshots (CI renders the real ones — see docs/screenshots.md)
 make help         # everything else
 ```
 
@@ -299,7 +298,8 @@ See [CONTRIBUTING → "Building and running it yourself"](CONTRIBUTING.md#buildi
 for the full story (and why an App Group ties signing to your Team ID).
 
 [`AGENTS.md`](AGENTS.md) is the deep architectural guide (how a view gets its numbers,
-SwiftUI's state, performance); [`docs/`](docs) covers the design, perf-tuning, [screenshot generation](docs/screenshots.md), and release process.
+SwiftUI's state, performance). [`docs/mac-app-design.md`](docs/mac-app-design.md) and
+[`core/README.md`](core/README.md) say how the app and the engine are put together.
 
 ### Releasing
 
@@ -316,5 +316,4 @@ cut-a-release checklist and where the feed lives.
 ## License
 
 [MIT](LICENSE). Pacer reads data from Anthropic's Claude Code product but is not
-affiliated with or endorsed by Anthropic. Forecasting models ported or downloaded
-from Mistral AI, Amazon and Google: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+affiliated with or endorsed by Anthropic.
