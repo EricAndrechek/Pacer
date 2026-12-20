@@ -45,8 +45,6 @@ from the facts, so it can change at any time and correct what came before.
 - **Who is logged in** the API takes from links, or from who was heard of last. The gate
   also asks an account switcher, and with several logins and no word on it judges all
   (W1). claude-swap's switches are links now; another switcher's are not.
-- `sessions`, `mode`, `feedback` and `plugin` are the Mac app's commands only. `PACER_PACING`
-  and the files of `pacer mode` are obeyed.
 
 ## Claude Desktop
 

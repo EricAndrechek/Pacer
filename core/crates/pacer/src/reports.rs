@@ -3,7 +3,8 @@
 //! the crate `pacer-reports`; here is what knows this program.
 //!
 //! Only the daemon sends ([`running`]). Everything else leaves a line for it, and where
-//! nothing can be sent, as in every build but our releases, not even that.
+//! nothing can be sent, as in every build but our releases, not even that. The one in
+//! Pacer.app is such a build too: there the app is the one that tells us things.
 
 mod command;
 mod day;
@@ -23,15 +24,19 @@ use pacer_platform_native::process::{Stopwatch, is_virtual, libc_of_system};
 use pacer_platform_native::{Locations, SystemClock};
 use pacer_ports::{Clock, StoreError};
 use pacer_reports::consent::{Consent, turned_off_by};
+use pacer_reports::feedback::Feedback;
 use pacer_reports::machine::Machine;
-use pacer_reports::notes::{Note, Ran, note as write};
+use pacer_reports::notes::{Note, Ran, look, note as write};
 use pacer_reports::posthog::PostHog;
 use pacer_reports::problem::{Noticed, Problem};
 use pacer_reports::reporter::{Teller, Where};
 use pacer_reports::sentry::Sentry;
-use pacer_reports::words::{Command, PauseEnd, Timed, Version};
+use pacer_reports::state::Kept;
+use pacer_reports::words::{Command, PauseEnd, Timed, Verdict, Version};
 
+use crate::gate::Passed;
 use crate::open::VERSION;
+use crate::setup::is_in_app;
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
@@ -92,6 +97,44 @@ pub fn pause_ended(end: &End) {
         End::Unread(_) => "unread",
     };
     note(&Note::Pause(PauseEnd::of(word)));
+}
+
+/// Passes on what somebody says of Pacer. `verdict` is what their last gate said, if
+/// anything.
+pub fn feedback(text: &str, verdict: Option<&str>) -> Passed {
+    let here = crate::open::locations().ok();
+    let Some((here, version)) = here.zip(version()) else {
+        return Passed::ToNobody;
+    };
+    let folder = folder(&here);
+    if off_by_variable().is_some() || !Consent::read(&folder).crashes {
+        return Passed::ToNobody;
+    }
+    if addresses().sentry.is_none() {
+        return match is_in_app() {
+            true => Passed::ToTheApp,
+            false => Passed::ToNobody,
+        };
+    }
+    let now = SystemClock.now();
+    let home = here.home.to_string_lossy();
+    let verdict = verdict.map(Verdict::of);
+    let Some(said) = Feedback::new((now, version), text, verdict, &home) else {
+        return Passed::ToNobody;
+    };
+    let state = Kept::new(folder.clone()).look();
+    let noted = look(&folder, state.taken).into_iter();
+    let noted = noted
+        .filter(|note| matches!(note, Note::Feedback(_)))
+        .count();
+    if !state.takes_feedback(noted, now) {
+        return Passed::NotToday;
+    }
+    match write(&folder, &Note::Feedback(said)) {
+        Ok(()) => Passed::ToTheDaemon,
+        // It has not run yet, or there is no room.
+        Err(_) => Passed::ToNobody,
+    }
 }
 
 pub fn store_failed(error: &StoreError) {

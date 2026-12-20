@@ -55,6 +55,8 @@ const NEVER: &str = "\
 Never sent: prompts, answers, files, paths, names of projects, people or computers,
 email addresses, accounts, logins, and error texts from anywhere but Pacer. Each
 message has a random id, made for this alone: it says which came from one computer.
+What you write with `pacer feedback` is sent as you wrote it, without addresses,
+home folders and keys. With --local it stays here.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

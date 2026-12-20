@@ -14,7 +14,7 @@ and performance" and "Usage data". `pacer setup` says so before it asks for a ye
 | `pacer telemetry show` | the next message of each kind, as it would be sent |
 | `pacer telemetry off`, `crashes off`, `usage off` | both switches or one, for every shell and the service. What waits for it is deleted before the command ends |
 | `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say, for what is started with it |
-| a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases |
+| a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases, and the one in Pacer.app, where the app tells us things. There a line of `pacer feedback` gets `"send": true`, and the app passes it on |
 | `--no-default-features` | has none of the code (`cargo xtask check`) |
 
 **A variable is true for one process, and the switches for all.** Only the service sends, and
@@ -46,7 +46,7 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 - It looks once a minute at its own files. That is all that happens on most days.
 - A crash at once, ten a day. A kind of problem once a day. A day's use once a day, for the last
   whole day, and not in the first ten minutes: whoever turns it off after setup has sent nothing.
-  A hundred events a day. Days are counted in UTC, also across restarts.
+  A hundred events and 20 times `pacer feedback` a day. Days are counted in UTC, also across restarts.
 - What was not taken waits: five minutes, then twice as long each time, up to an hour, and as long
   as the server asks. Both servers have a pause of their own. After a week it is deleted.
 - A message is written down before it is sent and has its id from then on. Killed between sending
@@ -59,6 +59,11 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 - A message is built from `words.rs`: closed lists (what is not on one is `other`), and texts with a
   strict form (a version, the name of a field, a function of ours, a file of ours). There is no type
   for a text from outside. Model names are those in our own price list.
+- **The one exception is what somebody says with `pacer feedback`.** They wrote it to us and are told
+  where it goes, so it is a text, up to 4,096 characters. What says who they are or opens a door is
+  taken out (`scrub.rs`: emails, home folders, keys, ids), when it is written down and again when it
+  is sent. What they say of projects and commands stays. `--local` and `PACER_FEEDBACK=local` keep it
+  on the computer, where all of it is in `~/.claude/pace/feedback.jsonl`.
 - What went wrong in a panic is said by a fixed sentence for what the language says itself, and for
   everything else only by the place in our code: a message can have somebody's data in it.
 - Everything goes out through one function for each server, and both clean every text once more

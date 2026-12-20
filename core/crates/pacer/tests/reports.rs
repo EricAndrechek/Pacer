@@ -195,6 +195,55 @@ fn mine(command: &mut Command) {
 }
 
 #[test]
+fn what_somebody_says_is_sent_unless_it_is_to_stay() {
+    let (home, makers) = (Home::new(), Makers::new());
+    let say = |words: &str, variable: Option<(&str, &str)>| {
+        let mut command = makers.command(&home, &format!("feedback {words}"));
+        command.envs(variable);
+        let done = command.output().unwrap();
+        assert!(done.status.success());
+        String::from_utf8(done.stdout).unwrap()
+    };
+    // No daemon ever ran here, so nobody would send it.
+    let said = say("too early", None);
+    assert!(said.contains("nothing was sent anywhere"), "{said}");
+    let daemon = Daemon::answering(makers.command(&home, "daemon"));
+    for (words, variable) in [
+        ("--local stays here", None),
+        ("stays too", Some(("PACER_FEEDBACK", "local"))),
+        ("and this", Some(("PACER_TELEMETRY", "off"))),
+    ] {
+        let said = say(words, variable);
+        assert!(
+            said.contains("nothing was sent anywhere"),
+            "{words}: {said}"
+        );
+        assert!(said.contains("https://github.com/"), "{words}: {said}");
+    }
+    let there = home.path("acme").display().to_string();
+    let said = say(&format!("gate in {there} said GO at 97%"), None);
+    assert!(said.contains("sends the text to its makers"), "{said}");
+    let feedback = || {
+        let mut events = makers.events();
+        events.retain(|event| event["contexts"]["feedback"].is_object());
+        events
+    };
+    wait_for("what somebody said", || !feedback().is_empty());
+    makers.run(&home, "telemetry crashes off");
+    let said = say("after a no", None);
+    assert!(said.contains("nothing was sent anywhere"), "{said}");
+    drop(daemon);
+    let events = feedback();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let message = &events[0]["contexts"]["feedback"]["message"];
+    assert_eq!(message, "gate in ~/acme said GO at 97%");
+    // All of it is kept here, as it was said.
+    let kept = fs::read_to_string(home.path(".claude/pace/feedback.jsonl")).unwrap();
+    assert_eq!(kept.lines().count(), 6);
+    assert!(kept.contains(&there));
+}
+
+#[test]
 fn nothing_of_a_persons_is_in_any_byte() {
     let (home, makers) = (Home::new(), Makers::new());
     somebody(&home);
@@ -215,6 +264,9 @@ fn nothing_of_a_persons_is_in_any_byte() {
         "accounts".to_owned(),
         "doctor".to_owned(),
         "telemetry".to_owned(),
+        "sessions".to_owned(),
+        "mode".to_owned(),
+        format!("feedback --local {MARKER}"),
     ] {
         let mut command = makers.command(&home, &words);
         mine(&mut command);

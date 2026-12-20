@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::notes::{Ran, note};
-use crate::testing::{Folder, a_crash, a_daily, a_machine, a_problem, a_version};
+use crate::testing::{Folder, a_crash, a_daily, a_feedback, a_machine, a_problem, a_version};
 use crate::words::{PauseEnd, Plan};
 
 const MINUTE: i64 = 60 * 1000;
@@ -194,6 +194,31 @@ fn a_crash_is_sent_once_and_by_nobody_twice() {
     reporter.look().unwrap();
     place.reporter().look().unwrap();
     assert_eq!(place.servers.count(), 0);
+}
+
+#[test]
+fn what_somebody_says_goes_with_the_crash_reports_and_has_a_number_a_day() {
+    let place = Place::new();
+    let said = Note::Feedback(a_feedback());
+    place.turn(false, true);
+    place.note(&said);
+    place.reporter().look().unwrap();
+    let is_of_sentry = |(url, _): &(String, String)| url.contains("sentry");
+    assert!(!place.servers.got().iter().any(is_of_sentry));
+    place.turn(true, true);
+    for _ in 0..30 {
+        place.note(&said);
+    }
+    place.reporter().look().unwrap();
+    let got = place.servers.got();
+    let got: Vec<_> = got.into_iter().filter(is_of_sentry).collect();
+    assert_eq!(got.len(), 20);
+    assert!(got[0].1.contains("\"type\":\"feedback\""), "{}", got[0].1);
+    assert!(!place.kept().look().takes_feedback(0, place.clock.now()));
+    place.later(24 * HOUR);
+    let state = place.kept().look();
+    assert!(state.takes_feedback(19, place.clock.now()));
+    assert!(!state.takes_feedback(20, place.clock.now()));
 }
 
 #[test]
