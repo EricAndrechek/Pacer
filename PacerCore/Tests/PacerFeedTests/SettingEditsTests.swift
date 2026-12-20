@@ -196,3 +196,28 @@ struct SettingsValuesTests {
         #expect(lines[0].commands == ["pacer setup"])
     }
 }
+    @Test("What did not come along is said before somebody deletes it, each kind once")
+    func leftOut() throws {
+        func line(_ text: String) throws -> OldHistoryLine {
+            let store: Store = try Recorded.read(#"""
+                {"bytes":1,"isRead":true,"import":{"version":"1","beganAt":"2026-01-01T10:00:00Z",\#(text)}}
+                """#)
+            return OldHistoryLine(store, bytes: 5, trouble: nil)
+        }
+        let whole = try line(#"""
+            "isWhole":true,"left":[{"kind":"account_alert","name":"Saga 70%"},{"kind":"pace_alerts"},
+             {"kind":"account_alert","name":"Saga 85%"},{"kind":"moon","name":"Full"},{"kind":"tide"},{"kind":"wind"}]
+            """#)
+        #expect(whole.offer == .free && whole.text.contains("Not taken over"))
+        #expect(whole.left.count == 4)
+        #expect(whole.left.first?.hasPrefix("Alerts for one account: Saga 70%, Saga 85%.") == true)
+        // Of a newer engine's.
+        #expect(whole.left.suffix(2) == ["Other settings: Full.", "Other settings."])
+        #expect(try line(#""isWhole":true"#).text == "All of it is in the new database.")
+
+        let names = (1...5).map { #"{"kind":"unreadable","name":"n\#($0)"}"# }.joined(separator: ",")
+        let part = try line(#""isWhole":false,"trouble":"A day is missing.","left":[\#(names)]"#)
+        #expect(part.text.hasPrefix("A day is missing.") && part.needsYou)
+        #expect(part.left == ["Settings that could not be read: n1, n2, n3 and 2 more."])
+    }
+
