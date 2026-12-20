@@ -40,11 +40,20 @@ const CRATES: &[Crate] = &[
     },
     krate("pacer-store-sqlite", PLAIN),
     krate("pacer-source-claude", PLAIN),
+    // Reads the Mac app's old store once. What is Claude's in it, the other one knows.
+    krate(
+        "pacer-import-mac",
+        &["pacer-domain", "pacer-ports", "pacer-source-claude"],
+    ),
     Crate {
         own_lints: true,
         ..krate("pacer-platform-native", PLAIN)
     },
     krate("pacer-engine", PLAIN),
+    Crate {
+        outside: Some(&["serde", "serde_json"]),
+        ..krate("pacer-alerts", PLAIN)
+    },
     krate("pacer-forecast", PLAIN),
     // Every server is asked through it, so that there is one TLS stack to look at.
     krate("pacer-online", PLAIN),
@@ -62,7 +71,13 @@ const CRATES: &[Crate] = &[
     krate("pacer-api", &["pacer-domain"]),
     krate(
         "pacer-daemon",
-        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
+        &[
+            "pacer-domain",
+            "pacer-ports",
+            "pacer-engine",
+            "pacer-alerts",
+            "pacer-api",
+        ],
     ),
     krate(
         "pacer-client",
@@ -75,6 +90,7 @@ const CRATES: &[Crate] = &[
             "pacer-ports",
             "pacer-store-sqlite",
             "pacer-source-claude",
+            "pacer-import-mac",
             "pacer-platform-native",
             "pacer-engine",
             "pacer-forecast",
@@ -94,12 +110,16 @@ const CRATES: &[Crate] = &[
     krate("xtask", &[]),
 ];
 
-/// Outside crates that give away what only one crate may do.
+/// Outside crates that give away what only one crate may do, or one of those named here.
 const ONLY_IN: &[(&str, &str)] = &[
     ("rusqlite", "pacer-store-sqlite"),
+    ("rusqlite", "pacer-import-mac"), // reads a file that is not ours, and never writes
     ("libsqlite3-sys", "pacer-store-sqlite"),
     ("notify", "pacer-platform-native"),
+    ("block2", "pacer-platform-native"),
     ("objc2", "pacer-platform-native"),
+    ("objc2-foundation", "pacer-platform-native"),
+    ("objc2-user-notifications", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
     ("zbus", "pacer-platform-native"),
     ("pkcs8", "pacer-sign"),
@@ -166,12 +186,12 @@ fn edge_problems(metadata: &Value) -> Vec<String> {
             let allowed = if inside {
                 known.uses.contains(&dependency)
             } else {
+                let mut homes = ONLY_IN.iter().filter(|(only, _)| *only == dependency);
+                let has_home = homes.clone().next().is_some();
                 known
                     .outside
                     .is_none_or(|outside| outside.contains(&dependency))
-                    && ONLY_IN
-                        .iter()
-                        .all(|(only, home)| *only != dependency || *home == name)
+                    && (!has_home || homes.any(|(_, home)| *home == name))
             };
             if !allowed {
                 problems.push(format!(
@@ -207,6 +227,7 @@ mod tests {
     fn the_walls_stand() {
         assert!(problems("pacer-engine", "pacer-ports").is_empty());
         assert!(problems("pacer-store-sqlite", "rusqlite").is_empty());
+        assert!(problems("pacer-import-mac", "rusqlite").is_empty());
         assert!(problems("pacer", "pacer-store-sqlite").is_empty());
         for (name, dependency) in [
             ("pacer-engine", "pacer-store-sqlite"),

@@ -26,6 +26,7 @@ pacer-client.workspace = true
 pacer-daemon.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
+pacer-import-mac.workspace = true
 pacer-online = { workspace = true, optional = true }
 pacer-platform-native.workspace = true
 pacer-ports.workspace = true
@@ -37,6 +38,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+pacer-import-mac = { workspace = true, features = ["testing"] }
 pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
 

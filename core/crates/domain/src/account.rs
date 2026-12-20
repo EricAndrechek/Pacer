@@ -101,6 +101,20 @@ impl Kind for AccountLink {
     }
 }
 
+/// A session is heard with its first answer, which can take long.
+const FIRST_ANSWER_MS: i64 = 60 * 60 * 1000;
+
+impl AccountLink {
+    /// Whether the session that this is the first link of had been at work for long by then,
+    /// as one that is older than this Pacer. It may have changed its login with everybody
+    /// since, so who was logged in at that time says more. A record of the session, or a
+    /// person, speaks of all of it.
+    fn was_heard_long_after(&self, at: UtcMs) -> bool {
+        let speaks_of_all = matches!(self.evidence, Evidence::Person | Evidence::SessionRecord);
+        !speaks_of_all && self.at.0.saturating_sub(at.0) > FIRST_ANSWER_MS
+    }
+}
+
 /// Every link, arranged to answer whose a request was.
 #[derive(Debug, Clone, Default)]
 pub struct AccountLinks {
@@ -154,6 +168,11 @@ impl AccountLinks {
     /// first, then its login; the latest link that is not after the request
     /// decides. `None` means unknown, and is shown as that.
     pub fn account_of(&self, request: &Request) -> Option<&AccountId> {
+        self.link_of(request)?.account.as_ref()
+    }
+
+    /// What says whose a request was.
+    pub fn link_of(&self, request: &Request) -> Option<&AccountLink> {
         let Request {
             provider,
             session,
@@ -164,11 +183,16 @@ impl AccountLinks {
         let session = session.as_ref();
         let session = session.and_then(|id| self.of_session(provider, id, *at));
         let login = || self.of_login(provider, request.writers(), login.as_ref(), *at);
-        session.or_else(login)?.account.as_ref()
+        match session {
+            Some(link) if link.was_heard_long_after(*at) => login().or(Some(link)),
+            Some(link) => Some(link),
+            None => login(),
+        }
     }
 
     /// The account a reading names, else the one a request of its session or login
-    /// would have had, unless the session is unheard since.
+    /// would have had, unless the session is unheard since. A reading without an account is
+    /// always from about when its session was heard.
     pub fn account_of_reading<'a>(&'a self, reading: &'a LimitReading) -> Option<&'a AccountId> {
         let LimitReading {
             provider,
@@ -331,6 +355,34 @@ pub(crate) mod tests {
         assert_eq!(account(149, "s1"), Some("anthropic/initech"));
         // Another login of the same machine is not the ordinary one.
         assert_eq!(links.account_of(&request(250, "s2", Some("desktop"))), None);
+    }
+
+    /// One that is older than this Pacer, and has changed its login with everybody since.
+    #[test]
+    fn what_a_session_did_long_before_it_was_heard_goes_by_the_login_of_that_time() {
+        let hour = FIRST_ANSWER_MS;
+        let day = 24 * hour;
+        let of = |evidence: Evidence, at: i64| {
+            let links = AccountLinks::new([
+                link(day, "acme", None, Evidence::LoginFile),
+                link(2 * day, "globex", None, Evidence::LoginFile),
+                link(3 * day, "initech", Some("s1"), evidence),
+            ]);
+            let account = links.account_of(&request(at, "s1", None));
+            account.map(|it| it.as_str().to_owned())
+        };
+        let of_heard = |at| of(Evidence::Response, at);
+        assert_eq!(of_heard(day), Some("anthropic/acme".into()));
+        assert_eq!(of_heard(2 * day), Some("anthropic/globex".into()));
+        let last = 3 * day - hour;
+        assert_eq!(of_heard(last - 1), Some("anthropic/globex".into()));
+        assert_eq!(of_heard(last), Some("anthropic/initech".into()));
+        // Where nobody knows of a login either, it is the only word there is.
+        assert_eq!(of_heard(day - 1), Some("anthropic/initech".into()));
+        // A session with a login of its own has had it from its beginning.
+        for evidence in [Evidence::SessionRecord, Evidence::Person] {
+            assert_eq!(of(evidence, day), Some("anthropic/initech".into()));
+        }
     }
 
     /// A login that keeps its answers to itself: from then on nothing that was known of

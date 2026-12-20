@@ -127,6 +127,15 @@ from the facts, so it can change at any time and correct what came before.
   loses a model, is dated ahead or has impossible rates is refused. A wrong one inside those
   bounds would count until the next.
 
+## Alerts
+
+- **What needs a forecast** (`crates/alerts`): that a limit is about to be hit, and that it is used
+  faster than it lasts. They come with the forecasts. `alert.limit` can have a field for them then.
+- **Two computers** that read one account both say that its limit fills, as each has its own memory
+  of what it said.
+- **A permission that changes** is seen the next time that the daemon looks, after a write or within
+  a quarter of an hour. Until then `pacer doctor` says what was so.
+
 ## Updates
 
 - **Two builds with one version number and different rules**, such as two working copies,

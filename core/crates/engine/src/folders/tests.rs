@@ -53,6 +53,33 @@ fn a_folder_is_looked_at_once_a_day_while_it_is_there_and_once_when_it_is_gone()
     assert_eq!(stored(&machine, "/w/acme"), 2);
 }
 
+/// An import stores work past the engine, so nothing names its folders.
+#[test]
+fn folders_of_work_that_was_stored_by_another_are_looked_at_when_that_one_says_so() {
+    let mut machine = Machine::new();
+    machine.disk.put("/w/acme", Some(APP));
+    machine.disk.put("/w/old", Some(APP));
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    machine.catch_up();
+    assert_eq!(machine.disk.looked_at(), ["/w/acme"]);
+
+    let engine = machine.engine();
+    let mut ledger = machine.store.writer(WriterRole::Command).unwrap();
+    let mut old = request("r2", NOON, "model-a", "/w/old");
+    old.writer = machine.store.id().clone();
+    let batch = Batch {
+        facts: vec![old.into()],
+        ..Batch::default()
+    };
+    ledger.apply(batch, engine.rules).unwrap();
+    engine.look_soon(ledger.as_mut()).unwrap();
+    drop(ledger);
+    assert_eq!(machine.catch_up().folders_left, 0);
+    assert_eq!(machine.disk.looked_at(), ["/w/old"]);
+    machine.catch_up();
+    assert_eq!(machine.disk.looked_at(), [""; 0]);
+}
+
 #[test]
 fn a_folder_that_came_back_is_looked_at_when_somebody_works_in_it() {
     let mut machine = Machine::new();
