@@ -41,10 +41,12 @@ struct SetupView: View {
         .background(Self.surface)
     }
 
-    /// Darker than the card on it. From macOS 26 on a window's own color is the card's.
+    /// Darker than the card on it. From macOS 26 on a window's own color is the card's, and what
+    /// macOS has for behind a page is nearly white on 27 and a middle grey on 26.
     static var surface: Color {
-        if #available(macOS 26, *) { return Color(nsColor: .underPageBackgroundColor) }
-        return Color(nsColor: .windowBackgroundColor)
+        let window = Color(nsColor: .windowBackgroundColor)
+        if #available(macOS 26, *) { return window.mix(with: .primary, by: 0.04, in: .device) }
+        return window
     }
 
     private var heading: some View {
