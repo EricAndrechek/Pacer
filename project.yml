@@ -102,9 +102,8 @@ targets:
       - path: App
         excludes:
           - "Info.plist"   # hand-managed below — see the `info:` block
-          # Still on the old store, and so not built: each stays where it is until the package
-          # that rewrites it takes its line off this list, which then is gone
-          # (docs/mac-app-design.md, "The order of work").
+          # Still on the old store, and so not built: each stays where it is until the branch
+          # that rewrites it takes its line off this list, which then is gone.
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The skill for agents, for a copy of it that Pacer 0.9 put into
