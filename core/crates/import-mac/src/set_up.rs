@@ -258,8 +258,31 @@ pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
         Token::Otherwise => done.otherwise += 1,
         Token::Without => done.left.entry(Left::Token).or_default().push(None),
     }
+    store(wishes.all, &said, into, &mut done)?;
+    Ok(done)
+}
+
+/// Where other Claude Desktops are, which has to be known before the transcripts are read: what
+/// the old store has without an id is taken in only where no transcript tells it. Says how many
+/// settings were stored. [`set_up`] does the same again and says what is left out of it.
+pub fn set_up_desktops(old: &OldStore, into: &mut Target) -> Result<u64> {
+    let mut wishes = Wishes::default();
+    if let Some(preferences) = &old.preferences {
+        desktop::folders(preferences, &old.home, &mut wishes);
+    }
+    let mut done = SetUp::default();
+    store(wishes.all, &Said::read(into.store)?, into, &mut done)?;
+    Ok(done.stored.values().sum())
+}
+
+fn store(
+    wishes: BTreeMap<SettingName, Wish>,
+    said: &Said,
+    into: &mut Target,
+    done: &mut SetUp,
+) -> Result<()> {
     let mut settings = vec![];
-    for (name, wish) in wishes.all {
+    for (name, wish) in wishes {
         match said.fate(&wish) {
             Fate::Store(at) => {
                 *done.stored.entry(Kind::of(&name)).or_default() += 1;
@@ -283,7 +306,7 @@ pub fn set_up(old: &OldStore, into: &mut Target) -> Result<SetUp> {
         };
         into.ledger.apply(batch, into.rules)?;
     }
-    Ok(done)
+    Ok(())
 }
 
 /// The settings that the app has, and the token of its API. Missing is one that neither holds

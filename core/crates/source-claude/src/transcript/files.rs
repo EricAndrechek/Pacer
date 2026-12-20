@@ -40,6 +40,8 @@ pub struct Found {
     pub transcripts: Vec<Transcript>,
     /// How many files and folders are there and could not be looked at.
     pub unread: u64,
+    /// How many were there at first and then were not.
+    pub gone: u64,
 }
 
 impl Part {
@@ -66,12 +68,20 @@ impl Found {
     fn add(&mut self, root: &Root, path: PathBuf, real: bool) {
         match transcript(root, path, real) {
             Ok(found) => self.transcripts.extend(found),
+            // A link can have led nowhere for long.
+            Err(error) if real => self.lost(&error),
             Err(error) => self.missed(&error),
         }
     }
 
     fn missed(&mut self, error: &io::Error) {
         self.unread += u64::from(is_there(error));
+    }
+
+    /// Of something that its folder just named, so that it was there.
+    fn lost(&mut self, error: &io::Error) {
+        self.missed(error);
+        self.gone += u64::from(!is_there(error));
     }
 }
 
@@ -185,7 +195,7 @@ fn look_at(root: &Root, path: &Path, found: &mut Found) {
 fn walk(root: &Root, folder: &Path, found: &mut Found) {
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
-        Err(error) => return found.missed(&error),
+        Err(error) => return found.lost(&error),
     };
     for entry in entries {
         match entry.and_then(|entry| Ok((entry.file_type()?, entry))) {
@@ -195,7 +205,7 @@ fn walk(root: &Root, folder: &Path, found: &mut Found) {
                 }
             }
             Ok((kind, entry)) => found.add(root, entry.path(), !kind.is_symlink()),
-            Err(error) => found.missed(&error),
+            Err(error) => found.lost(&error),
         }
     }
 }

@@ -6,10 +6,15 @@ use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value};
 use pacer_daemon::TokenFile;
+use pacer_domain::TRANSCRIPT;
 use pacer_engine::{Freshness, NEVER, State, Work};
-use pacer_import_mac::{AT_ONCE, Error, LeftOut, OldStore, Step, Target, check, set_up, take_in};
+use pacer_import_mac::{
+    AT_ONCE, Error, Kind, LeftOut, OldStore, Step, Target, Transcripts, check, set_up,
+    set_up_desktops, take_in,
+};
 use pacer_platform_native::SystemClock;
-use pacer_ports::{Clock, Ledger, WriterRole};
+use pacer_ports::{Clock, Ledger, SourceError, WriterRole};
+use pacer_source_claude::NO_FOLDER;
 
 use crate::args::misused;
 use crate::open::{Pacer, help, locations};
@@ -42,7 +47,8 @@ computer. It is only read, and stays where it is.
 
 It can be stopped at any time and run again: it goes on where it was, and
 nothing is counted twice. It ends with 3 when something is missing or wrong
-after it. What is missing is taken in when you run it again.
+after it, or has to wait for a transcript that could not be opened. What is
+missing is taken in when you run it again.
 ";
 
 /// Below the home folder. The letters are the team's that signs the app.
@@ -57,12 +63,21 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// where they were.
 const LOOKING: Duration = Duration::from_secs(10 * 60);
 
-/// What it ended with, and what somebody had set up that is not here.
-pub type Ended = (u8, LeftOut);
+pub struct Ended {
+    pub code: u8,
+    /// What somebody had set up that is not here.
+    pub left: LeftOut,
+    /// Why not everything is here, if one sentence can say it.
+    pub trouble: Option<String>,
+}
 
 pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
     let Some(file) = read(words)? else {
-        return Ok((print(HELP)?, LeftOut::new()));
+        return Ok(Ended {
+            code: print(HELP)?,
+            left: LeftOut::new(),
+            trouble: None,
+        });
     };
     let file = match file {
         Some(file) => file,
@@ -75,16 +90,23 @@ pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
     let failed = |error| not_stored(&error, &pacer, &file);
     let token = InFile(TokenFile::of(&pacer.data));
 
-    // The folders are looked at later, as there will be more of them then.
-    let fresh = pacer.catch_up(&work(&pacer, Duration::ZERO));
-    if let Some(why) = why_not(&fresh) {
-        return Err(Failure::no_answer(format!(
-            "The transcripts have to be read first, and were not: {why}. Run it again later."
-        )));
+    let mut unread = read_transcripts(&pacer)?;
+    // Claude Desktops that only the app knew of have transcripts as well.
+    let desktops = {
+        let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
+        let mut target = target(&pacer, &mut *ledger, &token, Transcripts::Some);
+        set_up_desktops(&old, &mut target).map_err(failed)?
+    };
+    if desktops > 0 {
+        unread = read_transcripts(&pacer)?;
     }
+    let read = match unread {
+        0 => Transcripts::All,
+        _ => Transcripts::Some,
+    };
     let taken = {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
-        let mut target = target(&pacer, &mut *ledger, &token);
+        let mut target = target(&pacer, &mut *ledger, &token, read);
         let mut shown = Shown::new(&SystemClock);
         let taken = take_in(&old, &mut target, &mut |step, rows| {
             shown.say(|| format!("{}: {} rows so far…", name(step), grouped(rows)));
@@ -95,27 +117,43 @@ pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
         taken
     };
     look_at_folders(&pacer)?;
-    let set_up = {
+    let mut set_up = {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
-        set_up(&old, &mut target(&pacer, &mut *ledger, &token)).map_err(failed)?
+        let mut target = target(&pacer, &mut *ledger, &token, read);
+        set_up(&old, &mut target).map_err(failed)?
     };
+    if desktops > 0 {
+        set_up.stored.insert(Kind::Desktops, desktops);
+    }
     let zone = zone(SystemClock.now());
     let check = {
         let mut shown = Shown::new(&SystemClock);
         shown.begin("Comparing with the old store…");
-        check(&old, pacer.store.as_ref(), pacer.rules(), &zone, &token).map_err(failed)?
+        let store = pacer.store.as_ref();
+        check(&old, store, pacer.rules(), &zone, &token, read).map_err(failed)?
     };
-    print(&answer(&old, &taken, &set_up, &check))?;
-    let code = if check.holds() { 0 } else { DOES_NOT_HOLD };
-    Ok((code, set_up.left))
+    let waits = !check.holds() && check.is_sound();
+    let for_later = waits.then(|| for_later(unread));
+    print(&answer(&old, &taken, &set_up, &check, for_later.as_deref()))?;
+    Ok(Ended {
+        code: if check.holds() { 0 } else { DOES_NOT_HOLD },
+        left: set_up.left,
+        trouble: for_later,
+    })
 }
 
-fn target<'a>(pacer: &'a Pacer, ledger: &'a mut dyn Ledger, token: &'a InFile) -> Target<'a> {
+fn target<'a>(
+    pacer: &'a Pacer,
+    ledger: &'a mut dyn Ledger,
+    token: &'a InFile,
+    read: Transcripts,
+) -> Target<'a> {
     Target {
         store: pacer.store.as_ref(),
         ledger,
         rules: pacer.rules(),
         token,
+        read,
         now: SystemClock.now(),
         at_once: AT_ONCE,
     }
@@ -141,8 +179,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Option<PathBuf>>, Failure> {
     }
 }
 
-/// Everything, as what the transcripts say has to be here before anything else, or it would
-/// be taken in twice over.
+/// Everything that there is.
 fn work(pacer: &Pacer, looking: Duration) -> Work<'_> {
     Work {
         agents: &pacer.agents,
@@ -155,40 +192,81 @@ fn work(pacer: &Pacer, looking: Duration) -> Work<'_> {
     }
 }
 
-/// Goes by their projects from now on. Also beside a daemon, which would come to it later.
-fn look_at_folders(pacer: &Pacer) -> Result<(), Failure> {
+/// All that they say has to be here before anything else, or it would be taken in twice over.
+/// Returns how many files and folders of them there may be that were not read.
+fn read_transcripts(pacer: &Pacer) -> Result<u64, Failure> {
+    // The folders are looked at later, as there will be more of them then.
+    let fresh = catch_up(pacer, Duration::ZERO);
+    if let Some(why) = why_not(&fresh) {
+        return Err(Failure::no_answer(format!(
+            "The transcripts have to be read first, and were not: {why}"
+        )));
+    }
+    let transcripts = fresh.sources.iter();
+    let transcripts = transcripts.filter(|it| it.source.as_str() == TRANSCRIPT);
+    let passes = transcripts.filter_map(|it| it.outcome.as_ref().ok());
+    Ok(passes.map(|pass| pass.unread + pass.gone).sum())
+}
+
+/// Also beside a daemon that says it has everything: what this comes upon and cannot open is
+/// for this to know.
+fn catch_up(pacer: &Pacer, looking: Duration) -> Freshness {
     let mut shown = Shown::new(&SystemClock);
-    let fresh = pacer
-        .engine()
-        .catch_up(&work(pacer, LOOKING), &mut |progress| {
-            shown.update(progress)
-        });
+    let work = work(pacer, looking);
+    let mut show = |progress| shown.update(progress);
+    pacer.engine().catch_up(&work, &mut show)
+}
+
+/// Goes by their projects from now on. A daemon would come to it later.
+fn look_at_folders(pacer: &Pacer) -> Result<(), Failure> {
+    let fresh = catch_up(pacer, LOOKING);
     let why = why_not(&fresh).or_else(|| {
         let left = counted(fresh.folders_left as u64, "folder");
-        (fresh.folders_left > 0).then(|| format!("{left} took too long to look at"))
+        let is_left = fresh.folders_left > 0;
+        is_left.then(|| format!("{left} took too long to look at. Run it again later."))
     });
     why.map_or(Ok(()), |why| {
         Err(Failure::no_answer(format!(
             "All that was used is here now, but not what you set up, and nothing is compared with \
-             the old store yet: {why}. Run it again later."
+             the old store yet: {why}"
         )))
     })
 }
 
-/// Why not everything that is new was read.
+/// Why not everything that is new was read, and what helps.
 fn why_not(fresh: &Freshness) -> Option<String> {
-    match &fresh.state {
+    let why = match &fresh.state {
         State::CaughtUp => {
-            let failed = fresh
+            let mut failed = fresh
                 .sources
                 .iter()
-                .find_map(|source| source.outcome.as_ref().err());
-            failed.map(ToString::to_string)
+                .filter_map(|it| it.outcome.as_ref().err());
+            // The old store may be all that is left of it.
+            let is_nothing = |error: &&SourceError| **error == SourceError::Unavailable(NO_FOLDER);
+            match failed.find(|error| !is_nothing(error))? {
+                SourceError::Unavailable(why) => {
+                    return Some(format!("{why}. Run it again once it can be read."));
+                }
+                error => error.to_string(),
+            }
         }
-        State::Daemon | State::OtherCommand => Some("another Pacer is reading them".to_owned()),
-        State::NotStored(error) => Some(error.to_string()),
-        State::Stopped => Some("it was stopped".to_owned()),
-    }
+        State::Daemon | State::OtherCommand => "another Pacer is reading them".to_owned(),
+        State::NotStored(error) => error.to_string(),
+        State::Stopped => "it was stopped".to_owned(),
+    };
+    Some(format!("{why}. Run it again later."))
+}
+
+/// For the rows that are left until then.
+fn for_later(unread: u64) -> String {
+    let what = match unread {
+        1 => "One file or folder of transcripts".to_owned(),
+        more => format!("{} files or folders of transcripts", grouped(more)),
+    };
+    format!(
+        "{what} could not be opened, and what the old store has without an id may be in there. \
+         Run it again once that can be opened, and do not delete the old store before."
+    )
 }
 
 fn name(step: Step) -> &'static str {

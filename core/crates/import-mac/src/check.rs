@@ -19,6 +19,7 @@ use crate::error::Result;
 use crate::folders::folders;
 use crate::logins::Links;
 use crate::old::OldStore;
+use crate::requests::Transcripts;
 use crate::set_up::{self, TokenPlace};
 
 use days::Days;
@@ -65,18 +66,25 @@ impl Check {
     /// Whether nothing is missing or wrong. What is worked out from the facts (cost, whose
     /// it was, the project) is only told: it can be worked out better at any time.
     pub fn holds(&self) -> bool {
+        self.is_sound() && self.requests.holds()
+    }
+
+    /// Whether nothing is wrong, though some rows may be left for a later import.
+    pub fn is_sound(&self) -> bool {
         let held = [self.readings, self.links, self.folders, self.settings];
-        self.requests.holds() && held.iter().all(Held::holds)
+        self.requests.is_sound() && held.iter().all(Held::holds)
     }
 }
 
 /// `zone` is the one whose days the app counted in. `store` must have its totals by `rules`.
+/// `read` is what there was when its rows were taken in.
 pub fn check(
     old: &OldStore,
     store: &dyn Store,
     rules: &dyn Deriver,
     zone: &Zone,
     token: &dyn TokenPlace,
+    read: Transcripts,
 ) -> Result<Check> {
     let before = Days::here(store)?;
     let here = store.account_links()?.value;
@@ -85,7 +93,7 @@ pub fn check(
     let (whose, projects) = whose::check(old, store, rules, &owners)?;
     let mut readings = Readings::read(old, &owners, store.id())?;
     Ok(Check {
-        requests: requests::check(old, store, &owners, &before, &mut readings)?,
+        requests: requests::check(old, store, read, &owners, &before, &mut readings)?,
         readings: readings.held(),
         limits: readings.limits(),
         unnamed: readings.unnamed,

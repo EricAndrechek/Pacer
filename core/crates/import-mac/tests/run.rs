@@ -9,7 +9,7 @@ use std::fs;
 use std::path::Path;
 
 use pacer_domain::{Evidence, Fact, SourceId, Tokens};
-use pacer_import_mac::{Error, OldStore};
+use pacer_import_mac::{Error, OldStore, Transcripts, Why};
 use pacer_ports::{Grain, Store, UsageQuery, Views, WriterRole};
 
 use common::Mac;
@@ -98,6 +98,56 @@ fn a_run_that_was_killed_before_a_time_between_two_milliseconds_misses_none() {
          UPDATE ZEXTRAUSAGESAMPLE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;
          UPDATE ZACCOUNTUSAGEARCHIVE SET ZSAMPLEDAT = ZSAMPLEDAT - 0.0003;",
     );
+}
+
+/// A row that is stored cannot be taken back, and its transcript would tell it once more.
+#[test]
+fn rows_without_a_key_wait_until_every_transcript_could_be_read() {
+    let (mac, whole) = (Mac::new(), Mac::new());
+    whole.take_in();
+    mac.read.set(Transcripts::Some);
+    for added in [11, 0] {
+        let taken = mac.take_in();
+        assert_eq!((taken.requests.added, taken.left[&Why::Unread]), (added, 2));
+        // The session of the third one is here: that its transcript has it is known.
+        assert_eq!(taken.left[&Why::MayBeKnown], 1);
+        let check = mac.check();
+        assert!(!check.holds() && check.is_sound(), "{check:#?}");
+        assert_eq!(check.requests.left[&Why::Unread], 2);
+    }
+    mac.read.set(Transcripts::All);
+    assert_eq!(mac.take_in().requests.added, 2);
+    assert!(mac.check().holds());
+    whole.set_up();
+    assert_eq!((mac.facts(), totals(&mac)), (whole.facts(), totals(&whole)));
+
+    // What is here already is no news, whatever can be read.
+    mac.read.set(Transcripts::Some);
+    let taken = mac.take_in();
+    assert_eq!((taken.requests.added, taken.links.added), (0, 0));
+    let check = mac.check();
+    assert!(check.holds(), "{check:#?}");
+}
+
+/// The next run goes on where it was and still comes to what was left for later.
+#[test]
+fn a_run_that_was_killed_comes_back_to_the_rows_that_it_left_for_later() {
+    let whole = Mac::new();
+    whole.take_in();
+    for batches in 1.. {
+        let mac = Mac::new();
+        mac.read.set(Transcripts::Some);
+        if mac.take_in_by(2, batches).is_ok() {
+            assert!(batches > 10, "{batches}");
+            break;
+        }
+        mac.store
+            .is_full
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        mac.read.set(Transcripts::All);
+        assert!(mac.take_in().went_on);
+        assert_eq!(mac.facts(), whole.facts(), "killed after {batches}");
+    }
 }
 
 #[test]

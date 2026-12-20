@@ -13,7 +13,7 @@ use crate::known::Known;
 use crate::logins::Links;
 use crate::old::OldStore;
 use crate::readings::answers;
-use crate::requests::{Taken, Why, samples};
+use crate::requests::{Taken, Transcripts, Why, samples};
 use crate::set_up::TokenPlace;
 
 /// Facts stored at once. A run that is killed loses no more than these.
@@ -25,6 +25,7 @@ pub struct Target<'a> {
     pub ledger: &'a mut dyn Ledger,
     pub rules: &'a dyn Deriver,
     pub token: &'a dyn TokenPlace,
+    pub read: Transcripts,
     pub now: UtcMs,
     pub at_once: usize,
 }
@@ -126,7 +127,8 @@ impl Target<'_> {
 }
 
 /// Takes in everything that the rules let through. The transcripts must have been read
-/// before: what is known from them is not taken in again.
+/// before: what is known from them is not taken in again. What may be in one that was not is
+/// left for a later call.
 ///
 /// It may end at any point. The next call goes on from the last batch, and one after a call
 /// that came to its end reads all of it again, which changes nothing that is not new.
@@ -188,17 +190,28 @@ pub fn take_in(
 
     let known = Known::read(into.store)?;
     let (mut facts, mut unstored) = (vec![], 0);
+    // The last row before the first one that is left for later. A run that goes on from this
+    // one, should it be killed, begins there and not after it.
+    let mut before = None;
     samples(old, after, &writer, |sample| {
         taken.requests.rows += 1;
         unstored += 1;
-        match sample.made.map(|made| (made.taken(&known), made.request)) {
+        match sample
+            .made
+            .map(|made| (made.taken(&known, into.read), made.request))
+        {
             Ok((Taken::New, request)) => facts.push(Fact::from(request)),
             Ok((Taken::Known, _)) => taken.known += 1,
-            Ok((Taken::Left(why), _)) | Err(why) => *taken.left.entry(why).or_default() += 1,
+            Ok((Taken::Left(why), _)) | Err(why) => {
+                if why == Why::Unread {
+                    before.get_or_insert(sample.row - 1);
+                }
+                *taken.left.entry(why).or_default() += 1;
+            }
         }
         // Also when nothing of it is new, a run that is killed has come this far.
         if facts.len() >= into.at_once || unstored >= 20 * into.at_once {
-            let place = Some(Place::Requests(sample.row));
+            let place = Some(Place::Requests(before.unwrap_or(sample.row)));
             taken.requests += &into.store(old, std::mem::take(&mut facts), place)?;
             unstored = 0;
             progress(Step::Requests, taken.requests.rows);

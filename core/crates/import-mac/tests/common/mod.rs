@@ -13,7 +13,8 @@ use pacer_domain::{
     Record, Request, UtcMs, WriterId, Zone, projects_of,
 };
 use pacer_import_mac::{
-    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, TokenPlace, check, set_up, take_in,
+    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, TokenPlace, Transcripts as Read,
+    check, set_up, take_in,
 };
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, Cursor, Deriver, Secret, Store, UsageSource, Views, WriterRole};
@@ -97,6 +98,8 @@ pub struct Mac {
     home: PathBuf,
     pub store: MemoryStore,
     pub token: Token,
+    /// Whether all transcripts could be opened.
+    pub read: Cell<Read>,
 }
 
 impl Mac {
@@ -126,6 +129,7 @@ impl Mac {
             home: fs::canonicalize(home).unwrap(),
             store: MemoryStore::with_id(WriterId::new("this-mac")),
             token: Token::default(),
+            read: Cell::new(Read::All),
         };
         mac.change(include_str!("../../../../testdata/mac-store/store.sql"));
         let preferences = mac.preferences();
@@ -207,6 +211,7 @@ impl Mac {
             ledger: &mut *ledger,
             rules: &Rules::default(),
             token: &self.token,
+            read: self.read.get(),
             now: UtcMs(NOON),
             at_once,
         };
@@ -229,6 +234,7 @@ impl Mac {
             ledger: &mut *ledger,
             rules: &Rules::default(),
             token: &self.token,
+            read: self.read.get(),
             now: UtcMs(NOON),
             at_once: AT_ONCE,
         };
@@ -242,8 +248,9 @@ impl Mac {
     }
 
     pub fn check_as_it_is(&self) -> Check {
-        let (old, rules) = (self.old(), Rules::default());
-        check(&old, &self.store, &rules, &Zone::utc(), &self.token).unwrap()
+        let (old, rules, zone) = (self.old(), Rules::default(), Zone::utc());
+        let read = self.read.get();
+        check(&old, &self.store, &rules, &zone, &self.token, read).unwrap()
     }
 
     pub fn facts(&self) -> Vec<Fact> {
