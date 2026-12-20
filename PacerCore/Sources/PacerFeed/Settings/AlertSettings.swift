@@ -35,17 +35,18 @@ public struct AlertSettings: Equatable, Sendable {
         async let settings = daemon.settings()
         async let about = daemon.about()
         async let accounts = daemon.accounts().accounts.filter { !$0.unattributed }
-        async let snapshot = daemon.snapshot(account: nil)
+        async let everybodys = daemon.limits().accounts
         let (said, known) = try await (settings, accounts)
         var limits: [Limit] = []
-        // With any account that has one its alerts still apply.
-        let hasSession = known.isEmpty || known.contains { $0.limits?.fiveHourPercent != nil || $0.limits?.sevenDayPercent == nil }
-        var windows = try await snapshot.limits.items
-        if hasSession, !windows.contains(where: { $0.key == RateLimitWindowName.fiveHour }) {
-            windows += MenuBarWindows.unread.filter { $0.key == RateLimitWindowName.fiveHour }
+        // Of every account, as alerts are about all of them: one can have a limit that the one that
+        // is signed in has not.
+        var windows: [MenuBarWindowItem] = []
+        for window in try await everybodys.flatMap(\.limits.items) where !windows.contains(where: { $0.key == window.key }) {
+            windows.append(window)
         }
+        if windows.isEmpty { windows = MenuBarWindows.unread }
         let fixed = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay]
-        for window in fixed.compactMap({ key in windows.first { $0.key == key } }) + windows.filter(\.isScoped) {
+        for window in fixed.compactMap({ key in windows.first { $0.key == key } }) + MenuBarWindows.ordered(windows.filter(\.isScoped)) {
             let name = SettingName.alertLimit(agent: Self.agent, limit: window.key)
             // Where nothing was said, the daemon knows what holds of this one.
             var holds = said[name]?.value
@@ -70,20 +71,29 @@ public struct AlertSettings: Equatable, Sendable {
 public struct LimitLevels: Equatable, Sendable {
     /// From the lowest, each once.
     public private(set) var at: [Int]
+    /// Switched off as a whole, with the levels kept.
+    public private(set) var isOff: Bool
     /// With every field that the setting came with.
     private var value: [String: JSON]
 
     public init(_ said: JSON?) {
         value = said?.object ?? [:]
-        at = value["on"]?.bool == false ? [] : (value["at"]?.list ?? []).compactMap { $0.number.map { Int($0) } }
+        at = (value["at"]?.list ?? []).compactMap { $0.number.flatMap { Int(safe: $0) } }
         at.sort()
+        isOff = value["on"]?.bool == false
     }
 
     public var json: JSON {
         var value = value
         value["at"] = .list(at.map { .number(Double($0)) })
-        value["on"] = true
+        value["on"] = .bool(!isOff)
         return .object(value)
+    }
+
+    public func turnedOn() -> Self {
+        var copy = self
+        copy.isOff = false
+        return copy
     }
 
     /// Half way to the top from the highest, so that a second click adds something useful.
@@ -101,6 +111,8 @@ public struct LimitLevels: Equatable, Sendable {
     private func with(_ at: [Int]) -> Self {
         var copy = self
         copy.at = Set(at).sorted()
+        // With none kept, the first one is also the switch.
+        copy.isOff = false
         return copy
     }
 }
