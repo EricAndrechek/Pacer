@@ -5,6 +5,8 @@
 //! rows go back into the form they were in, and through the same reader as a new answer
 //! ([`answer`]), so that a limit has one name whoever asked.
 
+use std::path::Path;
+
 use pacer_domain::{AccountId, AccountLink, LimitReading, SourceId, UtcMs, WriterId};
 use serde_json::{Map, Value, json};
 
@@ -171,6 +173,26 @@ pub fn account(id: &str) -> Option<AccountId> {
     switcher::account(id).filter(|_| id != NOT_KNOWN)
 }
 
+/// What the account switcher calls the accounts of this computer, each with the app's id for
+/// it. The app took it for the name of an account that nobody had named in the app, and kept
+/// no word of which of the two a name is.
+pub fn names_of_the_switcher(home: &Path) -> Vec<(String, String)> {
+    let folders = switcher::folders(home, None); // the two that the app looked at
+    folders
+        .iter()
+        .flat_map(|it| switcher::aliases(it))
+        .collect()
+}
+
+/// Whether the app made up the name of the account `id` itself, as nobody had given one.
+pub fn is_a_made_up_name(name: &str, id: &str) -> bool {
+    let end = id.len().checked_sub(4).and_then(|from| id.get(from..));
+    name.is_empty()
+        || name == "Primary account"
+        || name.starts_with("Claude account (")
+        || name.strip_prefix("Account ") == Some(end.unwrap_or(id))
+}
+
 /// The one project of the app's for what agents of Claude Desktop did, in whatever folder.
 const AGENTS: &str = "Claude Desktop (agent)";
 
@@ -194,6 +216,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::transcript::testing::Folder;
 
     const AT: UtcMs = UtcMs(1_766_000_000_123);
 
@@ -313,6 +336,45 @@ mod tests {
         for about in ["", "||", "weekly_scoped", "weekly_scoped|Saga"] {
             assert_eq!(Limit::of_alert(about), None, "{about}");
         }
+    }
+
+    #[test]
+    fn the_names_that_the_app_made_up_are_known() {
+        for name in [
+            "",
+            "Primary account",
+            "Claude account (max)",
+            "Claude account (a new plan)",
+            "Account 4e5f",
+        ] {
+            assert!(is_a_made_up_name(name, "0a1b-4e5f"), "{name}");
+        }
+        assert!(is_a_made_up_name("Account ab", "ab"));
+        for name in ["Work", "Account 2", "Account 0a1b-4e5f", "primary account"] {
+            assert!(!is_a_made_up_name(name, "0a1b-4e5f"), "{name}");
+        }
+    }
+
+    #[test]
+    fn what_the_switcher_calls_an_account_is_found_in_both_places() {
+        let home = Folder::new();
+        assert_eq!(names_of_the_switcher(home.path()), []);
+        home.file(
+            ".claude-swap-backup/sequence.json",
+            r#"{"accounts": {
+                "1": {"email": "one@acme.example", "organizationUuid": "acme", "alias": "work"},
+                "2": {"organizationUuid": "globex", "organizationName": "Globex"},
+                "3": {"alias": "key"}, "4": 7}}"#,
+        );
+        home.file(
+            ".local/share/claude-swap/sequence.json",
+            r#"{"accounts": {"1": {"organizationUuid": "globex", "alias": "home"}}}"#,
+        );
+        let name = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+        let found = names_of_the_switcher(home.path());
+        assert_eq!(found, [name("globex", "home"), name("acme", "work")]);
+        home.file(".claude-swap-backup/sequence.json", "{");
+        assert_eq!(names_of_the_switcher(home.path()).len(), 1);
     }
 
     #[test]
