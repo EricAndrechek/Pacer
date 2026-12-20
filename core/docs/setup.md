@@ -51,7 +51,7 @@ asks the system itself and sets [`alerts.on`](settings.md#alerts).
 | `claudeCode` | The version that was used here last. Absent where none ever was. |
 | `command` | The first `pacer` on the PATH, or else in the folders where the plugin for agents looks for one, and whether that is this program. Absent where there is none. |
 | `limits`, `agents` | Whether each plugin is `on`, and the `trouble` that keeps it from working or would, in a sentence. |
-| `statuslineStep` | Whether a statusline has [Pacer's step](statusline.md) in front of it now. A statusline is not needed, so this is no fault. |
+| `statuslineStep` | Whether a statusline has Pacer's step in front of it now. A statusline is not needed, so this is no fault. |
 | `changes[]` | What would be put into a settings file (`adds`, each entry as JSON, and `inFront` of the statusline's command) and taken out of it (`removes`). `linkTo` is where it really is, if `path` is a link. |
 | `byHand[]` | A file that is left alone, `why`, and all that is to be in it. |
 | `ownFiles` | The folder that Pacer's own files would be written to. Absent where they are there. |
