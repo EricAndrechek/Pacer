@@ -134,7 +134,7 @@ fn it_ends_what_was_said_of_the_limit_and_is_said_once() {
     assert_eq!(say.unmute, [name]);
     // In the place of the warning.
     assert_eq!((say.post[0].id.clone(), say.withdraw), (id, vec![]));
-    assert!(say.post[0].is_quiet && !say.post[0].can_mute);
+    assert!(say.post[0].is_quiet && say.post[0].mute.is_none());
 
     told.wants = wants(&[at_percent("week", &[75])]);
     told.restart();

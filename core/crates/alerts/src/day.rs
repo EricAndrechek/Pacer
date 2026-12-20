@@ -37,7 +37,7 @@ pub fn judge(facts: &Facts, spent: &Spent, wants: &Wants, memory: &mut Memory, s
             title,
             body,
             is_quiet,
-            can_mute: false,
+            mute: None,
         });
     };
 

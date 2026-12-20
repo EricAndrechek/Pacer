@@ -170,7 +170,7 @@ impl Judged<'_> {
         self.tell(Notice {
             title: "Pacer rate-limit warning".to_owned(),
             body,
-            can_mute: true,
+            mute: Some(self.known.mute(now)),
             ..Notice::default()
         });
         true
