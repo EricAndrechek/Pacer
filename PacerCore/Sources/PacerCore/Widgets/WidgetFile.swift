@@ -84,13 +84,10 @@ extension WidgetFile {
     }
 
     /// In the folder that the app and its widgets share. `PACER_WIDGET_FILE` is for a render.
-    static var place: URL? {
+    public static var place: URL? {
         if let other = ProcessInfo.processInfo.environment["PACER_WIDGET_FILE"] { return URL(filePath: other) }
         // macOS would ask the person at the Mac about a program that has no right to the folder.
         guard !PacerPreferences.isTestProcess else { return nil }
-        return AppGroup.folder?.appending(path: name)
+        return AppGroup.folder?.appending(path: "widgets.json")
     }
-
-    /// What the daemon is started with, so that it writes the file there.
-    public static let name = "widgets.json"
 }

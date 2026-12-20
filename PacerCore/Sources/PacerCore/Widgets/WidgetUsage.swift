@@ -99,8 +99,8 @@ public struct WidgetUsage: Equatable, Sendable {
     }
 
     /// When "today" is another day.
-    public var midnight: Date? {
-        calendar.date(byAdding: .day, value: 1, to: moment).map(calendar.startOfDay)
+    public var dayChanges: [Date] {
+        [calendar.dateInterval(of: .day, for: moment)?.end].compactMap { $0 }
     }
 
     /// When the last session stops being at work, and then being recent.
