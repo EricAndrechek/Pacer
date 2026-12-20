@@ -20,6 +20,8 @@ public actor BackgroundAgent {
     public static let label = "com.ericandrechek.pacer.engine"
     /// In `Contents/Library/LaunchAgents`.
     public static let plistName = label + ".plist"
+    /// What the login agent was registered with.
+    static let registeredPlist = "pacer.engine.registeredPlist"
     /// In the app.
     public static let programPath = "Contents/MacOS/pacerd"
 
@@ -52,6 +54,9 @@ public actor BackgroundAgent {
 
     private let service: any LoginAgentService
     private let program: URL
+    private let plist: URL
+    /// Whose, so that a later version of the app knows with what it was registered.
+    nonisolated(unsafe) private let notes: UserDefaults
     private let socket: String
     /// What the widgets are drawn from. The login agent's plist names the same one.
     private let widgetFile: String?
@@ -78,13 +83,16 @@ public actor BackgroundAgent {
     public init(
         app: URL = Bundle.main.bundleURL,
         service: any LoginAgentService = MacLoginAgentService(),
+        notes: UserDefaults = PacerPreferences.privateStore,
         socket: URL = BackgroundAgent.usualSocket,
         widgetFile: URL? = WidgetFile.place,
         between: Duration = .seconds(10),
         patience: Duration = .seconds(3)
     ) {
         self.program = app.appendingPathComponent(Self.programPath)
+        self.plist = app.appendingPathComponent("Contents/Library/LaunchAgents/" + Self.plistName)
         self.service = service
+        self.notes = notes
         self.socket = socket.path
         self.widgetFile = widgetFile?.path
         self.between = between
@@ -110,10 +118,19 @@ public actor BackgroundAgent {
     @discardableResult
     public func keepCounting(inBackground: Bool) async -> Status {
         do {
+            let plist = try? Data(contentsOf: plist)
+            if inBackground, registration() == .on, Self.mayStay(program),
+                let plist, plist != notes.data(forKey: Self.registeredPlist) {
+                // Until the next login launchd goes on with the plist it was given. After an update it
+                // would start this version's engine with the options of the one before.
+                Log.write("BackgroundAgent", "registered with another plist; doing it anew")
+                try await service.unregister()
+            }
             if inBackground, registration() == .off, Self.mayStay(program) {
                 // Or the agent would find the child in its place.
                 await endChild()
                 try service.register()
+                notes.set(plist, forKey: Self.registeredPlist)
                 Log.write("BackgroundAgent", "registered; \(registration().rawValue)")
             } else if !inBackground, registration() != .off {
                 try await service.unregister()

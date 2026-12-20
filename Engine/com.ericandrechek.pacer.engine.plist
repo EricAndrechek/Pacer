@@ -4,8 +4,8 @@
 <!--
   How macOS runs the engine, Contents/MacOS/pacerd, from login on (BackgroundAgent.swift).
   In the app at Contents/Library/LaunchAgents. A Mac that has it registered reads a changed one
-  only after it was unregistered and registered again, so what can be said by the program's own
-  options is said there.
+  only at the next login, or when it is unregistered and registered again, which the app does at
+  its first launch with a changed one.
 -->
 <dict>
 	<key>Label</key>

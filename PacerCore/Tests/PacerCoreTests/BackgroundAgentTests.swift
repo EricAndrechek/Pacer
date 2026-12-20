@@ -91,6 +91,29 @@ struct BackgroundAgentTests {
         #expect(busy.service.calls == [])
     }
 
+    /// As after an update: until the next login launchd goes on with the plist of the version before.
+    @Test func anAgentThatWasRegisteredWithAnotherPlistIsRegisteredAnew() async throws {
+        let it = try Setup(.enabled)
+        // From before anybody wrote down with what.
+        try it.write(plist: "one")
+        #expect(await it.agent.keepCounting(inBackground: true).registration == .on)
+        #expect(it.service.calls == ["unregister", "register"])
+        await it.agent.keepCounting(inBackground: true)
+        #expect(it.service.calls.count == 2)
+
+        try it.write(plist: "another")
+        await it.agent.keepCounting(inBackground: true)
+        #expect(it.service.calls == ["unregister", "register", "unregister", "register"])
+        #expect(it.starts().isEmpty)
+
+        // The person turned it off, which a new registration would not change.
+        it.service.now = .requiresApproval
+        try it.write(plist: "a third")
+        #expect(await it.agent.keepCounting(inBackground: true).endsWithApp)
+        #expect(it.service.calls.count == 4)
+        await it.agent.endChild()
+    }
+
     @Test func turnedOnInLoginItemsWhileTheAppIsOpenTheChildMakesRoom() async throws {
         let it = try Setup(.requiresApproval, between: .milliseconds(50))
         await it.agent.keepCounting(inBackground: true)
@@ -214,6 +237,7 @@ private struct Setup {
     let socket: URL
     var widgetFile: String { folder.appendingPathComponent("w.json").path }
     private let folder: URL
+    private let notes = TestDefaults(prefix: "agent")
 
     init(
         _ status: SMAppService.Status,
@@ -231,7 +255,7 @@ private struct Setup {
         socket = folder.appendingPathComponent("s")
         service = MadeUpService(status)
         agent = BackgroundAgent(
-            app: app, service: service, socket: socket,
+            app: app, service: service, notes: notes.defaults, socket: socket,
             widgetFile: folder.appendingPathComponent("w.json"), between: between, patience: patience)
     }
 
@@ -240,6 +264,12 @@ private struct Setup {
         let folder = TestSandbox.root.appendingPathComponent(String(UUID().uuidString.prefix(8)))
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
+    }
+
+    func write(plist: String) throws {
+        let file = folder.appendingPathComponent("Acme.app/Contents/Library/LaunchAgents/\(BackgroundAgent.plistName)")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(plist.utf8).write(to: file)
     }
 
     func starts() -> [String] { lines("starts") }
