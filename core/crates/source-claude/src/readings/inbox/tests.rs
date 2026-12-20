@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 use std::time::SystemTime;
 
 use pacer_domain::{Fact, FactKey, LimitReading, LimitScope, WriterId};
@@ -432,7 +433,7 @@ fn without_an_inbox_there_is_nothing_to_read_and_none_is_made() {
     let inbox = Inbox::new(path.clone(), WriterId::new("w1"), clock);
     let read = inbox.catch_up(None, &[], &mut |_| Ok(()));
     assert_eq!(read, Err(SourceError::Unavailable("no inbox")));
-    assert!(matches!(inbox.wake(), Wake::Every(_)));
+    assert_eq!(inbox.wake(), Wake::NotYet);
     assert!(!path.exists());
 }
 

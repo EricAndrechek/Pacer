@@ -289,7 +289,7 @@ fn without_a_folder_there_is_nothing_to_read_yet() {
     };
     assert!(matches!(error, SourceError::Unavailable(_)));
     assert!(!error.to_string().contains('/'), "a path is somebody's");
-    assert!(matches!(machine.source.wake(), Wake::Every(_)));
+    assert_eq!(machine.source.wake(), Wake::NotYet);
 
     machine.write("acme/s1.jsonl", "");
     let (pass, batches) = machine.catch_up(None);

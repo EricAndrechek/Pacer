@@ -69,7 +69,8 @@ given to every plugin is what the statusline has: the limits that all models sha
 ## Taking in
 
 `Inbox` in `source-claude` does this. A process makes one and keeps it, as it remembers what it
-stored. The daemon runs it at the start, when the folder changes, and every few minutes.
+stored. The daemon runs it at the start, when the folder changes, and every few minutes. Where
+setup has not made the folder yet, the daemon has it within five seconds of that.
 
 1. Move each file to `inbox/taken/`, under a name of its own. Only one Pacer can, and a writer
    that uses the name again starts a new file. A statusline's file younger than a minute stays,

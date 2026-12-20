@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use pacer_domain::{Fact, SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
@@ -29,8 +29,6 @@ const WAIT_FOR_UPDATE_MS: i64 = 30 * 24 * 3_600_000;
 
 /// Counts what this process took, for names that no two files have.
 static TAKEN: AtomicU64 = AtomicU64::new(0);
-
-const LOOK_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// A process makes one and keeps it: it remembers what it stored, and stores no limit
 /// again that did not move.
@@ -201,7 +199,7 @@ impl UsageSource for Inbox {
         if self.folder.is_dir() {
             Wake::Changes(vec![self.folder.clone()])
         } else {
-            Wake::Every(LOOK_AGAIN)
+            Wake::NotYet
         }
     }
 
