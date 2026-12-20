@@ -1,71 +1,43 @@
 import WidgetKit
 import SwiftUI
-import SwiftData
 import PacerCore
 import PacerUI
 
-/// Compact "what did I spend today" widget. Hero is the cost in USD,
-/// sub-line is today's tokens, all five parts (`TokenBreakdown.all`). Refreshed
-/// every 5 minutes — fast enough that an active session moves the
-/// number visibly, slow enough to fit comfortably inside the OS's
-/// widget refresh budget.
+/// Compact "what did I spend today" widget. Hero is the cost in USD, sub-line is today's tokens,
+/// of every kind. Asked for anew every 5 minutes — fast enough that an active session moves the
+/// number visibly, slow enough to fit comfortably inside the OS's widget refresh budget.
 
 struct TodayCostEntry: TimelineEntry {
     let date: Date
-    let costUSD: Double
-    let tokens: Int64
-    let modelCount: Int
-    let isFresh: Bool
+    let today: WidgetUsage.Today
+    let isKnown: Bool
+
+    init(_ usage: WidgetUsage, at date: Date) {
+        self.date = date
+        today = usage.today
+        isKnown = usage.isKnown
+    }
 }
 
 struct TodayCostProvider: TimelineProvider {
     func placeholder(in context: Context) -> TodayCostEntry {
-        TodayCostEntry(date: PacerClock.now, costUSD: 12.34, tokens: 1_234_567, modelCount: 2, isFresh: true)
+        let now = PacerClock.now
+        return TodayCostEntry(WidgetUsage(.invented(at: now), account: nil, at: now), at: now)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (TodayCostEntry) -> Void) {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry()
-        WidgetRefreshRecord.snapshot(WidgetKinds.todayCost, context, since: began)
-        completion(entry)
+        let drawing = WidgetDrawing()
+        completion(drawing.snapshot(of: WidgetKinds.todayCost, context) {
+            TodayCostEntry(drawing.usage(at: $0), at: $0)
+        })
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TodayCostEntry>) -> Void) {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry()
-        let nextRefresh = WidgetRefresh.after(300)
-        WidgetRefreshRecord.timeline(WidgetKinds.todayCost, context, next: nextRefresh, since: began)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
-    }
-
-    private func currentEntry() -> TodayCostEntry {
-        do {
-            let container = try PacerStore.sharedModelContainer()
-            let context = ModelContext(container)
-            let today = TokenSample.formatDate(PacerClock.now)
-            // Follows the window's account scope, read from App Group
-            // defaults — a widget disagreeing with the dashboard beside it
-            // about today's cost is worse than either answer.
-            let rows = ScopedReads.daily(
-                context,
-                wherePredicate: #Predicate<DailyAggregate> { $0.date == today },
-                scopedPredicate: { acct in
-                    #Predicate<AccountDailyAggregate> {
-                        $0.date == today && $0.accountId == acct
-                    }
-                })
-            let cost = rows.reduce(0) { $0 + $1.totalCostUSD }
-            let tokens = rows.reduce(Int64(0)) { $0 + $1.tokens.all }
-            return TodayCostEntry(
-                date: PacerClock.now,
-                costUSD: cost,
-                tokens: tokens,
-                modelCount: rows.count,
-                isFresh: true
-            )
-        } catch {
-            return TodayCostEntry(date: PacerClock.now, costUSD: 0, tokens: 0, modelCount: 0, isFresh: false)
-        }
+        let drawing = WidgetDrawing()
+        let changes = drawing.usage(at: drawing.now).dayChanges
+        completion(drawing.timeline(of: WidgetKinds.todayCost, context, again: 300, changes: changes) {
+            TodayCostEntry(drawing.usage(at: $0), at: $0)
+        })
     }
 }
 
@@ -82,13 +54,13 @@ struct TodayCostWidgetView: View {
             Spacer(minLength: 6)
             // Hero cost — bumped from 28pt to 32pt with a tighter
             // line-height so it dominates the small canvas.
-            Text(pacerCost(entry.costUSD))
+            Text(pacerCost(entry.today.costUSD))
                 .font(.system(size: 32, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
                 .foregroundStyle(.primary)
-            Text("\(pacerTokens(entry.tokens)) tokens")
+            Text("\(pacerTokens(entry.today.tokens)) tokens")
                 .font(.system(.subheadline, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -103,16 +75,16 @@ struct TodayCostWidgetView: View {
 
     @ViewBuilder
     private var footer: some View {
-        if !entry.isFresh {
+        if !entry.isKnown {
             Text("no data yet")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
-        } else if entry.modelCount > 0 {
+        } else if entry.today.models > 0 {
             HStack(spacing: 4) {
                 Image(systemName: "circle.grid.2x2.fill")
                     .font(.system(size: 8))
                     .foregroundStyle(.tertiary)
-                Text("\(entry.modelCount) model\(entry.modelCount == 1 ? "" : "s")")
+                Text("\(entry.today.models) model\(entry.today.models == 1 ? "" : "s")")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

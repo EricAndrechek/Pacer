@@ -1,6 +1,5 @@
 import WidgetKit
 import SwiftUI
-import SwiftData
 import Charts
 import PacerCore
 import PacerUI
@@ -10,10 +9,8 @@ import PacerUI
 /// actually going" at a glance — the existing daily-cost widget shows
 /// the *what* (a sum), this surfaces the *where*.
 ///
-/// Reads from `ProjectDailyAggregate`, which the daemon recomputes
-/// every scan cycle. Bars are normalized against the top project's
-/// cost so a heavy week stays readable; medium shows top 3, large
-/// shows top 5.
+/// Bars are normalized against the top project's
+/// cost so a heavy week stays readable.
 ///
 /// 30-min refresh: this view rarely changes inside a single hour, so a
 /// shorter cadence would just burn the widget budget for visually
@@ -33,163 +30,50 @@ private enum K {
 }
 
 struct TopProjectsEntry: TimelineEntry {
-    let date: Date
-    let range: LookbackRangeOption
-    let totalCostUSD: Double
-    let projectCount: Int
-    let rows: [Row]
-    /// Single-project focus mode: when the user pins a project in the
-    /// intent, this gets populated with that project's stats and the
-    /// view switches from a top-N bar list to a one-card detail layout.
-    let focus: Focus?
-
-    struct Row: Identifiable {
-        let displayName: String
-        let costUSD: Double
-        var id: String { displayName }
+    enum Content {
+        /// All that cost anything, the dearest first.
+        case top([WidgetUsage.Project])
+        /// The one that the widget was set to.
+        case one(name: String, WidgetUsage.Days)
+        /// It was set by Pacer 0.9, and nobody can tell which of several it meant.
+        case several(name: String)
     }
 
-    /// Per-day spend + totals for a single pinned project. View needs
-    /// a sparkline + headline cost + day count, so we precompute all
-    /// three on the provider side.
-    struct Focus {
-        let displayName: String
-        let totalCostUSD: Double
-        let dayCount: Int
-        let days: [Day]
-        struct Day: Identifiable {
-            let date: String
-            let cost: Double
-            var id: String { date }
+    let date: Date
+    let range: LookbackRangeOption
+    let content: Content
+
+    init(_ drawing: WidgetDrawing, range: LookbackRangeOption, project: String?, at date: Date) {
+        self.date = date
+        self.range = range
+        let usage = drawing.usage(at: date)
+        content = switch project.map({ WidgetProjectChoice($0, in: drawing.file) }) {
+        case .one(let project): .one(name: project.name, usage.days(range.days, of: project.id))
+        case .several(let name): .several(name: name)
+        case .gone, nil: .top(usage.projects(inLast: range.days))
         }
     }
 }
 
 struct TopProjectsProvider: AppIntentTimelineProvider {
-    typealias Intent = TopProjectsConfigurationIntent
-    typealias Entry = TopProjectsEntry
-
     func placeholder(in context: Context) -> TopProjectsEntry {
-        let rows = [
-            ("Pacer",       342.10),
-            ("public-blog", 156.40),
-            ("dotfiles",     88.75),
-            ("openexp",      42.30),
-            ("scratch",      18.05),
-        ].map { TopProjectsEntry.Row(displayName: $0.0, costUSD: $0.1) }
+        let now = PacerClock.now
         return TopProjectsEntry(
-            date: PacerClock.now,
-            range: .days7,
-            totalCostUSD: rows.reduce(0) { $0 + $1.costUSD },
-            projectCount: rows.count,
-            rows: rows,
-            focus: nil
-        )
+            WidgetDrawing(file: .invented(at: now), account: nil, now: now), range: .days7, project: nil, at: now)
     }
 
     func snapshot(for configuration: TopProjectsConfigurationIntent, in context: Context) async -> TopProjectsEntry {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry(configuration: configuration)
-        WidgetRefreshRecord.snapshot(WidgetKinds.topProjects, context, since: began)
-        return entry
+        let drawing = WidgetDrawing()
+        return drawing.snapshot(of: WidgetKinds.topProjects, context) {
+            TopProjectsEntry(drawing, range: configuration.range, project: configuration.pinnedProject?.id, at: $0)
+        }
     }
 
     func timeline(for configuration: TopProjectsConfigurationIntent, in context: Context) async -> Timeline<TopProjectsEntry> {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry(configuration: configuration)
-        let nextRefresh = WidgetRefresh.after(1800)  // 30 min, or midnight
-        WidgetRefreshRecord.timeline(WidgetKinds.topProjects, context, next: nextRefresh, since: began)
-        return Timeline(entries: [entry], policy: .after(nextRefresh))
-    }
-
-    private func currentEntry(configuration: TopProjectsConfigurationIntent) -> TopProjectsEntry {
-        let range = configuration.range
-        do {
-            let container = try PacerStore.sharedModelContainer()
-            let context = ModelContext(container)
-            // Push the date filter into the FetchDescriptor so SwiftData
-            // uses the `(date, projectPath)` index instead of fetching
-            // every historical row and filtering in memory. On a busy
-            // install (~50 projects × 2 years = ~36k rows) this drops
-            // each 30-min widget refresh from a full-table fetch to a
-            // 7/30/90-day range scan.
-            let cutoff = TokenSample.formatDate(
-                Calendar.current.date(byAdding: .day, value: -(range.days - 1), to: PacerClock.now) ?? PacerClock.now
-            )
-            // Follows the window's account scope, read from App Group
-            // defaults.
-            let inRange: [any ProjectDailyReadable]
-            if let acct = UsageScope.storedAccountId {
-                inRange = try context.fetch(FetchDescriptor<AccountProjectDailyAggregate>(
-                    predicate: #Predicate<AccountProjectDailyAggregate> {
-                        $0.date >= cutoff && $0.accountId == acct
-                    },
-                    sortBy: [SortDescriptor(\.date, order: .reverse)]))
-            } else {
-                inRange = try context.fetch(FetchDescriptor<ProjectDailyAggregate>(
-                    predicate: #Predicate<ProjectDailyAggregate> { $0.date >= cutoff },
-                    sortBy: [SortDescriptor(\.date, order: .reverse)]))
-            }
-
-            // Pinned-project focus mode: filter to that project's rows
-            // only, build a per-day series for the sparkline.
-            if let pinned = configuration.pinnedProject {
-                let projectRows = inRange.filter { $0.projectPath == pinned.id }
-                let grouped = Dictionary(grouping: projectRows, by: \.date)
-                let days = grouped.keys.sorted().map { date in
-                    TopProjectsEntry.Focus.Day(
-                        date: date,
-                        cost: grouped[date]?.reduce(0) { $0 + $1.totalCostUSD } ?? 0
-                    )
-                }
-                let total = days.reduce(0) { $0 + $1.cost }
-                return TopProjectsEntry(
-                    date: PacerClock.now,
-                    range: range,
-                    totalCostUSD: total,
-                    projectCount: 1,
-                    rows: [],
-                    focus: TopProjectsEntry.Focus(
-                        displayName: pinned.displayName,
-                        totalCostUSD: total,
-                        dayCount: days.filter { $0.cost > 0 }.count,
-                        days: days
-                    )
-                )
-            }
-
-            // Standard top-N mode.
-            var totals: [String: Double] = [:]
-            for row in inRange {
-                totals[row.projectPath, default: 0] += row.totalCostUSD
-            }
-            let allRanked = totals
-                .map { (path: $0.key, cost: $0.value) }
-                .filter { $0.cost > 0 }
-                .sorted { $0.cost > $1.cost }
-            let topRows = allRanked.prefix(K.largeRowCount).map {
-                TopProjectsEntry.Row(
-                    displayName: pacerShortPath($0.path),
-                    costUSD: $0.cost
-                )
-            }
-            return TopProjectsEntry(
-                date: PacerClock.now,
-                range: range,
-                totalCostUSD: allRanked.reduce(0) { $0 + $1.cost },
-                projectCount: allRanked.count,
-                rows: Array(topRows),
-                focus: nil
-            )
-        } catch {
-            return TopProjectsEntry(
-                date: PacerClock.now,
-                range: range,
-                totalCostUSD: 0,
-                projectCount: 0,
-                rows: [],
-                focus: nil
-            )
+        let drawing = WidgetDrawing()
+        let changes = drawing.usage(at: drawing.now).dayChanges
+        return drawing.timeline(of: WidgetKinds.topProjects, context, again: 1800, changes: changes) {
+            TopProjectsEntry(drawing, range: configuration.range, project: configuration.pinnedProject?.id, at: $0)
         }
     }
 }
@@ -198,14 +82,22 @@ struct TopProjectsProvider: AppIntentTimelineProvider {
 
 struct TopProjectsWidgetView: View {
     let entry: TopProjectsEntry
-    @Environment(\.widgetFamily) private var family
+    /// For a render off-screen, where the environment has none.
+    var forcedFamily: WidgetFamily? = nil
+    @Environment(\.widgetFamily) private var widgetFamily
+
+    private var family: WidgetFamily { forcedFamily ?? widgetFamily }
 
     var body: some View {
         Group {
-            if let focus = entry.focus {
-                focusCard(focus)
-            } else {
-                topNList
+            switch entry.content {
+            case .top(let projects): topNList(projects)
+            case .one(let name, let cost): focusCard(name, cost)
+            case .several(let name):
+                VStack(alignment: .leading, spacing: 6) {
+                    WidgetTitleBar(title: name.uppercased())
+                    WidgetEmptyState(message: "Several projects have this name. Edit the widget to choose one.")
+                }
             }
         }
         .padding(family == .systemLarge ? WidgetStyle.largePad : WidgetStyle.mediumPad)
@@ -217,70 +109,61 @@ struct TopProjectsWidgetView: View {
     // MARK: Top-N (no project pinned)
 
     @ViewBuilder
-    private var topNList: some View {
+    private func topNList(_ projects: [WidgetUsage.Project]) -> some View {
+        let shown = projects.prefix(family == .systemLarge ? K.largeRowCount : K.mediumRowCount)
         VStack(alignment: .leading, spacing: family == .systemLarge ? 8 : 6) {
-            header
-            if visibleRows.isEmpty {
+            header(projects.reduce(0) { $0 + $1.costUSD })
+            if shown.isEmpty {
                 WidgetEmptyState(message: "No project activity in the \(entry.range.longLabel).")
             } else {
                 VStack(spacing: family == .systemLarge ? 6 : 5) {
-                    ForEach(visibleRows) { row in
-                        bar(for: row)
+                    ForEach(shown) { project in
+                        bar(for: project, of: max(shown[0].costUSD, 1))
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 if family == .systemLarge {
                     Spacer(minLength: 0)
                     Divider()
-                    footer
+                    footer(projects.count, more: projects.count - shown.count)
                 }
             }
         }
     }
 
-    private var visibleRows: [TopProjectsEntry.Row] {
-        let cap = (family == .systemLarge) ? K.largeRowCount : K.mediumRowCount
-        return Array(entry.rows.prefix(cap))
-    }
-
-    private var maxCost: Double {
-        max(entry.rows.first?.costUSD ?? 0, 1)
-    }
-
     @ViewBuilder
-    private var header: some View {
+    private func header(_ totalUSD: Double) -> some View {
         WidgetTitleBar(title: "TOP PROJECTS · \(entry.range.shortLabel)") {
-            Text(pacerCost(entry.totalCostUSD))
+            Text(pacerCost(totalUSD))
                 .font(.system(family == .systemLarge ? .title3 : .subheadline, design: .rounded).weight(.semibold))
                 .monospacedDigit()
         }
     }
 
     @ViewBuilder
-    private var footer: some View {
+    private func footer(_ count: Int, more: Int) -> some View {
         HStack {
-            Text("\(entry.projectCount) active project\(entry.projectCount == 1 ? "" : "s")")
+            Text("\(count) active project\(count == 1 ? "" : "s")")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()
-            if entry.projectCount > visibleRows.count {
-                Text("+\(entry.projectCount - visibleRows.count) more")
+            if more > 0 {
+                Text("+\(more) more")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }
         }
     }
 
-    private func bar(for row: TopProjectsEntry.Row) -> some View {
-        let fraction = row.costUSD / maxCost
-        return HStack(spacing: 8) {
-            Text(row.displayName)
+    private func bar(for project: WidgetUsage.Project, of dearestUSD: Double) -> some View {
+        HStack(spacing: 8) {
+            Text(project.name)
                 .font(.caption.weight(.medium))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: WidgetStyle.labelColumnWidth, alignment: .leading)
-            WidgetProgressBar(fraction: fraction, height: family == .systemLarge ? 9 : 8)
-            Text(pacerCost(row.costUSD))
+            WidgetProgressBar(fraction: project.costUSD / dearestUSD, height: family == .systemLarge ? 9 : 8)
+            Text(pacerCost(project.costUSD))
                 .font(.caption.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -291,31 +174,32 @@ struct TopProjectsWidgetView: View {
     // MARK: Pinned-project focus card
 
     @ViewBuilder
-    private func focusCard(_ focus: TopProjectsEntry.Focus) -> some View {
+    private func focusCard(_ name: String, _ cost: WidgetUsage.Days) -> some View {
+        let dayCount = cost.days.count { $0.costUSD > 0 }
         VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 6) {
             // Tight header: project name on top, range chip on the
             // right, headline total below — mirrors the dashboard
             // detail-card hierarchy.
-            WidgetTitleBar(title: focus.displayName.uppercased()) {
+            WidgetTitleBar(title: name.uppercased()) {
                 Text(entry.range.shortLabel)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.tertiary)
             }
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(pacerCost(focus.totalCostUSD))
+                Text(pacerCost(cost.totalUSD))
                     .font(.system(family == .systemLarge ? .largeTitle : .title2, design: .rounded).weight(.semibold))
                     .monospacedDigit()
-                Text(focus.dayCount == 1 ? "/ 1 active day" : "/ \(focus.dayCount) active days")
+                Text(dayCount == 1 ? "/ 1 active day" : "/ \(dayCount) active days")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
             // Sparkline of per-day spend across the range. Bars only —
             // no axes — to read at a glance like a usage pulse.
-            if !focus.days.isEmpty {
-                Chart(focus.days) { d in
+            if !cost.days.isEmpty {
+                Chart(cost.days) { d in
                     BarMark(
                         x: .value("Date", d.date),
-                        y: .value("Cost", d.cost),
+                        y: .value("Cost", d.costUSD),
                         width: .ratio(0.7)
                     )
                     .foregroundStyle(Color.accentColor.opacity(0.8))
