@@ -38,8 +38,8 @@ use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake}
 pub(crate) use answers::NO_MODEL;
 pub use desktop::has_sessions as is_of_desktop;
 use desktop::{Desktop, Records};
-pub use places::Places;
 use places::Root;
+pub use places::{NO_FOLDER, Places};
 pub(crate) use refusals::kind_of_status;
 pub(crate) use usage::plain;
 
@@ -148,9 +148,7 @@ impl UsageSource for Transcripts {
         let desktop = self.desktop();
         let agents = desktop.agents();
         if projects.is_empty() && agents.is_empty() {
-            return Err(SourceError::Unavailable(
-                "no folder with Claude Code transcripts",
-            ));
+            return Err(SourceError::Unavailable(self.places.why_none()));
         }
         // A link that is new stands for what it leads to.
         let is_link = |path: &Path| {
@@ -187,8 +185,10 @@ impl UsageSource for Transcripts {
         let roots = roots.chain(projects.into_iter().map(Root::of_projects));
         let roots: Vec<_> = roots.chain(linked).collect();
         let found = files::find(&roots, changed.as_deref());
+        let closed = changed.is_none().then(|| self.places.closed());
         let mut pass = Pass {
-            unread: unread + unread_there + found.unread,
+            unread: unread + unread_there + found.unread + closed.unwrap_or(0),
+            gone: found.gone,
             ..Pass::default()
         };
         let found = found.transcripts;

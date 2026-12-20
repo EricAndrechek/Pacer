@@ -141,6 +141,48 @@ fn history_that_is_read_late_is_no_news() {
     );
 }
 
+/// That the days before were over it by themselves was no news. What is spent today is.
+#[test]
+fn what_is_spent_after_history_that_was_read_late_is_told() {
+    let spent = |before, today| Spent {
+        budgets: vec![Budget {
+            project: "git:github.com/acme/app".into(),
+            name: "app".into(),
+            day_usd: None,
+            week_usd: Some(80.0),
+            spent: Sums {
+                today,
+                before,
+                tokens: 0.0,
+            },
+        }],
+        ..Spent::default()
+    };
+    let says = |looks: &[(f64, f64)]| {
+        let mut told = Told::with(&[]);
+        let looks = looks.iter().map(|(before, today)| {
+            let said = told.spends(&spent(*before, *today));
+            said.join(" ")
+                .replace("Pacer project budget: app weekly budget reached ", "")
+        });
+        looks.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        says(&[
+            (10.0, 0.0),
+            (85.0, 0.0),
+            (85.0, 20.0),
+            (85.0, 75.0),
+            (85.0, 300.0)
+        ]),
+        ["", "", "", "$160 (limit $80.0).", ""]
+    );
+    assert_eq!(
+        says(&[(79.5, 0.0), (79.8, 0.3), (79.8, 60.0), (79.8, 70.0)]),
+        ["", "", "$140 (limit $80.0).", ""]
+    );
+}
+
 #[test]
 fn a_rule_counts_what_it_says() {
     let all = Sums {

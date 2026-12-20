@@ -99,6 +99,32 @@ impl OldStore {
         lacks
     }
 
+    /// The time of the last thing that the app wrote down.
+    pub(crate) fn until(&self) -> Result<Option<UtcMs>> {
+        let times = [
+            (REQUESTS, "ZSAMPLEDAT"),
+            (WINDOWS, "ZSAMPLEDAT"),
+            (LIMITS, "ZSAMPLEDAT"),
+            (PLANS, "ZOBSERVEDAT"),
+            (ACTIVATIONS, "ZSTARTEDAT"),
+            (ACTIVATIONS, "ZENDEDAT"),
+        ];
+        let mut until = None;
+        for (table, column) in times {
+            if self.can_say(&table, column) {
+                let sql = format!(
+                    "SELECT max({column}) FROM {} WHERE typeof({column}) IN ('integer', 'real')",
+                    table.name
+                );
+                self.each(&sql, [], |row| {
+                    until = until.max(time(row, 0)?);
+                    Ok(true)
+                })?;
+            }
+        }
+        Ok(until)
+    }
+
     pub(crate) fn has(&self, table: &Table) -> bool {
         self.columns
             .get(table.name)

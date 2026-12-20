@@ -67,8 +67,8 @@ pub fn feedback(words: &[OsString]) -> Result<u8, Failure> {
     let env = variables();
     let file = state_file(None, &env);
     let mut io = Screen { clock: clock() };
-    let pass_on = &reports::feedback;
-    let Exit(code) = super::feedback::answer(words, &env, &mut io, &file, pass_on);
+    let (pass_on, clean) = (&reports::feedback, &reports::clean);
+    let Exit(code) = super::feedback::answer(words, &env, &mut io, &file, pass_on, clean);
     Ok(code)
 }
 

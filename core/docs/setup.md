@@ -159,7 +159,11 @@ updates behind a company's proxy: the unit is for the person alone (0600), and s
 they are. `Restart=always`, because the daemon ends
 well when its program was replaced, and the next start is the new one. A daemon that cannot use its
 store (a newer one, a damaged file) stays, says why once, looks again every minute and goes on when
-it can, so there is no restart loop; it ends when its program was replaced. A second daemon for the
+it can, so there is no restart loop; it ends when its program was replaced. It ends as well when its
+store was moved, deleted or replaced while it had it open (`renew.rs`: another file lies at that path,
+or none, at two looks five seconds apart), as an open file can be read for ever wherever it went; the
+next start opens, or makes, the one that is there. What it has to store until then it stores in no
+other one. A second daemon for the
 same folder ends with exit code 1, which `RestartPreventExitStatus=1` has the unit not start again, and
 so does one whose folder has too long a path for a socket.
 
@@ -198,7 +202,8 @@ The same in all that is said above but for this (`platform-native/src/launchd.rs
   things that run in the background; it becomes `pacer` as it starts.
 - launchd starts it again ten seconds after it ended, however it ended and for ever: it can neither
   leave out an exit code nor give up. So a second daemon for a folder is tried until the first one
-  ends. What the service says is in `daemon.log` in Pacer's folder, which starts anew at the first
+  ends. It leaves the log as it is, and says why it ends only where that is not the last line there
+  already. What the service says is in `daemon.log` in Pacer's folder, which starts anew at the first
   start after it has grown to a megabyte.
 - launchd does not say that a file is another one than it read. So the old service is ended before the
   file is written anew, and one that setup was ended in the middle of is started by the next setup.

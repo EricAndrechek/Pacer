@@ -23,7 +23,7 @@ set -eu
 
 # As MACOSX_DEPLOYMENT_TARGET in project.yml. The C in here (SQLite, TLS) goes by it too.
 export MACOSX_DEPLOYMENT_TARGET=15.0
-unset RUSTFLAGS
+unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 told="PACER_SENTRY_DSN PACER_POSTHOG_TOKEN PACER_POSTHOG_HOST PACER_APP_VERSION"
 # shellcheck disable=SC2086 # several words
 case "${3:-}" in
@@ -68,15 +68,14 @@ export PATH
 DYLD_FALLBACK_LIBRARY_PATH=$(rustc --print sysroot)/lib
 export DYLD_FALLBACK_LIBRARY_PATH
 
-# PROFILE PACKAGE FILE [FOR-THE-LINKER]: the program of PACKAGE for each of $archs, in one
-# FILE. One that is the same already stays, or whatever has it inside would be built again.
+# PROFILE PACKAGE FILE: the program of PACKAGE for each of $archs, in one FILE. One that is
+# the same already stays, or whatever has it inside would be built again.
 build() {
-  profile=$1 name=$2 file=$3 linked=${4:-}
+  profile=$1 name=$2 file=$3
   # Both at once: most of the time goes into a last step that uses one core.
   set --
   for arch in $archs; do set -- "$@" --target "$(triple "$arch")"; done
-  set -- "$@" -- ${linked:+-C "link-arg=$linked"}
-  cargo rustc --locked --profile "$profile" --package "$name" --bin "$name" "$@"
+  cargo build --locked --profile "$profile" --package "$name" --bin "$name" "$@"
   set --
   for arch in $archs; do set -- "$@" "$target/$(triple "$arch")/$profile/$name"; done
   mkdir -p "$(dirname "$file")"
@@ -99,8 +98,10 @@ __R*_pacer_*
 __R*9panicking*
 __R*8rust_oom*
 EOF
-CARGO_PROFILE_RELEASE_STRIP=none \
-  build release pacer "$out/pacer" "-Wl,-non_global_symbols_no_strip_list,$names"
+# By the environment, as `cargo rustc` takes such a word for one kind of Mac only.
+CARGO_ENCODED_RUSTFLAGS="-Clink-arg=-Wl,-non_global_symbols_no_strip_list,$names" \
+  CARGO_PROFILE_RELEASE_STRIP=none \
+  build release pacer "$out/pacer"
 
 # What would show only on somebody else's Mac.
 wrong() {

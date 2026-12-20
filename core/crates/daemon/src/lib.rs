@@ -50,7 +50,7 @@ pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::Keep;
 pub use online::LimitsOnline;
 pub use port::keep_port;
-pub use renew::{Renew, renew};
+pub use renew::{Renew, StoreIsGone, renew};
 pub use routes::{Reply, decoded, reply};
 pub use server::{GUEST, Server, Standing, endpoints};
 pub use token::{TokenFile, fitting};

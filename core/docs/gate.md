@@ -58,8 +58,9 @@ vectors hold every line whole.
 - `pacer feedback [--local] [--] TEXT` adds a line to `feedback.jsonl`: `ts`, `text`, `version`,
   `cwd`, `stateFile`, `sessionId` and `lastVerdict`, what that file holds. Only its first words can
   be options. Where [reports](reports.md) are sent, the text is sent too, and otherwise the answer
-  has a link that files it as an issue on GitHub. Exit 0 also when nothing was sent, 1 without a
-  text.
+  has a link that files it as an issue on GitHub. Everybody can read that, so its text is cleaned
+  like the one that is sent, and a build without that code leaves it out. Exit 0 also when nothing
+  was sent, 1 without a text.
 - `pacer` alone is `pacer report` once there is a store, and the list of commands before.
 
 What agents are told of all this is the skill in `core/plugins/claude-agents/skills/pacer`, and
@@ -224,6 +225,14 @@ suite fails on any difference.
 - **A session that nothing is known of** is judged on the login that is known, like on the Mac,
   and the verdict of its pause has `"newSession": true`. The agents' plugin lets its first
   request go, as the answer says whose it is.
+- **A verdict that could not be written** (a full disk, a folder that cannot be written) is in the
+  exit code all the same, and `gate` says in one line that no file has it. The agents' plugin
+  believes a 10 without a readable file, or with one that is older than its question: a pause of
+  which neither the limit nor the reset is known. Its wait ends with `pacer wait`, which judges for
+  itself, and after six hours at the latest. Whether Pacer knows the session is not known then
+  either, so a first request goes.
+- **A clock that is set back** while the plugin waits or leaves Pacer alone: what it heard later than
+  now counts for nothing, and it asks again at once.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

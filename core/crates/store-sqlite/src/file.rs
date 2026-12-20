@@ -1,7 +1,7 @@
 //! The file: making it, opening it, and bringing an older one up to date.
 
 use std::fs::{DirBuilder, OpenOptions};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -111,6 +111,19 @@ pub fn path(folder: &Path) -> PathBuf {
     folder.join(FILE)
 }
 
+/// What tells this file from any other that had or gets its name: the disk and the number that
+/// it has there.
+pub fn number(path: &Path) -> std::io::Result<(u64, u64)> {
+    let file = path.metadata()?;
+    #[cfg(unix)]
+    return Ok({
+        use std::os::unix::fs::MetadataExt;
+        (file.dev(), file.ino())
+    });
+    #[cfg(not(unix))]
+    return Ok((0, 0));
+}
+
 /// Makes the folder and the store in it, unless they are there.
 pub fn make_if_missing(folder: &Path) -> StoreResult<()> {
     make_if_missing_and(folder, &mut || {})
@@ -129,10 +142,27 @@ pub fn make_if_missing_and(folder: &Path, pause: &mut dyn FnMut()) -> StoreResul
         let _alone = lock::only_maker(folder)?;
         // Another process may have made it while this one waited.
         if size(&path(folder))? == 0 {
-            make(folder, pause).map_err(|error| error.during("making the store"))?;
+            make(folder, pause)
+                .map_err(|error| error.while_opening("making the store", || has_no_room(folder)))?;
         }
     }
     Ok(())
+}
+
+/// Whether no file of some size can be made here for lack of room. Found out by making one,
+/// as what the system says is free can be for others than this user.
+pub fn has_no_room(folder: &Path) -> bool {
+    let some = vec![1; 32 * 1024]; // as long as what SQLite wants to share
+    let name = folder.join(format!("room-{}", std::process::id()));
+    let file = private(OpenOptions::new().write(true).create_new(true)).open(&name);
+    let made = file.and_then(|mut file| file.write_all(&some).and_then(|()| file.sync_all()));
+    let _ = std::fs::remove_file(name);
+    made.is_err_and(|error| {
+        matches!(
+            error.kind(),
+            ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+        )
+    })
 }
 
 /// 0 for a file that is not there as for an empty one: neither has anything in it.

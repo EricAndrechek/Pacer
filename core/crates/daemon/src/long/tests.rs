@@ -85,7 +85,7 @@ impl World {
     fn ask(&self, target: &str) -> (u16, String) {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let mut line = Taken::default();
-        answer(&mut line, &self.hub, path, query).unwrap();
+        answer(&mut line, &self.hub, Guest::Owner, path, query).unwrap();
         let text = String::from_utf8(line.0).unwrap();
         let (head, body) = text.split_once("\r\n\r\n").unwrap();
         (head[9..12].parse().unwrap(), body.to_owned())

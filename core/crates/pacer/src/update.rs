@@ -21,9 +21,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
-use pacer_daemon::Renew;
+use pacer_daemon::{Renew, StoreIsGone};
 use pacer_platform_native::Locations;
 use pacer_ports::Store;
+use pacer_store_sqlite::SqliteStore;
 use pacer_update::{Asked, Origin, Program, RECEIPT};
 
 use crate::args::misused;
@@ -149,8 +150,9 @@ impl Here {
     }
 
     /// What the daemon needs to become the next version.
-    pub fn renew(self, store: Arc<dyn Store>) -> Renew {
+    pub fn renew(self, store: Arc<SqliteStore>) -> Renew {
         let here = Arc::new(self);
+        let in_use = Arc::clone(&store);
         Renew {
             is_replaced: {
                 let here = Arc::clone(&here);
@@ -159,6 +161,7 @@ impl Here {
                     here.is_replaced()
                 })
             },
+            store: StoreIsGone::new(move || in_use.is_gone()),
             #[cfg(feature = "self-update")]
             look: Some(pacer_daemon::NowAndThen::new(
                 pacer_update::CHECK_EVERY,

@@ -4,12 +4,14 @@
 //!
 //! - `old`: the file. It is only ever read.
 //! - `requests`, `readings`, `logins`, `folders`: one kind of row each, as facts.
+//! - `corrected`: what the app has taken back since an earlier import.
 //! - `take_in`: all of them into a store, in batches, from where the last run stopped.
 //! - `set_up`: what somebody set up in the app, as settings. After all of the above, as it
 //!   is about the projects that there are then. `preferences` are beside the file.
 //! - `check`: whether everything arrived, from the file itself.
 
 mod check;
+mod corrected;
 mod error;
 mod folders;
 mod known;
@@ -27,8 +29,8 @@ pub mod testing;
 pub use check::{Check, Cost, Held, Landed, Requests, Whose, check};
 pub use error::Error;
 pub use old::OldStore;
-pub use requests::Why;
-pub use set_up::{Kind, Left, LeftOut, SetUp, TokenPlace, set_up};
+pub use requests::{Transcripts, Why};
+pub use set_up::{Kind, Left, LeftOut, SetUp, TokenPlace, set_up, set_up_desktops};
 pub use take_in::{AT_ONCE, Step, TakenIn, Target, Took, take_in};
 
 use pacer_domain::{Extras, ProviderId};

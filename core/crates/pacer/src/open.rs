@@ -453,7 +453,8 @@ pub fn help(error: &StoreError, folder: &str) -> String {
         ),
         StoreError::Corrupt(_) => format!(
             "Move store.sqlite out of {folder}: the next command reads everything again that \
-             Claude Code still has."
+             Claude Code still has. What you set up (alerts, budgets, projects, the port of the \
+             API) is in that file too, so you have to set that up again."
         ),
         _ => String::new(),
     }

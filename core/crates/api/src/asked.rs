@@ -210,7 +210,7 @@ pub struct ProjectIs {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionIs {
     pub id: String,
-    /// What a person called it.
+    /// What a person called it, or the agent by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// The version of the agent that it ended with.

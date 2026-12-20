@@ -272,6 +272,16 @@ fn it_judges_even_where_it_cannot_write() {
     assert_eq!(exit, Some(10), "{out}\n{err}");
     assert!(out.starts_with("pace: PAUSE — 5h at 99%"), "{out}");
     assert!(!err.is_empty(), "{out}");
+
+    let pace = home.path(".claude/pace");
+    common::writable(&pace, false);
+    let (exit, _, err) = said(&home.run("gate"));
+    common::writable(&pace, true);
+    assert_eq!(exit, Some(10), "{err}");
+    let [line] = err.lines().collect::<Vec<_>>()[..] else {
+        panic!("{err}")
+    };
+    assert!(line.contains(" could not be written, so "), "{line}");
 }
 
 /// What `pacer gate` says, which must not take long, whoever else is at it.

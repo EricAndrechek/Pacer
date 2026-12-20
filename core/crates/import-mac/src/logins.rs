@@ -94,16 +94,9 @@ impl Accounts {
         writer: &WriterId,
     ) -> AccountLink {
         let mut link = AccountLink {
-            provider: provider(),
-            writer: writer.clone(),
-            at,
             account: to.and_then(mac::account),
-            session: None,
-            login: None,
             evidence,
-            plan: None,
-            name: None,
-            extras: Extras::default(),
+            ..nobody(at, writer)
         };
         if let Some(id) = to.filter(|_| link.account.is_some()) {
             link.name = self.names.get(id).cloned();
@@ -111,9 +104,26 @@ impl Accounts {
                 mac::tell_plan(&mut link, subscription.clone(), tier.clone());
             }
         }
-        mark(&mut link.extras);
         link
     }
+}
+
+/// That nobody is known to have been logged in.
+pub fn nobody(at: UtcMs, writer: &WriterId) -> AccountLink {
+    let mut link = AccountLink {
+        provider: provider(),
+        writer: writer.clone(),
+        at,
+        account: None,
+        session: None,
+        login: None,
+        evidence: Evidence::LoginFile,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    };
+    mark(&mut link.extras);
+    link
 }
 
 /// Every link the old file gives, those of the login first.
@@ -121,6 +131,9 @@ pub struct Links {
     pub login: Vec<AccountLink>,
     /// Of sessions that were not on it.
     pub sessions: Vec<AccountLink>,
+    /// The first and the last moment that the file can speak of, if it knows of any login. An
+    /// older copy of it knows nothing of what came later.
+    pub covers: Option<(UtcMs, UtcMs)>,
 }
 
 impl Links {
@@ -129,7 +142,11 @@ impl Links {
         let spans = Spans::read(old)?;
         let login = login(&spans.ordinary, &accounts, writer);
         let sessions = sessions(old, &login, &spans, &accounts, writer)?;
-        Ok(Self { login, sessions })
+        Ok(Self {
+            login,
+            sessions,
+            covers: spans.since.zip(old.until()?),
+        })
     }
 }
 
@@ -137,6 +154,8 @@ impl Links {
 struct Spans {
     /// Those of the ordinary login, as they began. One that ends as it begins was taken back.
     ordinary: Vec<Span>,
+    /// When the first of those began, be it one that was taken back.
+    since: Option<UtcMs>,
     /// Whose logins were used in a profile of their own. `None` when the file cannot say.
     in_profiles: Option<BTreeSet<String>>,
 }
@@ -162,7 +181,7 @@ impl Spans {
         if !old.has(&ACTIVATIONS) {
             return Ok(Self::default());
         }
-        let mut spans = vec![];
+        let (mut spans, mut since) = (vec![], None);
         let mut in_profiles = BTreeSet::new();
         let names = [
             "ZSTARTEDAT",
@@ -185,7 +204,10 @@ impl Spans {
             let (from, to) = (within(from), time(row, 1)?.map(within));
             if filled(row, 4)?.is_some() {
                 in_profiles.insert(account);
-            } else if to.is_none_or(|to| from < to) {
+                return Ok(true);
+            }
+            since.get_or_insert(from);
+            if to.is_none_or(|to| from < to) {
                 spans.push(Span {
                     from,
                     to,
@@ -197,6 +219,7 @@ impl Spans {
         })?;
         Ok(Self {
             ordinary: spans,
+            since,
             in_profiles: old
                 .can_say(&ACTIVATIONS, "ZROOTPATH")
                 .then_some(in_profiles),
@@ -228,7 +251,7 @@ fn login(spans: &[Span], accounts: &Accounts, writer: &WriterId) -> Vec<AccountL
                 link
             }
             // Nobody was said to be: that is all there is to know of it.
-            None => accounts.link(None, at, Evidence::LoginFile, writer),
+            None => nobody(at, writer),
         };
         let says_more = match links.last() {
             Some(last) => last.account != link.account || last.plan != link.plan,

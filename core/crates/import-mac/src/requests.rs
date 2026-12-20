@@ -19,10 +19,22 @@ pub enum Why {
     MadeUp,
     /// It has no id, and the transcript of its session is here. So it may be in it.
     MayBeKnown,
+    /// It has no id, and it may be in a transcript that could not be read just now. The next
+    /// import knows more.
+    Unread,
     /// It has no id, and is like another one in all that there is of it.
     Twice,
     /// What it says cannot be true, or is not there.
     Unreadable,
+}
+
+/// How much of the transcripts was read before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transcripts {
+    All,
+    /// Something is there that could not be opened or read to its end, or it went away while
+    /// it was looked at.
+    Some,
 }
 
 /// One row, and what is made of it.
@@ -55,12 +67,15 @@ pub enum Taken {
 }
 
 impl Made {
-    pub fn taken(&self, known: &Known) -> Taken {
+    pub fn taken(&self, known: &Known, read: Transcripts) -> Taken {
         let request = &self.request;
         if self.has_no_key {
             let session = request.session.as_ref();
             return match session.is_some_and(|session| known.has_session(session)) {
                 true => Taken::Left(Why::MayBeKnown),
+                // Once it is stored nothing takes it back, and nothing would tell that the
+                // transcript says the same.
+                false if read == Transcripts::Some => Taken::Left(Why::Unread),
                 false => Taken::New,
             };
         }

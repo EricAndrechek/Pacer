@@ -25,7 +25,8 @@ FILTER=APIVectorTests`.
     answer, no log and nothing that is copied elsewhere. It counts from the next request on,
     and within 20 s for a stream that was there already.
   - **Without a token, whoever can reach the address can read what you used, when, in which
-    projects and with which accounts.** At `127.0.0.1` that is every program on this computer. At
+    projects and with which accounts.** Not what your sessions are called, what you set up
+    and what Pacer keeps ([`/v1/store`](#v1store)), which that port does not tell. At `127.0.0.1` that is every program on this computer. At
     another address it is also others on that network. Pacer says so, and refuses nothing.
   - Where a request comes from is not looked at: a proxy in front, another name of this computer
     or the address of a private network work as they are. A browser shows a web page no
@@ -52,7 +53,7 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up and the port asks for no token, or about the token itself. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store`, and the port asks for no token; or it is about the token itself. |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -293,7 +294,7 @@ Claude Code's use of two days by model, `?from=2026-12-17&to=2026-12-18&grain=da
 | `cost` | What each kind of token cost. Together they are `costUSD`, to the last digit (add them as decimals, or rounded to nine places). |
 | `unpriced` | How many requests are in no cost, because nobody knows their price. |
 | `projects[]` with `id`, `name`, `path`, `repository` | There with `by=project` or `by=session`: what to show for the ids. `path` is the folder on this computer. A project that has several folders, or had another address, is one. |
-| `sessions[]` with `id`, `name`, `client`, `model`, `project` | There with `by=session`. `name` is what a person called it, `client` the version of the agent that it ended with, `model` the one that it used most, `project` the id of the one it was in last; the last two of all it ever did. |
+| `sessions[]` with `id`, `name`, `client`, `model`, `project` | There with `by=session`. `name` is what a person called it, or else the title that Claude Code made itself from what was written in it. So it says what a conversation is about, and is left out at a port without a token. `client` the version of the agent that it ended with, `model` the one that it used most, `project` the id of the one it was in last; the last two of all it ever did. |
 | `subfolders[]` with `id`, `path`, `worktrees` | There with `by=subfolder`. `path` is that folder in the repository itself, on this computer. `worktrees` is in how many other worktrees of it an agent ran there, absent without any. |
 | `allUnderstood`, `notUnderstood` | As above, of that time. |
 
@@ -448,7 +449,7 @@ bytes gets 400, with a sentence that does not repeat it.
 How large what Pacer keeps is, and how far it is with reading: what a window shows while a long
 history is read for the first time, and while an older app's is taken in. It is looked at when you
 ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again after a second, until
-`isRead`.
+`isRead`. It can name folders, so a port without a token does not tell it.
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z", "bytes": 191322832,
@@ -467,7 +468,7 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
 | `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
 | `import.hasSettings` | What somebody had set up in the old app is here, but for `left`. That can be so where something else is missing. |
-| `import.trouble` | Otherwise: why not, in a sentence. |
+| `import.trouble` | Otherwise: why not, in a sentence. Also where nothing is wrong and some of it has to wait, as for a transcript that could not be opened. |
 | `import.left[]` | What somebody had set up in the old app and is not here. Absent where that is nothing, and until it has ended. `kind` is one of the words below, and one that you do not know is of a newer Pacer. `name` is what it was called there, or the folder that it is about, where it has one. |
 
 | `kind` | |

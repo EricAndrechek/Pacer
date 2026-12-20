@@ -162,7 +162,9 @@ export const register = on => {
       // Raised for other things too. An old level must not pass for one of now.
       const isOfAnAnswer = e.changed?.some(it => it === 'cost' || it === 'rateLimits')
       const at = await $.clock.now()
-      if (!hasAsked || !isOfAnAnswer || !(usage?.length > 0) || at - heard < HEARD_FOR_MS) return measured
+      // A clock that was set back has not heard anything yet.
+      const isHeard = at >= heard && at - heard < HEARD_FOR_MS
+      if (!hasAsked || !isOfAnAnswer || !(usage?.length > 0) || isHeard) return measured
       const session = await $.session.id().catch(() => undefined)
       if (!isNews(`${session}`, JSON.stringify(usage), at)) return measured
       inbox ??= await findInbox($)

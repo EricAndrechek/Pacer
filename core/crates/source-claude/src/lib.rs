@@ -19,7 +19,7 @@ pub use logins::{
 };
 pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
 pub use telemetry::Telemetry;
-pub use transcript::{ClientVersion, Places, Transcripts, Used, is_of_desktop};
+pub use transcript::{ClientVersion, NO_FOLDER, Places, Transcripts, Used, is_of_desktop};
 
 /// Claude Code, in every fact these sources write.
 pub fn provider() -> ProviderId {

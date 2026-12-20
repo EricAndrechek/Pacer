@@ -66,6 +66,28 @@ impl Error {
     }
 }
 
+impl Error {
+    /// The same where it happened while the store was opened. `has_no_room` says whether its
+    /// disk is full, and is asked only where SQLite does not say whether that was why.
+    pub fn while_opening(
+        self,
+        what: &'static str,
+        has_no_room: impl FnOnce() -> bool,
+    ) -> StoreError {
+        match self.during(what) {
+            StoreError::Failed {
+                code: Some(NOTHING_TO_SHARE),
+                ..
+            } if has_no_room() => StoreError::Full,
+            error => error,
+        }
+    }
+}
+
+/// SQLITE_IOERR_SHMOPEN: the file that readers and the writer share could not be opened or
+/// made, as on a full disk, and for many another reason.
+const NOTHING_TO_SHARE: i32 = 4618;
+
 /// SQLITE_IOERR_SHMSIZE: the file that readers and the writer share could not be made
 /// longer. SQLite says `DiskFull` for every other file, and for this one only this.
 const NO_ROOM_TO_SHARE: i32 = 4874;
@@ -104,6 +126,17 @@ mod tests {
         ));
         let other = sqlite(ffi::SQLITE_IOERR_READ);
         assert_eq!(other.to_string(), "storing a batch failed (code 266)");
+
+        // Opening it can fail for lack of room and for other reasons.
+        let opening = |code: i32, has_no_room: bool| {
+            let failure = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            Error::from(failure).while_opening("opening the store", || has_no_room)
+        };
+        assert_eq!(opening(ffi::SQLITE_IOERR_SHMOPEN, true), StoreError::Full);
+        let other = opening(ffi::SQLITE_IOERR_SHMOPEN, false);
+        assert_eq!(other.to_string(), "opening the store failed (code 4618)");
+        let other = opening(ffi::SQLITE_IOERR_READ, true);
+        assert_eq!(other.to_string(), "opening the store failed (code 266)");
 
         let system = |kind: ErrorKind| io("making the store")(kind.into());
         assert_eq!(system(ErrorKind::QuotaExceeded), StoreError::Full);

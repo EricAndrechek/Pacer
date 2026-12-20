@@ -133,6 +133,15 @@ pub fn feedback(text: &str, verdict: Option<&str>) -> Passed {
     }
 }
 
+/// What somebody says as it can be told to others: what is sent to us goes through the same.
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "a build without this code has nothing to clean with"
+)]
+pub fn clean(text: &str, home: &str) -> Option<String> {
+    Some(pacer_reports::scrub::scrub(text, home))
+}
+
 pub fn store_failed(error: &StoreError) {
     // A command is taking something in. Nothing is wrong.
     if !matches!(error, StoreError::Busy(_)) {

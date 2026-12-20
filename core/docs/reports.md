@@ -84,8 +84,9 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 - **The one exception is what somebody says with `pacer feedback`.** They wrote it to us and are told
   where it goes, so it is a text, up to 4,096 characters. What says who they are or opens a door is
   taken out (`scrub.rs`: emails, home folders, keys, ids), when it is written down and again when it
-  is sent. What they say of projects and commands stays. `--local` and `PACER_FEEDBACK=local` keep it
-  on the computer, where all of it is in `~/.claude/pace/feedback.jsonl`.
+  is sent, and the same in the link that files it as an issue. What they say of projects and commands
+  stays. `--local` and `PACER_FEEDBACK=local` keep it on the computer, where all of it is in
+  `~/.claude/pace/feedback.jsonl`.
 - What went wrong in a panic is said by a fixed sentence for what the language says itself, and for
   everything else only by the place in our code: a message can have somebody's data in it.
 - Everything goes out through one function for each server, and both clean every text once more

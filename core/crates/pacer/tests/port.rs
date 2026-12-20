@@ -254,11 +254,68 @@ fn nobody_is_refused_for_where_they_come_from() {
         }
     }
     // But for what people set up, and only there. It is told to nobody without a token.
-    for path in ["/v1/settings", "/v1/projects", "/v1/collections"] {
+    for path in [
+        "/v1/settings",
+        "/v1/projects",
+        "/v1/collections",
+        "/v1/store",
+    ] {
         let (status, why) = get(port, path, "");
         assert_eq!(status, 403);
         assert!(why.contains("pacer config token"), "{why}");
     }
+}
+
+/// A title says what a conversation is about, and Claude Code makes one by itself.
+#[test]
+fn what_a_session_is_called_is_told_to_nobody_without_a_token() {
+    let home = home();
+    let titled = |kind: &str, field: &str, name: &str, session: &str| {
+        json!({ "type": kind, field: name, "sessionId": session, "timestamp": "2026-03-01T12:00:01.000Z" })
+            .to_string()
+    };
+    let noon = "2026-03-01T12:00:00.000";
+    let by_a_model = titled("ai-title", "aiTitle", "Leave the company", "s1");
+    home.transcript("acme/s1.jsonl", &[by_a_model]);
+    let by_a_person = titled("custom-title", "customTitle", "My divorce", "s2");
+    let other = line(noon, "2", OPUS, "/work/acme").replace("\"s1\"", "\"s2\"");
+    home.transcript("acme/s2.jsonl", &[other, by_a_person]);
+    let daemon = daemon(&home);
+    let port = free();
+    set(&daemon, &json!({ "port": port }));
+    let names = |answer: &str| {
+        let answer: Value = serde_json::from_str(answer).unwrap();
+        let sessions = answer["sessions"].as_array().unwrap().iter();
+        let names = sessions.map(|it| it["name"].as_str().map(str::to_owned));
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    let by_session = "/v1/usage?by=session";
+    let both = ["Leave the company", "My divorce"].map(|name| Some(name.to_owned()));
+    assert_eq!(names(&daemon.get(by_session)), both);
+    let (status, answer) = get(port, by_session, "");
+    assert_eq!((status, names(&answer)), (200, vec![None, None]));
+    let paths = daemon.json("/")["endpoints"].as_array().unwrap().clone();
+    assert!(paths.len() > 12);
+    for path in paths.iter().map(|path| path.as_str().unwrap()) {
+        // Those end only when somebody goes.
+        if !["/v1/stream", "/v1/changes"].contains(&path) {
+            for query in ["", "?id=s1", "?by=session,project", "?within=1e10"] {
+                let answer = get(port, &format!("{path}{query}"), "").1;
+                assert!(!answer.contains("divorce") && !answer.contains("company"));
+            }
+        }
+    }
+
+    assert_eq!(
+        token(&daemon, "PUT", &format!(r#"{{"token":"{TOKEN}"}}"#)).0,
+        200
+    );
+    let right = format!("Authorization: Bearer {TOKEN}\r\n");
+    let (status, answer) = get(port, by_session, &right);
+    assert_eq!((status, names(&answer)), (200, both.to_vec()));
+    assert_eq!(get(port, "/v1/store", &right).0, 200);
 }
 
 const TOKEN: &str = "acme-token-1234";

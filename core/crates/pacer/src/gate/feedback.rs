@@ -36,9 +36,17 @@ pub enum Passed {
 /// Passes a text on, with what the last gate said.
 pub type PassOn<'a> = &'a dyn Fn(&str, Option<&str>) -> Passed;
 
+/// Takes out of a text who somebody is and what opens a door, whose home is the second.
+/// Nothing in a build that has no code for it.
+pub type Clean<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
 const ISSUES: &str = "https://github.com/EricAndrechek/Pacer/issues/new";
 /// Of the text in a link to GitHub, which takes no longer ones.
 const LONGEST_ISSUE: usize = 4_000;
+const LONGEST_TITLE: usize = 60;
+/// In the place of what was said, in a build without the code that cleans it.
+const SAY_IT_HERE: &str = "(Please say here what is wrong, without names, paths and keys. This \
+                           Pacer cannot take them out, so it left out what you said.)";
 
 const USAGE: &str = "\
 usage: pacer feedback [--local] [--] \"TEXT\"
@@ -91,6 +99,7 @@ pub fn answer(
     io: &mut dyn Io,
     file: &StateFile,
     pass_on: PassOn<'_>,
+    clean: Clean<'_>,
 ) -> Exit {
     let (text, local) = match read(words) {
         Asked::Help => {
@@ -152,7 +161,8 @@ pub fn answer(
                 Passed::NotToday => "enough was sent today, so nothing left this machine",
                 _ => "nothing was sent anywhere",
             };
-            let link = issue(&text, last.as_ref());
+            let home = env.get("HOME").unwrap_or("/");
+            let link = issue(&text, last.as_ref(), &|text| clean(text, home));
             io.out(&format!(
                 "{saved} — {why}.\nTo file it as an issue, open:\n{link}\n"
             ));
@@ -173,35 +183,48 @@ fn add(file: &Path, line: &Value) -> io::Result<()> {
 }
 
 /// A link that opens GitHub with an issue filled in. Everybody can read one once it is
-/// filed, so it has nothing about this machine or session in it.
-fn issue(text: &str, last: Option<&super::file::Entry>) -> String {
-    let mut body = format!("{text}\n\n---\npacer {VERSION}");
-    if let Some(last) = last {
-        let note = match last.text("note") {
-            "" => String::new(),
-            note => format!(" — {note}"),
-        };
-        let model = match last.text("model") {
-            "" => "every",
-            model => model,
-        };
-        let _ = write!(
-            body,
-            "\nLast verdict: {}{note} (model {model}, cap {}, margin {})",
-            last.text("status"),
-            last.cap(),
-            last.bare("margin").unwrap_or("0"),
-        );
-    }
-    body += "\nReported with `pacer feedback`.";
+/// filed, so all of it goes through what cleans a text for Pacer's makers too. Without that
+/// nothing is in it that anybody typed.
+fn issue(
+    text: &str,
+    last: Option<&super::file::Entry>,
+    clean: &dyn Fn(&str) -> Option<String>,
+) -> String {
+    let last = last.map_or_else(String::new, verdict);
+    let (said, title) = match clean(text) {
+        Some(text) => {
+            let mut title: String = text.chars().take(LONGEST_TITLE).collect();
+            if title.len() < text.len() {
+                title.pop();
+                title.push('…');
+            }
+            (text, format!(": {title}"))
+        }
+        None => (SAY_IT_HERE.to_owned(), String::new()),
+    };
+    let last = clean(&last).unwrap_or_default();
+    let body = format!("{said}\n\n---\npacer {VERSION}{last}\nReported with `pacer feedback`.");
     let body: String = body.chars().take(LONGEST_ISSUE).collect();
-    let mut title: String = text.chars().take(60).collect();
-    if title.len() < text.len() {
-        title.pop();
-        title.push('…');
-    }
-    let title = format!("pacer feedback: {title}");
+    let title = format!("pacer feedback{title}");
     format!("{ISSUES}?title={}&body={}", encoded(&title), encoded(&body))
+}
+
+/// A line with what the last gate said.
+fn verdict(last: &super::file::Entry) -> String {
+    let note = match last.text("note") {
+        "" => String::new(),
+        note => format!(" — {note}"),
+    };
+    let model = match last.text("model") {
+        "" => "every",
+        model => model,
+    };
+    format!(
+        "\nLast verdict: {}{note} (model {model}, cap {}, margin {})",
+        last.text("status"),
+        last.cap(),
+        last.bare("margin").unwrap_or("0"),
+    )
 }
 
 /// For a part of an address: only what always stands for itself stays.
@@ -253,14 +276,28 @@ mod tests {
 
     #[test]
     fn a_link_opens_an_issue_with_nothing_of_the_machine_in_it() {
-        let link = issue("a+b & c#d: 97% — \n", None);
+        let clean = |text: &str| Some(text.replace("acme", "~"));
+        let link = issue("a+b & c#d: 97% — \n", None, &clean);
         assert!(link.starts_with(ISSUES), "{link}");
         assert!(
             link.contains("a%2Bb%20%26%20c%23d%3A%2097%25%20%E2%80%94"),
             "{link}"
         );
-        let long = issue(&"x".repeat(9_000), None);
+        let long = issue(&"x".repeat(9_000), None, &clean);
         assert!(long.len() < 2 * LONGEST_ISSUE, "{}", long.len());
+
+        // And without what nobody could clean.
+        let link = issue("in acme", None, &clean);
+        assert!(
+            link.contains("?title=pacer%20feedback%3A%20in%20~&body=in%20~%0A"),
+            "{link}"
+        );
+        let link = issue("in acme", None, &|_| None);
+        assert!(
+            link.contains("?title=pacer%20feedback&body=%28Please%20say"),
+            "{link}"
+        );
+        assert!(!link.contains("acme"), "{link}");
     }
 
     #[test]

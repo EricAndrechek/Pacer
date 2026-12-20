@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -216,6 +217,69 @@ fn there_is_one_for_a_folder_and_a_killed_one_is_no_obstacle() {
     let next = Daemon::start(&home);
     let version = env!("CARGO_PKG_VERSION");
     assert_eq!(next.get("/healthz"), format!("ok {version}\n"));
+}
+
+fn ends(daemon: &mut Daemon) {
+    let mut ended = None;
+    wait_for("the daemon to end", || {
+        ended = daemon.process.try_wait().unwrap();
+        ended.is_some()
+    });
+    assert_eq!(ended.unwrap().code(), Some(0));
+}
+
+/// Also while somebody writes there.
+fn remove(folder: &Path) {
+    wait_for("the folder to go", || {
+        let _ = fs::remove_dir_all(folder);
+        !folder.exists()
+    });
+}
+
+/// What Pacer itself says to do with a damaged store. The daemon went on to answer from the
+/// one that was moved away, for ever and as if it had everything.
+#[test]
+fn it_ends_when_its_store_was_moved_away() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..10));
+    let mut daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let store = home.data().join("store.sqlite");
+    fs::rename(&store, home.path("moved")).unwrap();
+    home.transcript("acme/s1.jsonl", &many(10..12));
+    // It may still say that it has everything, and that of another store.
+    assert_eq!(home.requests(), 12);
+    ends(&mut daemon);
+    assert!(!daemon.socket.exists());
+    let log = daemon.log();
+    let says = "The store was moved, deleted or replaced while this daemon had it open, so it \
+                ends now. A service starts it again with the store that is there then; without \
+                a service, start it yourself.\n";
+    assert!(log.ends_with(says), "{log}");
+
+    let next = Daemon::start(&home);
+    next.wait_until_up_to_date();
+    assert_eq!(next.json("/v1/usage")["rows"][0]["requests"], 12);
+}
+
+/// With all that is in it, and another daemon is there before this one knows.
+#[test]
+fn it_leaves_alone_what_was_made_where_its_folder_was() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..10));
+    let mut first = Daemon::start(&home);
+    first.wait_until_up_to_date();
+    remove(&home.data());
+    let next = Daemon::start(&home);
+    ends(&mut first);
+    next.wait_until_up_to_date();
+    assert_eq!(next.json("/v1/usage")["rows"][0]["requests"], 10);
+
+    // Nobody makes a folder that was on a disk which is gone.
+    let mut last = next;
+    remove(&home.data());
+    ends(&mut last);
+    assert!(!home.data().exists());
 }
 
 #[test]
