@@ -12,6 +12,19 @@ public struct About: Decodable, Sendable, Equatable {
     public let upToDate: [String]?
     /// How many folders were not looked at yet, so that projects in them go by their paths.
     public let foldersLeft: Int?
+    /// How it stands with the setting `api.port`.
+    public let port: Port?
+    /// Whether the system shows alerts, as the daemon last found it: `shown`, `refused`, `not_asked`
+    /// or `nowhere`. Nil where they are off.
+    public let notices: String?
+
+    public struct Port: Decodable, Sendable, Equatable {
+        /// Where it answers now, as `http://127.0.0.1:7223`.
+        public let at: String?
+        /// Why it does not though it is on, or lets nobody in.
+        public let trouble: String?
+        public let asksForToken: Bool
+    }
 }
 
 /// Uses that an agent told in a way the daemon does not know, so that more was used than is
