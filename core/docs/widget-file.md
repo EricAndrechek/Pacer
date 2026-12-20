@@ -75,7 +75,7 @@ Laid out to be read; the file is one line:
 | `windows[].scoped` | There, and true, for one that is in `scoped` of `/v1/snapshot`: of one model, or of another part of what an account is used for. |
 | `windows[].isActive` | As in `/v1/snapshot`: whether this is the one of all of them that holds the account back. Absent when nobody said it. |
 | `windows[].lengthSeconds` | So one began that long before `resetsAt`. |
-| `windows[].points[]` | How it filled since it began, the oldest first: the last reading of each 120th of it, as a widget is a few hundred dots wide. `afterGap` is there when nobody read it for more than half an hour before that, so that no line is drawn over a time of which nothing is known. |
+| `windows[].points[]` | How it filled since it began, the oldest first: the last reading of each 120th of it, as a widget is a few hundred dots wide. `afterGap` is there when nobody read it for more than half an hour before that and it is 2 points or more away from where it was, so that no line is drawn over a time of which nothing is known. With less nothing happened that a line could get wrong, as a limit only rises until it is reset. |
 | `session` | The one that was used last: where, the model that it used most, and all that it ever used. Absent for an account that never had any. |
 | `totalTokens` | Of every kind, with what was read from the cache and written to it. (`tokens.todayTotal` of the API is without.) |
 | `days[]` | The last 90, which is as far back as a widget can be set to show, the oldest first. One on which nothing was used is not there. |
