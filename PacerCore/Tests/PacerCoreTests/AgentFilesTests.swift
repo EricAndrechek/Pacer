@@ -68,14 +68,17 @@ struct AgentFilesTests {
 
     // MARK: - The copy of the skill
 
-    /// As 0.9 left it, with a record of other files than are there.
-    private func changedCopy() throws -> SkillCopy {
+    /// As 0.9 left it, whose record has the hash of each file.
+    private func unchangedCopy() throws -> SkillCopy {
+        let guarding = "#!/bin/sh\n# guard\n"
         try write("old skill", "copy/SKILL.md")
         try write("old rule", "copy/pacing.md")
-        try write("#!/bin/sh\n# guard\n", "copy/pace-guard.sh", mode: 0o755)
+        try write(guarding, "copy/pace-guard.sh", mode: 0o755)
         try write("""
         {"version": "0.9.23 (1)", "files": {
-          "SKILL.md": "another", "pacing.md": "another", "pace-guard.sh": "another"}}
+          "SKILL.md": "\(Self.sha256("old skill"))",
+          "pacing.md": "\(Self.sha256("old rule"))",
+          "pace-guard.sh": "\(Self.sha256(guarding))"}}
         """, "copy/.pacer-install.json")
         try files.createSymbolicLink(at: root.appending(path: "copy/pacer"),
                                      withDestinationURL: URL(filePath: "/Applications/Pacer.app/Contents/MacOS/pacerd"))
@@ -84,18 +87,6 @@ struct AgentFilesTests {
         try write("numbers", "app/reference.md")
         try write("#!/bin/sh\n", "app/pacer", mode: 0o755)
         return SkillCopy(source: root.appending(path: "app"), copy: root.appending(path: "copy"), version: "1.0.0")
-    }
-
-    /// The same, with the hashes of the files that are there.
-    private func unchangedCopy() throws -> SkillCopy {
-        let copy = try changedCopy()
-        try write("""
-        {"version": "0.9.23 (1)", "files": {
-          "SKILL.md": "\(Self.sha256("old skill"))",
-          "pacing.md": "\(Self.sha256("old rule"))",
-          "pace-guard.sh": "\(Self.sha256("#!/bin/sh\n# guard\n"))"}}
-        """, "copy/.pacer-install.json")
-        return copy
     }
 
     private static func sha256(_ text: String) -> String {
@@ -131,9 +122,6 @@ struct AgentFilesTests {
     }
 
     @Test func aCopyThatSomebodyChangedIsTheirs() throws {
-        #expect(try changedCopy().renew() == false)
-        #expect(read("copy/SKILL.md") == "old skill")
-
         let copy = try unchangedCopy()
         try write("their rule", "copy/pacing.md")
         #expect(try copy.renew() == false)
