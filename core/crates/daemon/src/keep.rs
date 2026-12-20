@@ -1,23 +1,37 @@
 //! What answers have in common and is slow to work out, kept until it changes. The
 //! whole history is behind some of it, and a stream is told after every few lines.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pacer_domain::{NanoUsd, ProjectId, Slot, UtcMs};
+use pacer_domain::{Day, NanoUsd, ProjectId, Slot, Usage, UtcMs};
+use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
 use pacer_ports::{Revision, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past};
 
-/// Of everybody, before today.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What was used before today.
+#[derive(Debug, Clone)]
 pub struct Before {
     /// When today began: not the date, as a computer can change its time zone.
     pub midnight: Slot,
+    /// By the account, and what nobody is known for.
+    pub by: BTreeMap<Option<String>, UsedBefore>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsedBefore {
     pub in_week: NanoUsd,
     pub in_month: NanoUsd,
-    pub ever: NanoUsd,
+    pub ever: Usage,
+    pub first: Day,
+    pub last: Day,
 }
+
+/// So long the limits are as they were, while nothing is heard of them. Each question needs
+/// all of them, several come at once, and time alone changes little in a moment.
+const AS_THEY_WERE_MS: i64 = 1000;
 
 /// Several copies of one answer, the last being the true one, can be a while apart. And a
 /// reading can wait for its session to say it.
@@ -32,7 +46,9 @@ struct Kept {
     revision: Revision,
     accounts: Option<Arc<KnownAccounts>>,
     projects: Option<Arc<KnownProjects>>,
-    before: Option<Before>,
+    before: Option<Arc<Before>>,
+    /// And when they were looked at.
+    limits: Option<(UtcMs, Arc<Vec<LimitNow>>)>,
     /// Only where somebody asked for the widgets' file.
     past: Option<Arc<Past>>,
     filled: Filled,
@@ -56,6 +72,7 @@ impl Keep {
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
         if accounts.iter().any(|topic| news.topics.contains(topic)) {
             kept.accounts = None;
+            kept.limits = None;
         }
         let names = [Topic::Machines, Topic::Settings];
         if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
@@ -64,6 +81,9 @@ impl Keep {
         if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
             kept.before = None;
             kept.past = None;
+        }
+        if news.topics.contains(&Topic::Accounts) {
+            kept.before = None;
         }
         // Before today another account did it, or it was in another project.
         if kept.projects.is_none() || news.topics.contains(&Topic::Accounts) {
@@ -96,6 +116,19 @@ impl Keep {
         Ok(accounts)
     }
 
+    /// All limits of everybody as they are now. Whoever acts on them looks for itself.
+    pub fn limits(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitNow>>> {
+        let mut kept = self.current(store)?;
+        if let Some((at, limits)) = &kept.limits
+            && (0..AS_THEY_WERE_MS).contains(&(now.0 - at.0))
+        {
+            return Ok(Arc::clone(limits));
+        }
+        let limits = Arc::new(limits_now(store, now)?);
+        kept.limits = Some((now, Arc::clone(&limits)));
+        Ok(limits)
+    }
+
     /// The projects, with `id` among them if the store has it.
     pub fn projects(
         &self,
@@ -118,13 +151,13 @@ impl Keep {
         store: &dyn Store,
         midnight: Slot,
         count: impl FnOnce() -> StoreResult<Before>,
-    ) -> StoreResult<Before> {
+    ) -> StoreResult<Arc<Before>> {
         let mut kept = self.current(store)?;
-        if let Some(before) = kept.before.filter(|before| before.midnight == midnight) {
-            return Ok(before);
+        if let Some(before) = kept.before.as_ref().filter(|it| it.midnight == midnight) {
+            return Ok(Arc::clone(before));
         }
-        let before = count()?;
-        kept.before = Some(before);
+        let before = Arc::new(count()?);
+        kept.before = Some(Arc::clone(&before));
         Ok(before)
     }
 
@@ -158,3 +191,6 @@ impl Keep {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

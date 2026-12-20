@@ -9,7 +9,7 @@ use pacer_api::{
 use pacer_domain::{
     AccountId, Day, LimitId, NanoUsd, ProjectId, Slot, SlotSpan, UtcMs, same_cycle,
 };
-use pacer_engine::limits::{LimitNow, limits_now};
+use pacer_engine::limits::LimitNow;
 use pacer_engine::{KnownProjects, SessionNow, last_session, sessions_now};
 use pacer_ports::{Bucket, Dim, Grain, StoreResult, UsageQuery};
 
@@ -85,7 +85,7 @@ impl Answers<'_> {
             })
         })?;
         let mut now = self.by_day(midnight, Slot(i64::MAX), &projects)?;
-        let limits = limits_now(self.store, self.now)?;
+        let limits = self.keep.limits(self.store, self.now)?;
         let (revision, mut before) = self.keep.take_filled(self.store)?;
         let mut filled = Filled::new();
 

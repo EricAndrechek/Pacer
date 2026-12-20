@@ -71,7 +71,7 @@ pub struct SqliteStore {
     was_older: bool,
     /// The file that was opened ([`file::number`]).
     opened: Option<(u64, u64)>,
-    readers: Mutex<Vec<Reader>>,
+    readers: Mutex<Vec<(Reader, limits::Readings)>>,
 }
 
 impl SqliteStore {
@@ -94,7 +94,7 @@ impl SqliteStore {
             readers: Mutex::default(),
         };
         // An older store opens too: a writer can bring it up to date.
-        let (id, found) = store.read("opening the store", |db| {
+        let (id, found) = store.read("opening the store", |db, _| {
             file::check_mark(db)?;
             let found = file::usable(db, file::STEPS)?;
             let id = db.query_row("SELECT id FROM meta", [], |row| row.get::<_, String>(0))?;
@@ -127,32 +127,34 @@ impl SqliteStore {
     /// hundred megabytes, so it is for a daemon's quiet hour or for someone who asks.
     /// Damage in the way of a question is found, and reported, without this.
     pub fn check(&self) -> StoreResult<()> {
-        self.read("checking the store", file::check)
+        self.read("checking the store", |db, _| file::check(db))
     }
 
-    /// Answers from one moment of the store, whatever is written meanwhile.
+    /// Answers from one moment of the store, whatever is written meanwhile. What was read of
+    /// limits on a connection is remembered with it, as nothing that it remembers is ever
+    /// changed in the file that the connection has open.
     fn read<T>(
         &self,
         what: &'static str,
-        work: impl FnOnce(&Connection) -> Result<T>,
+        work: impl FnOnce(&Connection, &mut limits::Readings) -> Result<T>,
     ) -> StoreResult<T> {
         let kept = self.readers().pop();
         let answer = || -> Result<T> {
-            let reader = match kept {
-                Some(reader) => reader,
-                None => file::read(&file::path(&self.folder))?,
+            let (reader, mut readings) = match kept {
+                Some(kept) => kept,
+                None => (file::read(&file::path(&self.folder))?, Default::default()),
             };
-            let answer = file::at_one_moment(&reader.db, work)?;
+            let answer = file::at_one_moment(&reader.db, |db| work(db, &mut readings))?;
             let mut readers = self.readers();
             if reader.lasts && readers.len() < KEPT {
-                readers.push(reader);
+                readers.push((reader, readings));
             }
             Ok(answer)
         };
         answer().map_err(|error| error.while_opening(what, || file::has_no_room(&self.folder)))
     }
 
-    fn readers(&self) -> MutexGuard<'_, Vec<Reader>> {
+    fn readers(&self) -> MutexGuard<'_, Vec<(Reader, limits::Readings)>> {
         self.readers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -161,14 +163,29 @@ impl SqliteStore {
         what: &'static str,
         work: impl FnOnce(&Connection) -> Result<T>,
     ) -> StoreResult<Answer<T>> {
-        self.read(what, |db| {
+        self.answer_with(what, |db, _| work(db))
+    }
+
+    fn limits<T>(
+        &self,
+        work: impl FnOnce(&Connection, &mut limits::Readings) -> Result<T>,
+    ) -> StoreResult<Answer<T>> {
+        self.answer_with("reading limits", work)
+    }
+
+    fn answer_with<T>(
+        &self,
+        what: &'static str,
+        work: impl FnOnce(&Connection, &mut limits::Readings) -> Result<T>,
+    ) -> StoreResult<Answer<T>> {
+        self.read(what, |db, readings| {
             file::check_version(db)?;
             let mut select = db.prepare_cached("SELECT changes FROM meta")?;
             let changes: i64 = select.query_row([], |row| row.get(0))?;
             let as_of = Revision(changes.cast_unsigned());
             Ok(Answer {
                 as_of,
-                value: work(db)?,
+                value: work(db, readings)?,
             })
         })
     }
@@ -230,11 +247,11 @@ impl Views for SqliteStore {
         account: Option<&AccountId>,
         until: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.answer("reading limits", |db| limits::latest(db, account, until))
+        self.limits(|db, readings| limits::latest(db, readings, account, until))
     }
 
     fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.answer("reading limits", |db| limits::open(db, now))
+        self.limits(|db, readings| limits::open(db, readings, now))
     }
 
     fn limit_history(
@@ -242,7 +259,7 @@ impl Views for SqliteStore {
         limit: &LimitId,
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.answer("reading limits", |db| limits::history(db, limit, since))
+        self.limits(|db, readings| limits::history(db, readings, limit, since))
     }
 
     fn readings(
@@ -251,9 +268,7 @@ impl Views for SqliteStore {
         time: Range<UtcMs>,
         most: usize,
     ) -> StoreResult<Answer<Readings>> {
-        self.answer("reading limits", |db| {
-            limits::between(db, account, &time, most)
-        })
+        self.limits(|db, readings| limits::between(db, readings, account, &time, most))
     }
 
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>> {

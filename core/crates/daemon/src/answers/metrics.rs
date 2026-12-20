@@ -3,7 +3,6 @@
 
 use pacer_api::{Account, Limits, Metrics, UNATTRIBUTED, Window};
 use pacer_domain::AccountId;
-use pacer_engine::limits::limits_now;
 use pacer_ports::{Dim, StoreResult};
 
 use super::accounts::fallback_name;
@@ -46,7 +45,7 @@ impl Answers<'_> {
         let accounts = self.accounts()?.accounts;
         let known = self.keep.accounts(self.store, self.now)?;
         let current = known.current().map(|current| &current.account);
-        let limits = limits_now(self.store, self.now)?;
+        let limits = self.keep.limits(self.store, self.now)?;
         let asked: Vec<_> = known
             .heard
             .keys()

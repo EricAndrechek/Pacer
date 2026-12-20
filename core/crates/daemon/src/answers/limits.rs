@@ -7,7 +7,7 @@ use pacer_api::{
     Series, Window, percent, public_id, seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
-use pacer_engine::limits::{LimitNow, limits_now};
+use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
 use super::{Answers, Whose};
@@ -35,7 +35,7 @@ impl Answers<'_> {
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {
         let account = self.limited(whose)?;
-        let now = limits_now(self.store, self.now)?;
+        let now = self.keep.limits(self.store, self.now)?;
         Ok(self.limits_of(&now, account.as_ref()))
     }
 
@@ -131,7 +131,7 @@ impl Answers<'_> {
     /// whoever shows several asks once.
     pub fn all_limits(&self) -> StoreResult<AllLimits> {
         let revision = self.store.revision()?.0;
-        let now = limits_now(self.store, self.now)?;
+        let now = self.keep.limits(self.store, self.now)?;
         let known = self.keep.accounts(self.store, self.now)?;
         let current = known.current().map(|current| &current.account);
         let mut accounts: Vec<_> = known.heard.keys().collect();

@@ -1,5 +1,8 @@
 //! What was used: today, by day, by model.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use pacer_api::{
     AccountUsage, Cost, DailyUsage, DayRow, ModelRow, ModelUsage, Moment, SCHEMA_VERSION,
     TodayTokens, usd,
@@ -8,7 +11,7 @@ use pacer_domain::{Day, NanoUsd, Slot, SlotSpan, Usage};
 use pacer_ports::{Bucket, Dim, Filter, Grain, StoreResult, UsageQuery};
 
 use super::{Answers, Whose};
-use crate::keep::Before;
+use crate::keep::{Before, UsedBefore};
 
 const USUAL_DAYS: i64 = 30;
 const MOST_DAYS: i64 = 3650;
@@ -63,13 +66,20 @@ impl Answers<'_> {
 
     pub(super) fn costs(&self, whose: Option<&Whose>) -> StoreResult<(Cost, TodayTokens)> {
         let today = self.today();
-        // Asked for after every few lines. One account's is asked for now and then.
-        let midnight = self.zone.slots_of(today).from;
-        let count = || self.before(whose, today, midnight);
-        let before = match whose {
-            None => self.keep.before(self.store, midnight, count)?,
-            Some(_) => count()?,
+        let before = self.before(today)?;
+        let is_its = |account: &Option<String>| match whose {
+            None => true,
+            Some(Whose::Account(id)) => account.as_deref() == Some(id.as_str()),
+            Some(Whose::Nobody) => account.is_none(),
         };
+        // Summed in whole numbers: fractions of a dollar add up to other sums in
+        // another order.
+        let (mut in_week, mut in_month, mut ever) = (0, 0, 0);
+        for (_, used) in before.by.iter().filter(|(account, _)| is_its(account)) {
+            in_week += used.in_week.0;
+            in_month += used.in_month.0;
+            ever += used.ever.cost.all().0;
+        }
         let (mut since, mut used) = (NanoUsd(0), Usage::default());
         for (day, _, usage) in self.days(whose, Dim::Provider, Some(today), None)? {
             since.0 += usage.cost.all().0;
@@ -79,9 +89,9 @@ impl Answers<'_> {
         }
         let cost = Cost {
             today: usd(used.cost.all()),
-            week: usd(NanoUsd(before.in_week.0 + since.0)),
-            month: usd(NanoUsd(before.in_month.0 + since.0)),
-            all_time: usd(NanoUsd(before.ever.0 + since.0)),
+            week: usd(NanoUsd(in_week + since.0)),
+            month: usd(NanoUsd(in_month + since.0)),
+            all_time: usd(NanoUsd(ever + since.0)),
         };
         let tokens = &used.tokens;
         let tokens = TodayTokens {
@@ -93,27 +103,33 @@ impl Answers<'_> {
         Ok((cost, tokens))
     }
 
-    fn before(&self, whose: Option<&Whose>, today: Day, midnight: Slot) -> StoreResult<Before> {
-        let week = Day(today.0 - 6);
-        // Summed in whole numbers: fractions of a dollar add up to other sums in
-        // another order.
-        let mut before = Before {
-            midnight,
-            in_week: NanoUsd(0),
-            in_month: NanoUsd(0),
-            ever: NanoUsd(0),
-        };
-        for (day, _, usage) in self.days(whose, Dim::Provider, None, Some(today))? {
-            let cost = usage.cost.all().0;
-            before.ever.0 += cost;
-            if day >= week {
-                before.in_week.0 += cost;
+    /// All of the past is behind it, and it is asked for after every few lines.
+    fn before(&self, today: Day) -> StoreResult<Arc<Before>> {
+        let midnight = self.zone.slots_of(today).from;
+        self.keep.before(self.store, midnight, || {
+            let week = Day(today.0 - 6);
+            let mut by = BTreeMap::new();
+            for (day, account, usage) in self.days(None, Dim::Account, None, Some(today))? {
+                let used = by.entry(account).or_insert_with(|| UsedBefore {
+                    in_week: NanoUsd(0),
+                    in_month: NanoUsd(0),
+                    ever: Usage::default(),
+                    first: day,
+                    last: day,
+                });
+                let cost = usage.cost.all().0;
+                if day >= week {
+                    used.in_week.0 += cost;
+                }
+                if day.month() == today.month() {
+                    used.in_month.0 += cost;
+                }
+                used.ever.add(&usage);
+                used.first = day.min(used.first);
+                used.last = day.max(used.last);
             }
-            if day.month() == today.month() {
-                before.in_month.0 += cost;
-            }
-        }
-        Ok(before)
+            Ok(Before { midnight, by })
+        })
     }
 
     /// `/v1/usage/daily`: the last `days`, with today.
@@ -143,7 +159,7 @@ impl Answers<'_> {
 
     /// `/v1/usage/models`: all there ever was, the costliest first.
     pub fn models(&self, whose: Option<&Whose>) -> StoreResult<ModelUsage> {
-        let models = sums(self.days(whose, Dim::Model, None, None)?);
+        let models = told(sums(self.days(whose, Dim::Model, None, None)?));
         let models = models
             .into_iter()
             .filter_map(|(model, usage)| Some((model?, usage)));
@@ -165,18 +181,34 @@ impl Answers<'_> {
 
     /// What each account used, and what nobody is known for.
     pub(super) fn by_account(&self) -> StoreResult<Vec<(Option<String>, AccountUsage)>> {
-        Ok(sums(self.days(None, Dim::Account, None, None)?))
+        let today = self.today();
+        let mut sums: BTreeMap<_, _> = sums(self.days(None, Dim::Account, Some(today), None)?);
+        for (account, before) in &self.before(today)?.by {
+            let its = (Usage::default(), before.first, before.last);
+            let (sum, first, last) = sums.entry(account.clone()).or_insert(its);
+            sum.add(&before.ever);
+            *first = before.first.min(*first);
+            *last = before.last.max(*last);
+        }
+        Ok(told(sums))
     }
 }
 
-fn sums(days: Vec<DayOf>) -> Vec<(Option<String>, AccountUsage)> {
-    let mut sums = std::collections::BTreeMap::new();
+/// What was used of each, and the first and the last day.
+type Sums = BTreeMap<Option<String>, (Usage, Day, Day)>;
+
+fn sums(days: Vec<DayOf>) -> Sums {
+    let mut sums = Sums::new();
     for (day, id, usage) in days {
         let (sum, first, last) = sums.entry(id).or_insert((Usage::default(), day, day));
         sum.add(&usage);
         *first = day.min(*first);
         *last = day.max(*last);
     }
+    sums
+}
+
+fn told(sums: Sums) -> Vec<(Option<String>, AccountUsage)> {
     let sums = sums.into_iter();
     sums.map(|(id, (sum, first, last))| (id, AccountUsage::new(&sum, first, last)))
         .collect()

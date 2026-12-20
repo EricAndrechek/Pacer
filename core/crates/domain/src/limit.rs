@@ -296,26 +296,45 @@ pub fn settle_limits(
     readings: impl IntoIterator<Item = LimitReading>,
     links: &AccountLinks,
 ) -> Vec<LimitReading> {
-    let mut kept: BTreeMap<FactKey, LimitReading> = BTreeMap::new();
-    for mut reading in readings {
-        if reading.account.is_none() {
-            reading.account = links.account_of_reading(&reading).cloned();
-            reading.linked = reading.account.is_some();
-        }
-        let key = Kind::key(&reading);
-        if let Some(copy) = kept.remove(&key) {
-            reading = keep(copy, reading);
-        }
-        kept.insert(key, reading);
+    let mut readings: Vec<_> = readings.into_iter().collect();
+    for reading in readings.iter_mut().filter(|it| it.account.is_none()) {
+        reading.account = links.account_of_reading(reading).cloned();
+        reading.linked = reading.account.is_some();
     }
-    let mut kept: Vec<_> = kept.into_values().collect();
-    kept.sort_by_key(|reading| reading.at);
-    kept
+    // Only those of one minute can be copies of each other, and most have one to
+    // themselves. To make a key takes longer than all the rest.
+    readings.sort_by_key(minute);
+    let mut settled = Vec::with_capacity(readings.len());
+    let mut readings = readings.into_iter().peekable();
+    while let Some(first) = readings.next() {
+        let its = minute(&first);
+        if readings.peek().is_none_or(|next| minute(next) != its) {
+            settled.push(first);
+            continue;
+        }
+        let mut kept = BTreeMap::from([(Kind::key(&first), first)]);
+        while let Some(mut reading) = readings.next_if(|next| minute(next) == its) {
+            let key = Kind::key(&reading);
+            if let Some(copy) = kept.remove(&key) {
+                reading = keep(copy, reading);
+            }
+            kept.insert(key, reading);
+        }
+        let mut kept: Vec<_> = kept.into_values().collect();
+        kept.sort_by_key(|reading| reading.at);
+        settled.extend(kept);
+    }
+    settled
+}
+
+/// The part of a reading's key that says when it was.
+fn minute(reading: &LimitReading) -> i64 {
+    reading.at.0.div_euclid(LIMIT_BUCKET_MS)
 }
 
 impl Kind for LimitReading {
     fn key(&self) -> FactKey {
-        self.series().with(self.at.0.div_euclid(LIMIT_BUCKET_MS))
+        self.series().with(minute(self))
     }
 
     fn writers(&mut self) -> Option<(&mut WriterId, &mut Vec<WriterId>)> {
@@ -453,6 +472,31 @@ pub(crate) mod tests {
             Kind::key(&reading(minute, 46.0)),
             Kind::key(&reading(minute + LIMIT_BUCKET_MS, 46.0))
         );
+    }
+
+    #[test]
+    fn readings_come_settled_in_whatever_order_they_were_found() {
+        let minute = 29_433_333 * LIMIT_BUCKET_MS;
+        let of = |window: &str, at, percent| LimitReading {
+            window: WindowId::new(window),
+            ..reading(minute + at, percent)
+        };
+        let next = LIMIT_BUCKET_MS;
+        let found = [
+            of("week", next + 7, 48.0),
+            of("week", 50, 47.0),
+            of("day", 50, 9.0),
+            of("week", 5, 46.0),
+            of("week", -1, 45.0),
+            of("day", next, 10.0),
+        ];
+        // Of two copies the later one stays, and of two at once the one whose key is first
+        // comes first.
+        let settled = [&found[4], &found[2], &found[1], &found[5], &found[0]];
+        let all = settle_limits(found.clone(), &AccountLinks::default());
+        assert_eq!(all.iter().collect::<Vec<_>>(), settled);
+        let all = settle_limits(found.iter().rev().cloned(), &AccountLinks::default());
+        assert_eq!(all.iter().collect::<Vec<_>>(), settled);
     }
 
     #[test]
