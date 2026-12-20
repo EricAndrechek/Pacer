@@ -9,8 +9,8 @@ pub enum Hindrance {
     RequestsOnly,
     /// Its login ended, and the next session renews it.
     Ended,
-    /// The last question with each of its logins came to this, and when the first of them is
-    /// asked with again. Never [`Outcome::Answered`].
+    /// The last question with each of its logins came to this, and until when the first of them
+    /// is left alone for it. Never [`Outcome::Answered`].
     Unanswered(Outcome, Option<UtcMs>),
 }
 

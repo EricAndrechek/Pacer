@@ -10,7 +10,7 @@ use crate::Moment;
 #[serde(rename_all = "camelCase")]
 pub struct Trouble {
     pub why: Why,
-    /// When the server is asked again, where that is known.
+    /// The server is not asked again before this.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_try_at: Option<Moment>,
 }
