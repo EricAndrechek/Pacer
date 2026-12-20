@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{Import, Moment};
+use pacer_api::{Import, LeftOut, Moment};
 use pacer_domain::UtcMs;
 use pacer_platform_native::{SystemClock, files};
 use pacer_ports::Clock;
@@ -38,6 +38,8 @@ struct Written {
     whole: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     trouble: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    left: Vec<LeftOut>,
 }
 
 impl Written {
@@ -55,7 +57,7 @@ impl Written {
 /// `pacer import`, with what it does and how it ends written down.
 pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let Some((data, lock)) = begin(&words) else {
-        return import::run(words);
+        return import::run(words).map(|(code, _)| code);
     };
     let UtcMs(began) = SystemClock.now();
     let written = Written {
@@ -77,8 +79,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let mut written = shared.lock().unwrap_or_else(PoisonError::into_inner);
     written.doing = None;
     written.ended = Some(SystemClock.now().0);
-    written.whole = matches!(ended, Ok(0));
-    written.trouble = match &ended {
+    let code = ended.as_ref().map(|(code, _)| *code);
+    written.whole = code == Ok(0);
+    written.trouble = match code {
         Ok(0) => None,
         Ok(DOES_NOT_HOLD) => Some(
             "Something is missing, or is not as it was. `pacer import mac-store` says what."
@@ -87,9 +90,26 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         Ok(_) => Some("It ended early.".to_owned()),
         Err(failure) => Some(failure.message.clone()),
     };
+    let ended = ended.map(|(code, left)| {
+        written.left = named(left);
+        code
+    });
     written.write(&data);
     drop(lock);
     ended
+}
+
+/// As the API has them, each once.
+fn named(left: pacer_import_mac::LeftOut) -> Vec<LeftOut> {
+    let all = left.into_iter().flat_map(|(why, names)| {
+        names.into_iter().map(move |name| LeftOut {
+            kind: import::word(why).to_owned(),
+            name,
+        })
+    });
+    let mut all: Vec<_> = all.collect();
+    all.dedup();
+    all
 }
 
 /// `None` for a question about the command, where there is no folder to write in, and beside
@@ -125,5 +145,6 @@ pub fn last(data: &Path) -> Option<Import> {
         ended_at: written.ended.map(|at| Moment(UtcMs(at))),
         is_whole: written.whole,
         trouble: written.trouble,
+        left: written.left,
     })
 }

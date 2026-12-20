@@ -7,7 +7,7 @@ use std::time::Duration;
 use lexopt::prelude::{Long, Short, Value};
 use pacer_daemon::TokenFile;
 use pacer_engine::{Freshness, NEVER, State, Work};
-use pacer_import_mac::{AT_ONCE, Error, OldStore, Step, Target, check, set_up, take_in};
+use pacer_import_mac::{AT_ONCE, Error, LeftOut, OldStore, Step, Target, check, set_up, take_in};
 use pacer_platform_native::SystemClock;
 use pacer_ports::{Clock, Ledger, WriterRole};
 
@@ -20,6 +20,7 @@ use crate::{Failure, print};
 mod answer;
 mod token;
 
+pub use answer::word;
 use answer::{answer, counted};
 use token::InFile;
 
@@ -30,8 +31,9 @@ any more, and checks that all of it arrived.
 That is requests whose transcripts are gone, how full the limits were, who was
 logged in, and where folders had their repositories. Transcripts are read
 first, and what they say counts. And what you set up in the app: projects that
-are one, colors, budgets, collections, alerts, what you call your accounts, and
-the local API with its token. What was set here stays. Alerts are not switched
+are one, colors, budgets, collections, alerts, what you call your accounts,
+folders of other Claude Desktops, and the local API with its token. What was
+set here stays. Alerts are not switched
 on by it, as the app still has them, and the API answers here once the app has
 left its port.
 
@@ -55,9 +57,12 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// where they were.
 const LOOKING: Duration = Duration::from_secs(10 * 60);
 
-pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
+/// What it ended with, and what somebody had set up that is not here.
+pub type Ended = (u8, LeftOut);
+
+pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
     let Some(file) = read(words)? else {
-        return print(HELP);
+        return Ok((print(HELP)?, LeftOut::new()));
     };
     let file = match file {
         Some(file) => file,
@@ -101,7 +106,8 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         check(&old, pacer.store.as_ref(), pacer.rules(), &zone, &token).map_err(failed)?
     };
     print(&answer(&old, &taken, &set_up, &check))?;
-    Ok(if check.holds() { 0 } else { DOES_NOT_HOLD })
+    let code = if check.holds() { 0 } else { DOES_NOT_HOLD };
+    Ok((code, set_up.left))
 }
 
 fn target<'a>(pacer: &'a Pacer, ledger: &'a mut dyn Ledger, token: &'a InFile) -> Target<'a> {
@@ -110,6 +116,7 @@ fn target<'a>(pacer: &'a Pacer, ledger: &'a mut dyn Ledger, token: &'a InFile) -
         ledger,
         rules: pacer.rules(),
         token,
+        now: SystemClock.now(),
         at_once: AT_ONCE,
     }
 }

@@ -467,6 +467,21 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
 | `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
 | `import.trouble` | Otherwise: why not, in a sentence. |
+| `import.left[]` | What somebody had set up in the old app and is not here. Absent where that is nothing, and until it has ended. `kind` is one of the words below, and one that you do not know is of a newer Pacer. `name` is what it was called there, or the folder that it is about, where it has one. |
+
+| `kind` | |
+| --- | --- |
+| `account_alert` | An alert for a limit of one account. Here a limit has one for every account. |
+| `pace_alerts` | Alerts that a limit will be full before it resets, if somebody had them on. Nothing here says that yet. |
+| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on. |
+| `muted_alerts` | Alerts that were muted until a reset that was still to come. They are said again. |
+| `kept_apart` | A folder that somebody kept apart from another one of the same repository. They are one project here. |
+| `in_another_project` | A project of which a part is in another one of the app's, where it stays. |
+| `switcher_name` | A name that an account switcher gave an account. |
+| `api` | The local API: here it cannot be at such an address or have such a token. |
+| `api_token` | Its token. The API is open here without one. |
+| `desktop_transcripts` | A folder in which the Claude Code of a Claude Desktop keeps its transcripts. It is read only where `CLAUDE_CONFIG_DIR` names it. |
+| `unreadable` | Something that does not say enough, or what cannot be, such as a budget below 0. |
 
 ### `/v1/projects?inside=`
 

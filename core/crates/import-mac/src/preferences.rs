@@ -1,5 +1,5 @@
 //! What the app kept in its preferences and not in its store: the alerts for limits and for
-//! days, and its local API. A property list in Apple's binary form, beside the store.
+//! days, its local API, and where other Claude Desktops are. A property list in Apple's binary form, beside the store.
 //!
 //! **Logins are in that file too.** So only a value whose name is asked for is ever looked
 //! at, and of the others not even what kind they are. One that is asked for is a secret, the
@@ -28,8 +28,22 @@ pub const API: &str = "pacer.api.enabled";
 pub const API_PORT: &str = "pacer.api.port";
 pub const API_ADDRESS: &str = "pacer.api.bindHost";
 pub const API_TOKEN: &str = "pacer.api.token";
+/// Whether it said any alert.
+pub const ALERTS_ON: &str = "pacer.notifications.enabled";
+/// That a limit will be full before it resets.
+pub const PACE: &str = "pacer.notifications.burnRate";
+/// What an alert goes by.
+pub const ALERTS_BY: &str = "pacer.notifications.alertSource";
+/// By the app's name for a limit of an account, until when its alerts are kept back, in
+/// seconds since 1970.
+pub const MUTED: &str = "pacer.notifications.mutedUntil";
+/// Where somebody said that a Claude Desktop keeps what is its.
+pub const DESKTOPS: &str = "pacer.desktop.extraDataDirectories";
+/// The same where the app found one that ran, and by that the `CLAUDE_CONFIG_DIR` that it ran
+/// with, or an empty text.
+pub const DESKTOPS_SEEN: &str = "pacer.desktop.rememberedInstalls";
 
-const ASKED: [&str; 12] = [
+const ASKED: [&str; 18] = [
     ALERTS_OF_WINDOWS[0].0,
     ALERTS_OF_WINDOWS[1].0,
     DAY_COST,
@@ -42,6 +56,12 @@ const ASKED: [&str; 12] = [
     API_PORT,
     API_ADDRESS,
     API_TOKEN,
+    ALERTS_ON,
+    PACE,
+    ALERTS_BY,
+    MUTED,
+    DESKTOPS,
+    DESKTOPS_SEEN,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +69,10 @@ pub enum Word {
     Flag(bool),
     Number(f64),
     Text(String),
+    /// The texts of a list, and no more of it.
+    Texts(Vec<String>),
+    /// By name, where each is one of the first three.
+    Named(BTreeMap<String, Word>),
 }
 
 /// What is there under the names above. What is not was never changed in the app.
@@ -97,6 +121,7 @@ impl Preferences {
                 "no" | "false" | "0" => Some(false),
                 _ => None,
             },
+            Word::Texts(_) | Word::Named(_) => None,
         }
     }
 
@@ -105,22 +130,38 @@ impl Preferences {
             Word::Number(number) => Some(*number),
             // As with a flag.
             Word::Text(text) => text.trim().parse().ok().filter(|it: &f64| it.is_finite()),
-            Word::Flag(_) => None,
+            Word::Flag(_) | Word::Texts(_) | Word::Named(_) => None,
         }
     }
 
     pub fn text(&self, name: &str) -> Option<&str> {
         match self.words.get(name)? {
             Word::Text(text) => Some(text),
-            Word::Flag(_) | Word::Number(_) => None,
+            _ => None,
         }
+    }
+
+    pub fn texts(&self, name: &str) -> &[String] {
+        match self.words.get(name) {
+            Some(Word::Texts(texts)) => texts,
+            _ => &[],
+        }
+    }
+
+    pub fn named(&self, name: &str) -> impl Iterator<Item = (&str, &Word)> {
+        let named = match self.words.get(name) {
+            Some(Word::Named(named)) => Some(named),
+            _ => None,
+        };
+        let named = named.into_iter().flatten();
+        named.map(|(name, word)| (name.as_str(), word))
     }
 }
 
 /// `bplist00`, the objects, where each of them begins, and 32 bytes that say where that
 /// table is and how wide the numbers in it are. Nothing in a file is trusted: a place that
 /// is not in it is an end to the reading, and no object is followed into another but the
-/// outermost, which is the list of names.
+/// outermost, which is the list of names, and what is asked for, one step.
 struct List<'a> {
     bytes: &'a [u8],
     /// Where the table of places begins, how many there are, and how wide one is.
@@ -147,29 +188,57 @@ impl<'a> List<'a> {
     }
 
     fn words(&self) -> Option<BTreeMap<&'static str, Word>> {
-        let (kind, count, at) = self.object(self.top)?;
-        if kind != DICTIONARY {
-            return None;
-        }
-        // All names, and then all values.
-        let numbers = |from: usize| {
-            let width = self.number_width;
-            let bytes = self.slice(at.checked_add(from)?, count.checked_mul(width)?)?;
-            (width > 0).then(|| bytes.chunks_exact(width).map(whole))
-        };
-        let names = numbers(0)?;
-        let values = numbers(count.checked_mul(self.number_width)?)?;
         let mut words = BTreeMap::new();
-        for (name, value) in names.zip(values) {
-            let Some(Word::Text(name)) = self.word(name?) else {
+        for (name, value) in self.pairs(self.object(self.top)?)? {
+            let Some(Word::Text(name)) = self.word(name) else {
                 continue;
             };
             let Some(asked) = ASKED.into_iter().find(|asked| *asked == name) else {
                 continue;
             };
-            words.extend(self.word(value?).map(|word| (asked, word)));
+            let word = self.word(value).or_else(|| self.several(value));
+            words.extend(word.map(|word| (asked, word)));
         }
         Some(words)
+    }
+
+    /// The numbers of the objects that another one consists of.
+    fn numbers(&self, at: usize, count: usize) -> Option<Vec<usize>> {
+        let width = self.number_width;
+        let bytes = self.slice(at, count.checked_mul(width)?)?;
+        let numbers = (width > 0).then(|| bytes.chunks_exact(width).map(whole))?;
+        numbers.collect()
+    }
+
+    /// Name and value of each in a dictionary: all the names are there first.
+    fn pairs(&self, (kind, count, at): (u8, usize, usize)) -> Option<Vec<(usize, usize)>> {
+        if kind != DICTIONARY {
+            return None;
+        }
+        let names = self.numbers(at, count)?;
+        let values = at.checked_add(count.checked_mul(self.number_width)?)?;
+        let values = self.numbers(values, count)?;
+        Some(names.into_iter().zip(values).collect())
+    }
+
+    /// Of what is asked for and has others in it.
+    fn several(&self, number: usize) -> Option<Word> {
+        let object = self.object(number)?;
+        let (kind, count, at) = object;
+        if kind == LIST {
+            let words = self.numbers(at, count)?.into_iter();
+            let texts = words.filter_map(|it| match self.word(it) {
+                Some(Word::Text(text)) => Some(text),
+                _ => None,
+            });
+            return Some(Word::Texts(texts.collect()));
+        }
+        let pairs = self.pairs(object)?.into_iter();
+        let named = pairs.filter_map(|(name, value)| match self.word(name)? {
+            Word::Text(name) => Some((name, self.word(value)?)),
+            _ => None,
+        });
+        Some(Word::Named(named.collect()))
     }
 
     /// `None` for what is none of the three: a date, a list, bytes.
@@ -237,6 +306,7 @@ const INTEGER: u8 = 1;
 const REAL: u8 = 2;
 const ASCII: u8 = 5;
 const UTF_16: u8 = 6;
+const LIST: u8 = 10;
 const DICTIONARY: u8 = 13;
 
 fn whole(bytes: &[u8]) -> Option<usize> {
@@ -283,6 +353,16 @@ mod tests {
         assert_eq!(found.number(API_PORT), Some(7300.0));
         assert_eq!(found.text(API_ADDRESS), Some("192.0.2.7"));
         assert!(found.api_token().is_some_and(|it| it.expose() == TOKEN));
+        assert_eq!(
+            (found.flag(ALERTS_ON), found.flag(PACE)),
+            (Some(true), Some(true))
+        );
+        assert_eq!(found.text(ALERTS_BY), Some("readings"));
+        let muted: Vec<_> = found.named(MUTED).collect();
+        assert_eq!(muted, [("five_hour", &Word::Number(1.5))]);
+        assert_eq!(found.texts(DESKTOPS), ["~/Acme/Desk", "/work/globex/desk"]);
+        let seen: Vec<_> = found.named(DESKTOPS_SEEN).collect();
+        assert_eq!(seen.len(), 2);
         assert_eq!(found.words.len() + 1, ASKED.len());
         let shown = format!("{:?}", found.words);
         assert!(!shown.contains("not-a-secret") && !shown.contains(TOKEN));
