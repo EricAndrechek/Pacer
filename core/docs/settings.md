@@ -22,8 +22,8 @@ changes its meaning**. One can be added.
 - **Removing a setting** is a change to the value `null`: what is the rule without it holds again.
 - `on` is `true` where it is missing. Something that is switched off keeps the rest of what was
   typed.
-- Dollars are numbers above 0, percentages whole numbers from 1 to 100, moments UTC milliseconds
-  since 1970, colours `#` and six hexadecimal digits.
+- Dollars and tokens are numbers above 0 and below 10¹⁵, percentages whole numbers from 1 to
+  100, moments UTC milliseconds since 1970, colours `#` and six hexadecimal digits.
 
 ## Projects
 
@@ -225,6 +225,25 @@ had it: `port` 7223, `address` `127.0.0.1`.
   refused for it.
 - **The token is not here**, as settings are copied, shown and exported. It is in a file of its own:
   `pacer config token`, or [`/v1/api-token`](api.md#v1api-token).
+
+## Claude Desktop
+
+### `desktop.folders`: where else it keeps its sessions
+
+```json
+{"name":"desktop.folders","scope":"machine","scope_of":"w1","value":{"folders":["/w/Claude-Acme"]},"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. Pacer finds Claude Desktop by itself where programs on a Mac keep what is theirs.
+Somebody can have another one with a folder of its own (`--user-data-dir`), and that folder is
+named here: the one that has `local-agent-mode-sessions` or `claude-code-sessions` in it. It is then
+read as the others are, on any system. **Where nothing was said** there is none.
+
+- Folders are whole paths.
+- A change holds at once. One that is taken out is not read any more, and what was read of it
+  stays.
+- One that is not there, as on a disk that is not connected, stays in the setting and is read when
+  it comes back, half an hour later at most. `pacer doctor` names it.
 
 ## Reading and changing them
 

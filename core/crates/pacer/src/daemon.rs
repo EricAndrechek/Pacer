@@ -20,7 +20,7 @@ use pacer_platform_native::{
 use pacer_ports::{Clock, Store};
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
-use crate::open::{Pacer, VERSION, locations, window_names};
+use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
@@ -65,6 +65,7 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         })?;
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
     let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
+    about.build = build();
     about.store_version = Some(pacer_store_sqlite::SCHEMA);
     about.reports_off_by = reports::off_by_variable().map(Into::into);
     let hub = Hub::new(Parts {

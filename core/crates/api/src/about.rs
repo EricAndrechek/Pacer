@@ -21,6 +21,10 @@ pub const FRESH: &str = "fresh";
 pub struct About {
     pub name: Cow<'static, str>,
     pub version: Cow<'static, str>,
+    /// Which of two builds of one version is the newer one, by the larger number. Only of a
+    /// program that comes in an app, where somebody can have another one beside it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u64>,
     pub schema_version: u32,
     /// The store it keeps, to tell it from a daemon with another data folder.
     pub store: String,
@@ -98,6 +102,7 @@ impl About {
         Self {
             name: Self::NAME.into(),
             version: version.into(),
+            build: None,
             schema_version: SCHEMA_VERSION,
             store,
             store_version: None,

@@ -158,8 +158,8 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     let claude = Claude::find(&here);
     let mut checks = vec![];
     let store = store::look(&here, &mut checks);
-    claude::look(&here, &claude, &mut checks);
     let pacer = store.as_ref();
+    claude::look(&here, &claude, pacer, &mut checks);
     if let Some(pacer) = pacer {
         transcripts::look(pacer, now, &mut checks);
     }

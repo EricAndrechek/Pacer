@@ -7,7 +7,7 @@ use pacer_domain::settings::SettingName;
 use serde_json::json;
 
 use super::projects::{Projects, color};
-use super::{Left, NO_TIME, Wish, Wishes};
+use super::{Left, NO_TIME, Wish, Wishes, written_out};
 use crate::error::Result;
 use crate::old::{COLLECTIONS, OldStore, filled, int, texts, time};
 
@@ -45,12 +45,13 @@ pub fn collections(old: &OldStore, projects: &Projects, wishes: &mut Wishes) -> 
             texts(row, 8)?,
         );
         // Without one of its lists it would hold other projects than it did.
-        let (Some(id), Some(name), (Some(projects), Some(inside), Some(except), Some(folders))) =
-            (id, name, lists)
-        else {
-            return Ok(None);
+        let (Some(projects), Some(inside), Some(except), Some(folders)) = lists else {
+            return Ok(Err(name));
         };
-        Ok(Some(Collection {
+        let (Some(id), Some(name)) = (id, name.clone()) else {
+            return Ok(Err(name));
+        };
+        Ok(Ok(Collection {
             id,
             name,
             hex: filled(row, 2)?,
@@ -63,9 +64,12 @@ pub fn collections(old: &OldStore, projects: &Projects, wishes: &mut Wishes) -> 
         }))
     })?;
     for collection in rows {
-        let Some(it) = collection else {
-            wishes.leave(Left::Unreadable);
-            continue;
+        let it = match collection {
+            Ok(it) => it,
+            Err(name) => {
+                wishes.leave(Left::Unreadable, name);
+                continue;
+            }
         };
         let here = |folders: &[String]| {
             let projects = folders.iter().flat_map(|folder| projects.of(folder));
@@ -100,19 +104,9 @@ pub fn collections(old: &OldStore, projects: &Projects, wishes: &mut Wishes) -> 
 /// The same folder or pattern as a whole path. `None` for one that no folder is like: the
 /// app compared them with whole paths too.
 fn whole(folder: &str, home: &Path) -> Option<String> {
-    let in_home = match folder.strip_prefix('~') {
-        Some("") => Some(""),
-        Some(rest) => rest.starts_with('/').then_some(rest),
-        None => None,
-    };
-    if let Some(rest) = in_home {
-        return Some(format!("{}{rest}", home.to_str()?));
-    }
-    if folder.starts_with('/') {
-        return Some(folder.to_owned());
-    }
     // Any number of folders, so also all of them from the root on.
-    folder.starts_with("**").then(|| format!("/{folder}"))
+    let anywhere = || folder.starts_with("**").then(|| format!("/{folder}"));
+    written_out(folder, home).or_else(anywhere)
 }
 
 #[cfg(test)]

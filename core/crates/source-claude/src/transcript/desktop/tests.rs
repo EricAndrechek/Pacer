@@ -37,6 +37,35 @@ fn it_is_found_by_the_sessions_that_it_keeps() {
     assert_eq!(places(&apps).sessions_of_desktop(), Some(0));
 }
 
+/// On any system, by any name, and each once however it is named.
+#[test]
+fn a_folder_that_somebody_named_is_one_too() {
+    let apps = Folder::new();
+    let one = apps.folder("Claude/local-agent-mode-sessions");
+    let elsewhere = Folder::new();
+    let other = elsewhere.folder("acme/local-agent-mode-sessions");
+    elsewhere.folder("empty");
+    let named = ["acme", "acme/", "empty", "gone"].map(|it| elsewhere.path().join(it));
+    let mut places = Places {
+        desktops: named.to_vec(),
+        ..Places::default()
+    };
+    assert_eq!(
+        Desktop::find(&places).agents(),
+        std::slice::from_ref(&other)
+    );
+    assert_eq!(
+        named.map(|it| has_sessions(&it)),
+        [true, true, false, false]
+    );
+
+    places.apps = Some(apps.path().to_owned());
+    places.desktops.push(apps.path().join("Claude"));
+    let mut both = vec![one, other];
+    both.sort();
+    assert_eq!(Desktop::find(&places).agents(), both);
+}
+
 #[test]
 fn each_session_of_an_agent_is_a_root_of_the_account_that_it_is_kept_by() {
     let apps = Folder::new();

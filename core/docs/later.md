@@ -49,11 +49,13 @@ from the facts, so it can change at any time and correct what came before.
 ## Claude Desktop
 
 - **Where it is looked for** (`transcript/desktop.rs`): what it keeps by a name that begins with
-  `Claude`, in the one folder where programs on a Mac keep things. One that was started with
-  another folder (`--user-data-dir`) or with a `CLAUDE_CONFIG_DIR` of its own is not found. The Mac
-  app knows those from the programs that run and from its settings.
-- **On Linux and Windows** nobody has seen yet where it keeps its sessions, so it is not looked
-  for. `Places::apps` is all that it takes.
+  `Claude`, in the one folder where programs on a Mac keep things, and in the folders that the
+  setting [`desktop.folders`](settings.md#claude-desktop) names. One that was started with another
+  folder (`--user-data-dir`) is not found by itself: the old Mac app saw that from the programs that
+  ran. One with a `CLAUDE_CONFIG_DIR` of its own keeps the transcripts of its Code tab there, and
+  nothing here can name a second such folder without taking away the usual ones.
+- **On Linux and Windows** nobody has seen yet where it keeps its sessions, so it is only looked
+  for where somebody says. `Places::apps` is all that it takes.
 - **A record that comes late.** A session that Desktop runs is nobody's until its record says
   which it is. That is asked again with the next line of its transcript, else when the daemon looks
   at everything, half an hour later at most. One whose lines do not say that Desktop ran it (an
