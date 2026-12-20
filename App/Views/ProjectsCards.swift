@@ -82,7 +82,7 @@ struct ProjectsCards: View {
         }
     }
 
-    /// As they are listed.
+    /// The newest first.
     private func held(_ row: Row) -> [ProjectsTab.Collection] {
         guard !row.extra.collections.isEmpty else { return [] }
         return page.collections.filter { row.extra.collections.contains($0.id) }

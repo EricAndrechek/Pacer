@@ -63,12 +63,12 @@ public struct CollectionDraft: Equatable, Sendable, Identifiable {
 }
 
 public extension PacerClient {
-    /// The newest one is listed first.
+    /// A new one is listed first.
     func save(_ draft: CollectionDraft) async throws {
         let draft = draft.settled
         let before = try await collections().collections
         let was = before.first { $0.id == draft.id }
-        let first = (before.map(\.order).min() ?? 1) - 1
+        let first = (before.map(\.order).max() ?? 0) + 1
         // A colour made of the name would be another one with the next name.
         let hex = draft.hex ?? was.flatMap { $0.hex == nil && $0.name != draft.name ? $0.madeHex : nil }
         try await change(.collection(draft.id)) {
@@ -120,13 +120,13 @@ extension Collections {
 
 /// Every collection, and what can be put into one.
 public struct CollectionsSetUp: Equatable, Sendable {
-    /// As they are listed.
+    /// The newest first.
     public let collections: [Collections.Collection]
     /// By name.
     public let projects: [ProjectChoices.Choice]
 
     public init(_ daemon: PacerClient) async throws {
-        collections = try await daemon.collections().collections
+        collections = try await daemon.collections().newestFirst
         projects = ProjectChoices(projects: try await daemon.projects(), used: []).all
     }
 
