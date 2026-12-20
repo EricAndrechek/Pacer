@@ -84,7 +84,7 @@ It was given a plist and a place when the agent was registered, and goes on with
 - **Who is told of a press depends on the version.** macOS 27 tells the program that posted the
   notice, also while the app runs. macOS 15 tells the app while that runs, and the engine only when
   it does not. So both answer: the engine puts what its "Mute until reset" sets into the notice, and
-  the app sets that. Not tried on 26.
+  the app sets that. On 26 both buttons work; which of the two is told was not looked at.
 - Whoever is told gets it on the main queue, and has to serve that. `pacerd` in an app has a run loop
   on its main thread for it.
 - A press that opens Pacer is `pacer://notice` from the engine, so that the app knows that somebody
@@ -103,7 +103,7 @@ notice, or opening Pacer.
 
 **Who opened it** is all that macOS tells a launch, and only as the app that asked for it, its parent
 (`ParentPSN` of `ProcessInformationCopyDictionary`). It is there from the start of the process.
-Measured on 15.7.7 and 27.3:
+Measured on 15.7.7 and 27.3, and by the Finder, `open -g` and a notice on 26.6.2 too:
 
 | Opened by | Its parent | `LaunchOrigin` |
 | --- | --- | --- |

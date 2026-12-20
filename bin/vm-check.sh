@@ -292,7 +292,8 @@ picture 2-opened-by-a-notice
 inside 'python3 /tmp/vm/history.py 90'
 until_true 30 '/tmp/vm/press NotificationCenter "Mute until reset"' || true
 if until_true 5 "$L muted"; then say 2 0 "\"Mute until reset\" mutes the limit"; else say 2 1 "\"Mute until reset\" mutes the limit"; fi
-inside 'python3 /tmp/vm/history.py 97'
+# The notice that was pressed takes half a second to go.
+inside 'sleep 2; python3 /tmp/vm/history.py 97'
 if until_true 10 '/tmp/vm/press NotificationCenter "Mute until reset"'; then say 2 1 "and nothing more is said of it"
 else say 2 0 "and nothing more is said of it"; fi
 
