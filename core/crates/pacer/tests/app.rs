@@ -111,18 +111,27 @@ fn in_the_background_it_has_a_log_and_is_still_the_process_that_was_started() {
         // Waiting for a process closes its input.
         let _open = second.stdin.take();
         assert_eq!(second.wait().unwrap().code(), Some(1));
-        let log = fs::read_to_string(&log).unwrap();
-        log.matches("A daemon runs already for ").count()
+        fs::read_to_string(&log).unwrap()
     };
+    let word = format!(
+        "pacer: A daemon runs already for {}.\n",
+        home.data().display()
+    );
     // launchd tries again for ever. What the first one said is not lost for that.
     let long = "What the first one said.\n".repeat(50_000);
     let mut file = File::options().append(true).open(&log).unwrap();
     file.write_all(long.as_bytes()).unwrap();
-    assert_eq!([already(), already(), already()], [1, 1, 1]);
+    // The first one may say something of its own meanwhile, after which it is news again.
+    let is_said_once = |log: &str| log.contains(&word) && !log.contains(&word.repeat(2));
+    let tries = [already(), already(), already()];
+    assert!(tries.iter().all(|log| is_said_once(log)), "{}", tries[2]);
     assert!(says("Answering at ") && says(&long));
-    // It is news again after something else.
     file.write_all(b"Something else.\n").unwrap();
-    assert_eq!([already(), already()], [2, 2]);
+    let tries = [already(), already()];
+    for log in tries {
+        let (_, after) = log.split_once("Something else.\n").unwrap();
+        assert!(is_said_once(after), "{after}");
+    }
 
     // Whoever started it has ended, or wants it to end.
     drop(first.stdin.take());
