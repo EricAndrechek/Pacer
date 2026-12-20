@@ -87,6 +87,11 @@ pub fn after_an_update() {
     }
 }
 
+/// Whether this program is a part of the Mac app, however it was called.
+pub fn is_in_app() -> bool {
+    Program::running().is_ok_and(|program| pacer_update::is_in_app(program.path()))
+}
+
 /// This program, and the folders it goes by.
 pub struct Here {
     program: Program,
@@ -126,10 +131,11 @@ impl Here {
         set.is_ok_and(|set| self.origin().may_update(Asked::ByItself, set))
     }
 
-    /// In a word: `script`, `by-hand`, `homebrew` or `package`.
+    /// In a word: `app`, `script`, `by-hand`, `homebrew` or `package`.
     #[cfg(feature = "online")]
     pub fn installed_by(&self) -> &'static str {
         match self.origin() {
+            _ if pacer_update::is_in_app(self.program.path()) => "app",
             Origin::Script => "script",
             Origin::ByHand => "by-hand",
             Origin::Managed { instead } if instead.contains("brew") => "homebrew",
