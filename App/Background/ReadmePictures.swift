@@ -229,9 +229,8 @@ enum ReadmePictures {
         await OffscreenRenderer.awaitLoads(name)
         await settle(1)
         if isFirst {
-            // It asks as it opens, and takes the size that it has then: once without a picture.
-            _ = MenuCloser(menu) { true }
-            open(menu, of: item)
+            // It takes the size that it has as it opens, so once without a picture.
+            try await whileOpen(menu, of: item) { await OffscreenRenderer.awaitLoads(name) }
             await settle(2)
         }
 
@@ -246,12 +245,33 @@ enum ReadmePictures {
         let height = (screen.frame.maxY - bar.frame.minY) + 12 + menu.size.height + margin
         var order = Order(kind: "menubar", png: file(name))
         order.rect = [left, first.frame.maxY - screen.frame.maxY, right - left, height]
-        // It is carried out while the menu is open, and the menu keeps this thread until it closes.
-        let answer = try send(order)
-        let deadline = ContinuousClock.now + .seconds(25)
-        _ = MenuCloser(menu) { answer.isThere || ContinuousClock.now >= deadline }
-        open(menu, of: item)
-        try answer.check()
+        try await whileOpen(menu, of: item) {
+            // What the day has cost is asked for at each opening.
+            await OffscreenRenderer.awaitLoads(name)
+            try await carryOut(order, within: 25)
+        }
+    }
+
+    /// The run loop opens it, not this function: a menu keeps its caller until it closes, and this
+    /// one is on the main queue. While that was kept, no answer arrived, and the menu had no number
+    /// beside "Today".
+    private static func whileOpen(_ menu: NSMenu, of item: NSStatusItem, _ body: () async throws -> Void) async throws {
+        var isClosed = false
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.defaultMode.rawValue) {
+            open(menu, of: item)
+            isClosed = true
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+        let outcome: Result<Void, any Error>
+        do {
+            try await wait(10, "the menu did not open") { StatusMenuOpening.shared.isOpen }
+            outcome = .success(try await body())
+        } catch {
+            outcome = .failure(error)
+        }
+        menu.cancelTracking()
+        try? await wait(10, "") { isClosed }
+        try outcome.get()
     }
 
     /// As a click does it: lit, and with the gap that macOS leaves beneath the bar. A click by
@@ -262,28 +282,6 @@ enum ReadmePictures {
             _ = item.perform(asIfClicked, with: menu)
         } else if let button = item.button {
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
-        }
-    }
-
-    /// Closes a menu half a second after it opened at the earliest, and as soon as `isDone`.
-    @MainActor
-    private final class MenuCloser {
-        private let menu: NSMenu
-        private let isDone: () -> Bool
-        private var timer: Timer?
-
-        init(_ menu: NSMenu, when isDone: @escaping () -> Bool) {
-            (self.menu, self.isDone) = (menu, isDone)
-            let timer = Timer(timeInterval: 0.6, repeats: true) { _ in MainActor.assumeIsolated { self.look() } }
-            self.timer = timer
-            // An open menu runs the loop in a mode of its own.
-            for mode in [RunLoop.Mode.common, .eventTracking] { RunLoop.main.add(timer, forMode: mode) }
-        }
-
-        private func look() {
-            guard isDone() else { return }
-            menu.cancelTracking()
-            timer?.invalidate()
         }
     }
 
