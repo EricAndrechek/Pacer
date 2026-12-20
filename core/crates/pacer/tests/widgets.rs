@@ -22,8 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::history::{history, ms, names, stored, testdata};
 use common::{Daemon, Home, OPUS, PACER, line, wait_for};
 use pacer_api::{Moment, write};
-use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::{UtcMs, Zone};
 use serde_json::Value;
 
@@ -39,6 +39,7 @@ fn drawn_after(times: &[&str]) -> Value {
             names: &names(),
             keep: &keep,
             lag: None,
+            online: &LimitsOnline::default(),
             version: "0",
             zone: &Zone::utc(),
             now: ms(time),

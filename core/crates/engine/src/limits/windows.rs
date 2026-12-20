@@ -208,12 +208,16 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
         // A list says nothing of refusals, so what an answer said of them still stands.
         let refusing = named.window.refusing || other.window.refusing;
         return LimitNow {
+            reading: LimitReading {
+                binding: named.reading.binding.or(other.reading.binding),
+                severity: named.reading.severity.or(other.reading.severity),
+                ..named.reading
+            },
             window: Window {
                 refusing,
                 ..named.window
             },
             numbers,
-            ..named
         };
     }
     LimitNow {
@@ -221,6 +225,8 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
             scope_of: named.reading.scope_of,
             scope_is_number: named.reading.scope_is_number,
             label: named.reading.label,
+            binding: other.reading.binding.or(named.reading.binding),
+            severity: other.reading.severity.or(named.reading.severity),
             ..other.reading
         },
         window: Window {
@@ -337,6 +343,10 @@ fn standing(
         cycle.is_none_or(|cycle| same_cycle(refusal.resets, cycle, length_ms))
     });
     let resets = level.resets.or(refusing.and_then(|refusal| refusal.resets));
+    // A session hears neither, so the last word of who lists all limits stands until the reset.
+    let listed = history.iter().rfind(|reading| reading.binding.is_some());
+    let listed = listed
+        .filter(|reading| resets.is_none_or(|cycle| same_cycle(reading.resets, cycle, length_ms)));
     let burn = burn(&levels, now, length_ms);
     let source = history.iter().rfind(|reading| reading.at == level.at);
     let source = *source.unwrap_or(&newest);
@@ -354,6 +364,8 @@ fn standing(
             ..source.amount.clone()
         },
         resets,
+        binding: listed.and_then(|listed| listed.binding),
+        severity: listed.and_then(|listed| listed.severity.clone()),
         ..source.clone()
     };
     let counts = match (&reading.scope, seen) {

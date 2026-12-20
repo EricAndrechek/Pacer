@@ -169,6 +169,8 @@ impl Question {
     }
 }
 
+const LONGEST_STRETCH: i64 = 24 * 60 * 60;
+
 /// `/v1/limits/readings`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ReadingsQuestion {
@@ -176,6 +178,8 @@ pub struct ReadingsQuestion {
     pub account: Option<String>,
     /// All of them where none is named.
     pub windows: Vec<String>,
+    /// So many seconds of which the first and the last reading do.
+    pub stretch: Option<i64>,
 }
 
 impl ReadingsQuestion {
@@ -188,11 +192,22 @@ impl ReadingsQuestion {
                 "to" => question.time.to = Some(End::read(&name, &value)?),
                 "account" => question.account = Some(value),
                 "window" => question.windows.push(value),
-                _ => return Err(unknown(&name, "from, to, account, window")),
+                "stretch" => question.stretch = Some(seconds(&name, &value)?),
+                _ => return Err(unknown(&name, "from, to, account, window, stretch")),
             }
         }
         Ok(question)
     }
+}
+
+fn seconds(name: &str, value: &str) -> Result<i64, String> {
+    let seconds = value
+        .parse()
+        .ok()
+        .filter(|it| (1..=LONGEST_STRETCH).contains(it));
+    seconds.ok_or_else(|| {
+        format!("\"{value}\" is no \"{name}\". It takes seconds, up to {LONGEST_STRETCH}\n")
+    })
 }
 
 fn find<T: Copy>(words: &[(&str, T)], word: &str) -> Option<T> {
@@ -254,8 +269,10 @@ mod tests {
             let why = read(query).unwrap_err();
             assert!(why.contains(word), "{query}: {why}");
         }
-        let why = ReadingsQuestion::read(pairs("windows=week")).unwrap_err();
-        assert!(why.contains("window"), "{why}");
+        for query in ["windows=week", "stretch=0", "stretch=15m"] {
+            let why = ReadingsQuestion::read(pairs(query)).unwrap_err();
+            assert!(why.contains("window") || why.contains("seconds"), "{why}");
+        }
     }
 
     #[test]

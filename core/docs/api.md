@@ -95,23 +95,41 @@ that is logged in.
 | `session` with `project`, `projectPath`, `costUSD`, `tokens`, `lastActiveAt` | Served. |
 | `overageUSD` | Always 0: nothing that this core reads says it yet. |
 | `dataSource.source`, `lastSampleAt`, `ageSeconds` | Served: the newest reading of a limit, where it came from (`plugin` and `statusline` are new here, beside `oauth`) and its age. |
+| `dataSource.trouble` | New: why the provider's server says nothing newer. Below. Absent when nothing is in the way, and where no daemon asks. |
 | `dataSource.forecastFresh` | Always false: there are no forecasts. |
 | `dataSource.ingestLagSeconds` | Served: for how long something new has been waiting to be read. |
 | `dataSource.allUnderstood`, `notUnderstood` | New: whether this core knew all it ever read, as `allTimeUSD` is about all of it. Below. |
 | `limits` | Served: the two windows every plan knows by the names they always had, all others in `scoped`. |
+
+`dataSource.trouble` is about the account asked for, else the one that is logged in. Sessions on
+this computer tell of limits too, so it matters only once `lastSampleAt` is old. It has `why`, and
+where the server is left alone for a while, `nextTryAt`, before which it is not asked again. Of an
+account with several logins it is there when none of them gets an answer.
+
+| `why` | |
+| --- | --- |
+| `off` | Somebody turned `online.limits` off, or this Pacer cannot go online. |
+| `no-login` | No login of this account is on this computer, or only one that is good for requests alone. |
+| `login-ended` | The login ran out. The next session of the agent renews it. |
+| `signed-out` | The server does not take the login any more. |
+| `refused` | The server does not say it, as where an organization does not allow that. |
+| `too-often` | The server wants to be asked less often. |
+| `no-network` | No server was reached. |
+| `not-understood` | The answer has a form that this version does not know. |
 
 Each window in `limits`:
 
 | Field | |
 | --- | --- |
 | `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `resetsInSeconds` | Served. |
+| `lengthSeconds` | New: from one reset to the next. Absent when nobody said it, as in `/v1/limits/readings`. |
 | `sampledAt`, `sampleAgeSeconds` | Served. |
 | `willHitLimit` | Always false until there are forecasts. `forecastFresh` tells the two apart. |
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
 | `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |
 | `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
 | `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
-| `isActive`, `severity` | Not served. The app passes on what the usage endpoint says of a window in `scoped`: whether it is the one that binds, and the server's own word for how full it is. What the plugin and a statusline are told has neither. |
+| `isActive`, `severity` | Served, as the usage endpoint last said it of this window since its last reset: whether it is the one of all of them that binds, and the server's own word for how full it is. Absent where only the plugin or a statusline told of the window, as they are told neither. The app has them of the windows in `scoped` alone. |
 
 They are the windows that `pacer report` judges, from one function (`windows::read` in
 `crates/engine/src/limits`), so the two cannot disagree. The app shows its last answer from the usage
@@ -220,7 +238,8 @@ that one's, for a client that knows its own; everything else is of all.
 Not in the app's API: what its windows read from its own store, and any other program that shows
 more than the routes above say. They are general on purpose. `/v1/usage` is the one question about
 use, `/v1/limits/readings` the one about limits, and `/v1/changes` says when to ask again. How
-things are now stays with `/v1/snapshot` and `/v1/accounts`.
+things are now stays with `/v1/snapshot` and `/v1/accounts`, and `/v1/limits` has it of the limits of
+all accounts at once.
 
 `crates/pacer/tests/screens` has questions and what is answered to them, of an invented history, for
 the tests of whoever writes a client.
@@ -283,11 +302,29 @@ Those are answers to: a chart of the days (`grain=day`), a heat map with a count
 cost (`by=session&project=`), the parts of a project (`by=subfolder&project=`), which accounts were
 used today (`by=account&from=<day>`), an export (`grain=day&by=model`).
 
-### `/v1/limits/readings?from=&to=&account=&window=`
+### `/v1/limits`
+
+How full the limits of every account are. A snapshot of each account says the same, and each takes as
+long as this one.
+
+| Field | |
+| --- | --- |
+| `generatedAt`, `revision` | As everywhere. |
+| `accounts[].account` | The id, in the order of `/v1/accounts`. The last one is without it where limits are known and nobody knows whose, and where no account is known. |
+| `accounts[].limits` | `limits` of `/v1/snapshot?account=`. |
+| `accounts[].trouble` | `dataSource.trouble` of the same. |
+
+### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
 Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
 `from`, up to now without `to`; both as above, to the second. `account` is the one that is logged in
 without it. `window` takes the `identity` of one, and several add up.
+
+**For a line, ask with `stretch`**, so many seconds: of each such stretch of time what is between two
+other readings of the same window, in height too, can be left out. The line has every jump, fall and
+gap of all of them then, as long as a stretch is shorter than what counts as a gap. Where several
+programs ask about one login there are 20 000 readings in a week, 3 MB, of which a line 400 dots wide
+shows nothing more than it does with `stretch=1500`.
 
 `?from=2026-12-18T09:00:00Z&window=week`:
 
@@ -330,8 +367,8 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot` |
-| `accounts` | `/v1/accounts`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
+| `limits` | `/v1/limits`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
+| `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |

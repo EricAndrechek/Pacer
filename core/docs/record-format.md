@@ -68,6 +68,10 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   older; its key ends with that word and the session. `unheard`: the source does not hear
   whose the session's answers are any more, so what linked the session before says nothing
   about this reading and those after it.
+  `binding` and `severity` are from a source that lists all limits of an account at once:
+  whether this is the one of them that holds it back now, and the provider's own word for how
+  full it is. Readings from before these two were known have what was not false, and not
+  `normal`, in their extras.
   What a source says of an account and of none of its limits, such as how much was paid for
   beyond the plan, is in the extras of the first reading from each time it was said.
   A reading, a link or a folder with `mac-store.reader` is from the Mac app's old store; the

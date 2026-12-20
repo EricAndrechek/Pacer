@@ -64,9 +64,18 @@ fn every_window_is_read_once_with_what_is_known_of_it() {
     assert_eq!(of_model.kind, WindowKind::Fixed);
 
     let extra = |nth: usize, name| readings[nth].extras.get(&provider(), name);
-    assert_eq!(extra(2, "severity"), Some(&json!("warning")));
-    assert_eq!(extra(2, "is_active"), Some(&json!(true)));
-    assert_eq!(extra(0, "severity"), None);
+    let listed: Vec<_> = readings
+        .iter()
+        .map(|it| (it.binding, it.severity.as_deref()))
+        .collect();
+    let expected = [
+        (Some(false), Some("normal")),
+        (None, None), // only among the names, where nothing says it
+        (Some(true), Some("warning")),
+        (Some(false), Some("normal")),
+    ];
+    assert_eq!(listed, expected);
+    assert_eq!(extra(2, "is_active"), None);
     // Of the account and of no limit: once, beside the first.
     assert_eq!(
         extra(0, "extra_usage").unwrap()["used_credits"],

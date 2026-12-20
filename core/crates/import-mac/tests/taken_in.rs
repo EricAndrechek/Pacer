@@ -145,7 +145,7 @@ fn one_answer_of_the_server_is_one_reading_of_each_limit() {
     let extras = serde_json::to_value(&full.extras).unwrap();
     assert_eq!(extras["mac-store.reader"], 1);
     assert_eq!(extras["mac-store.extra_usage_cents"], 1234);
-    assert_eq!(extras["claude-code.severity"], "critical");
+    assert_eq!(full.severity.as_deref(), Some("critical"));
     assert_eq!(of(Some("anthropic/acme"), week).len(), 1);
     // Whose they were the app did not know.
     assert_eq!(of(None, session).len(), 2);
