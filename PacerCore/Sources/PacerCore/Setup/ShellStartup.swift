@@ -1,8 +1,9 @@
 import Foundation
 
-/// Whether a person's shell has `~/.local/bin` on its PATH, found by reading the files that set
-/// it up. Never by starting the shell: that runs whatever is in those files, and macOS then asks,
-/// in Pacer's name, for the folders they touch.
+/// What a person's shell is set up with, as far as Pacer has to know: whether `~/.local/bin` is on
+/// its PATH, and whether it has telemetry of its own. Found by reading the files that set it up.
+/// Never by starting the shell: that runs whatever is in those files, and macOS then asks, in
+/// Pacer's name, for the folders they touch.
 public struct ShellStartup: Sendable {
     public let home: URL
     public let files: [URL]
@@ -47,6 +48,55 @@ public struct ShellStartup: Sendable {
             return ["", "env", "env.fish"].contains(String(after.dropFirst().prefix(while: isOfAName)))
         }
     }
+
+    /// A variable with which somebody set up Claude Code's telemetry, or turned it off, for what their
+    /// shell starts, and the file that has it.
+    public struct Telemetry: Equatable, Sendable {
+        public let name: String
+        /// Below the home folder as `~/…`.
+        public let path: String
+
+        public init(name: String, path: String) {
+            self.name = name
+            self.path = path
+        }
+    }
+
+    /// The first there is. An app has nothing of it in its environment, so neither has `pacer setup`
+    /// that the app starts, and Claude Code's settings go before any shell's: with Pacer's lines in
+    /// them, whoever gets this person's telemetry would get nothing more.
+    public var telemetry: Telemetry? {
+        for file in files {
+            for line in readable(file) ?? [] {
+                guard let name = Self.telemetryVariable(in: line) else { continue }
+                let below = file.path.hasPrefix(home.path + "/")
+                return Telemetry(name: name, path: below ? "~" + file.path.dropFirst(home.path.count) : file.path)
+            }
+        }
+        return nil
+    }
+
+    /// One that the line gives a value, also for one command only (`alias claude='OTEL_…=… claude'`).
+    /// Not one that it reads or takes away, nor one for a container (`docker run -e OTEL_…=…`).
+    private static func telemetryVariable(in line: Substring) -> String? {
+        guard line.contains("OTEL_") || line.contains(enablesTelemetry) else { return nil }
+        let words = line.split { $0.isWhitespace || ";&|({\"'".contains($0) }
+        // Fish: `set -gx NAME value`.
+        let isFish = words.first == "set" && words.contains {
+            $0 == "--export" || ($0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("x"))
+        }
+        for (place, word) in words.enumerated() {
+            if word.hasPrefix("#") { return nil }
+            let name = word.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+            guard name.hasPrefix("OTEL_") || name == enablesTelemetry else { continue }
+            if isFish { return String(name) }
+            let isForAContainer = place > 0 && ["-e", "--env"].contains(words[place - 1])
+            if line[name.endIndex...].first == "=", !isForAContainer { return String(name) }
+        }
+        return nil
+    }
+
+    private static let enablesTelemetry = "CLAUDE_CODE_ENABLE_TELEMETRY"
 
     private func readable(_ file: URL) -> [Substring]? {
         let files = FileManager.default
