@@ -11,6 +11,8 @@ struct AccountsCard: View {
 
     var body: some View {
         let accounts = read.value?.accounts
+        // A program counts for 30 minutes after it was used, also where nothing new is asked.
+        let now = PacerViewClock.minute.now
         PacerCard("Accounts", content: {
             VStack(alignment: .leading, spacing: 4) {
                 ForEach(accounts ?? []) { account in
@@ -19,7 +21,8 @@ struct AccountsCard: View {
                         model: .init(
                             name: named ?? account.name, plan: account.plan, subtitle: account.detail,
                             fiveHourPercent: account.fiveHourPercent, sevenDayPercent: account.sevenDayPercent,
-                            hasFiveHour: account.hasFiveHour, isActive: account.isSignedIn),
+                            hasFiveHour: account.hasFiveHour, isActive: account.isSignedIn,
+                            clients: account.clients.chips(at: now)),
                         onRename: PacerRenameAction { name in
                             edits.set(.accountName(account.id), to: name.isEmpty ? nil : ["name": .text(name)])
                         }

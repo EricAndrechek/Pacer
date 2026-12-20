@@ -131,7 +131,7 @@ enum LiveRenderMode {
                     .background(Color(nsColor: .windowBackgroundColor))))
         case .menu:
             // On a menu's own surface, which is not what cards stand on.
-            Picture(name: "", width: MenuDropdown.width, view: AnyView(
+            Picture(name: "", width: MenuDropdown.width, isAlsoLight: true, view: AnyView(
                 MenuDropdown()
                     .background(Color(nsColor: .windowBackgroundColor))
                     .clipShape(.rect(cornerRadius: 10, style: .continuous))

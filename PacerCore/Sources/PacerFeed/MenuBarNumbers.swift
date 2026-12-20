@@ -96,32 +96,43 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
     public let name: String?
     /// Nil where it goes without saying.
     public let signedIn: Bool?
+    /// The other programs that used it lately, "Desktop": only where each account has a block.
+    public let clients: [String]
     public let windows: [MenuBarWindowItem]
 
     /// Before the first answer: the two limits that every plan has, without a number.
-    public static let unread = MenuBlock(id: "", name: nil, signedIn: nil, windows: MenuBarWindows.unread)
+    public static let unread = MenuBlock(id: "", name: nil, signedIn: nil, clients: [], windows: MenuBarWindows.unread)
+
+    /// "signed in · Desktop": what is said beside the name, after a green dot, of an account that is
+    /// in use. Empty for one that is not.
+    public var inUse: [String] { (signedIn == true ? ["signed in"] : []) + clients }
 
     /// One block for each account where sessions have logins of their own, as then each of them can
     /// be the next one that somebody works on. One for each that is worked on when that is several at
-    /// once, as then each has limits that can stop somebody. Else one, of the account that is looked
-    /// at or logged in: a second one would be noise in what is read at a glance.
-    public static func read(_ daemon: PacerClient, _ question: Question) async throws -> [MenuBlock] {
+    /// once, as then each has limits that can stop somebody: a Claude Desktop that runs a session on
+    /// one is that too. Else one, of the account that is looked at or logged in: a second one would
+    /// be noise in what is read at a glance.
+    public static func read(
+        _ daemon: PacerClient, _ question: Question, now: Date = PacerClock.now
+    ) async throws -> [MenuBlock] {
         let answer = try await daemon.accounts()
         let known = answer.accounts.filter { !$0.unattributed }
-        let used = known.filter { $0.isActive || ($0.activeSessions ?? 0) > 0 }
+        let clients = Dictionary(known.map { ($0.id, AccountClients($0).labels(at: now)) }) { first, _ in first }
+        let used = known.filter { $0.isActive || ($0.activeSessions ?? 0) > 0 || clients[$0.id]?.isEmpty == false }
         let each = answer.parallelism == "concurrent" ? known : used
         if each.count > 1 {
             let limits = try await daemon.limits().accounts
             return each.map { account in
                 MenuBlock(
                     id: account.id, name: account.label, signedIn: account.isActive ? true : nil,
+                    clients: clients[account.id] ?? [],
                     windows: limits.first { $0.account == account.id }?.limits.items ?? MenuBarWindows.unread)
             }
         }
         let shown = known.first { $0.id == (question.scope ?? answer.activeAccountId) }
         let name = known.count > 1 ? shown?.label : nil
         return [MenuBlock(
-            id: shown?.id ?? "", name: name, signedIn: name == nil ? nil : shown?.isActive,
+            id: shown?.id ?? "", name: name, signedIn: name == nil ? nil : shown?.isActive, clients: [],
             windows: try await daemon.snapshot(account: question.scope).limits.items)]
     }
 }

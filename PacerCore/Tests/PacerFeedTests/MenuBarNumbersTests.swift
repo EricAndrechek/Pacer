@@ -145,7 +145,9 @@ import Testing
 
     // MARK: - The accounts in the menu
 
-    private func blocks(_ accounts: String, scope: String? = nil) async throws -> ([MenuBlock], [String]) {
+    private func blocks(
+        _ accounts: String, scope: String? = nil, now: Date = Say.at("15 20:00")
+    ) async throws -> ([MenuBlock], [String]) {
         let week = Self.window("seven_day", "7-day", "weekly", 12)
         let limits = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"account":"c","limits":{"sevenDay":\#(week)}}]}"#
         return try await asking({ request in
@@ -154,14 +156,16 @@ import Testing
             case "/v1/limits": request.answer(body: limits)
             default: request.answer(body: Self.recorded("snapshot.json"))
             }
-        }) { try await MenuBlock.read($0, .init(scope: scope, opening: 1)) }
+        }) { try await MenuBlock.read($0, .init(scope: scope, opening: 1), now: now) }
     }
 
-    private static func accounts(_ parallelism: String, _ accounts: [(id: String, active: Bool, sessions: Int)]) -> String {
+    private static func accounts(
+        _ parallelism: String, _ accounts: [(id: String, active: Bool, sessions: Int)], clients: [String: String] = [:]
+    ) -> String {
         let listed = accounts.map {
             """
             {"id":"\($0.id)","label":"Login \($0.id)","displayName":"\($0.id)","isActive":\($0.active),
-            "unattributed":false,"activeSessions":\($0.sessions)}
+            "unattributed":false,"activeSessions":\($0.sessions)\(clients[$0.id].map { #","clients":[\#($0)]"# } ?? "")}
             """
         }
         return """
@@ -208,6 +212,22 @@ import Testing
             Self.accounts("sequential", [("a", true, 1), ("b", false, 0), ("c", false, 2)]))
         #expect(blocks.map(\.id) == ["a", "c"])
         #expect(blocks.map(\.signedIn) == [true, nil])
+    }
+
+    /// 0.9's green dot, for an account that only Claude Desktop uses too: its limits can stop
+    /// somebody as well.
+    @Test func anAccountThatClaudeDesktopUsesIsWorkedOn() async throws {
+        let desktop = #"{"app":"claude-desktop","lastAt":"2026-10-15T19:50:00Z"}"#
+        let code = #"{"app":"claude-code","lastAt":"2026-10-15T19:59:00Z"}"#
+        let accounts = Self.accounts("sequential", [("a", true, 1), ("b", false, 0), ("c", false, 0)],
+                                     clients: ["a": code, "b": desktop])
+        let (blocks, _) = try await blocks(accounts)
+        #expect(blocks.map(\.id) == ["a", "b"])
+        #expect(blocks.map(\.clients) == [[], ["Desktop"]])
+        #expect(blocks.map(\.inUse) == [["signed in"], ["Desktop"]])
+        // Half an hour later it is one again.
+        let (later, _) = try await self.blocks(accounts, now: Say.at("15 20:21"))
+        #expect(later.map(\.id) == ["a"])
     }
 
     @Test func oneAccountNeedsNoNameWithLoginsOfTheirOwnEither() async throws {

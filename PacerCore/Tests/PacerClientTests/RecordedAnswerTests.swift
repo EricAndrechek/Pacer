@@ -52,6 +52,9 @@ import Testing
         #expect(active.limits?.sevenDayPercent == 44)
         #expect(active.usage?.cacheCreation1h == 105_000)
         #expect(active.activeSessions == 1)
+        // Nobody else used it, and nothing was spent over the plan, or an engine does not say.
+        #expect(active.clients == [])
+        #expect(active.overageUsd == nil && active.overageAt == nil)
     }
 
     @Test func theSessions() async throws {
@@ -120,6 +123,7 @@ import Testing
         #expect(answer.accounts.map(\.limits.windows.count) == [3, 2])
         #expect(answer.accounts.first?.account?.hasPrefix("aaaa") == true)
         #expect(answer.accounts.first?.limits.sevenDay?.lengthSeconds == 604_800)
+        #expect(answer.accounts.allSatisfy { $0.limits.windows.allSatisfy { $0.resetEarlyAt == nil } })
     }
 
     @Test func theReadings() async throws {

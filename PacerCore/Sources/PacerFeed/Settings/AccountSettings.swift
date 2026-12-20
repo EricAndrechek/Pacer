@@ -1,3 +1,4 @@
+import Foundation
 import PacerClient
 import PacerCore
 import PacerUI
@@ -13,6 +14,9 @@ public struct AccountSettings: Equatable, Sendable {
         public let sevenDayPercent: Double?
         public let hasFiveHour: Bool
         public let isSignedIn: Bool
+        /// The other programs that used it lately. Only where there are several accounts: with one
+        /// there is nothing to tell apart.
+        public let clients: AccountClients
     }
 
     public let accounts: [Account]
@@ -22,7 +26,8 @@ public struct AccountSettings: Equatable, Sendable {
     public init(_ daemon: PacerClient) async throws {
         // Before the accounts: a name that comes in between is then in what is shown.
         settings = try await daemon.settings()
-        accounts = try await daemon.accounts().accounts.filter { !$0.unattributed }.map { account in
+        let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
+        accounts = known.map { account in
             Account(
                 id: account.id, name: account.label, plan: account.plan,
                 // Where the name is another one.
@@ -30,7 +35,8 @@ public struct AccountSettings: Equatable, Sendable {
                 fiveHourPercent: account.limits?.fiveHourPercent, sevenDayPercent: account.limits?.sevenDayPercent,
                 // One with a week and no session has no such limit, as Ultra.
                 hasFiveHour: account.limits?.fiveHourPercent != nil || account.limits?.sevenDayPercent == nil,
-                isSignedIn: account.isActive)
+                isSignedIn: account.isActive,
+                clients: known.count > 1 ? AccountClients(account) : .none)
         }
     }
 }

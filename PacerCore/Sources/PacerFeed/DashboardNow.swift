@@ -118,3 +118,17 @@ public struct TodaysSum: Equatable, Sendable {
         budgetUSD = alert?["on"]?.bool == true ? alert?["usd"]?.number.flatMap { $0 > 0 ? $0 : nil } : nil
     }
 }
+
+/// What was spent this month beyond what the plan includes, of the account whose limits are shown:
+/// the one looked at, and of all of them the one signed in, as 0.9 had it. Two accounts' extra use
+/// is not one quota that was gone over.
+public struct Overage: Equatable, Sendable {
+    /// In US dollars. Nil where nothing was spent over it, or nobody knows.
+    public let usd: Double?
+
+    public init(_ daemon: PacerClient, account: String?) async throws {
+        let answer = try await daemon.accounts()
+        let whose = account ?? answer.activeAccountId
+        usd = answer.accounts.first { $0.id == whose }?.overageUsd.flatMap { $0 > 0 ? $0 : nil }
+    }
+}

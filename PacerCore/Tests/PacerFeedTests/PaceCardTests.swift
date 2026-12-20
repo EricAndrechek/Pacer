@@ -73,9 +73,9 @@ import Testing
     /// The card of accounts that have `windows` by name, the first being logged in.
     private func card(
         _ accounts: [(String, [Window])], scope: String? = nil, readings: [String] = [],
-        trouble: String? = nil, lastUsed: String = "15 19:00"
+        trouble: String? = nil, lastUsed: String = "15 19:00", more: [String: String] = [:]
     ) async throws -> Asked<PaceCard> {
-        let list = Say.accounts(accounts.map(\.0), lastUsed: lastUsed)
+        let list = Say.accounts(accounts.map(\.0), lastUsed: lastUsed, more: more)
         let trouble = trouble.map { #","trouble":{"why":"\#($0)"}"# } ?? ""
         let limits = accounts.map { name, windows in
             #"{"account":"\#(name.lowercased())","limits":\#(Self.limits(windows))\#(trouble)}"#
@@ -268,6 +268,89 @@ import Testing
         let week = Window.week.with { $0.more = #","isActive":true,"severity":"critical""# }
         let limit = try await card([("Acme", [week])]).value.accounts[0].limits[0]
         #expect(!limit.isActive && limit.severity == nil)
+    }
+
+    // MARK: - Reset early
+
+    private static func fell(_ at: String) -> String { #","resetEarlyAt":"\#(Say.iso(at))""# }
+
+    /// A weekly reset takes the week and a model's week down together: each chart has its ring at
+    /// the top of its fall, and one says it in words, the one that fell furthest.
+    @Test func aResetEarlyIsRingedOnEachChartAndSaidOnce() async throws {
+        let week = Window.week.with { $0.more = Self.fell("15 12:30") }
+        let fable = Window.fable.with { $0.more = Self.fell("15 12:40") }
+        let card = try await card([("Acme", [.fiveHour, week, fable])], readings: [
+            Self.reading("seven_day", "15 10:00", 70, resets: "19 15:00"),
+            Self.reading("seven_day", "15 12:00", 85, resets: "19 15:00"),
+            Self.reading("seven_day", "15 12:30", 1, resets: "19 15:00"),
+            Self.reading("seven_day", "15 19:55", 40, resets: "19 15:00"),
+            Self.reading("weekly_scoped|Fable|", "15 12:00", 60, resets: "19 15:00"),
+            Self.reading("weekly_scoped|Fable|", "15 12:40", 0, resets: "19 15:00"),
+            Self.reading("weekly_scoped|Fable|", "15 19:55", 40, resets: "19 15:00"),
+        ]).value
+        let limits = card.accounts[0].limits
+        #expect(limits.map { $0.resetEarly(at: Self.now) } == [nil, Say.at("15 12:30"), nil])
+        let rings = limits.map { $0.chart(at: Self.now)?.earlyResets.map { [$0.time.timeIntervalSince1970, $0.value] } }
+        #expect(rings == [[], [[Say.at("15 12:00").timeIntervalSince1970, 85]], [[Say.at("15 12:00").timeIntervalSince1970, 60]]])
+        // The picture to share is drawn without them, as 0.9's was.
+        #expect(limits.allSatisfy { $0.line(at: Self.now)?.earlyResets.isEmpty != false })
+        // Until the reset it named.
+        #expect(limits[1].resetEarly(at: Say.at("19 14:59")) == Say.at("15 12:30"))
+        #expect(limits[1].resetEarly(at: Say.at("19 15:01")) == nil)
+    }
+
+    /// Two resets of one week, a day apart, are two.
+    @Test func resetsMoreThanAnHourApartAreEachSaid() async throws {
+        let week = Window.week.with { $0.more = Self.fell("14 09:00") }
+        let fable = Window.fable.with { $0.more = Self.fell("15 12:00") }
+        let limits = try await card([("Acme", [week, fable])]).value.accounts[0].limits
+        #expect(limits.map { $0.resetEarly(at: Self.now) } == [Say.at("14 09:00"), Say.at("15 12:00")])
+        // Without readings before it, there is nothing to ring, and the words stay.
+        #expect(limits.allSatisfy { $0.chart(at: Self.now)?.earlyResets.isEmpty != false })
+    }
+
+    /// Of two that fell as far, the one further left says it.
+    @Test func ofTwoThatFellAsFarTheEarlierColumnSaysIt() {
+        let limits = PaceCard.sayingEachResetOnce([
+            Self.limit(fell: "15 12:30", from: 60), Self.limit(fell: "15 12:10", from: 60),
+        ])
+        #expect(limits.map(\.resetEarlyAt) == [Say.at("15 12:30"), nil])
+    }
+
+    private static func limit(fell: String, from height: Double) -> PaceCard.Limit {
+        let at = Say.at(fell)
+        return PaceCard.Limit(
+            id: fell, name: fell, duration: 7 * 86_400, isScoped: false, used: 10, readAt: now,
+            resetsAt: Say.at("19 15:00"), isActive: false, severity: nil, whyStale: nil, resetEarlyAt: at,
+            burnPerHour: nil, line: nil, earlyReset: .init(time: at - 600, value: height))
+    }
+
+    @Test func anOlderEngineSaysNoResetEarly() async throws {
+        let limits = try await card([("Acme", [.fiveHour, .week])], readings: [
+            Self.reading("seven_day", "15 12:00", 85, resets: "19 15:00"),
+            Self.reading("seven_day", "15 12:30", 1, resets: "19 15:00"),
+        ]).value.accounts[0].limits
+        #expect(limits.allSatisfy { $0.resetEarly(at: Self.now) == nil })
+        #expect(limits.allSatisfy { $0.chart(at: Self.now)?.earlyResets.isEmpty != false })
+    }
+
+    // MARK: - Which other programs use an account
+
+    @Test func anAccountSaysWhichOtherProgramsUsedIt() async throws {
+        let desktop = #"{"app":"claude-desktop","lastAt":"2026-10-15T19:50:00Z"}"#
+        let code = #"{"app":"claude-code","lastAt":"2026-10-15T19:59:00Z"}"#
+        let card = try await card([("Acme", [.week]), ("Globex", [.week]), ("Initech", [.week])], more: [
+            "Acme": #","clients":[\#(code),\#(desktop)]"#,
+            "Globex": #","clients":[\#(desktop),{"app":"some-new-app"}]"#,
+        ]).value
+        let chips = card.accounts.map { $0.clients.chips(at: Self.now).map(\.label) }
+        // Claude Code is the login that is signed in, or a session, which say it their own way.
+        #expect(chips == [["Desktop"], ["Desktop", "Some New App"], []])
+        #expect(card.accounts[0].clients.chips(at: Self.now).first?.help
+            == "Desktop ran a session on this account in the last 30 minutes.")
+        // Half an hour after it was used, also where nothing was asked since. A program the engine
+        // did not say the time of stays as long as it says it.
+        #expect(card.accounts.map { $0.clients.labels(at: Say.at("15 20:20")) } == [[], ["Some New App"], []])
     }
 
     // MARK: - One that is not read any more
