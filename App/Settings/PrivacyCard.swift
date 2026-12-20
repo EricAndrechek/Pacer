@@ -1,11 +1,12 @@
 import PacerCore
+import PacerFeed
 import PacerUI
 import SwiftUI
 
 /// The two telemetry toggles (docs/telemetry-plan.md). Both default to on; they are read on every
 /// send, so a change applies at once. "Crash reports and performance" is Sentry, "Usage data" is
-/// PostHog (`TelemetryConsent`). Terse by design: the README's privacy section lists exactly what
-/// is sent.
+/// PostHog (`TelemetryConsent`). They are the engine's too, which sends what it knows itself
+/// (`EngineSwitches`). Terse by design: the README's privacy section lists exactly what is sent.
 struct PrivacyCard: View {
     var body: some View {
         PacerCard("Sharing with Pacer") {
@@ -35,7 +36,11 @@ struct PrivacySwitches: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Toggle("Crash reports and performance", isOn: userChange($crashReports))
+                .onChange(of: crashReports) { _, isOn in
+                    if isOn { CrashReportForwardingService.beginAnew() }
+                }
             Toggle("Usage data", isOn: userChange($usageData))
+            TroubleLine(text: EngineSwitches.shared.trouble.map { "Pacer's engine did not hear of it yet. \($0)" })
         }
     }
 
@@ -51,6 +56,7 @@ struct PrivacySwitches: View {
             TelemetryConsent.noteToggleWritten(store: PacerSettings.store)
             TelemetryController.shared.togglesWritten()
             AnalyticsController.shared.toggleWritten()
+            EngineSwitches.shared.bring()
         })
     }
 }

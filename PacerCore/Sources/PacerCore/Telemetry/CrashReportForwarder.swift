@@ -4,12 +4,11 @@ import Foundation
 /// one of Pacer's processes into a Sentry native event, so the app can report
 /// crashes of the processes that cannot report themselves.
 ///
-/// **Why**: the widget extension has no network and a tight memory budget, and
-/// the `pacer` CLI is run constantly by agents and must stay a fast offline
-/// process, so neither runs the Sentry SDK. But macOS writes a crash report
-/// for every crashing process, and the app (not sandboxed) can read them. The
-/// app also catches its own crashes the SDK never saw (a kill by the system,
-/// a crash before the SDK started).
+/// **Why**: the widget extension has no network and a tight memory budget. The
+/// engine (`pacerd`, also what `pacer` in a terminal leads to) tells of its own
+/// panics, but a signal ends it before it can note anything: a fault in C code,
+/// or no memory left. macOS writes a crash report for every one of these, and
+/// the app (not sandboxed) can read them.
 ///
 /// **Why a hand-built event, not Sentry's Apple crash report attachment**:
 /// tested 2026-11-02 against the real project. The attachment route accepts
@@ -21,8 +20,12 @@ import Foundation
 /// Pure: no file system, no network. The app lists, reads and sends.
 public enum CrashReportForwarder {
 
-    /// Process names whose crashes Pacer reports. `pacer` is the CLI.
-    public static let processes: Set<String> = ["Pacer", "PacerWidgets", "pacer"]
+    /// Process names whose crashes Pacer reports. Not the app itself: the SDK in it tells those,
+    /// and each would be counted twice.
+    public static let processes: Set<String> = ["PacerWidgets", "pacerd"]
+
+    /// Whoever else has a program of the same name, or built Pacer themselves, is not Pacer's.
+    static let team = "YZXWMJ5VBY"
 
     public struct Report: Sendable, Equatable {
         public let incidentId: String
@@ -34,16 +37,19 @@ public enum CrashReportForwarder {
         public let eventJSON: Data
     }
 
-    /// Nil when the text is not a crash report for one of `processes`, or is
-    /// malformed (a report macOS is still writing, a hand edit).
+    /// Nil when the text is not a crash report for one of `processes`, when the engine has told of
+    /// it, or when it is malformed (a report macOS is still writing, a hand edit).
+    ///
+    /// `release` is asked with what the report says. A program without an Info.plist, as `pacerd`
+    /// is, has an empty version there.
     public static func report(fromIPS text: String, home: String = NSHomeDirectory(),
-                              release: (_ version: String, _ build: String) -> String?,
+                              release: (_ version: String, _ build: String, _ at: Date?) -> String?,
                               environment: String) -> Report? {
         guard let split = text.firstIndex(of: "\n") else { return nil }
         guard let header = json(text[..<split]), let body = json(text[text.index(after: split)...])
         else { return nil }
         let name = (body["procName"] as? String) ?? (header["app_name"] as? String) ?? ""
-        guard processes.contains(name) else { return nil }
+        guard processes.contains(name), body["codeSigningTeamID"] as? String == team else { return nil }
         guard let images = body["usedImages"] as? [[String: Any]],
               let threads = body["threads"] as? [[String: Any]],
               let faulting = body["faultingThread"] as? Int, threads.indices.contains(faulting)
@@ -69,7 +75,7 @@ public enum CrashReportForwarder {
                 // macOS already resolved what it could; keeps frames readable
                 // before (or without) uploaded dSYMs. Sentry replaces it with
                 // its own symbolication where it has symbols.
-                if let symbol = f["symbol"] as? String { frame["function"] = symbol }
+                if let symbol = f["symbol"] as? String { frame["function"] = RustSymbol.readable(symbol) ?? symbol }
                 return frame
             }.reversed()  // Sentry wants the oldest frame first
         }
@@ -77,6 +83,11 @@ public enum CrashReportForwarder {
         let exception = (body["exception"] as? [String: Any]) ?? [:]
         let type = (exception["type"] as? String) ?? "Crash"
         let signal = (exception["signal"] as? String) ?? ""
+        let faultingFrames = frames(of: threads[faulting])
+        // A panic within a panic ends by a signal too, and the first one is noted by then
+        // (core/docs/reports.md).
+        let isPanic = faultingFrames.contains { ($0["function"] as? String)?.contains("::panicking::") == true }
+        if signal == "SIGABRT", isPanic { return nil }
         let termination = ((body["termination"] as? [String: Any])?["indicator"] as? String) ?? ""
 
         let debugImages: [[String: Any]] = images.compactMap { img in
@@ -102,7 +113,7 @@ public enum CrashReportForwarder {
                 "value": [signal, termination].filter { !$0.isEmpty }.joined(separator: " · "),
                 "mechanism": ["type": "mach", "handled": false,
                               "meta": ["signal": ["name": signal]]],
-                "stacktrace": ["frames": frames(of: threads[faulting])],
+                "stacktrace": ["frames": faultingFrames],
             ] as [String: Any]]],
             "debug_meta": ["images": debugImages],
             "contexts": [
@@ -111,7 +122,7 @@ public enum CrashReportForwarder {
                 "app": ["app_name": name, "app_version": version, "app_build": build],
             ],
         ]
-        if let release = release(version, build) { event["release"] = release }
+        if let release = release(version, build, capture) { event["release"] = release }
         var scrubbed = TelemetryScrubber.scrub(event, home: home)
         // Added after scrubbing: an event id is 32 hex characters, exactly the
         // shape the scrubber removes as a token, and Sentry rejects the whole

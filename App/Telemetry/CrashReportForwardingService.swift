@@ -3,14 +3,11 @@ import Observation
 import PacerCore
 
 /// Forwards crash reports of the processes that cannot report themselves: the
-/// widget extension (no network) and the `pacer` CLI (must stay a fast offline
-/// process). macOS writes a `.ips` report for every crash; this reads the new
-/// ones, turns them into Sentry native events (`CrashReportForwarder`) and
-/// posts them to the project's envelope endpoint. See docs/telemetry-plan.md,
-/// "Covering the CLI and the widget".
-///
-/// **Not the app's own crashes** (`Pacer-*.ips`): the SDK sends those, and
-/// forwarding them as well would count every crash twice.
+/// widget extension (no network) and the engine when a signal ended it (its
+/// panics it tells itself). macOS writes a `.ips` report for every crash; this
+/// reads the new ones, turns them into Sentry native events
+/// (`CrashReportForwarder`) and posts them to the project's envelope endpoint.
+/// See docs/telemetry-plan.md, "Crashes of the widget and the engine".
 ///
 /// **When**: a few seconds after launch and on the day rollover, only while
 /// "Send crash reports" is on. Off the main thread throughout; nothing waits
@@ -44,6 +41,9 @@ final class CrashReportForwardingService {
             await self?.run()
         }
     }
+
+    /// When somebody turns crash reports on: what crashed while they were off is not told later.
+    static func beginAnew() { PacerPreferences.store.set(Date().timeIntervalSince1970, forKey: watermarkKey) }
 
     private func trackDay() {
         withObservationTracking {
@@ -90,19 +90,19 @@ final class CrashReportForwardingService {
                 watermark = advance(watermark, to: candidate.modified, store: store)
                 continue
             }
-            // The same release string the app's own events carry, so a widget
-            // or CLI crash sits under the release it shipped in (dev builds
+            // The same release string the app's own events carry, so a crash of
+            // the widget sits under the release it shipped in (dev builds
             // report "@dev", as the app does).
-            let parsed = CrashReportForwarder.report(fromIPS: text, release: { version, build in
+            let parsed = CrashReportForwarder.report(fromIPS: text, release: { version, build, at in
                 #if DEBUG
                 TelemetryController.release
                 #else
-                version.isEmpty ? nil : "com.ericandrechek.pacer@\(version)+\(build)"
+                version.isEmpty ? releaseOfEngine(at: at) : "com.ericandrechek.pacer@\(version)+\(build)"
                 #endif
             }, environment: environment)
-            // The app's own crashes belong to the SDK; an unparseable report
-            // (still being written, hand-edited) is skipped for good.
-            guard let report = parsed, report.processName != "Pacer" else {
+            // One that is not ours, or cannot be read (still being written,
+            // hand-edited), is skipped for good.
+            guard let report = parsed else {
                 watermark = advance(watermark, to: candidate.modified, store: store)
                 continue
             }
@@ -141,6 +141,15 @@ final class CrashReportForwardingService {
         }
     }
 
+    /// The engine has no version in its reports. It is this app's if it crashed after this app's
+    /// was put here: an update keeps the date in the file but not the one of its inode.
+    nonisolated private static func releaseOfEngine(at crashed: Date?) -> String? {
+        let engine = Bundle.main.bundleURL.appending(path: BackgroundAgent.programPath)
+        let here = try? engine.resourceValues(forKeys: [.attributeModificationDateKey]).attributeModificationDate
+        guard let crashed, let here, crashed > here else { return nil }
+        return TelemetryController.release
+    }
+
     /// The Mac's Sentry install id (what the SDK attaches to the app's own
     /// events, from `<cacheDirectoryPath>/INSTALLATION`) and IP inference, so a
     /// forwarded crash counts against the same Mac and location as the app's.
@@ -164,7 +173,7 @@ final class CrashReportForwardingService {
         return date
     }
 
-    /// Reports for the widget and the CLI newer than the watermark, oldest
+    /// Reports for the widget and the engine newer than the watermark, oldest
     /// first, so the watermark can advance in order.
     nonisolated private static func candidates(after watermark: Date) -> [Candidate] {
         let base = FileManager.default.homeDirectoryForCurrentUser
@@ -176,9 +185,7 @@ final class CrashReportForwardingService {
                 options: [.skipsHiddenFiles])) ?? []
             for url in urls {
                 let name = url.lastPathComponent
-                // "Pacer-" is excluded on purpose; see the type comment.
                 guard CrashReportForwarder.isCandidate(fileName: name),
-                      name.hasPrefix("PacerWidgets-") || name.hasPrefix("pacer-"),
                       let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                         .contentModificationDate,
                       modified > watermark else { continue }

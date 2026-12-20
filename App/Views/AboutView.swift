@@ -90,7 +90,7 @@ struct AboutView: View {
                 .padding(.vertical, 2)
 
             VStack(spacing: 6) {
-                Text("What Pacer counts stays on this Mac. It asks Anthropic for your limits and pacer.andrechek.com for updates and prices, and sends crash reports and usage data (Settings → Privacy).")
+                Text("Your prompts, projects and files stay on this Mac. Pacer asks Anthropic for your limits and pacer.andrechek.com for updates and prices, and sends crash reports and usage data (Settings → Privacy).")
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)

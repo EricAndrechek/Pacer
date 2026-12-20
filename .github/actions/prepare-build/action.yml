@@ -13,8 +13,8 @@ inputs:
     description: >-
       Restore or build the Rust program in the app (Vendor/pacerd,
       bin/build-pacerd.sh): "native" for the runner, "both" for Apple silicon
-      and Intel, which a release needs, or "false" for jobs that never build the
-      app target.
+      and Intel, or "false" for jobs that never build the app target, and for a
+      release, which builds its own: the one from here sends nothing.
     required: false
     default: "native"
 

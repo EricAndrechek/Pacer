@@ -42,8 +42,9 @@ macro_rules! words {
 
 words!(
     /// What was typed after `pacer`.
-    Command: "accounts" "daemon" "doctor" "feedback" "gate" "json" "mode" "online" "report"
-        "safecap" "sessions" "setup" "status" "telemetry" "update" "usage" "wait"
+    Command: "accounts" "config" "daemon" "doctor" "feedback" "gate" "import" "json" "mode"
+        "online" "projects" "report" "safecap" "sessions" "setup" "status" "telemetry" "update"
+        "usage" "wait"
 );
 words!(
     /// What a gate said.
@@ -73,8 +74,8 @@ words!(
     Kind: "container" "linux" "mac" "metal" "vm" "wsl"
 );
 words!(
-    /// How Pacer got here.
-    Installed: "by-hand" "homebrew" "package" "script"
+    /// How Pacer got here. `app`: as a part of the Mac app.
+    Installed: "app" "by-hand" "homebrew" "package" "script"
 );
 words!(
     /// What Anthropic calls what people pay for.

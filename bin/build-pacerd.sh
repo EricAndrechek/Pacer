@@ -5,6 +5,9 @@
 #
 #   bin/build-pacerd.sh          for this Mac, which is what every local build needs
 #   bin/build-pacerd.sh both     for Apple silicon and Intel, which a release needs
+#   bin/build-pacerd.sh both release   the one of a release, the only one that tells its makers of
+#                                crashes and its use, for which it needs some variables
+#                                (core/install/build-mac.sh)
 #
 # `make vendor` runs it, so every build of the app has the core of its own checkout. Cargo
 # knows what is up to date: 4 to 5 minutes of one core for any change, a second without one.
@@ -20,7 +23,7 @@ DEST="$REPO_ROOT/Vendor/pacerd"
 
 case "${1:-native}" in
   native | both) ;;
-  *) echo "usage: build-pacerd.sh [native|both]" >&2; exit 2 ;;
+  *) echo "usage: build-pacerd.sh [native|both] [release]" >&2; exit 2 ;;
 esac
 
 # As much of the Mac as Xcode gets (bin/build-env.sh): all cores, or half of them while the
@@ -32,6 +35,6 @@ if [ "${PACER_ENGINE_QUICK:-}" = 1 ]; then
   export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 fi
 
-"$REPO_ROOT/core/install/build-mac.sh" "$DEST" "${1:-native}"
+"$REPO_ROOT/core/install/build-mac.sh" "$DEST" "${1:-native}" "${2:-}"
 # Only when it is another one, or Xcode would copy it and sign it anew each time.
 if cmp -s "$DEST/pacer" "$DEST/pacerd"; then rm "$DEST/pacer"; else mv "$DEST/pacer" "$DEST/pacerd"; fi

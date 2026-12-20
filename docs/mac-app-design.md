@@ -64,6 +64,12 @@ come whether or not the app is open: one notice for each limit and account until
 posts under the app's name ([`research/macos-background-agent.md`](research/macos-background-agent.md)).
 No alert goes by the account that the window shows.
 
+## Crash reports and usage data
+
+The app and the daemon each tell of themselves, under the two switches of Settings → Privacy, which the
+app says to the daemon. Until it has once, the daemon in an app sends nothing
+([`telemetry-plan.md`](telemetry-plan.md), [`core/docs/reports.md`](../core/docs/reports.md)).
+
 ## Widgets
 
 The daemon writes one file into the App Group container when something in it changed, whole and at most

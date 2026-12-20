@@ -1,7 +1,7 @@
 import Foundation
 
 /// The once-a-day PostHog events (`daily_checkin`, `widget_inventory`). Pure, so their mapping is
-/// tested; the app gathers the inputs (`DailyCheckIn`).
+/// tested; the app gathers the inputs (`CheckInSender`).
 extension AnalyticsEvent {
 
     /// The check-in snapshot (the approved field list the Sentry

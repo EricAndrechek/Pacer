@@ -1,8 +1,7 @@
 import Foundation
 
-/// The two things outside the app's SDK that send to Sentry, built by hand:
-/// `pacer feedback` (the CLI must not start the SDK) and the crash reports the
-/// app forwards for the widget and the CLI (`CrashReportForwarder`).
+/// What goes to Sentry outside the app's SDK, built by hand: the crash reports
+/// that the app forwards for the widget and the engine (`CrashReportForwarder`).
 ///
 /// An envelope is newline-separated JSON: a header, then item header + payload
 /// pairs. Spec: develop.sentry.dev/sdk/data-model/envelopes. The DSN's public
@@ -26,24 +25,6 @@ public enum SentryEnvelope {
         public var authHeader: String {
             "Sentry sentry_version=7, sentry_key=\(key), sentry_client=pacer/1"
         }
-    }
-
-    /// A user feedback item. `message` is scrubbed and capped at Sentry's 4096
-    /// code points. Optional context goes in tags (our own enumerable values).
-    public static func feedback(message: String, release: String?, environment: String,
-                                tags: [String: String] = [:], installId: String? = nil,
-                                home: String = NSHomeDirectory(), now: Date = Date()) -> Data? {
-        let text = String(TelemetryScrubber.scrub(message, home: home).prefix(4096))
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        var payload: [String: Any] = [
-            "event_id": id, "timestamp": now.timeIntervalSince1970, "platform": "cocoa",
-            "environment": environment, "tags": tags,
-            "contexts": ["feedback": ["message": text, "source": "cli"]],
-        ]
-        if let release { payload["release"] = release }
-        if let installId { payload["user"] = ["id": installId] }
-        return envelope(eventId: id, type: "feedback", payload: payload)
     }
 
     /// An error event (already built, e.g. by `CrashReportForwarder`).

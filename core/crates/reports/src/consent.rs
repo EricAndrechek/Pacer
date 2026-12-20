@@ -15,7 +15,6 @@ use crate::file::write_whole;
 
 const FILE: &str = "switches.json";
 
-/// Both are on until somebody turns them off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Consent {
     pub crashes: bool,
@@ -33,13 +32,19 @@ impl Consent {
     };
 
     /// The switches, as they are now. Somebody may have turned one off, and that cannot be
-    /// read: then both are.
-    pub fn read(folder: &Path) -> Self {
+    /// read: then both are. `unsaid` is what holds until somebody has said anything.
+    pub fn read(folder: &Path, unsaid: Self) -> Self {
         match fs::read(folder.join(FILE)) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or(Self::NONE),
-            Err(error) if error.kind() == ErrorKind::NotFound => Self::ALL,
+            Err(error) if error.kind() == ErrorKind::NotFound => unsaid,
             Err(_) => Self::NONE,
         }
+    }
+
+    /// Whether nobody has said anything yet.
+    pub fn is_unsaid(folder: &Path) -> bool {
+        let found = fs::symlink_metadata(folder.join(FILE));
+        found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
     }
 
     pub fn write(self, folder: &Path) -> io::Result<()> {
@@ -55,7 +60,7 @@ impl Consent {
 /// with the switches stays, or Pacer would tell again once it is set up again. Says whether
 /// it did.
 pub fn forget(folder: &Path) -> io::Result<bool> {
-    let is_no = Consent::read(folder) != Consent::ALL;
+    let is_no = Consent::read(folder, Consent::ALL) != Consent::ALL;
     let files = match fs::read_dir(folder) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         files => files?,
@@ -96,23 +101,30 @@ mod tests {
     use crate::testing::Folder;
 
     #[test]
-    fn both_are_on_until_one_is_turned_off() {
+    fn what_nobody_said_holds_until_somebody_does() {
         let folder = Folder::new();
-        assert_eq!(Consent::read(&folder), Consent::ALL);
+        for unsaid in [Consent::ALL, Consent::NONE] {
+            assert_eq!(Consent::read(&folder, unsaid), unsaid);
+        }
+        assert!(Consent::is_unsaid(&folder));
         let one = Consent {
             crashes: true,
             usage: false,
         };
         one.write(&folder).unwrap();
-        assert_eq!(Consent::read(&folder), one);
+        assert!(!Consent::is_unsaid(&folder));
+        for unsaid in [Consent::ALL, Consent::NONE] {
+            assert_eq!(Consent::read(&folder, unsaid), one);
+        }
         // A file that says nothing may have said no.
         for broken in ["", "{", "{\"crashes\":true}", "{\"crashes\":1,\"usage\":1}"] {
             fs::write(folder.join(FILE), broken).unwrap();
-            assert_eq!(Consent::read(&folder), Consent::NONE, "{broken}");
+            let read = Consent::read(&folder, Consent::ALL);
+            assert_eq!(read, Consent::NONE, "{broken}");
         }
         fs::remove_file(folder.join(FILE)).unwrap();
         fs::create_dir(folder.join(FILE)).unwrap();
-        assert_eq!(Consent::read(&folder), Consent::NONE);
+        assert_eq!(Consent::read(&folder, Consent::ALL), Consent::NONE);
     }
 
     #[test]
@@ -134,7 +146,7 @@ mod tests {
         };
         fill(one);
         assert!(forget(&folder).unwrap());
-        assert_eq!(Consent::read(&folder), one);
+        assert_eq!(Consent::read(&folder, Consent::ALL), one);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 

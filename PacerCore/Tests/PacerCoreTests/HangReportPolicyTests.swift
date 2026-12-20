@@ -14,7 +14,7 @@ struct HangReportPolicyTests {
     func counting() {
         _ = TelemetryCounters.drain()
         #expect(HangReportPolicy.admit(.send))
-        #expect(TelemetryCounters.peek()[HangReportPolicy.asleepCounter] == nil)
+        #expect(TelemetryCounters.drain()[HangReportPolicy.asleepCounter] == nil)
         #expect(!HangReportPolicy.admit(.displaysAsleep))
         #expect(!HangReportPolicy.admit(.displaysAsleep))
         #expect(TelemetryCounters.drain()[HangReportPolicy.asleepCounter] == 2)
@@ -44,7 +44,7 @@ struct HangReportPolicyTests {
         #expect(HangReportPolicy.decide(displaysAsleep: false, visible: .nothing, screenLocked: false) == .send)
         _ = TelemetryCounters.drain()
         #expect(HangReportPolicy.admit(.send))
-        let counts = TelemetryCounters.peek()
+        let counts = TelemetryCounters.drain()
         #expect(counts[HangReportPolicy.unseenLockedCounter] == nil)
         #expect(counts[HangReportPolicy.asleepCounter] == nil)
     }

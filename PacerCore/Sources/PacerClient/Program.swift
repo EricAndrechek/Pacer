@@ -34,7 +34,8 @@ public struct PacerProgram: Sendable {
         let process = Process()
         process.executableURL = file
         process.arguments = words
-        process.environment = environment
+        // So that it knows what nobody typed (`core/docs/reports.md`).
+        process.environment = environment.merging(["PACER_ASKED_BY": "app"]) { _, app in app }
         process.standardInput = FileHandle.nullDevice
         let (output, errors) = (Pipe(), Pipe())
         process.standardOutput = output

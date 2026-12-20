@@ -61,6 +61,8 @@ pub struct Teller {
     pub to: Where,
     pub version: Version,
     pub machine: Machine,
+    /// What may be sent while nobody has said anything.
+    pub unsaid: Consent,
     /// The folder of this person, for the scrubber.
     pub home: String,
 }
@@ -129,7 +131,8 @@ impl Reporter<'_> {
     }
 
     fn consent(&self) -> Consent {
-        self.teller.to.of(Consent::read(self.kept.folder()))
+        let consent = Consent::read(self.kept.folder(), self.teller.unsaid);
+        self.teller.to.of(consent)
     }
 
     /// What was counted since the last time.
