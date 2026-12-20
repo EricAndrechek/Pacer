@@ -56,9 +56,13 @@ final class WidgetRefreshCoordinator {
     private func look() async {
         MainThreadTrail.mark("widget reload")
         let account = UsageScope.shared.accountId
-        let contents = await Task.detached(priority: .utility) {
-            WidgetContents(.read(), account: account, at: PacerClock.now)
+        let (contents, nothing) = await Task.detached(priority: .utility) {
+            let now = PacerClock.now
+            return (WidgetContents(.read(), account: account, at: now), WidgetContents(nil, account: account, at: now))
         }.value
+        // Right after Pacer came, the daemon's file is not there or still empty. Asked for then, the
+        // widgets would be drawn empty, and once more only a minute later.
+        guard shown != nil || contents != nothing else { return }
         // Another was chosen meanwhile, and that one is looked at by itself.
         guard account == UsageScope.shared.accountId else { return }
         for kind in contents.kinds(unlike: shown) { reloads.request(kind) }

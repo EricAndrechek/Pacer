@@ -42,6 +42,15 @@ struct WidgetReloadTests {
         #expect(renamed == [WidgetKinds.topProjects])
     }
 
+    /// As the daemon's first one is, which no widget has to be drawn for.
+    @Test func anEmptyFileIsAsGoodAsNone() throws {
+        let empty = try RecordedWidgetFile.changed { file in
+            (file["accounts"], file["projects"], file["activeAccountId"]) = ([Any](), [Any](), nil)
+        }
+        #expect(WidgetContents(empty, account: nil, at: now) == WidgetContents(nil, account: nil, at: now))
+        #expect(WidgetContents(try RecordedWidgetFile.read(), account: nil, at: now) != WidgetContents(nil, account: nil, at: now))
+    }
+
     /// The server says the same reset some seconds off each time, and a widget has whole percents.
     @Test func notForWhatNobodySees() throws {
         let same = try kinds { file in
