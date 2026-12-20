@@ -33,6 +33,8 @@ struct Answer {
     command: Option<Command>,
     limits: Switch,
     agents: Switch,
+    /// Whether a statusline has Pacer's step in front of it.
+    statusline_step: bool,
     changes: Vec<Change>,
     by_hand: Vec<ByHand>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,6 +161,7 @@ fn answer(here: &Here, plan: &Plan, done: Option<&apply::Done>) -> Answer {
         }
     }
     Answer {
+        statusline_step: claude.has_step(),
         schema_version: SCHEMA_VERSION,
         version: VERSION,
         claude_code: claude.used.first().map(|used| used.client.to_string()),
