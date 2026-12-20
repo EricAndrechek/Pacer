@@ -67,18 +67,23 @@ public struct SetupAnswer: Decodable, Sendable, Equatable {
     }
 }
 
-/// What the two plugins are to be. Always both, so that nothing is left to what was said before.
+/// What is to be in Claude Code's settings. Always all of it, so that nothing is left to what was
+/// said before.
 public struct SetupWish: Hashable, Sendable {
     public var limits: Bool
     public var agents: Bool
+    /// That Claude Code tells the engine of each request it makes. Some are in no transcript.
+    public var requests: Bool
 
-    public init(limits: Bool, agents: Bool) {
+    public init(limits: Bool, agents: Bool, requests: Bool) {
         self.limits = limits
         self.agents = agents
+        self.requests = requests
     }
 
     var words: [String] {
-        ["setup", "--json", limits ? "--limits" : "--no-limits", agents ? "--agents" : "--no-agents"]
+        ["setup", "--json", limits ? "--limits" : "--no-limits", agents ? "--agents" : "--no-agents",
+         requests ? "--background-requests" : "--no-background-requests"]
     }
 }
 

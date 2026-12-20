@@ -54,7 +54,7 @@ struct ClaudeSkillCard: View {
             let old = await Task.detached { OldSkill().hasCopy }.value
             do {
                 // What it would change is of no interest here, only how things are.
-                let now = try await MacSetup.program.lookAtSetup(for: SetupWish(limits: true, agents: true))
+                let now = try await MacSetup.program.lookAtSetup(for: SetupWish(limits: true, agents: true, requests: true))
                 found = SkillLine(now, hasOldCopy: old)
             } catch {
                 trouble = (error as? PacerProgramError)?.sentence ?? error.localizedDescription

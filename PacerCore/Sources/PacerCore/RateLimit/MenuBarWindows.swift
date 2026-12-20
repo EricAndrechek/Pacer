@@ -88,6 +88,12 @@ public enum MenuBarWindows {
         key == RateLimitWindowName.fiveHour ? "5-hour" : "7-day"
     }
 
+    /// Of any that a setting names and that nobody reports now, as the 5-hour one is on a plan that
+    /// has none.
+    public static func name(ofMissing key: String) -> String {
+        unread.contains { $0.key == key } ? name(of: key) : MenuBarChipItem.scopedDisplayName(fromIdentity: key)
+    }
+
     /// Legacy stored icon-driver value (empty string) that historically meant
     /// "auto / the window in effect", resolving to the 5-hour window. The driver
     /// is now chosen **explicitly** (the picker offers no "Auto" row; the default
@@ -207,11 +213,12 @@ public enum MenuBarWindows {
         return facts.joined(separator: " · ")
     }
 
-    /// "25 min", "28 hr", "4 days".
+    /// "25 min", "28 hr", "4 days". Whole hours and days that are left, as the dashboard's caption
+    /// has them (`pacerResetCaption`): rounded up, the menu said "6 days" beside its "5 days".
     static func roughly(_ seconds: TimeInterval) -> String {
-        if seconds < 90 * 60 { return "\(max(5, Int((seconds / 300).rounded()) * 5)) min" }
-        if seconds < 48 * 3600 { return "\(Int((seconds / 3600).rounded())) hr" }
-        return "\(Int((seconds / 86400).rounded())) days"
+        if seconds < 2 * 3600 { return "\(max(5, Int((seconds / 300).rounded()) * 5)) min" }
+        if seconds < 48 * 3600 { return "\(Int(seconds / 3600)) hr" }
+        return "\(Int(seconds / 86400)) days"
     }
 }
 

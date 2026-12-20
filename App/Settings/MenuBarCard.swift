@@ -370,7 +370,7 @@ struct MenuBarCard: View {
     private func ringRow(key: String, index: Int) -> some View {
         let window = windows.first(where: { $0.key == key })
         RingWindowRow(
-            label: window.map(driverOptionLabel) ?? key,
+            label: window.map(driverOptionLabel) ?? MenuBarWindows.name(ofMissing: key),
             ringIndex: index + 1,
             isUnavailable: window == nil,
             onRemove: ringOrder.count > 1 ? { removeRing(key) } : nil,

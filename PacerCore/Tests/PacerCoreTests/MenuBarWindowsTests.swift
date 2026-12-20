@@ -122,6 +122,12 @@ struct MenuBarWindowsTests {
         #expect(MenuBarWindows.defaultDriverKey == RateLimitWindowName.fiveHour)
     }
 
+    @Test func aWindowThatNobodyReportsHasItsName() {
+        #expect(MenuBarWindows.name(ofMissing: RateLimitWindowName.fiveHour) == "5-hour")
+        #expect(MenuBarWindows.name(ofMissing: RateLimitWindowName.sevenDay) == "7-day")
+        #expect(MenuBarWindows.name(ofMissing: "weekly_scoped|Fable|") == "Fable")
+    }
+
     // MARK: - Activity-ring window resolution
 
     @Test func defaultRingWindowsAreFiveAndSeven() {

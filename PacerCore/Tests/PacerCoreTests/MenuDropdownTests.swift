@@ -51,6 +51,13 @@ struct MenuDropdownTests {
         #expect(Self.caption(Self.week(100, 2 * Self.day), Self.fable(40, 2 * Self.day)) == "weekly resets in 2 days")
     }
 
+    @Test func whatIsLeftIsNotRoundedUp() {
+        #expect(Self.caption(Self.week(68, 5 * Self.day + 17 * Self.hour)) == "weekly resets in 5 days")
+        #expect(Self.caption(Self.week(68, 14 * Self.hour + 59 * 60)) == "weekly resets in 14 hr")
+        #expect(Self.caption(Self.five(68, 2 * Self.hour)) == "5-hour resets in 2 hr")
+        #expect(Self.caption(Self.five(68, 2 * Self.hour - 5 * 60)) == "5-hour resets in 115 min")
+    }
+
     @Test func idleAndUnreadWindowsSayNothing() {
         #expect(Self.caption().isEmpty)
         #expect(Self.caption(Self.five(0, nil), Self.week(0, 6 * Self.day), Self.fable(nil, nil)).isEmpty)

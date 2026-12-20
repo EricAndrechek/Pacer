@@ -60,6 +60,9 @@ command, agents that wait at a limit. Before that button nothing is registered, 
 into Claude Code's settings and macOS asks nothing. The link "Show what changes" has each line that would
 be written, and to which file. What it does is the program's: `pacer setup --json`
 ([`core/docs/setup.md`](../core/docs/setup.md)). "Not Now" leaves Pacer counting while it is open.
+With limits and counting in the background both on, Claude Code also tells the daemon of each request,
+for those that no transcript has. Once all is done the window says so, also while the history is still
+read in: the bar has a percentage (`import.share`), and nobody has to wait for it.
 
 ## Alerts
 

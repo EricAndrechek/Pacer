@@ -121,6 +121,17 @@ struct SetupScreenTests {
         let all = SetupScreen(stage: .done, choices: .usual, found: found)
         #expect(all.title == "All set")
         #expect(!all.rows.contains { $0.needsYou })
+        // With the bar there it looks as if one had to stay.
+        let meanwhile = SetupScreen(stage: .done, choices: .usual, found: found, progress: progress)
+        #expect(meanwhile.title == "All set")
+        #expect(meanwhile.subtitle == "No need to wait: your history comes in by itself.")
+    }
+
+    @Test("Claude Code tells of its requests only where somebody listens")
+    func requests() {
+        #expect(SetupChoices([.background, .limits]).wish.requests)
+        #expect(!SetupChoices([.background]).wish.requests)
+        #expect(!SetupChoices([.limits]).wish.requests)
     }
 
     @Test("A settings file that Pacer left alone is the person's to change")

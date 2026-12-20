@@ -183,10 +183,10 @@ public final class SetupRun {
             if wanted, now == .off { throw SetupTrouble("macOS did not add Pacer to what starts when you log in.") }
         case .limits:
             // The other plugin stays as it is until its own turn.
-            try await setUpClaude(.init(limits: wanted, agents: found.program?.agents.on ?? false))
+            try await setUpClaude(.init(limits: wanted, agents: found.program?.agents.on ?? false, requests: hasRequests))
         case .agents:
             guard wanted != found.program?.agents.on else { return }
-            try await setUpClaude(choices.wish)
+            try await setUpClaude(.init(limits: choices[.limits], agents: wanted, requests: hasRequests))
         case .notices:
             if wanted { found.notices = await tools.askForNotices() }
             // A no is said too where nobody has said anything yet, or the old Pacer's alerts would be
@@ -200,6 +200,9 @@ public final class SetupRun {
             (found.command, found.commandNeedsPassword) = await tools.command()
         }
     }
+
+    /// Not where macOS did not let the engine into the background: nobody would listen.
+    private var hasRequests: Bool { choices.hasRequests && found.background != .off }
 
     private func setUpClaude(_ wish: SetupWish) async throws {
         asked = wish

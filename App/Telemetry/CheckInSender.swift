@@ -129,7 +129,7 @@ final class CheckInSender {
 
     private static func answers(of yesterday: String) async -> Telemetry.Attributes {
         let answers = await CheckInAnswers(of: yesterday, CoreFeed.shared.client) {
-            try await MacSetup.program.lookAtSetup(for: SetupWish(limits: true, agents: true))
+            try await MacSetup.program.lookAtSetup(for: SetupWish(limits: true, agents: true, requests: true))
         }
         return await Task.detached(priority: .utility) {
             answers.fields(oldHistory: OldHistory.ofThisMac?.isThere == true, oldSkill: OldSkill())

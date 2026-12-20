@@ -30,6 +30,8 @@ public struct Store: Decodable, Sendable, Equatable {
         public let beganAt: Date
         /// What it is at, for a person. Nil when it does nothing any more.
         public let doing: String?
+        /// And how much of all of it is done, from 0 to 1.
+        public let share: Double?
         /// Nil also where it was cut off.
         public let endedAt: Date?
         /// All of it is here, and what it comes to is what it came to.

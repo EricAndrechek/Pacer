@@ -45,7 +45,11 @@ public struct SetupChoices: Equatable, Sendable {
         set { if newValue { on.insert(part) } else { on.remove(part) } }
     }
 
-    var wish: SetupWish { SetupWish(limits: self[.limits], agents: self[.agents]) }
+    var wish: SetupWish { SetupWish(limits: self[.limits], agents: self[.agents], requests: hasRequests) }
+
+    /// Whoever wants nothing of Claude Code's changed for the limits gets nothing for this either, and
+    /// without the part in the background nobody would listen most of the time.
+    var hasRequests: Bool { self[.limits] && self[.background] }
 }
 
 /// Whether macOS lets Pacer show a notice.
@@ -134,6 +138,9 @@ public struct SetupScreen: Equatable, Sendable {
         }
     }
 
+    /// While the history is read in. The bar looks like something to wait for.
+    static let goesOn = "No need to wait: your history comes in by itself."
+
     public let title: String
     public let subtitle: String
     public let rows: [Row]
@@ -164,9 +171,10 @@ public struct SetupScreen: Equatable, Sendable {
             subtitle = "macOS may ask you a question or two."
         case .done:
             let open = rows.filter(\.needsYou).count
-            title = open == 0 && progress == nil ? "All set" : "Almost done"
+            // What is still read in is no reason to stay.
+            title = open == 0 ? "All set" : "Almost done"
             subtitle = switch open {
-            case 0: progress == nil ? "You can change all of this later in Settings." : "Nothing needs you."
+            case 0: progress == nil ? "You can change all of this later in Settings." : Self.goesOn
             case 1: "One thing needs you."
             case 2: "Two things need you."
             case 3: "Three things need you."
@@ -214,7 +222,8 @@ private extension SetupScreen.Row {
     static func about(_ part: SetupPart, _ found: SetupFound) -> String {
         switch part {
         case .background: "Starts when you log in, also while Pacer is closed."
-        case .limits: "Adds a small plugin to Claude Code."
+        // A plugin, and where somebody listens all the time also that it tells of each request.
+        case .limits: "Adds to Claude Code's settings."
         case .notices: found.notices == .allowed ? "From 75% on. You can change that in Settings." : "macOS asks you to allow it."
         case .command:
             switch found.command {
@@ -335,10 +344,11 @@ public struct HistoryProgress: Equatable, Sendable {
             }
             self.init(text: "Reading your history: \(reading.files.formatted()) of \(reading.of.formatted()) files",
                       share: min(1, Double(reading.files) / Double(reading.of)), isLong: reading.of > 100)
-        } else if let doing = store.imported?.doing {
-            self.init(text: "Adding what Pacer had before: \(doing)", share: nil)
+        } else if let last = store.imported, let doing = last.doing {
+            let percent = last.share.map { " \(SafeInt.value(($0 * 100).rounded(.down)))%" }
+            self.init(text: doing + (percent ?? ""), share: last.share)
         } else if waitsForOld {
-            self.init(text: "Adding what Pacer had before", share: nil)
+            self.init(text: "Copying your old history…", share: 0)
         } else {
             return nil
         }

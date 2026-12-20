@@ -13,7 +13,7 @@ struct ProgramTests {
         return PacerProgram(file: file, environment: ["PATH": "/usr/bin:/bin"])
     }
 
-    @Test("Looking never has the word that does it, and both plugins are always said")
+    @Test("Looking never has the word that does it, and all that is wanted is always said")
     func words() async throws {
         let file = TestSandbox.root.appending(path: "words-\(UUID().uuidString)")
         let program = try program(#"""
@@ -22,12 +22,12 @@ struct ProgramTests {
             exit 3
             """#)
         // Its exit code is for scripts. What it says is the answer.
-        let found = try await program.lookAtSetup(for: SetupWish(limits: true, agents: false))
+        let found = try await program.lookAtSetup(for: SetupWish(limits: true, agents: false, requests: true))
         #expect(found.limits.on && found.agents.trouble == "No command." && found.done == nil)
-        _ = try await program.setUp(SetupWish(limits: false, agents: true))
+        _ = try await program.setUp(SetupWish(limits: false, agents: true, requests: false))
         #expect(try String(contentsOf: file, encoding: .utf8) == """
-            setup --json --limits --no-agents
-            setup --json --no-limits --agents --yes
+            setup --json --limits --no-agents --background-requests
+            setup --json --no-limits --agents --no-background-requests --yes
 
             """)
     }
@@ -45,13 +45,13 @@ struct ProgramTests {
     ] as [(String, Bool?)])
     func step(_ said: String, _ has: Bool?) async throws {
         let answer = #"{\#(said)"limits":{"on":true},"agents":{"on":true},"changes":[],"byHand":[]}"#
-        let found = try await program("echo '\(answer)'").lookAtSetup(for: SetupWish(limits: true, agents: true))
+        let found = try await program("echo '\(answer)'").lookAtSetup(for: SetupWish(limits: true, agents: true, requests: true))
         #expect(found.statuslineStep == has)
     }
 
     @Test("One that says no JSON says why, and one that is not there is known")
     func troubles() async throws {
-        let wish = SetupWish(limits: true, agents: true)
+        let wish = SetupWish(limits: true, agents: true, requests: true)
         let broken = try program("echo 'The disk is full.' >&2\nexit 1")
         await #expect(throws: PacerProgramError.failed("The disk is full.")) { try await broken.lookAtSetup(for: wish) }
         let none = PacerProgram(file: TestSandbox.root.appending(path: "nobody"))

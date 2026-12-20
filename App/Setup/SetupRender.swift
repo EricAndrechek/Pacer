@@ -64,6 +64,8 @@ struct SetupRender: View {
         }
         let choosing = SetupScreen(stage: .choosing, choices: .usual, found: before)
         let done = SetupScreen(stage: .done, choices: .usual, found: after, progress: progress)
+        let copying = HistoryProgress(text: "Copying your requests… 42%", share: 0.42)
+        let meanwhile = SetupScreen(stage: .done, choices: .usual, found: all, progress: copying)
         // The two first positions of the command's switch: where a password is asked for, on macOS 27,
         // and where none is.
         var free = before
@@ -81,6 +83,7 @@ struct SetupRender: View {
             screen("agents", .light, SetupScreen(stage: .choosing, choices: .init([.agents]), found: elsewhere)),
             screen("working", .light, SetupScreen(stage: .working(.notices), choices: .usual, found: during, progress: progress)),
             screen("done", .dark, done), screen("done-light", .light, done),
+            screen("meanwhile", .dark, meanwhile), screen("meanwhile-light", .light, meanwhile),
             screen("all", .light, SetupScreen(stage: .done, choices: .usual, found: all)),
             screen("trouble", .light, SetupScreen(stage: .done, choices: .usual, found: trouble, failed: failed)),
             Case(name: "changes", width: 420, view: Self(shown: .changes(SetupChanges(answer(limits: false))))),
@@ -95,11 +98,19 @@ struct SetupRender: View {
     /// As the program in the app says it.
     private static func answer(limits: Bool, byHand: Bool = false) -> SetupAnswer {
         let step = #"'~/Library/Application Support/Pacer/bin/pacer-statusline' "#
-        let adds = [
+        var adds = [
             #"\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"#,
             #"\"extraKnownMarketplaces\": { \"pacer-local\": { \"source\": { \"source\": \"directory\", \"path\": \"~/Library/Application Support/Pacer/plugins\" } } }"#,
         ]
+        let telling = [
+            #"\"CLAUDE_CODE_ENABLE_TELEMETRY\": \"1\""#, #"\"OTEL_LOGS_EXPORTER\": \"otlp\""#,
+            #"\"OTEL_METRICS_EXPORTER\": \"none\""#, #"\"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL\": \"http/json\""#,
+            #"\"OTEL_EXPORTER_OTLP_LOGS_ENDPOINT\": \"http://127.0.0.1:7225/v1/logs\""#,
+            #"\"OTEL_EXPORTER_OTLP_LOGS_COMPRESSION\": \"none\""#,
+            #"\"OTEL_EXPORTER_OTLP_LOGS_TIMEOUT\": \"250\""#, #"\"OTEL_LOGS_EXPORT_INTERVAL\": \"1000\""#,
+        ].joined(separator: #",\n  "#)
         let path = #""path":"~/.claude/settings.json""#
+        adds.append(#"\"env\": {\n  \#(telling)\n}"#)
         let change = #"{\#(path),"adds":["\#(adds.joined(separator: #"",""#))"],"removes":[],"inFront":"\#(step)"}"#
         let left = #"{\#(path),"why":"it is not JSON that Pacer can read","adds":"\#(adds[0])"}"#
         let text = #"""

@@ -12,10 +12,11 @@ private final class Mac: Sendable {
     let background = Mutex(BackgroundAgent.Registration.off)
     let notices = Mutex(NoticePermission.notAsked)
     let command = Mutex(CommandLink.State.off)
-    let claude = Mutex(SetupWish(limits: false, agents: false))
+    let claude = Mutex(SetupWish(limits: false, agents: false, requests: false))
     /// What the person answers.
     let allows = Mutex(true)
     let hasPassword = Mutex(true)
+    let allowsBackground = Mutex(true)
 
     func note(_ what: String) { done.withLock { $0.append(what) } }
 
@@ -24,7 +25,8 @@ private final class Mac: Sendable {
             background: { self.background.withLock { $0 } },
             countInBackground: { on in
                 self.note("background \(on)")
-                return self.background.withLock { $0 = on ? .on : .off; return $0 }
+                let allows = self.allowsBackground.withLock { $0 }
+                return self.background.withLock { $0 = on && allows ? .on : .off; return $0 }
             },
             noticePermission: { self.notices.withLock { $0 } },
             askForNotices: {
@@ -43,7 +45,7 @@ private final class Mac: Sendable {
                 return try setupAnswer(limits: (now.limits, nil), agents: (now.agents, nil))
             },
             setUp: { wish in
-                self.note("claude limits \(wish.limits) agents \(wish.agents)")
+                self.note("claude limits \(wish.limits) agents \(wish.agents) requests \(wish.requests)")
                 self.claude.withLock { $0 = wish }
                 return try setupAnswer(limits: (wish.limits, nil), agents: (wish.agents, nil))
             })
@@ -74,8 +76,8 @@ struct SetupRunTests {
         run.choose(.agents, true)
         await run.setUp()
         #expect(mac.done.withLock { $0 } == [
-            "background true", "claude limits true agents false", "asked", "command true",
-            "claude limits true agents true",
+            "background true", "claude limits true agents false requests true", "asked", "command true",
+            "claude limits true agents true requests true",
         ])
         #expect(daemon.changes == ["PUT /v1/settings/alerts.on true"])
         #expect(run.stage == .done)
@@ -85,16 +87,29 @@ struct SetupRunTests {
     @Test("What is off is not done, and what was there and is switched off goes")
     func off() async {
         let (mac, daemon) = (Mac(), daemon())
-        mac.claude.withLock { $0 = SetupWish(limits: true, agents: true) }
+        mac.claude.withLock { $0 = SetupWish(limits: true, agents: true, requests: true) }
         mac.command.withLock { $0 = .on }
         let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
         await run.look(first: SetupChoices([]))
         await run.setUp()
         #expect(mac.done.withLock { $0 } == [
-            "background false", "claude limits false agents true", "command false", "claude limits false agents false",
+            "background false", "claude limits false agents true requests false", "command false",
+            "claude limits false agents false requests false",
         ])
         // Said, or the alerts of an older Pacer would come once its history is here.
         #expect(daemon.changes == ["PUT /v1/settings/alerts.on false"])
+    }
+
+    @Test("Claude Code tells of its requests only where somebody listens")
+    func requests() async {
+        for (wanted, macOSAllows, has) in [(true, true, true), (true, false, false), (false, true, false)] {
+            let (mac, daemon) = (Mac(), daemon())
+            mac.allowsBackground.withLock { $0 = macOSAllows }
+            let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
+            await run.look(first: SetupChoices(wanted ? [.background, .limits] : [.limits]))
+            await run.setUp()
+            #expect(mac.claude.withLock { $0 } == SetupWish(limits: true, agents: false, requests: has))
+        }
     }
 
     @Test("What somebody has said before is not said again")
@@ -130,7 +145,7 @@ struct SetupRunTests {
     @Test("Opened again, the switches stand as things are")
     func again() async {
         let (mac, daemon) = (Mac(), daemon())
-        mac.claude.withLock { $0 = SetupWish(limits: true, agents: false) }
+        mac.claude.withLock { $0 = SetupWish(limits: true, agents: false, requests: true) }
         mac.background.withLock { $0 = .on }
         let run = SetupRun(tools: mac.tools, client: PacerClient(socket: daemon.socket))
         await run.look(first: nil)
@@ -297,6 +312,28 @@ struct HistoryIntakeTests {
         #expect(await until { intake.store != nil })
         await aMoment()
         #expect(begun.now == 0 && intake.progress == nil)
+    }
+}
+
+@Suite("How far it is with what it reads in")
+struct HistoryProgressTests {
+    private func progress(_ store: String, waitsForOld: Bool = true) throws -> HistoryProgress? {
+        HistoryProgress(try Recorded.read(store), waitsForOld: waitsForOld)
+    }
+
+    private func old(_ fields: String) -> String {
+        #"{"bytes":1,"isRead":true,"import":{"version":"1.0.0","beganAt":"2026-01-01T10:00:00Z","isWhole":false\#(fields)}}"#
+    }
+
+    @Test func saysWhatItDoesAndHowFarItIs() throws {
+        let reading = try progress(#"{"bytes":1,"isRead":false,"reading":{"files":612,"of":1480}}"#)
+        #expect(reading?.text.hasPrefix("Reading your history: 612 of 1") == true)
+        // Before the program that copies it has said a word.
+        #expect(try progress(#"{"bytes":1,"isRead":true}"#) == HistoryProgress(text: "Copying your old history…", share: 0))
+        #expect(try progress(old(#","doing":"Copying your requests…","share":0.429"#))
+                == HistoryProgress(text: "Copying your requests… 42%", share: 0.429))
+        #expect(try progress(old(#","doing":"Looking…""#)) == HistoryProgress(text: "Looking…", share: nil))
+        #expect(try progress(old(""), waitsForOld: false) == nil)
     }
 }
 
