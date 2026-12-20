@@ -16,17 +16,6 @@ public struct PaceSharePayload: Equatable, Sendable {
     public let paceEndPct: Double
     public let fileName: String
 
-    public init(title: String, data: PaceChartView.Data, duration: TimeInterval, resetsAt: Date,
-                usedPct: Double, paceEndPct: Double, fileName: String) {
-        self.title = title
-        self.data = data
-        self.duration = duration
-        self.resetsAt = resetsAt
-        self.usedPct = usedPct
-        self.paceEndPct = paceEndPct
-        self.fileName = fileName
-    }
-
     /// Nil while there is no line to show.
     public init?(_ limit: PaceCard.Limit, at now: Date) {
         guard let line = limit.line(at: now), let cycle = limit.cycle(at: now), let used = limit.used,
@@ -35,9 +24,13 @@ public struct PaceSharePayload: Equatable, Sendable {
         let name = limit.isScoped ? limit.name : limit.name.capitalized
         let word = limit.name.lowercased().replacingOccurrences(of: " ", with: "-")
             .filter { $0.isLetter || $0.isNumber || $0 == "-" }
-        self.init(title: "\(name) Usage Pace", data: line, duration: limit.duration, resetsAt: resetsAt,
-                  usedPct: used, paceEndPct: cycle.paceFraction * 100,
-                  fileName: "pacer-\(word.isEmpty ? "window" : word)-pace.png")
+        title = "\(name) Usage Pace"
+        data = line
+        duration = limit.duration
+        self.resetsAt = resetsAt
+        usedPct = used
+        paceEndPct = cycle.paceFraction * 100
+        fileName = "pacer-\(word.isEmpty ? "window" : word)-pace.png"
     }
 
     public var band: PaceBand { PaceBand(usedPct: usedPct, paceEndPct: paceEndPct) }
