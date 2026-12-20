@@ -52,6 +52,9 @@ pub struct Import {
     /// What it is at, for a person, while it runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,
+    /// And how much of all of it is done, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share: Option<f64>,
     /// Also absent where it was cut off.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Moment>,

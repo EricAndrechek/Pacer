@@ -166,6 +166,19 @@ fn all(old: &OldStore) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" UNION ALL "))
 }
 
+/// How many rows there are for [`answers`] to read, or a few more.
+pub fn count(old: &OldStore) -> Result<u64> {
+    let mut count = 0;
+    for (table, kind, _) in &FROM {
+        let holds = match *kind {
+            "" => "1".to_owned(),
+            kind => format!("ZKIND = '{kind}'"),
+        };
+        count += old.count(table, &holds, [])?;
+    }
+    Ok(count)
+}
+
 /// The rows of one answer.
 #[derive(Default)]
 struct Rows {

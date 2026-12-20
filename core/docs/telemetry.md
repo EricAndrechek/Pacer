@@ -83,6 +83,9 @@ printed, while a command that fails has Claude Code write a line each time (2.1.
 - Only together with the background service. Without one nobody listens, and what is there of it
   is taken out. Where systemd could not start it, they stay: setup is to try again, and doctor says
   that nobody listens.
+- In the Mac app, which has a service of its own that setup does not see, only with
+  `--background-requests`: the app says it for whoever has it count in the background. What is there
+  already is kept right without it.
 - Not where anything of `OTEL_*` or `CLAUDE_CODE_ENABLE_TELEMETRY` is in an organization's settings,
   in the person's own or in their shell, nor another `otelHeadersHelper` in the first two: there is only
   one for everything. Somebody set telemetry up, or turned it off, and adding to it could send the event

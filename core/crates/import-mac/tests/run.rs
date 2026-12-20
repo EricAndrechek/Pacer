@@ -11,7 +11,7 @@ use std::path::Path;
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Extras, Fact, SourceId, Tokens, UtcMs, WriterId,
 };
-use pacer_import_mac::{Error, OldStore, Transcripts, Why};
+use pacer_import_mac::{Error, OldStore, Step, Transcripts, Why};
 use pacer_ports::{Grain, Store, UsageQuery, Views, WriterRole};
 
 use common::{MINUTE, Mac, NOON};
@@ -493,4 +493,36 @@ fn a_broken_row_costs_no_other() {
     assert!(check.holds(), "{check:#?}");
     let none = Tokens::default();
     assert!(mac.requests().iter().all(|request| request.tokens != none));
+}
+
+/// Somebody looks at a bar meanwhile.
+#[test]
+fn it_says_how_far_it_is_and_never_goes_back() {
+    let mac = Mac::new();
+    let mut told = vec![];
+    mac.take_in_and_tell(3, &mut |step, share| told.push((step, share)))
+        .unwrap();
+    assert!(told.is_sorted_by(|one, next| one <= next), "{told:?}");
+    for step in [
+        Step::Folders,
+        Step::Logins,
+        Step::Readings,
+        Step::Known,
+        Step::Requests,
+    ] {
+        // All that there was to do is done when the next begins.
+        let last = told.iter().rfind(|it| it.0 == step).map(|it| it.1);
+        assert!(
+            last.is_some_and(|last| (0.9..=1.0).contains(&last)),
+            "{told:?}"
+        );
+    }
+
+    let mut told = vec![];
+    mac.check_and_tell(&mut |share| told.push(share));
+    assert!(told.is_sorted() && told.len() > 2, "{told:?}");
+    assert!(
+        told.iter().all(|share| (0.0..=1.0).contains(share)),
+        "{told:?}"
+    );
 }

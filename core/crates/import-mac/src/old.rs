@@ -151,6 +151,19 @@ impl OldStore {
         columns.collect::<Vec<_>>().join(", ")
     }
 
+    /// How many rows the table has for which this holds, without reading them.
+    pub(crate) fn count(&self, table: &Table, holds: &str, params: impl Params) -> Result<u64> {
+        let mut count = 0;
+        if self.has(table) {
+            let sql = format!("SELECT count(*) FROM {} WHERE {holds}", table.name);
+            self.each(&sql, params, |row| {
+                count = int(row, 0)?.unwrap_or(0).cast_unsigned();
+                Ok(true)
+            })?;
+        }
+        Ok(count)
+    }
+
     /// What `read` makes of every row of the table, from these columns in this order and as
     /// the app made them. Nothing where the file has no such table.
     pub(crate) fn rows<T>(

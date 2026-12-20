@@ -37,6 +37,8 @@ struct Written {
     #[serde(skip_serializing_if = "Option::is_none")]
     doing: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    share: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     ended: Option<i64>,
     whole: bool,
     settings: bool,
@@ -68,21 +70,27 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
         version: VERSION.to_owned(),
         build: build(),
         began,
-        doing: Some("looking at what is there".to_owned()),
+        doing: Some("Looking at what is there…".to_owned()),
+        share: Some(0.0),
         ..Written::default()
     };
     written.write(&data);
     let shared = Arc::new(Mutex::new(written));
     let (hearing, place) = (Arc::clone(&shared), data.clone());
-    progress::also_tell(Box::new(move |what| {
+    progress::also_tell(Box::new(move |what, share| {
         let mut written = hearing.lock().unwrap_or_else(PoisonError::into_inner);
         written.doing = Some(what.to_owned());
+        // What does not know how far it is lies between two that do. And it only grows.
+        if let Some(share) = share {
+            let whole_percent = (share * 100.0).floor() / 100.0;
+            written.share = Some(whole_percent.max(written.share.unwrap_or(0.0)));
+        }
         written.write(&place);
     }));
 
     let ended = import::run(words);
     let mut written = shared.lock().unwrap_or_else(PoisonError::into_inner);
-    written.doing = None;
+    (written.doing, written.share) = (None, None);
     written.ended = Some(SystemClock.now().0);
     written.whole = ended.as_ref().is_ok_and(|ended| ended.code == 0);
     written.trouble = match &ended {
@@ -151,6 +159,7 @@ pub fn last(data: &Path) -> Option<Import> {
         build: written.build,
         began_at: Moment(UtcMs(written.began)),
         doing: written.doing.filter(|_| runs),
+        share: written.share.filter(|_| runs),
         ended_at: written.ended.map(|at| Moment(UtcMs(at))),
         is_whole: written.whole,
         has_settings: written.settings,
