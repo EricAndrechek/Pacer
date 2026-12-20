@@ -38,6 +38,7 @@ cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo fmt --check
 cargo xtask check
+cargo xtask licences   # writes licenses.txt again, after a crate or a feature changed
 PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- usage   # reads ~/.claude, writes only there
 PACER_DATA_DIR=/tmp/pacer cargo run --release -p pacer -- daemon  # and goes on; Ctrl-C ends it
 cargo test -p pacer   # as anybody else builds it: without the updater
@@ -89,6 +90,12 @@ install/test/reports.sh OTHER             # crash reports and usage data, with a
 - **Network code is in `crates/online` and `crates/update`.** `pacer` without its default
   feature `online` has none, and nothing that would tell us anything, and only our release builds have the one that updates it
   (`self-update`). `cargo xtask check` looks at what each of the three builds is made of.
+- **Every copy carries the licences of what is linked into it.** `licenses.txt` is made by
+  `cargo xtask licences` from what `pacer` and `pacer-statusline` link in the four release builds
+  (normal dependencies, the features of `install/build.sh` and `build-mac.sh`), is checked in,
+  and is what `pacer licenses` prints. `cargo xtask check` fails when it is out of date, and
+  when a crate comes in under no licence on the short list in `xtask/src/licences/spdx.rs` or
+  without a text (`xtask/licences/` has the ones that no crate ships).
 - **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
   of batches gives the same answers as a count from scratch.
 
