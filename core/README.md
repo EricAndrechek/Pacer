@@ -15,10 +15,10 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them, and of the file that its [widgets](docs/widget-file.md) are drawn from |
 | `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), answering the API, and having alerts shown |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
-| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), and `daemon`), and the one place where implementations are chosen |
+| `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, `sessions`, `mode` and `feedback`, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
-| `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again |
+| `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again. The skill in it is the one place of what agents are told of `pacer` |
 | `crates/online` | the one way to a server: HTTPS, with the only TLS in here. Absent from a build without the feature `online` |
 | `crates/reports` | what Pacer tells its makers when it crashes and once a day, and how somebody says no ([reports](docs/reports.md)). Absent without `online` too |
 | `crates/update` | the [update feed](docs/update-feed.md), its two signatures, and a newer program taking the place of this one |

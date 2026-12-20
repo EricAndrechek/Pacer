@@ -20,6 +20,10 @@ use crate::open::VERSION;
 
 /// Where what was said goes from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(
+    not(feature = "online"),
+    allow(dead_code, reason = "such a build passes nothing on")
+)]
 pub enum Passed {
     /// The background service sends it within a minute.
     ToTheDaemon,

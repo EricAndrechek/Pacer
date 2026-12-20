@@ -113,6 +113,9 @@ pub fn look(here: &Here, claude: &Claude, checks: &mut Vec<Check>) {
 /// than this shell; nothing here can know it.
 fn finds_pacer(here: &Here) -> bool {
     let more = [
+        here.places
+            .home
+            .join("Library/Application Support/Pacer/bin"),
         here.places.home.join(".local/bin"),
         "/usr/local/bin".into(),
         "/opt/homebrew/bin".into(),

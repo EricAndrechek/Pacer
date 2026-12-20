@@ -51,6 +51,7 @@ fn of_people() -> Vec<String> {
         "{\"model\":\"opus\"}",
         "{ \"enabledPlugins\": { } }\n",
         "{\r\n\t\"enabledPlugins\": {\r\n\t\t\"acme@globex\": true\r\n\t},\r\n\t\"model\": \"opus\"\r\n}\r\n",
+        "{\n  \"enabledPlugins\": {\"pacer@pacer\": true}\n}",
         "{\n  \"extraKnownMarketplaces\": {},\n  \"enabledPlugins\": {\"acme@globex\": false}\n}",
     ]
     .map(str::to_owned)
@@ -313,6 +314,20 @@ fn a_plugin_is_turned_off_again_and_leaves_nothing() {
         // Where it never was, there is nothing to say of it.
         assert_eq!(add(&text, &off), add(&text, &readings()));
     }
+}
+
+#[test]
+fn the_same_plugin_from_github_does_not_run_beside_ours() {
+    let text = r#"{"enabledPlugins":{"pacer@pacer":true}}"#;
+    let there = in_place(text).expect("JSON");
+    assert!(there.from_github && !there.is_any());
+    let entries = all().entries(&there).concat();
+    assert!(entries.contains(r#""pacer@pacer": false"#), "{entries}");
+    let new = value(&add(text, &all()).expect("JSON").text);
+    assert_eq!(new[PLUGINS]["pacer@pacer"], false);
+    // The other plugin has nothing to do with it.
+    let new = value(&add(text, &readings()).expect("JSON").text);
+    assert_eq!(new[PLUGINS]["pacer@pacer"], true);
 }
 
 #[test]

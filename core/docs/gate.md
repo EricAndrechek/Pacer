@@ -47,6 +47,24 @@ Scripts and agents match the exit code first, then words on stdout: `pace: GO`,
 `unknown` or `stale:`; from `wait`, `Resume.` or `Checkpoint and stop`. The
 vectors hold every line whole.
 
+### The commands beside them
+
+- `pacer mode [gate|informed|clear]` says which pacing holds in a session (P1) and who said so, and
+  writes `mode-session-<first 8 of the session id>.json`, the session's own choice. In a terminal
+  there is no session to set it for: exit 1.
+- `pacer sessions` has a line for each session of the last hour: `active` (five minutes) or
+  `recent`, its login, its project with the branch that is checked out there at this moment, its
+  model, its folder and its repository. `--account` takes the start of an id. Exit 0 with none.
+- `pacer feedback [--local] [--] TEXT` adds a line to `feedback.jsonl`: `ts`, `text`, `version`,
+  `cwd`, `stateFile`, `sessionId` and `lastVerdict`, what that file holds. Only its first words can
+  be options. Where [reports](reports.md) are sent, the text is sent too, and otherwise the answer
+  has a link that files it as an issue on GitHub. Exit 0 also when nothing was sent, 1 without a
+  text.
+- `pacer` alone is `pacer report` once there is a store, and the list of commands before.
+
+What agents are told of all this is the skill in `core/plugins/claude-agents/skills/pacer`, and
+`crates/pacer/tests/skill.rs` holds it to what the program has.
+
 ## The rules
 
 ### Whose windows, and which
@@ -166,6 +184,12 @@ suite fails on any difference.
   keeps it. The core uses the gap it sees between readings of that window, at
   most 300 s: a running session pushes readings faster, and padding for the
   slow pace would stop it earlier than needed on Linux.
+- **A rounded reading** (no vector) Some sources round down or lag. What a reading can be too low
+  by comes off L1's and L3's limit, so that it is often a point lower than the Mac's.
+- **No API to ask** (no vector) `PACER_API`, `PACE_TOKEN` and `PACE_SESSION_API` said where the Mac's
+  app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
+  `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
+- **An option and its value** can be one word, `--cap=90`, which was a wrong option on the Mac.
 - **Where limits come from** (no vector) The Mac asks its app. The core reads its store
   and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
   daemon that does not answer costs a fifth of a second. While somebody else

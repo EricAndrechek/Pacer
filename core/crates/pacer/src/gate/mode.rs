@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::path::PathBuf;
+use std::path::Path;
 
 use super::file::{session_tag, write_beside};
 use super::known::Io;
@@ -89,7 +89,7 @@ fn change_and_say(words: &[OsString], env: &Env, io: &mut dyn Io) -> Result<(), 
     Ok(())
 }
 
-fn write(file: &PathBuf, mode: Pacing, now: &str) -> Result<(), String> {
+fn write(file: &Path, mode: Pacing, now: &str) -> Result<(), String> {
     let word = mode.word();
     let text = format!("{{\n  \"mode\": \"{word}\",\n  \"updatedAt\": \"{now}\"\n}}\n");
     if let Some(folder) = file.parent() {
