@@ -43,7 +43,7 @@ import Testing
         defer { daemon.stop() }
         let tab = try await ProjectsTab(
             PacerClient(socket: daemon.socket), .init(account: "a/1", range: .all))
-        #expect(daemon.questions.first == "/v1/usage?by=project&account=a/1")
+        #expect(daemon.questions.first == "/v1/usage?grain=all&by=project&account=a/1")
         #expect(tab.rows.map(\.label) == ["api", "site", "(unknown)"])
         #expect(tab.rows.map(\.id) == [Self.api, Self.site, Usage.unknown])
         #expect(tab.rows.map(\.subtitle) == ["/work/globex/api", "/work/acme/site", nil])
@@ -58,7 +58,7 @@ import Testing
         defer { daemon.stop() }
         _ = try await ProjectsTab(PacerClient(socket: daemon.socket), .init(account: nil, range: .sevenDays))
         let first = try #require(Calendar.current.date(byAdding: .day, value: -6, to: PacerClock.now))
-        #expect(daemon.questions.first == "/v1/usage?from=\(DayKey.of(first))&by=project")
+        #expect(daemon.questions.first == "/v1/usage?from=\(DayKey.of(first))&grain=all&by=project")
     }
 
     @Test func aSearchLooksAtNamesAndPlacesInTheCollection() async throws {
@@ -107,7 +107,7 @@ import Testing
                 row(nil, cost: 1, #","date":"2026-10-12","model":"claude-opus-5""#),
                 row(nil, cost: 2, #","date":"2026-10-14","model":"claude-haiku-5""#)),
             "by=model": answer(row(nil, cost: 4, #","model":"claude-opus-5""#), row(nil, cost: 2, #","model":"claude-haiku-5""#)),
-            "by=session": answer(row(site, cost: 6, #","session":"s1""#)),
+            "by=session": answer(row(site, cost: 6, #","session":"s1","firstAt":"2026-10-14T09:00:00Z","lastAt":"2026-10-14T10:00:00Z""#)),
             "by=subfolder": #"""
                 {"generatedAt":"2026-10-15T20:00:00Z","subfolders":[{"id":"","path":"/work/acme/site","worktrees":2},
                 {"id":"web"}],"rows":[\#(row(nil, cost: 5, #","subfolder":"""#)),\#(row(nil, cost: 1, #","subfolder":"web""#))]}

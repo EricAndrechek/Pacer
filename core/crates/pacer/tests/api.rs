@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use pacer_api::About;
 use pacer_daemon::answers::Answers;
-use pacer_daemon::{Hub, Keep, Parts, TokenFile, keep_port};
+use pacer_daemon::{Hub, Keep, LimitsOnline, Parts, TokenFile, keep_port};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
 use pacer_domain::{UtcMs, Zone};
@@ -35,6 +35,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         names: &names,
         keep: &Keep::default(),
         lag: None,
+        online: &LimitsOnline::default(),
         version: "0",
         zone: &Zone::utc(),
         now: ms(&history.now),

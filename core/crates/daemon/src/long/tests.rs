@@ -313,6 +313,33 @@ fn a_long_answer_takes_several_looks_and_lacks_nothing() {
 }
 
 #[test]
+fn a_line_needs_the_ends_of_each_stretch_and_every_fall() {
+    let told = [
+        (59, "week", 10),
+        (50, "week", 11),
+        (40, "week", 12),
+        (35, "week", 1),
+        (34, "day", 5),
+        (33, "week", 2),
+        (31, "week", 3),
+        (20, "week", 4),
+    ];
+    let world = World::new(told.map(|(ago, window, used)| reading(ago, window, used)));
+    let of = |query: &str| {
+        let answer = world.json(&format!(
+            "/v1/limits/readings?account=acme&window=week{query}"
+        ));
+        let told = answer["readings"].as_array().unwrap().iter();
+        let told = told.map(|it| it["usedPercent"].as_f64().unwrap());
+        told.collect::<Vec<_>>()
+    };
+    assert_eq!(of("").len(), 7);
+    // 11 is between 10 and 12. 12 is where it fell, and 2 between 1 and 3.
+    assert_eq!(of("&stretch=1800"), [10.0, 12.0, 1.0, 3.0, 4.0]);
+    assert_eq!(of("&stretch=60").len(), 7);
+}
+
+#[test]
 fn what_changed_is_told_until_a_revision() {
     use pacer_api::Changed;
     use pacer_engine::{Freshness, News, State};

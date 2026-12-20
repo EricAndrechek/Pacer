@@ -33,6 +33,9 @@ struct JoinProjectsSheet: View {
                 targetPicker(all, target)
                 sourceList(all, target)
             } else {
+                if all != nil {
+                    Text("No projects seen yet.").font(.caption).foregroundStyle(.secondary)
+                }
                 Spacer()
             }
             if let trouble {

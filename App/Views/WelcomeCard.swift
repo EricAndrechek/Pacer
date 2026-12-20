@@ -15,8 +15,8 @@ struct WelcomeCard: View {
         let hasData = heard.value.map { $0.usedAt != nil || $0.readAt != nil }
         let welcome = Welcome(
             setup: SetupSession.shared.state, progress: MacSetup.intake.progress, hasData: hasData)
-        Group {
-            if let welcome { WelcomeBanner(welcome: welcome) } else { Color.clear.frame(height: 0) }
+        VStack(spacing: 0) {
+            if let welcome { WelcomeBanner(welcome: welcome).padding(.bottom, PacerDesign.sectionSpacing) }
         }
         .reads($heard, on: [.usage, .limits], for: 0, atMostEvery: .seconds(hasData == true ? 3600 : 5)) { daemon, _ in
             try await LastHeard(daemon, account: nil)

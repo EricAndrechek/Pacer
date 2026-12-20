@@ -28,6 +28,7 @@ const LIST: &str = "limits";
 /// The same windows under the names that the list has for them.
 const IN_LIST: [(&str, &str); 2] = [("session", "five_hour"), ("weekly_all", "seven_day")];
 
+const LONGEST_WORD: usize = 40;
 /// Of what is kept without being understood.
 const LONGEST_KEPT: usize = 400;
 const MOST_KEPT: usize = 20;
@@ -72,7 +73,10 @@ pub fn read(body: &[u8], heard: &Heard) -> Option<Vec<LimitReading>> {
             .find(|known| known.limit() == reading.limit())
         {
             // Said twice. The list says a little more.
-            Some(known) => known.extras = reading.extras,
+            Some(known) => {
+                known.extras = reading.extras;
+                (known.binding, known.severity) = (reading.binding, reading.severity);
+            }
             None => readings.push(reading),
         }
     }
@@ -143,11 +147,14 @@ impl Heard<'_> {
             window.kind = pacer_domain::WindowKind::Unknown;
         }
         let mut reading = self.reading(ASKED, window, level);
+        reading.binding = item.get("is_active").and_then(Value::as_bool);
+        let severity = text(item.get("severity")).filter(|word| word.len() <= LONGEST_WORD);
+        reading.severity = severity.map(str::to_owned);
         for (name, value) in item.as_object().into_iter().flatten().take(MOST_KEPT) {
             match (name.as_str(), value) {
                 ("kind" | "group" | "percent" | "resets_at" | "scope", _)
+                | ("is_active" | "severity", _)
                 | (_, Value::Null | Value::Bool(false)) => {}
-                ("severity", value) if value == "normal" => {}
                 (name, value) => {
                     keep(&mut reading.extras, name, value);
                 }
@@ -183,6 +190,8 @@ impl Heard<'_> {
             resets,
             at_end: vec![],
             refusing: None,
+            binding: None,
+            severity: None,
             extras: Extras::default(),
         }
     }

@@ -70,8 +70,7 @@ public enum MenuBarWindows {
     public static let fiveHourDuration: TimeInterval = 5 * 3600
     public static let sevenDayDuration: TimeInterval = 7 * 86_400
 
-    /// How long a window of the daemon's `group` is. Both lengths there are; the daemon does not
-    /// say it itself.
+    /// How long a window of the daemon's `group` is that nobody said the length of.
     public static func duration(group: String) -> TimeInterval {
         group == "session" ? fiveHourDuration : sevenDayDuration
     }

@@ -58,7 +58,7 @@ import Testing
         let (client, daemon) = try client(of: "usage-of-subfolders.json")
         defer { daemon.stop() }
         let answer = try await client.usage(UsageQuestion(by: [.subfolder, .project]))
-        #expect(daemon.questions == ["/v1/usage?by=subfolder,project"])
+        #expect(daemon.questions == ["/v1/usage?grain=all&by=subfolder,project"])
         let site = answer.rows.filter { $0.project == "folder:w1:/work/acme/site" }
         #expect(site.map(\.subfolder) == [""])
         #expect(answer.subfolders?.first { $0.id == "" }?.path != nil)

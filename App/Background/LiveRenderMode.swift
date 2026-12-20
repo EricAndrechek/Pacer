@@ -27,6 +27,8 @@ enum LiveRenderMode {
         case sidebar
         /// The window to send feedback, in each state.
         case feedback
+        /// The first tab, whole.
+        case dashboard
         /// The tabs.
         case history, models
         /// The detail of today, and that of the session that cost the most today: all of it, where
@@ -143,6 +145,8 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
+        case .dashboard:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
         case .sidebar, .feedback, .projectSheets, .setup:
             nil
         case .history:
@@ -186,7 +190,8 @@ enum LiveRenderMode {
         case .setup: SetupRender.states.map {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
         }
-        case .history: [Picture(name: "collection", width: 1200, view: AnyView(CollectionRender()))]
+        case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
+        case .history: HistoryRender.states.map { Picture(name: $0.name, width: 1200, view: $0.view) }
         case .sidebar: sidebars
         case .feedback: feedbackWindows
         case .projects: ProjectsRender.states.map {
@@ -261,19 +266,6 @@ private struct SidebarRender: View {
             .background(Color(nsColor: .windowBackgroundColor))
             // As it appears: they are drawn one after another.
             .onAppear { UpdateStatus.shared.forced = state }
-    }
-}
-
-/// History through the first collection that there is.
-private struct CollectionRender: View {
-    var body: some View {
-        HistoryView()
-            .frame(height: 1650)
-            .task {
-                let all = try? await CoreFeed.shared.client.collections().collections
-                ProjectsPageState.shared.collectionFilter = all?.first?.id ?? ""
-            }
-            .onDisappear { ProjectsPageState.shared.collectionFilter = "" }
     }
 }
 

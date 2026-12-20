@@ -19,6 +19,7 @@ use serde_json::Value;
 use crate::answers::Answers;
 use crate::bell::Bell;
 use crate::keep::Keep;
+use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
 
@@ -85,6 +86,8 @@ pub(crate) struct Times {
     pub news: u64,
     /// The widgets' file was written. Never where nobody asked for one.
     pub widgets: u64,
+    /// Something else is in the way of asking for limits, or nothing is now.
+    pub online: u64,
     /// Another door, another token, or no door any more.
     pub port: u64,
 }
@@ -106,6 +109,7 @@ struct State {
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
     notices: Option<Cow<'static, str>>,
+    online: Arc<LimitsOnline>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
     /// followed.
     port: Port,
@@ -328,6 +332,22 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// How it stands with asking for limits, from whoever does.
+    pub fn limits_online(&self, online: LimitsOnline) {
+        let mut state = self.state();
+        if *state.online == online {
+            return;
+        }
+        state.online = Arc::new(online);
+        state.times.online += 1;
+        state.times.news += 1;
+        drop(state);
+        // The store is the same, and this is in the snapshot. Whoever makes one now holds it
+        // until it is done, and has read what was there before.
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.told.notify_all();
+    }
+
     pub(crate) fn token(&self) -> &TokenFile {
         &self.parts.token
     }
@@ -419,6 +439,7 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        let online = Arc::clone(&self.state().online);
         ask(&Answers {
             store: self.parts.store.as_ref(),
             names: &self.parts.names,
@@ -426,6 +447,7 @@ impl Hub {
             zone: &(self.parts.zone)(now),
             now,
             lag: self.lag(now),
+            online: &online,
             version: &self.parts.about.version,
         })
     }

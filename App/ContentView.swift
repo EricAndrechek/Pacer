@@ -87,16 +87,14 @@ struct ContentView: View {
         .onAppear { AnalyticsUsage.shared.tabShown(open.rawValue) }
     }
 
-    /// Each takes the place of its line as it is built (docs/mac-app-design.md, "The order of work").
     @ViewBuilder
     private var tab: some View {
         switch open {
+        case .dashboard: DashboardView()
         case .history: HistoryView()
         case .projects: ProjectsView()
         case .models: ModelsView()
         case .settings: SettingsView()
-        case .dashboard:
-            Text("\(open.title) is not here yet.").foregroundStyle(.secondary)
         }
     }
 }
