@@ -59,7 +59,8 @@ One `{"type":"rate_limit_event","rate_limit_info":{…}}` per response:
 - `unifiedWindows.<five_hour|seven_day>.{utilization, resetsAt, status}`:
   **`utilization` is a fraction with two decimals** (0.46 = 46%). At the limit
   a window also carries `surpassedThreshold: 1`. Fable requests add
-  `seven_day_overage_included`.
+  `seven_day_overage_included` (`7d_oi` in the headers): the same limit as the
+  scope they claim, with the same utilization and reset (heard on 2026-12-19).
 - `usageScopes`: per-model weekly limits keyed by an opaque 12-hex scope id.
   The scope of the request's own model appears as
   `claimed: {usage_scope, utilization, resets_at, at_limit}`; every other
