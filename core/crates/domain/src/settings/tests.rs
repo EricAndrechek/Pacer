@@ -218,6 +218,26 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
             json!({ "name": "x", "metric": "day_cost", "above": 1, "account": "acme" }),
             "account does not say whose it is, as in anthropic/acme",
         ),
+        (
+            &rule,
+            json!({ "name": "x", "metric": "day_tokens", "above": 1e19 }),
+            "above is more than anybody can use",
+        ),
+        (
+            &rule,
+            json!({ "name": "x", "metric": "day_tokens", "above": u64::MAX }),
+            "above is more than anybody can use",
+        ),
+        (
+            &rule,
+            json!({ "name": "x", "metric": "day_tokens", "above": -1e19 }),
+            "above is not more than 0",
+        ),
+        (
+            &budget,
+            json!({ "week_usd": 1e300 }),
+            "week_usd is more than anybody can use",
+        ),
         (&day_cost, json!({ "on": true }), "usd is missing"),
         (
             &SettingName::AlertDaySummary,

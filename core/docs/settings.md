@@ -22,8 +22,8 @@ changes its meaning**. One can be added.
 - **Removing a setting** is a change to the value `null`: what is the rule without it holds again.
 - `on` is `true` where it is missing. Something that is switched off keeps the rest of what was
   typed.
-- Dollars are numbers above 0, percentages whole numbers from 1 to 100, moments UTC milliseconds
-  since 1970, colours `#` and six hexadecimal digits.
+- Dollars and tokens are numbers above 0 and below 10¹⁵, percentages whole numbers from 1 to
+  100, moments UTC milliseconds since 1970, colours `#` and six hexadecimal digits.
 
 ## Projects
 

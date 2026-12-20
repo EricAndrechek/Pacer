@@ -4,6 +4,10 @@ use serde_json::{Map, Value};
 
 use crate::{Extras, Invalid};
 
+/// No week comes near it, in dollars or in tokens. Up to here a number like this one is exact
+/// to the last digit, and fits in every integer that somebody makes of it.
+const TOO_MUCH: f64 = 1e15;
+
 /// What is left of it once every field that has a name here was taken.
 pub struct Fields(Map<String, Value>);
 
@@ -68,9 +72,10 @@ impl Fields {
             return Ok(None);
         };
         let amount = value.as_f64().ok_or(wrong(field, "is not a number"))?;
-        match amount > 0.0 && amount.is_finite() {
-            true => Ok(Some(amount)),
-            false => Err(wrong(field, "is not more than 0")),
+        match amount {
+            _ if amount <= 0.0 => Err(wrong(field, "is not more than 0")),
+            _ if amount < TOO_MUCH => Ok(Some(amount)),
+            _ => Err(wrong(field, "is more than anybody can use")),
         }
     }
 
