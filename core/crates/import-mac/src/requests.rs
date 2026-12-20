@@ -106,6 +106,11 @@ const COLUMNS: [&str; 17] = [
     "ZPROJECTPATH",
 ];
 
+/// How many rows [`samples`] goes through.
+pub fn count(old: &OldStore, after: i64) -> Result<u64> {
+    old.count(&REQUESTS, "Z_PK > ?1", [after])
+}
+
 /// Every row after the one with this number, in their order, until `each` has enough.
 pub fn samples(
     old: &OldStore,

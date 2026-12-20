@@ -239,6 +239,46 @@ fn a_no_is_remembered_and_a_yes_too() {
     assert_eq!(now(&home), (SETTINGS.into(), 0o644));
 }
 
+/// The Mac app looks after the service itself, so setup cannot see whether there is one. The app
+/// says what it wants each time.
+#[cfg(target_os = "macos")]
+#[test]
+fn in_the_app_they_are_there_once_it_asks_for_them() {
+    let home = home(SETTINGS);
+    let program = home.path("Acme.app/Contents/MacOS/pacerd");
+    common::put_program(Path::new(common::PACER), &program);
+    let info = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+                <key>CFBundleIdentifier</key><string>com.example.acme.unknown</string></dict></plist>\n";
+    fs::write(home.path("Acme.app/Contents/Info.plist"), info).unwrap();
+    let app = |line: &str| {
+        let mut command = home.command_of(&program, line);
+        command.env("PACER_SETUP_ONLY_IN", home.path(""));
+        command.env("PACER_ASKED_BY", "app");
+        common::answer(&command.output().unwrap())
+    };
+
+    app("setup --json --yes --limits --no-agents");
+    assert_eq!(sends(&home), None);
+    let shown = app("setup --json --limits --no-agents --background-requests");
+    assert!(shown.contains("CLAUDE_CODE_ENABLE_TELEMETRY"), "{shown}");
+    assert_eq!(sends(&home), None);
+    app("setup --json --yes --limits --no-agents --background-requests");
+    let sent = sends(&home).unwrap();
+
+    // What is there stays right without a word, as after `pacer doctor` has sent somebody here.
+    app("setup --json --yes --limits --no-agents");
+    assert_eq!(sends(&home), Some(sent.clone()));
+    let port = Intake::read(&home.data()).unwrap().unwrap().port;
+    let another = TcpListener::bind(("127.0.0.1", port)).unwrap();
+    app("setup --json --yes --limits --no-agents");
+    assert_ne!(sends(&home).unwrap().0, sent.0);
+    drop(another);
+
+    app("setup --json --yes --limits --no-agents --no-background-requests");
+    assert_eq!(sends(&home), None);
+    assert_eq!(Intake::read(&home.data()).unwrap(), None);
+}
+
 #[test]
 fn what_claude_code_is_told_works_and_another_program_at_the_port_is_seen() {
     // A shell would read much of this name as something else.

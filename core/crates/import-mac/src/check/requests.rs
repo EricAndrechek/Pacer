@@ -17,7 +17,8 @@ use crate::SOURCE;
 use crate::error::Result;
 use crate::known::{Known, every_fact, number};
 use crate::old::OldStore;
-use crate::requests::{Taken, Transcripts, Why, samples};
+use crate::requests::{Taken, Transcripts, Why, count, samples};
+use crate::share;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Requests {
@@ -72,6 +73,9 @@ impl Requests {
     }
 }
 
+/// Rows after which somebody is told how far it is.
+const EVERY: u64 = 10_000;
+
 /// What one row or one request says, in short.
 #[derive(Clone, Copy)]
 struct Said {
@@ -123,7 +127,12 @@ struct Here<'a> {
 
 impl<'a> Here<'a> {
     /// To go through a store takes long, so `readings` see theirs on the way.
-    fn read(store: &dyn Store, owners: &'a AccountLinks, readings: &mut Readings) -> Result<Self> {
+    fn read(
+        store: &dyn Store,
+        owners: &'a AccountLinks,
+        readings: &mut Readings,
+        how_far: &mut dyn FnMut(f64),
+    ) -> Result<Self> {
         let mut here = Self {
             requests: HashMap::new(),
             several: HashMap::new(),
@@ -136,34 +145,42 @@ impl<'a> Here<'a> {
         // Nearly all have one copy. Only the others have to be put together, so that no more
         // of them than those are ever here as they are.
         let (mut once, mut often) = (HashSet::new(), HashSet::new());
-        every_fact(store, |fact| match fact {
-            Fact::Request(request) => {
-                here.known.add(&request);
-                let group = group(&request);
-                if is_ours(&request) && !once.insert(group) {
-                    often.insert(group);
+        every_fact(
+            store,
+            &mut |share| how_far(0.5 * share),
+            |fact| match fact {
+                Fact::Request(request) => {
+                    here.known.add(&request);
+                    let group = group(&request);
+                    if is_ours(&request) && !once.insert(group) {
+                        often.insert(group);
+                    }
                 }
-            }
-            Fact::Limit(reading) => readings.see(&reading),
-            _ => {}
-        })?;
+                Fact::Limit(reading) => readings.see(&reading),
+                _ => {}
+            },
+        )?;
         drop(once);
         let mut copies: HashMap<_, Vec<Request>> = HashMap::new();
-        every_fact(store, |fact| match fact {
-            Fact::Request(request) if !is_ours(&request) => {}
-            Fact::Request(request) if often.contains(&group(&request)) => {
-                copies.entry(request.group()).or_default().push(request);
-            }
-            Fact::Request(request) => {
-                let by = match request.source.as_str() {
-                    SOURCE => By::OldStore,
-                    _ if is_end(&request) => By::Transcript,
-                    _ => By::Another,
-                };
-                here.count(&request, by);
-            }
-            _ => {}
-        })?;
+        every_fact(
+            store,
+            &mut |share| how_far(0.5 + 0.5 * share),
+            |fact| match fact {
+                Fact::Request(request) if !is_ours(&request) => {}
+                Fact::Request(request) if often.contains(&group(&request)) => {
+                    copies.entry(request.group()).or_default().push(request);
+                }
+                Fact::Request(request) => {
+                    let by = match request.source.as_str() {
+                        SOURCE => By::OldStore,
+                        _ if is_end(&request) => By::Transcript,
+                        _ => By::Another,
+                    };
+                    here.count(&request, by);
+                }
+                _ => {}
+            },
+        )?;
         for copies in copies.into_values() {
             let settled = settle(copies.clone());
             here.more += u64::from(counts_more(&copies, &settled));
@@ -200,13 +217,13 @@ fn group(request: &Request) -> u64 {
 /// be storing what is new all the while.
 pub fn check(
     old: &OldStore,
-    store: &dyn Store,
+    (store, owners, before): (&dyn Store, &AccountLinks, &Days),
     read: Transcripts,
-    owners: &AccountLinks,
-    before: &Days,
     readings: &mut Readings,
+    how_far: &mut dyn FnMut(f64),
 ) -> Result<Requests> {
-    let mut here = Here::read(store, owners, readings)?;
+    let mut here = Here::read(store, owners, readings, &mut |share| how_far(0.75 * share))?;
+    let of = count(old, i64::MIN)?;
     let mut found = Requests {
         more: here.more,
         ..Requests::default()
@@ -219,6 +236,9 @@ pub fn check(
     let mut ids: HashMap<String, Option<AccountId>> = HashMap::new();
     samples(old, i64::MIN, store.id(), |sample| {
         found.there += 1;
+        if found.there.is_multiple_of(EVERY) {
+            how_far(0.75 + 0.25 * share(found.there, of));
+        }
         let [input, output, cache_read, cache_5m, cache_1h] =
             sample.counts.map(|count| count.unwrap_or(0));
         let thinking = sample.thinking.unwrap_or(0);

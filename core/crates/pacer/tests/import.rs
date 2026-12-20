@@ -472,14 +472,22 @@ fn the_daemon_says_how_an_import_went() {
     assert_eq!(accounts[0]["label"], "the big one", "{accounts}");
 
     // One that was killed: it neither ended nor runs.
-    let half = r#"{"version":"1.0.0","began":1772798400000,"doing":"Requests"}"#;
+    let half = r#"{"version":"1.0.0","began":1772798400000,"doing":"Requests","share":0.25}"#;
     fs::write(home.data().join("import.json"), half).unwrap();
     let import = &daemon.json("/v1/store")["import"];
     assert_eq!(import["beganAt"], "2026-03-06T12:00:00Z");
-    assert!(
-        import.get("doing").is_none() && import.get("endedAt").is_none(),
-        "{import}"
+    for absent in ["doing", "share", "endedAt"] {
+        assert!(import.get(absent).is_none(), "{import}");
+    }
+    // And one that runs.
+    let lock = fs::File::open(home.data().join("import.lock")).unwrap();
+    lock.lock().unwrap();
+    let import = &daemon.json("/v1/store")["import"];
+    assert_eq!(
+        (&import["doing"], &import["share"]),
+        (&"Requests".into(), &0.25.into())
     );
+    drop(lock);
 
     fs::write(home.path(PLACE), "no store at all").unwrap();
     assert_ne!(

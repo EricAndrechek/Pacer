@@ -13,7 +13,7 @@ use pacer_domain::{
     Record, Request, UtcMs, WriterId, Zone, projects_of,
 };
 use pacer_import_mac::{
-    AT_ONCE, Check, Error, OldStore, SetUp, TakenIn, Target, TokenPlace, Transcripts as Read,
+    AT_ONCE, Check, Error, OldStore, SetUp, Step, TakenIn, Target, TokenPlace, Transcripts as Read,
     check, set_up, take_in,
 };
 use pacer_ports::testing::{FlatRules, MemoryStore};
@@ -205,6 +205,20 @@ impl Mac {
 
     /// With so few facts at once, for a machine that goes off after so many batches.
     pub fn take_in_by(&self, at_once: usize, batches: usize) -> Result<TakenIn, Error> {
+        let mut left = batches;
+        self.take_in_and_tell(at_once, &mut |step, _| {
+            // Nothing is stored while it looks what is here.
+            left -= usize::from(step != Step::Known);
+            // From here on nothing more can be stored, as when the disk is gone.
+            self.store.is_full.store(left == 0, Ordering::Relaxed);
+        })
+    }
+
+    pub fn take_in_and_tell(
+        &self,
+        at_once: usize,
+        tell: &mut dyn FnMut(Step, f64),
+    ) -> Result<TakenIn, Error> {
         let mut ledger = self.store.writer(WriterRole::Command).unwrap();
         let mut target = Target {
             store: &self.store,
@@ -215,12 +229,7 @@ impl Mac {
             now: UtcMs(NOON),
             at_once,
         };
-        let mut left = batches;
-        take_in(&self.old(), &mut target, &mut |_, _| {
-            left -= 1;
-            // From here on nothing more can be stored, as when the disk is gone.
-            self.store.is_full.store(left == 0, Ordering::Relaxed);
-        })
+        take_in(&self.old(), &mut target, tell)
     }
 
     pub fn set_up(&self) -> SetUp {
@@ -248,9 +257,13 @@ impl Mac {
     }
 
     pub fn check_as_it_is(&self) -> Check {
+        self.check_and_tell(&mut |_| {})
+    }
+
+    pub fn check_and_tell(&self, tell: &mut dyn FnMut(f64)) -> Check {
         let (old, rules, zone) = (self.old(), Rules::default(), Zone::utc());
         let read = self.read.get();
-        check(&old, &self.store, &rules, &zone, &self.token, read).unwrap()
+        check(&old, &self.store, &rules, &zone, &self.token, read, tell).unwrap()
     }
 
     pub fn facts(&self) -> Vec<Fact> {

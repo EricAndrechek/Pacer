@@ -13,9 +13,10 @@ use crate::folders::folders;
 use crate::known::Known;
 use crate::logins::Links;
 use crate::old::OldStore;
-use crate::readings::answers;
-use crate::requests::{Taken, Transcripts, Why, samples};
+use crate::readings::{self, answers};
+use crate::requests::{self, Taken, Transcripts, Why, samples};
 use crate::set_up::TokenPlace;
+use crate::share;
 
 /// Facts stored at once. A run that is killed loses no more than these.
 pub const AT_ONCE: usize = 5_000;
@@ -37,6 +38,8 @@ pub enum Step {
     Folders,
     Logins,
     Readings,
+    /// Which requests are here already.
+    Known,
     Requests,
 }
 
@@ -135,11 +138,11 @@ impl Target<'_> {
 ///
 /// It may end at any point. The next call goes on from the last batch, and one after a call
 /// that came to its end reads all of it again, which changes nothing that is not new.
-/// `progress` is told after each batch what is read and how many rows of it were.
+/// `progress` is told after each batch what is read and what share of that was, from 0 to 1.
 pub fn take_in(
     old: &OldStore,
     into: &mut Target,
-    progress: &mut dyn FnMut(Step, u64),
+    progress: &mut dyn FnMut(Step, f64),
 ) -> Result<TakenIn> {
     let writer = into.store.id().clone();
     let place = into.last_place(old)?;
@@ -159,7 +162,7 @@ pub fn take_in(
     taken.folders.rows = found.looks.len() as u64 + found.left;
     let facts = found.looks.into_iter().map(Fact::from).collect();
     taken.folders += &into.store(old, facts, Some(start))?;
-    progress(Step::Folders, taken.folders.rows);
+    progress(Step::Folders, 1.0);
 
     let links = Links::read(old, &writer)?;
     let facts = links.login.iter().chain(&links.sessions);
@@ -173,11 +176,12 @@ pub fn take_in(
         let facts = wrong.into_iter().map(Fact::from).collect();
         into.store(old, facts, Some(start))?;
     }
-    progress(Step::Logins, taken.links.rows);
+    progress(Step::Logins, 1.0);
 
     let after = match place {
         Some(Place::Requests(row)) => row,
         _ => {
+            let of = readings::count(old)?;
             let mut facts = vec![];
             answers(old, since, &writer, |answer| {
                 // A run that goes on begins with this moment, and stores again what was of it.
@@ -185,7 +189,7 @@ pub fn take_in(
                     let place = Place::Readings(answer.at);
                     let stored = into.store(old, std::mem::take(&mut facts), Some(place))?;
                     taken.readings += &stored;
-                    progress(Step::Readings, taken.readings.rows);
+                    progress(Step::Readings, share(taken.readings.rows, of));
                 }
                 taken.readings.rows += answer.rows;
                 facts.extend(answer.readings.into_iter().map(Fact::from));
@@ -193,12 +197,13 @@ pub fn take_in(
             })?;
             let first = Some(Place::Requests(i64::MIN));
             taken.readings += &into.store(old, facts, first)?;
-            progress(Step::Readings, taken.readings.rows);
+            progress(Step::Readings, 1.0);
             i64::MIN
         }
     };
 
-    let known = Known::read(into.store)?;
+    let known = Known::read(into.store, &mut |share| progress(Step::Known, share))?;
+    let of = requests::count(old, after)?;
     let (mut facts, mut unstored) = (vec![], 0);
     // The last row before the first one that is left for later. A run that goes on from this
     // one, should it be killed, begins there and not after it.
@@ -224,11 +229,11 @@ pub fn take_in(
             let place = Some(Place::Requests(before.unwrap_or(sample.row)));
             taken.requests += &into.store(old, std::mem::take(&mut facts), place)?;
             unstored = 0;
-            progress(Step::Requests, taken.requests.rows);
+            progress(Step::Requests, share(taken.requests.rows, of));
         }
         Ok(true)
     })?;
     taken.requests += &into.store(old, facts, None)?;
-    progress(Step::Requests, taken.requests.rows);
+    progress(Step::Requests, 1.0);
     Ok(taken)
 }

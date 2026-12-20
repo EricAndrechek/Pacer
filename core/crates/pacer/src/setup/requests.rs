@@ -86,9 +86,11 @@ pub fn decide(
         return Ok(Requests::Off(None));
     }
     match listener {
-        Listener::Unknown => return Ok(Requests::AsIs),
+        // Who asks for them by name knows that somebody listens, as the Mac app does. And what is
+        // there already is put right where it has to be.
+        Listener::Unknown if !is_asked && !claude.tells() => return Ok(Requests::AsIs),
         Listener::None => return Ok(Requests::Off(is_asked.then_some(Not::NoService))),
-        Listener::Runs => {}
+        Listener::Runs | Listener::Unknown => {}
     }
     // Such a Claude Code does not say which request it was, so none could be counted.
     if claude.is_old().is_some() {
