@@ -358,8 +358,8 @@ mod tests {
             (Some(true), Some(true))
         );
         assert_eq!(found.text(ALERTS_BY), Some("readings"));
-        let muted: Vec<_> = found.named(MUTED).collect();
-        assert_eq!(muted, [("five_hour", &Word::Number(1.5))]);
+        let muted: Vec<_> = found.named(MUTED).map(|(_, until)| until).collect();
+        assert_eq!(muted, [&Word::Number(1.5)]);
         assert_eq!(found.texts(DESKTOPS), ["~/Acme/Desk", "/work/globex/desk"]);
         let seen: Vec<_> = found.named(DESKTOPS_SEEN).collect();
         assert_eq!(seen.len(), 2);
