@@ -33,6 +33,8 @@ pub enum Command {
     Config(Vec<OsString>),
     Telemetry(Vec<OsString>),
     Import(Vec<OsString>),
+    /// Prints the licences of what is built into the program.
+    Licenses,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -128,6 +130,7 @@ pacer keeps track of what coding agents use.
   pacer feedback  tells Pacer's makers what is wrong with it
   pacer update    looks for a newer version and installs it
   pacer import    takes in what the Mac app kept before it used this program
+  pacer licenses  the licences of what is built into this program
   pacer --help    this; `pacer usage --help` says more about a command
   pacer --version
   pacer           alone is `pacer report`, once there is something to report
@@ -189,6 +192,13 @@ How Pacer.app starts it, as nothing else there can say so:
                      nothing else of Pacer's. ~/ is your home folder
 ";
 
+const LICENSES_HELP: &str = "\
+pacer licenses: the licences of the Rust crates, the standard library and the
+libraries that are built into this program, which ask that their notice goes
+with every copy. They are in the program itself, so that every copy has them,
+however it was installed.
+";
+
 const SESSIONS_HELP: &str = "\
 pacer sessions: the sessions that were used in the last hour, the last one
 first. Each line has: active (within the last five minutes) or recent, the
@@ -223,6 +233,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
                  whether it works.",
             )),
             Some("import") => Ok(Command::Import(rest(words)?)),
+            Some("licenses") => licenses(words),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {
@@ -255,6 +266,14 @@ fn daemon(mut words: lexopt::Parser) -> Result<Command, Failure> {
         }
     }
     Ok(Command::Daemon(asked))
+}
+
+fn licenses(mut words: lexopt::Parser) -> Result<Command, Failure> {
+    match words.next().map_err(misused)? {
+        None => Ok(Command::Licenses),
+        Some(Short('h') | Long("help")) => Ok(Command::Help(LICENSES_HELP)),
+        Some(other) => Err(misused(other.unexpected())),
+    }
 }
 
 fn sessions(mut words: lexopt::Parser) -> Result<Command, Failure> {
@@ -398,6 +417,14 @@ mod tests {
         assert_eq!(dates.since.as_deref(), Some("2026-12-01"));
         assert_eq!(dates.until.as_deref(), Some("yesterday"));
         assert_eq!(dates.top, Some(5));
+    }
+
+    #[test]
+    fn the_licences_are_asked_for_by_name_and_with_no_words() {
+        assert_eq!(parse("licenses"), Ok(Command::Licenses));
+        assert_eq!(parse("licenses --help"), Ok(Command::Help(LICENSES_HELP)));
+        assert!(parse("licenses now").is_err());
+        assert!(LICENSES_HELP.lines().all(|line| line.chars().count() <= 80));
     }
 
     #[test]

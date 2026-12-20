@@ -189,6 +189,12 @@ struct PacerApp: App {
         .windowResizability(.contentSize)
         .defaultPosition(.center)
 
+        // The licence notices, opened by the link in About (#774).
+        Window("Licenses", id: LicensesWindow.id) { LicensesView() }
+            .defaultSize(width: 640, height: 600)
+            .defaultPosition(.center)
+            .restorationBehavior(.disabled)
+
         // At the first launch, and from Settings. Never left open from the last time.
         Window("Set Up Pacer", id: SetupWindow.id) { SetupWindow() }
             .windowStyle(.hiddenTitleBar)

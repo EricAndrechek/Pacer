@@ -42,8 +42,8 @@ macro_rules! words {
 
 words!(
     /// What was typed after `pacer`.
-    Command: "accounts" "config" "daemon" "doctor" "feedback" "gate" "import" "json" "mode"
-        "online" "projects" "report" "safecap" "sessions" "setup" "status" "telemetry" "update"
+    Command: "accounts" "config" "daemon" "doctor" "feedback" "gate" "import" "json"
+        "licenses" "mode" "online" "projects" "report" "safecap" "sessions" "setup" "status" "telemetry" "update"
         "usage" "wait"
 );
 words!(
