@@ -344,14 +344,17 @@ fn asking_for_what_is_fresh_takes_no_time_when_nothing_is_new() {
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
     std::thread::sleep(Duration::from_secs(1));
-    let mut times: Vec<_> = (0..21)
+    let times = (0..21)
         .map(|_| {
             let start = Instant::now();
             let about = daemon.json("/?fresh");
             assert_eq!(about["upToDate"].as_array().unwrap().len(), 1);
             start.elapsed()
         })
-        .collect();
-    times.sort();
-    assert!(times[10] < Duration::from_millis(10), "{:?}", times[10]);
+        .collect::<Vec<_>>();
+    // The quickest, as the others say how busy the computer is.
+    assert!(
+        times.iter().min().unwrap() < &Duration::from_millis(10),
+        "{times:?}"
+    );
 }
