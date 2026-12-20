@@ -4,9 +4,10 @@ use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pacer_domain::{Fact, Record, Request, SessionId, TRANSCRIPT};
-use pacer_ports::{Cursor, Store};
+use pacer_ports::{Cursor, Revision, Store};
 
 use crate::error::Result;
+use crate::share;
 
 /// Records read at once. Few, as macOS keeps more than a hundred of the larger pieces of
 /// memory that a program gave back, and counts them as the program's.
@@ -43,9 +44,10 @@ impl Said {
 }
 
 impl Known {
-    pub fn read(store: &dyn Store) -> Result<Self> {
+    /// `how_far` is told now and then, from 0 to 1.
+    pub fn read(store: &dyn Store, how_far: &mut dyn FnMut(f64)) -> Result<Self> {
         let mut known = Self::default();
-        every_fact(store, |fact| {
+        every_fact(store, how_far, |fact| {
             if let Fact::Request(request) = fact {
                 known.add(&request);
             }
@@ -98,8 +100,14 @@ fn name(request: &Request) -> (Option<&str>, Option<&str>, Option<u32>) {
 }
 
 /// Everything in the store, with every copy of it. Only a few thousand at a time are in
-/// memory.
-pub fn every_fact(store: &dyn Store, mut each: impl FnMut(Fact)) -> Result<()> {
+/// memory. `how_far` hears after each of those what share of it that was, or about that: a place
+/// in the store's order is a number of changes, and so is its revision.
+pub fn every_fact(
+    store: &dyn Store,
+    how_far: &mut dyn FnMut(f64),
+    mut each: impl FnMut(Fact),
+) -> Result<()> {
+    let Revision(end) = store.revision()?;
     let mut cursor = Cursor::default();
     loop {
         let (records, next) = store.records_after(cursor, PAGE)?;
@@ -112,5 +120,6 @@ pub fn every_fact(store: &dyn Store, mut each: impl FnMut(Fact)) -> Result<()> {
             }
         }
         cursor = next;
+        how_far(share(next.0, end));
     }
 }

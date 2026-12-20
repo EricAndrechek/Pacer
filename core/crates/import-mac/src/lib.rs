@@ -51,6 +51,15 @@ fn is_marked(extras: &Extras) -> bool {
 }
 
 /// Something the app kept, under our own name for it and not the agent's.
+/// How much of something is done, from 0 to 1.
+#[allow(clippy::cast_precision_loss)] // for a bar on a screen
+fn share(done: u64, of: u64) -> f64 {
+    if of == 0 {
+        return 1.0;
+    }
+    (done as f64 / of as f64).min(1.0)
+}
+
 fn say(extras: &mut Extras, name: &str, value: serde_json::Value) {
     extras.set(&ProviderId::new(SOURCE), name, value);
 }

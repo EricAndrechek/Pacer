@@ -63,6 +63,11 @@ const PATIENCE: Duration = Duration::from_secs(10 * 60);
 /// where they were.
 const LOOKING: Duration = Duration::from_secs(10 * 60);
 
+/// How much of the time has gone once all is taken in. Measured with 1.7 million requests and 1.1
+/// million rows of limits: 34 seconds, and 35 for the comparison after it.
+const TAKEN_IN: f64 = 0.5;
+const CHECKING: &str = "Checking that nothing is missing…";
+
 pub struct Ended {
     pub code: u8,
     /// What somebody had set up that is not here.
@@ -108,8 +113,9 @@ pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
         let mut ledger = pacer.ledger().map_err(|error| failed(error.into()))?;
         let mut target = target(&pacer, &mut *ledger, &token, read);
         let mut shown = Shown::new(&SystemClock);
-        let taken = take_in(&old, &mut target, &mut |step, rows| {
-            shown.say(|| format!("{}: {} rows so far…", name(step), grouped(rows)));
+        let taken = take_in(&old, &mut target, &mut |step, share| {
+            let (what, from, to) = part(step);
+            shown.at(from + (to - from) * share, what);
         })
         .map_err(failed)?;
         let looking = pacer.engine().look_soon(&mut *ledger);
@@ -128,9 +134,11 @@ pub fn run(words: Vec<OsString>) -> Result<Ended, Failure> {
     let zone = zone(SystemClock.now());
     let check = {
         let mut shown = Shown::new(&SystemClock);
-        shown.begin("Comparing with the old store…");
+        shown.begin(CHECKING);
         let store = pacer.store.as_ref();
-        check(&old, store, pacer.rules(), &zone, &token, read).map_err(failed)?
+        let mut how_far = |share| shown.at(TAKEN_IN + (1.0 - TAKEN_IN) * share, CHECKING);
+        let rules = pacer.rules();
+        check(&old, store, rules, &zone, &token, read, &mut how_far).map_err(failed)?
     };
     let waits = !check.holds() && check.is_sound();
     let for_later = waits.then(|| for_later(unread));
@@ -269,12 +277,14 @@ fn for_later(unread: u64) -> String {
     )
 }
 
-fn name(step: Step) -> &'static str {
+/// What a step is for whoever waits, and from where to where it is of all that there is to do.
+fn part(step: Step) -> (&'static str, f64, f64) {
     match step {
-        Step::Folders => "Folders",
-        Step::Logins => "Logins",
-        Step::Readings => "Limits",
-        Step::Requests => "Requests",
+        Step::Folders => ("Copying your folders and accounts…", 0.0, 0.01),
+        Step::Logins => ("Copying your folders and accounts…", 0.01, 0.11),
+        Step::Readings => ("Copying how full your limits were…", 0.11, 0.26),
+        Step::Known => ("Copying your requests…", 0.26, 0.4),
+        Step::Requests => ("Copying your requests…", 0.4, 0.45),
     }
 }
 

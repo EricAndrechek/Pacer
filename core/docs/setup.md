@@ -34,7 +34,7 @@ nobody's own Claude Code runs a build that is being tried out.
 `pacer setup --json` says what there is and what it would change, and changes nothing. With `--yes` it
 does that and nothing else, and says how things are then. The Mac app's screen is made of this: it
 asks once for each switch, so it always says all of them (`--limits` or `--no-limits`, `--agents` or
-`--no-agents`). The exit codes are those without `--json`, but for 0 where it only looks. Where there
+`--no-agents`, `--background-requests` or `--no-background-requests`). The exit codes are those without `--json`, but for 0 where it only looks. Where there
 is no answer at all, the reason is on stderr, as ever. Alerts are not part of it: whoever shows a screen
 asks the system itself and sets [`alerts.on`](settings.md#alerts).
 

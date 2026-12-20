@@ -81,7 +81,8 @@ impl Check {
 }
 
 /// `zone` is the one whose days the app counted in. `store` must have its totals by `rules`.
-/// `read` is what there was when its rows were taken in.
+/// `read` is what there was when its rows were taken in. `how_far` is told now and then, from 0 to
+/// 1, by how long each part takes for a long history.
 pub fn check(
     old: &OldStore,
     store: &dyn Store,
@@ -89,15 +90,22 @@ pub fn check(
     zone: &Zone,
     token: &dyn TokenPlace,
     read: Transcripts,
+    how_far: &mut dyn FnMut(f64),
 ) -> Result<Check> {
     let before = Days::here(store)?;
     let here = store.account_links()?.value;
     let links = links(old, store, &here)?;
     let owners = AccountLinks::new(here);
     let (whose, projects) = whose::check(old, store, rules, &owners)?;
+    how_far(0.07);
     let mut readings = Readings::read(old, &owners, store.id())?;
+    let requests = {
+        let mut how_far = |share| how_far(0.13 + 0.83 * share);
+        let here = (store, &owners, &before);
+        requests::check(old, here, read, &mut readings, &mut how_far)?
+    };
     Ok(Check {
-        requests: requests::check(old, store, read, &owners, &before, &mut readings)?,
+        requests,
         readings: readings.held(),
         limits: readings.limits(),
         unnamed: readings.unnamed,

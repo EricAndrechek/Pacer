@@ -464,7 +464,8 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | `reading` with `files`, `of` | Before that: how many files had something new, and how many of those are read. Absent until the first of it is stored, and again afterwards. |
 | `import` | The last `pacer import`, or the one that runs. Absent where there was none. |
 | `import.version`, `.build`, `.beganAt` | The program that did it, as it is at `/`, and when it was started. |
-| `import.doing` | While it runs: what it is at, as `Requests: 120,000 rows so far`. A sentence for a person, and no promise of its words. |
+| `import.doing` | While it runs: what it is at, as `Copying your requests…`. A sentence for a person, and no promise of its words. |
+| `import.share` | And how much of all that there is to do is done, from 0 to 1: by how long each part takes, so about that. It only grows. |
 | `import.endedAt` | Absent while it runs. Absent together with `doing` when it was cut off; it goes on from there when it is started again. |
 | `import.isWhole` | Everything that should be here is, by the comparison at its end. Only then can the old store go. |
 | `import.hasSettings` | What somebody had set up in the old app is here, but for `left`. That can be so where something else is missing. |

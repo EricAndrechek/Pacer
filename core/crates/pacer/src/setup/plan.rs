@@ -352,11 +352,14 @@ fn has_unit(here: &Here) -> bool {
 }
 
 fn service(here: &Here, options: Options, manager: &Manager) -> Service {
-    if options.no_service || *manager == Manager::None {
+    if options.no_service {
         return Service::None;
     }
     if is_in_app() {
         return Service::OfTheApp;
+    }
+    if *manager == Manager::None {
+        return Service::None;
     }
     let program = own_path().map_err(|error| error.to_string());
     let unit = match program.and_then(|program| Unit::new(&here.places, &program)) {
