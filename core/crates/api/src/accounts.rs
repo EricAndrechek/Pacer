@@ -64,8 +64,26 @@ pub struct Account {
     pub active_sessions: usize,
     /// Used in the last hour, those included.
     pub recent_sessions: usize,
-    /// Other programs on this account, which only the Mac app knows. Empty here.
-    pub clients: [(); 0],
+    /// What was spent on extra usage this month, in dollars, as the provider said it last.
+    /// Absent where it never said, where extra usage is off, and where it said it before the
+    /// month began.
+    #[serde(rename = "overageUsd", skip_serializing_if = "Option::is_none")]
+    pub overage_usd: Option<f64>,
+    /// When it said that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overage_at: Option<Moment>,
+    /// The programs that used it in the last half hour, the last first.
+    pub clients: Vec<Client>,
+}
+
+/// A program that used an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Client {
+    /// `claude-code` or `claude-desktop`.
+    pub app: &'static str,
+    /// When it used the account last.
+    pub last_at: Moment,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

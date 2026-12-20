@@ -22,7 +22,7 @@ use crate::sessions::accounts_since;
 pub use elsewhere::{Levels, levels_elsewhere};
 use logins::Whose;
 pub use owners::Owners;
-pub use windows::LimitNow;
+pub use windows::{LimitNow, levels_after};
 
 /// Whoever worked within this time is taken to be at it still.
 const LATELY_MS: i64 = SLOT_MS;

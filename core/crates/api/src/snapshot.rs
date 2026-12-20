@@ -75,6 +75,10 @@ pub struct Window {
     pub will_hit_limit: bool,
     pub sampled_at: Moment,
     pub sample_age_seconds: i64,
+    /// It fell to nothing in the middle of this window while the moment of its reset stayed:
+    /// it was reset early, and this is when it was first read low. Until that moment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reset_early_at: Option<Moment>,
 }
 
 impl Window {

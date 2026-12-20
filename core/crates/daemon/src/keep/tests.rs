@@ -28,6 +28,11 @@ impl World {
             _ => None,
         });
         let ends = ends.min();
+        let read = facts.iter().filter_map(|it| match it {
+            Fact::Limit(reading) => Some(reading.at),
+            _ => None,
+        });
+        let read = read.min();
         let batch = Batch {
             facts,
             ..Batch::default()
@@ -41,6 +46,7 @@ impl World {
             topics: changes.topics.into_iter().collect(),
             oldest,
             ends,
+            read,
             looked: 0,
         };
         self.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
@@ -169,4 +175,50 @@ fn limits_are_looked_at_once_for_several_questions() {
     assert!(!Arc::ptr_eq(&limits(NOW + 1000), &limits(NOW)));
     world.store([reading("acme", 1, 25)]);
     assert_eq!(limits(NOW)[0].window.percent, 25.0);
+}
+
+/// When the week of `acme` was found to be reset early, from what `keep` has.
+fn reset_early(world: &World, keep: &Keep) -> serde_json::Value {
+    let names = testing::names();
+    let answers = Answers {
+        store: &world.store,
+        names: &names,
+        keep,
+        zone: &Zone::utc(),
+        now: UtcMs(NOW),
+        lag: None,
+        online: &LimitsOnline::default(),
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let all = serde_json::to_value(answers.all_limits().unwrap()).unwrap();
+    all["accounts"][0]["limits"]["week"]["resetEarlyAt"].clone()
+}
+
+/// What was heard of a fall an hour ago and more is kept, and heard again from the beginning
+/// when something older turns up.
+#[test]
+fn a_reset_early_is_the_same_from_what_was_kept() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let steps = [
+        (vec![link("s1", "acme"), reading("acme", 300, 60)], None),
+        (vec![reading("acme", 180, 1)], None),
+        // Low for ten minutes, which is long enough.
+        (vec![reading("acme", 170, 2)], Some("2026-03-07T09:00:00Z")),
+        // Another computer read it in between: it was one wrong answer, and so was the level
+        // just after that, which is lower than one it follows so closely.
+        (vec![reading("acme", 175, 30)], None),
+        (vec![reading("acme", 10, 3)], None),
+        (vec![reading("acme", 5, 4)], Some("2026-03-07T11:50:00Z")),
+    ];
+    for (nth, (facts, expected)) in steps.into_iter().enumerate() {
+        world.store(facts);
+        let kept = reset_early(&world, &world.keep);
+        assert_eq!(kept, reset_early(&world, &Keep::default()), "step {nth}");
+        assert_eq!(kept, serde_json::json!(expected), "step {nth}");
+    }
 }

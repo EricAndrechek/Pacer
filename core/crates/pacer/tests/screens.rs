@@ -21,7 +21,9 @@ use pacer_daemon::{Door, Hub, Parts, Server, TokenFile};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
 use pacer_domain::{
-    Extras, Fact, FolderObservation, FolderState, Repository, Switcher, UtcMs, Zone,
+    AccountId, AccountLink, Amount, Evidence, Extras, Fact, FolderObservation, FolderState,
+    LimitReading, LimitScope, ModelId, Repository, Request, RequestId, SessionId, SourceId,
+    Switcher, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, Zone,
 };
 use pacer_engine::Rules;
 use pacer_ports::testing::ManualClock;
@@ -88,17 +90,125 @@ fn set_up(store: &SqliteStore, rules: &dyn Deriver, now: i64) {
         at += 1000;
         name.change(Some(value), UtcMs(at), store.id().clone())
     });
-    let looks = [
+    let mut facts = vec![
         look(store, now, "/work/acme/site", FolderState::Repository),
         look(store, now, "/work/globex/api", FolderState::Gone),
     ];
+    facts.extend(besides(store, now));
     let batch = Batch {
-        facts: looks.into(),
+        facts,
         settings: said.into(),
         ..Batch::default()
     };
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     ledger.apply(batch, rules).unwrap();
+}
+
+/// What some windows show besides: a worktree of a project, a week that was reset early, and
+/// what was spent beyond the plan. Of no tokens and no money, so that every sum is still the
+/// app's.
+fn besides(store: &SqliteStore, now: i64) -> Vec<Fact> {
+    const MINUTE: i64 = 60_000;
+    let account = AccountId::in_realm("anthropic", "aaaaaaaa-1111-4111-8111-0000000000a1");
+    let writer = store.id().clone();
+    let (session, worktree_at) = (SessionId::new("s-fix"), now - 29 * 60 * MINUTE);
+    let link = Fact::from(AccountLink {
+        provider: provider(),
+        writer: writer.clone(),
+        at: UtcMs(worktree_at),
+        account: Some(account.clone()),
+        session: Some(session.clone()),
+        login: None,
+        evidence: Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    });
+    // Cut off before it said anything, on a day and of a model that cost something anyway.
+    let in_worktree = |id: &str, folder: &str| {
+        Fact::from(Request {
+            provider: provider(),
+            writer: writer.clone(),
+            other_writers: vec![],
+            source: SourceId::new(TRANSCRIPT),
+            reader: 1,
+            at: UtcMs(worktree_at),
+            id: RequestId::new(id, Some(format!("m-{id}"))),
+            session: Some(session.clone()),
+            other_sessions: vec![],
+            turn: None,
+            model: Some(ModelId::new("claude-opus-5-5")),
+            folder: Some(format!("/work/acme/site/.worktrees/{folder}")),
+            other_folders: vec![],
+            login: None,
+            client: None,
+            finished: true,
+            tokens: Tokens {
+                input: Some(0),
+                output: Some(0),
+                ..Tokens::default()
+            },
+            speed: None,
+            region: None,
+            cost: None,
+            extras: Extras::default(),
+        })
+    };
+    // What the endpoint said of the week of `account` that is reset then, with what was spent
+    // beyond the plan where it said that.
+    let week = |account: &AccountId, resets: &str, minutes: i64, percent: f64, spent: bool| {
+        let mut extras = Extras::default();
+        let extra = json!({ "is_enabled": true, "monthly_limit": 5000, "used_credits": 1250,
+            "utilization": 25.0, "currency": null });
+        if spent {
+            extras.set(&provider(), "extra_usage", extra);
+        }
+        Fact::from(LimitReading {
+            provider: provider(),
+            writer: writer.clone(),
+            other_writers: vec![],
+            at: UtcMs(now - minutes * MINUTE),
+            undated: false,
+            source: SourceId::new("usage-endpoint"),
+            account: Some(account.clone()),
+            linked: false,
+            session: None,
+            unheard: false,
+            login: None,
+            window: WindowId::new(API_WINDOWS[1].window),
+            label: None,
+            kind: WindowKind::Fixed,
+            length_ms: Some(7 * 24 * 60 * MINUTE),
+            scope: LimitScope::Account,
+            scope_of: None,
+            scope_is_number: false,
+            amount: Amount::share(percent / 100.0),
+            step: None,
+            low_by: None,
+            starts: None,
+            resets: Some(ms(resets)),
+            at_end: vec![],
+            refusing: None,
+            binding: None,
+            severity: None,
+            extras,
+        })
+    };
+    let other = AccountId::in_realm("anthropic", "bbbbbbbb-2222-4222-8222-0000000000b2");
+    let (its, others) = ("2026-10-19T15:00:00Z", "2026-10-20T10:00:00Z");
+    vec![
+        link,
+        // In two worktrees, of which one in two places.
+        in_worktree("r-fix", "fix"),
+        in_worktree("r-fix-docs", "fix/docs"),
+        in_worktree("r-try", "try"),
+        // Beside what was read of it at the same moment: $12.50 of $50.
+        week(&account, its, 5, 44.0, true),
+        // Read low from 19:00 on, and used again since.
+        week(&other, others, 120, 30.0, false),
+        week(&other, others, 60, 2.0, false),
+        week(&other, others, 50, 1.0, false),
+    ]
 }
 
 /// What was found at a folder, at its top if it is a repository.
@@ -164,6 +274,10 @@ impl Window {
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("HTTP/1.1 200 "), "{question}: {answer}");
         let mut answer: Value = serde_json::from_str(&body.replace(&self.writer, "w1")).unwrap();
+        // Of the accounts nothing is said again by the revision.
+        if question.starts_with("/v1/accounts") {
+            return answer;
+        }
         // How a store counts is its own business.
         let revision = answer.as_object_mut().unwrap().get_mut("revision").unwrap();
         assert!(revision.is_u64(), "{question}: {revision}");

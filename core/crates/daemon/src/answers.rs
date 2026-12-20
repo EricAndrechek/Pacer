@@ -6,6 +6,7 @@ mod alerts;
 mod asked;
 mod compared;
 mod cycles;
+mod early;
 mod limits;
 mod metrics;
 pub(crate) mod question;
@@ -22,6 +23,8 @@ use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
 use crate::online::LimitsOnline;
+pub use accounts::Programs;
+pub use early::{Watched, forget_since};
 pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.
@@ -70,6 +73,7 @@ impl Answers<'_> {
         let mut answer = Snapshot::new(self.now, whose.map(Whose::public));
         (answer.cost, answer.tokens) = self.costs(whose)?;
         (answer.limits, answer.data_source) = self.limits(whose)?;
+        answer.overage_usd = self.overage_usd(self.limited(whose)?.as_ref())?;
         answer.data_source.ingest_lag_seconds = self.lag;
         answer.data_source.understood = self.understood(None)?;
         answer.session = self.running(whose)?;

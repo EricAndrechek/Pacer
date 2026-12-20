@@ -354,6 +354,7 @@ fn what_changed_is_told_until_a_revision() {
             topics: topics.iter().copied().collect(),
             oldest: None,
             ends: None,
+            read: None,
             looked,
         };
         let fresh = Freshness {

@@ -185,6 +185,12 @@ impl KnownAccounts {
         }
     }
 
+    /// Whether `session` has a login of its own that some program keeps, as Claude Desktop
+    /// does, and is not on the login of the computer.
+    pub fn is_apart(&self, session: &SessionId) -> bool {
+        self.apart.contains(session)
+    }
+
     /// Whose the next request of `session` would be. One on the ordinary login goes
     /// along when that changes. One whose last answer was another account's has a login
     /// of its own.

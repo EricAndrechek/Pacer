@@ -136,6 +136,9 @@ pub struct News {
     pub oldest: Option<UtcMs>,
     /// The earliest end of a window that a new reading of a limit is of.
     pub ends: Option<UtcMs>,
+    /// When the earliest new reading of a limit was read. One can come hours after that, from
+    /// another computer.
+    pub read: Option<UtcMs>,
     /// How many folders were looked at: projects may have other names now.
     pub looked: usize,
 }
@@ -147,12 +150,15 @@ pub(crate) struct Reach {
     pub used: Option<UtcMs>,
     /// The first end of a limit's window.
     pub ends: Option<UtcMs>,
+    /// The first reading of a limit.
+    pub read: Option<UtcMs>,
 }
 
 impl Reach {
-    fn add(&mut self, used: Option<UtcMs>, ends: Option<UtcMs>) {
+    fn add(&mut self, used: Option<UtcMs>, ends: Option<UtcMs>, read: Option<UtcMs>) {
         self.used = self.used.into_iter().chain(used).min();
         self.ends = self.ends.into_iter().chain(ends).min();
+        self.read = self.read.into_iter().chain(read).min();
     }
 }
 
@@ -161,6 +167,7 @@ impl News {
         self.topics.extend(&changes.topics);
         self.oldest = self.oldest.into_iter().chain(to.used).min();
         self.ends = self.ends.into_iter().chain(to.ends).min();
+        self.read = self.read.into_iter().chain(to.read).min();
     }
 }
 
@@ -306,7 +313,14 @@ impl Engine<'_> {
         // Requests may be another account's now, of any day.
         let all = |topic| moved.topics.contains(&topic).then_some(UtcMs(i64::MIN));
         let (used, ends) = (all(Topic::Usage), all(Topic::Limits));
-        fresh.news.add(&moved, Reach { used, ends });
+        fresh.news.add(
+            &moved,
+            Reach {
+                used,
+                ends,
+                read: ends,
+            },
+        );
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
         for batch in work.pushed {
@@ -400,10 +414,10 @@ fn note(facts: &[Fact], named: &mut Named) -> Noted {
     let mut noted = Noted::default();
     for fact in facts {
         if matches!(fact, Fact::Request(_) | Fact::Total(_)) {
-            noted.reach.add(Some(fact.at()), None);
+            noted.reach.add(Some(fact.at()), None, None);
         }
         if let Fact::Limit(reading) = fact {
-            noted.reach.add(None, reading.resets);
+            noted.reach.add(None, reading.resets, Some(reading.at));
         }
         if let Fact::Request(request) = fact {
             noted.requests += 1;

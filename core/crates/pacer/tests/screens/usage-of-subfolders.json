@@ -37,8 +37,8 @@
       "lastAt": "2026-10-15T19:58:00Z",
       "output": 20510,
       "project": "folder:w1:/work/acme/site",
-      "requests": 9,
-      "sessions": 4,
+      "requests": 11,
+      "sessions": 5,
       "subfolder": "",
       "unpriced": 1
     },
@@ -63,13 +63,41 @@
       "sessions": 2,
       "subfolder": "",
       "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "costUSD": 0,
+      "firstAt": "2026-10-14T15:00:00Z",
+      "input": 0,
+      "lastAt": "2026-10-14T15:00:00Z",
+      "output": 0,
+      "project": "folder:w1:/work/acme/site",
+      "requests": 1,
+      "sessions": 1,
+      "subfolder": "docs",
+      "unpriced": 0
     }
   ],
   "schemaVersion": 1,
   "subfolders": [
     {
       "id": "",
-      "path": "/work/acme/site"
+      "path": "/work/acme/site",
+      "worktrees": 2
+    },
+    {
+      "id": "docs",
+      "path": "/work/acme/site/docs",
+      "worktrees": 1
     }
   ]
 }

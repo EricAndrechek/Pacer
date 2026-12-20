@@ -28,6 +28,10 @@ fn metric(line: &str) -> &str {
     line.split(['{', ' ']).next().unwrap()
 }
 
+/// What the app knew of from a part of it that its code did not have when it answered these:
+/// the programs on an account came from watching them as it ran. What is in it is left out.
+const NOT_WATCHED: &str = "\"clients\" : [";
+
 /// The lines that say something, without those that the core does not serve of windows.
 fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
     if question.starts_with("/metrics") {
@@ -36,7 +40,25 @@ fn lines<'a>(answer: &'a str, question: &str) -> Vec<&'a str> {
             .filter(|line| !NOT_MEASURED.contains(&metric(line)))
             .collect();
     }
-    let lines = answer.lines().map(|line| line.trim_end_matches(','));
+    // Until the line that ends it, which is as far in.
+    let mut watched: Option<usize> = None;
+    let lines = answer.lines().filter(move |line| {
+        let indent = line.len() - line.trim_start().len();
+        match watched {
+            Some(at) if indent == at && line.trim_start().starts_with(']') => {
+                watched = None;
+                true
+            }
+            Some(_) => false,
+            None => {
+                if line.trim_start().starts_with(NOT_WATCHED) && !line.trim_end().ends_with(']') {
+                    watched = Some(indent);
+                }
+                true
+            }
+        }
+    });
+    let lines = lines.map(|line| line.trim_end_matches(','));
     let has_windows = question.starts_with("/v1/snapshot");
     let is_served = |line: &&str| {
         let field = line.trim_start().strip_prefix('"');
