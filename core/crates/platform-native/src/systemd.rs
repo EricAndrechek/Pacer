@@ -93,8 +93,8 @@ impl User {
     }
 
     pub fn service(&self, name: &str) -> io::Result<Service> {
-        let asked = "--property=LoadState,ActiveState,UnitFileState,MainPID,Result,NRestarts,\
-                     NeedDaemonReload,ExecMainCode,ExecMainStatus";
+        let asked = "--property=LoadState,ActiveState,UnitFileState,MainPID,Result,NeedDaemonReload,\
+                     ExecMainCode,ExecMainStatus";
         Ok(service(&self.ask(&["show", asked, name])?.out))
     }
 
@@ -177,7 +177,6 @@ fn service(shown: &str) -> Service {
             .filter(|_| ended_by_itself)
             .and_then(|code| code.try_into().ok()),
         is_given_up: is("ActiveState", "failed"),
-        restarts: number("NRestarts").unwrap_or_default(),
         needs_reload: is("NeedDaemonReload", "yes"),
     }
 }
@@ -188,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_service_as_systemctl_shows_it() {
-        let shown = "MainPID=812\nResult=success\nNRestarts=2\nLoadState=loaded\n\
+        let shown = "MainPID=812\nResult=success\nLoadState=loaded\n\
                      ActiveState=active\nUnitFileState=enabled\nNeedDaemonReload=no\n";
         assert_eq!(
             service(shown),
@@ -200,7 +199,6 @@ mod tests {
                 trouble: None,
                 ended_with: None,
                 is_given_up: false,
-                restarts: 2,
                 needs_reload: false,
             }
         );

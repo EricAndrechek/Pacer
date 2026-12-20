@@ -46,7 +46,6 @@ pub struct Service {
     pub ended_with: Option<i32>,
     /// It failed, and is not started again by itself. launchd never gives up.
     pub is_given_up: bool,
-    pub restarts: u32,
     /// Its file changed since it was read. launchd does not say, so there the old one is let
     /// go first ([`User::let_go`]).
     pub needs_reload: bool,

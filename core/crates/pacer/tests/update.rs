@@ -30,6 +30,9 @@ fn ends(daemon: &mut Daemon) -> String {
     });
     assert_eq!(ended.unwrap().code(), Some(0));
     assert!(!daemon.socket.exists());
+    // Nobody is told of it as of one that fell over.
+    let fell_over = daemon.socket.with_file_name("daemon.running");
+    assert_eq!(fs::read_to_string(fell_over).unwrap(), "");
     daemon.log()
 }
 
