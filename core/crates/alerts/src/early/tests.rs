@@ -39,6 +39,10 @@ fn a_fall_that_stays_is_a_reset() {
     // The level before can be from hours ago, as long as it is of the same window.
     let levels = [(-200, 60.0, far), (5, 0.0, far), (10, 0.0, far)];
     assert!(is_early(week, &levels));
+    // With hours to go it is as early as with days.
+    let soon = Some(minutes(10 * 60));
+    let levels = [(0, 60.0, soon), (5, 0.0, soon), (10, 0.0, soon)];
+    assert!(is_early(week, &levels));
     // The moment differs a little each time.
     let off = |seconds: i64| Some(UtcMs(FAR.0 + seconds * 1000));
     let levels = [
@@ -87,6 +91,10 @@ fn what_is_no_reset_before_its_time() {
     ] {
         assert!(!is_early(week, &levels), "{what}");
     }
+    // Nor was it when the last level of a week is from a little before its end.
+    let soon = Some(minutes(29));
+    let levels = [(0, 60.0, soon), (5, 0.0, soon), (10, 0.0, soon)];
+    assert!(!is_early(week, &levels));
     // Half a minute apart.
     let mut told = Told::with(&[]);
     for (second, percent) in [(0, 60.0), (30, 0.0), (60, 0.0)] {
@@ -94,6 +102,24 @@ fn what_is_no_reset_before_its_time() {
         read.at.0 += second * 1000;
         assert!(told.hears(&week(read)).is_empty());
     }
+}
+
+/// Nobody can have used a reset of their own there, and there is nobody to compare with.
+#[test]
+fn of_a_limit_without_an_account_it_is_the_providers_doing() {
+    let far = Some(FAR);
+    let of_nobody = |level| Limit {
+        account: None,
+        ..week(level)
+    };
+    let said = heard(of_nobody, &[(0, 60.0, far), (5, 0.0, far), (10, 0.0, far)]);
+    assert_eq!(
+        said,
+        [
+            "The provider appears to have reset limits ahead of schedule — 7-day usage dropped \
+          from 60% to 0% without your reset day moving. You've got headroom again."
+        ]
+    );
 }
 
 #[test]

@@ -19,8 +19,8 @@ const HIGH_OF_DAYS: f64 = 15.0;
 const HIGH_OF_HOURS: f64 = 25.0;
 /// It stays low for this long, or it was one wrong answer.
 const SURE_MS: i64 = 4 * MINUTE_MS;
-/// And before that it had this long to go, or it was reset when it was due. Of a longer
-/// limit a tenth of its length.
+/// And before that it had this long to go, or it was reset when it was due. Limits are read
+/// every few minutes, so the last level before a reset that was due is closer to it than this.
 const LEAD_MS: i64 = 30 * MINUTE_MS;
 /// Servers give one moment a little differently each time.
 const JITTER_MS: i64 = 5 * MINUTE_MS;
@@ -73,7 +73,7 @@ impl Fell {
             true => HIGH_OF_DAYS,
             false => HIGH_OF_HOURS,
         };
-        let is_early = resets.0 - before.at.0 >= LEAD_MS.max(length_ms / 10);
+        let is_early = resets.0 - before.at.0 >= LEAD_MS;
         let fell = Self {
             from: before.percent,
             to: level.percent,

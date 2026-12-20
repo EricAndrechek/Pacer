@@ -116,6 +116,27 @@ fn a_newer_list_takes_the_place_of_the_one_before_while_pacer_runs() {
 }
 
 #[test]
+fn a_wrong_price_in_a_saved_list_is_put_right_by_a_later_one() {
+    let folder = Folder::new();
+    let with = |output: u32, checked: &str| {
+        list(|list| {
+            list["records"][0]["perMTok"]["output"] = output.into();
+            list["asOf"] = checked.into();
+        })
+    };
+    let (wrong, right) = (with(4, "2026-12-18"), with(40, "2026-12-19"));
+    for (text, expected) in [
+        (&wrong, Fetched::New(None)),
+        (&right, Fetched::New(None)),
+        (&wrong, Fetched::Same), // from a place that is behind
+    ] {
+        let site = Site::new([says(text.clone())]);
+        assert_eq!(fetch(&site, &folder.0, NOW), expected);
+    }
+    assert_eq!(folder.text(), Some(right));
+}
+
+#[test]
 fn where_the_site_says_nothing_the_place_it_comes_from_is_asked() {
     let folder = Folder::new();
     let no = |status| {

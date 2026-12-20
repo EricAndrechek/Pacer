@@ -1,5 +1,5 @@
-use pacer_domain::UtcMs;
-use pacer_ports::testing::MemoryStore;
+use pacer_domain::{ModelId, RequestId, UtcMs};
+use pacer_ports::testing::{FlatRules, MemoryStore, request};
 use pacer_ports::{Batch, WriterRole};
 use pacer_source_claude::{Last, NoLogin, Outcome, Place};
 
@@ -62,6 +62,29 @@ fn each_is_on_until_it_is_turned_off_by_itself() {
     assert!(Thing::Limits.is_on(&store));
     set("weekly".into(), 3);
     assert!(!Thing::Limits.is_on(&store));
+}
+
+#[test]
+fn a_price_is_missed_while_something_is_used_that_has_none() {
+    const HOUR: i64 = 60 * 60 * 1000;
+    let now = UtcMs(1_797_595_200_000);
+    let store = MemoryStore::default();
+    let uses = |model: &str, id: &str, hours_ago: i64| {
+        let mut request = request(now.0 - hours_ago * HOUR, RequestId::new(id, None), 10);
+        request.model = Some(ModelId::new(model));
+        let batch = Batch {
+            facts: vec![request.into()],
+            ..Batch::default()
+        };
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+    };
+    assert!(!misses_a_price(&store, now));
+    uses("model-a", "r1", 1);
+    uses(FlatRules::UNPRICED, "r2", 60); // nobody looks at that day any more
+    assert!(!misses_a_price(&store, now));
+    uses(FlatRules::UNPRICED, "r3", 0);
+    assert!(misses_a_price(&store, now));
 }
 
 #[test]
