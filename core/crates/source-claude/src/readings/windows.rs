@@ -42,6 +42,10 @@ pub const API_WINDOWS: [ApiWindow; 2] = [
 /// it on the usage page; the headers only number them.
 const SCOPED: &str = "weekly_scoped";
 
+/// Ends the header's name of the week of the model that was asked. An answer to Fable has
+/// it beside the numbered limit that it claims, with the same share and the same end.
+const OF_THE_ASKED: &str = "oi";
+
 const FAMILIES: [&str; 4] = ["opus", "sonnet", "haiku", "fable"];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,7 +69,7 @@ impl Window {
             // Short for a word that says nothing by itself: the week of the model that
             // was asked, with what it may use beyond its plan.
             let part = part.map(|part| match part {
-                "oi" => ("overage_included", model.unwrap_or("overage_included")),
+                OF_THE_ASKED => ("overage_included", model.unwrap_or("overage_included")),
                 part => (part, part),
             });
             return Some(Self::known(known, part, model));
@@ -82,6 +86,11 @@ impl Window {
             length_ms: Some(length),
             ..Self::unknown(name)
         })
+    }
+
+    /// Whether a header's name is the one for the week of the model that was asked.
+    pub fn is_of_the_asked(name: &str) -> bool {
+        split(name, "_").1 == Some(OF_THE_ASKED)
     }
 
     /// From anywhere else. Any name is taken: a limit nobody has seen is still a limit.
