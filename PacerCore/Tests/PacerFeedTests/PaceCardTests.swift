@@ -154,6 +154,32 @@ import Testing
         #expect(later.points.last?.time == Say.at("15 21:00"))
     }
 
+    /// A line is up to a week of readings, and mostly only one account is at work.
+    @Test func onlyWhatWasReadSinceIsAskedForAgain() async throws {
+        let lines = PaceLines()
+        func questions(_ readAt: String, at now: Date) async throws -> [String] {
+            let globex = Window.week.with { $0.readAt = readAt }
+            let accounts = [("Acme", [Window.week]), ("Globex", [globex])].map { name, windows in
+                #"{"account":"\#(name.lowercased())","limits":\#(Self.limits(windows))}"#
+            }.joined(separator: ",")
+            let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[\#(accounts)]}"#
+            let asked = try await Asked({ request in
+                if request.path == "/v1/accounts" { return request.answer(body: Say.accounts(["Acme", "Globex"])) }
+                request.answer(body: request.path == "/v1/limits" ? all
+                    : Self.readings([Self.reading("seven_day", "15 19:55", 40, resets: "19 15:00")]))
+            }) { try await PaceCard($0, scope: nil, lines: lines, now: now) }
+            let drawn = asked.value.accounts.map { $0.limits[0].line(at: now)?.points.isEmpty == false }
+            #expect(drawn == [true, true])
+            return asked.questions.filter { $0.hasPrefix("/v1/limits/readings") }
+                .map { $0.contains("account=acme") ? "acme" : "globex" }
+        }
+        #expect(try await questions("15 19:55", at: Self.now) == ["acme", "globex"])
+        #expect(try await questions("15 19:55", at: Self.now + 5) == [])
+        #expect(try await questions("15 20:00", at: Self.now + 10) == ["globex"])
+        // Whose a reading was can be learned later.
+        #expect(try await questions("15 20:00", at: Self.now + 605) == ["acme"])
+    }
+
     /// A session that is drawn again says what it knew, and not when that was.
     @Test func anUndatedReadingCountsOnlyWhenItSaysMore() async throws {
         let undated = #","undated":true"#

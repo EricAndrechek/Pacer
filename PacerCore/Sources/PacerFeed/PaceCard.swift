@@ -104,7 +104,10 @@ public struct PaceCard: Equatable, Sendable {
     /// each is asked about every ten minutes.
     private static let longestLag: TimeInterval = 15 * 60
 
-    public init(_ daemon: PacerClient, scope: String?, now: Date = PacerClock.now) async throws {
+    /// With the same `lines` each time, only the limits that were read since are asked for again.
+    public init(
+        _ daemon: PacerClient, scope: String?, lines: PaceLines = PaceLines(), now: Date = PacerClock.now
+    ) async throws {
         self.scope = scope
         let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
         let limits = try await daemon.limits().accounts
@@ -113,16 +116,16 @@ public struct PaceCard: Equatable, Sendable {
         accounts = []
         for account in shown.isEmpty ? [nil] : shown.map(Optional.some) {
             let its = limits.first { $0.account == account?.id }
-            accounts.append(try await Self.read(daemon, account, its, now: now))
+            accounts.append(try await Self.read(daemon, account, its, lines, now: now))
         }
         if accounts.count > 1 { markStale() }
     }
 
     private static func read(
-        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?, now: Date
+        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?, _ lines: PaceLines, now: Date
     ) async throws -> Account {
         let items = its?.limits.items ?? MenuBarWindows.unread
-        let lines = try await lines(of: items, daemon, account: account?.id, now: now)
+        let lines = try await lines.of(items, daemon, account: account?.id, now: now)
         let windows = Dictionary((its?.limits.windows ?? []).map { ($0.identity, $0) }) { first, _ in first }
         let limits = items.map { item in
             let window = windows[item.key]
@@ -139,29 +142,6 @@ public struct PaceCard: Equatable, Sendable {
             loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
     }
 
-    /// How the windows that run filled, by identity. Those of one length are asked together, as
-    /// a week of readings of a window of five hours is a lot that nobody draws.
-    private static func lines(
-        of items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, now: Date
-    ) async throws -> [String: PaceChartView.Data] {
-        var lines: [String: PaceChartView.Data] = [:]
-        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }
-        for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
-            let from = items.compactMap(\.resetsAt).min().map { $0.addingTimeInterval(-duration) } ?? now
-            // So that no gap is hidden in a stretch.
-            let stretch = min(duration / Double(PaceChartView.Data.plotPointCap), ReadingCoverage.maxGap * 0.8)
-            let answer = try await daemon.readings(ReadingsQuestion(
-                from: .at(from), account: account, windows: items.map(\.key), stretch: max(1, Int(stretch))))
-            for item in items {
-                guard let used = item.usedPercentage, let resetsAt = item.resetsAt, let readAt = item.sampledAt
-                else { continue }
-                lines[item.key] = .cycle(
-                    of: answer.line(of: item.key), usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
-            }
-        }
-        return lines
-    }
-
     private mutating func markStale() {
         guard let newest = accounts.compactMap(\.readAt).max() else { return }
         for account in accounts.indices {
@@ -170,6 +150,63 @@ public struct PaceCard: Equatable, Sendable {
                 accounts[account].limits[limit].isStale = newest.timeIntervalSince(readAt) > Self.longestLag
             }
         }
+    }
+}
+
+/// How the windows that run filled. Each is up to a week of readings, and of several accounts
+/// mostly one is at work, so a line is asked for again only once its limit was read again.
+public actor PaceLines {
+    private struct Asked: Hashable {
+        let account: String?
+        let duration: TimeInterval
+    }
+    private struct Told {
+        let items: [MenuBarWindowItem]
+        let at: Date
+        let lines: [String: PaceChartView.Data]
+    }
+    private var told: [Asked: Told] = [:]
+    /// What is older can be learned later, as whose a reading was.
+    private static let longest: TimeInterval = 10 * 60
+
+    public init() {}
+
+    /// By identity. Those of one length are asked together, as a week of readings of a window of
+    /// five hours is a lot that nobody draws.
+    func of(
+        _ items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, now: Date
+    ) async throws -> [String: PaceChartView.Data] {
+        var all: [String: PaceChartView.Data] = [:]
+        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }
+        for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
+            let asked = Asked(account: account, duration: duration)
+            if let told = told[asked], told.items == items, (0..<Self.longest).contains(now.timeIntervalSince(told.at)) {
+                all.merge(told.lines) { $1 }
+                continue
+            }
+            let lines = try await Self.ask(of: items, daemon, account: account, duration: duration, now: now)
+            told[asked] = Told(items: items, at: now, lines: lines)
+            all.merge(lines) { $1 }
+        }
+        return all
+    }
+
+    private static func ask(
+        of items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, duration: TimeInterval, now: Date
+    ) async throws -> [String: PaceChartView.Data] {
+        let from = items.compactMap(\.resetsAt).min().map { $0.addingTimeInterval(-duration) } ?? now
+        // So that no gap is hidden in a stretch.
+        let stretch = min(duration / Double(PaceChartView.Data.plotPointCap), ReadingCoverage.maxGap * 0.8)
+        let answer = try await daemon.readings(ReadingsQuestion(
+            from: .at(from), account: account, windows: items.map(\.key), stretch: max(1, Int(stretch))))
+        var lines: [String: PaceChartView.Data] = [:]
+        for item in items {
+            guard let used = item.usedPercentage, let resetsAt = item.resetsAt, let readAt = item.sampledAt
+            else { continue }
+            lines[item.key] = .cycle(
+                of: answer.line(of: item.key), usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
+        }
+        return lines
     }
 }
 

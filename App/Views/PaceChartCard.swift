@@ -13,6 +13,8 @@ struct PaceChartCard: View {
     /// Nil for all accounts, each with its own columns: two people's limits do not add up.
     let scope: String?
     @State private var card = Answer<PaceCard>()
+    /// Nothing shows it: it is what `card` need not ask for again.
+    @State private var lines = PaceLines()
     @State private var used = Answer<AccountsUsed>()
 
     var body: some View {
@@ -53,11 +55,10 @@ struct PaceChartCard: View {
         .onChange(of: shown?.hasScoped) { _, hasScoped in
             if let hasScoped { RememberedHeight.storeHadScoped(hasScoped, scope: scope) }
         }
-        // Where several programs ask, readings come every few seconds, and the card asks for all
-        // of them again each time. Every 5 s it costs under 0.3 % of a core more than every 30 s
-        // did (invented history, busy), and the card is no longer behind the title and the menu bar.
+        // Where several programs ask, readings come every few seconds. No later than the title and
+        // the menu bar shows them, or the card looks behind.
         .reads($card, on: [.limits, .accounts], for: scope, atMostEvery: .seconds(5)) {
-            try await PaceCard($0, scope: $1)
+            try await PaceCard($0, scope: $1, lines: lines)
         }
         .background {
             // Only the headers of several accounts say it.
