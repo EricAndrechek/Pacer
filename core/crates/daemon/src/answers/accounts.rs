@@ -6,7 +6,7 @@ use pacer_api::{
     Account, AccountLimits, Accounts, Activity, Moment, SCHEMA_VERSION, UNATTRIBUTED, public_id,
 };
 use pacer_domain::{AccountId, UtcMs};
-use pacer_engine::limits::{LimitNow, limits_now};
+use pacer_engine::limits::LimitNow;
 use pacer_engine::{KnownAccounts, sessions_now};
 use pacer_ports::StoreResult;
 
@@ -64,7 +64,7 @@ impl Answers<'_> {
                 *recent += 1;
             }
         }
-        let limits = limits_now(self.store, self.now)?;
+        let limits = self.keep.limits(self.store, self.now)?;
         let mut accounts = Vec::new();
         for (id, heard) in &known.heard {
             let used = usage.remove(&Some(id.to_string()));

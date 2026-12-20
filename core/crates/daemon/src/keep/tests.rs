@@ -1,0 +1,159 @@
+use pacer_api::{WindowName, WindowNames, write};
+use pacer_domain::{AccountId, Fact, Request, SessionId, WriterId, Zone};
+use pacer_ports::testing::{FlatRules, MemoryStore};
+use pacer_ports::{Batch, Views, WriterRole};
+use serde_json::json;
+
+use super::*;
+use crate::answers::{Answers, Whose};
+use crate::online::LimitsOnline;
+use crate::testing;
+
+/// 2026-03-07 12:00 UTC, which is seven hours after midnight here.
+const NOW: i64 = 1_772_884_800_000;
+const HOUR: i64 = 60 * 60 * 1000;
+
+struct World {
+    store: MemoryStore,
+    keep: Keep,
+}
+
+impl World {
+    /// The daemon stores `facts` and hears of it.
+    fn store(&self, facts: impl IntoIterator<Item = Fact>) {
+        let facts: Vec<_> = facts.into_iter().collect();
+        let used = facts.iter().filter(|it| matches!(it, Fact::Request(_)));
+        let oldest = used.map(Fact::at).min();
+        let batch = Batch {
+            facts,
+            ..Batch::default()
+        };
+        let from = self.store.revision().unwrap();
+        let mut ledger = self.store.writer(WriterRole::Daemon).unwrap();
+        let changes = ledger.apply(batch, &FlatRules::default()).unwrap();
+        let news = News {
+            from,
+            to: changes.revision,
+            topics: changes.topics.into_iter().collect(),
+            oldest,
+            looked: 0,
+        };
+        self.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    }
+
+    /// Everything that is answered from what `keep` has.
+    fn answers(&self, keep: &Keep, now: i64) -> Vec<String> {
+        let names = WindowNames::new([WindowName {
+            window: "week",
+            field: "week",
+            label: "Week",
+            group: "weekly",
+        }]);
+        let answers = Answers {
+            store: &self.store,
+            names: &names,
+            keep,
+            zone: &Zone::fixed(-300),
+            now: UtcMs(now),
+            lag: None,
+            online: &LimitsOnline::default(),
+            said_again: &[],
+            version: "0",
+        };
+        let account = |name: &str| Some(Whose::Account(AccountId::new(name)));
+        let mut all = vec![text(&answers.accounts().unwrap())];
+        for whose in [
+            None,
+            account("maker/acme"),
+            account("maker/globex"),
+            Some(Whose::Nobody),
+        ] {
+            all.push(text(&answers.snapshot(whose.as_ref()).unwrap()));
+        }
+        all
+    }
+}
+
+fn text(answer: &impl serde::Serialize) -> String {
+    let mut text = Vec::new();
+    write(answer, &mut text).unwrap();
+    String::from_utf8(text).unwrap()
+}
+
+fn request(id: &str, hours: i64, session: &str) -> Fact {
+    let request = testing::request(&WriterId::new("w1"), id, NOW - hours * HOUR, None);
+    let session = Some(SessionId::new(session));
+    Request { session, ..request }.into()
+}
+
+fn link(session: &str, account: &str) -> Fact {
+    let link = json!({ "provider": "agent-a", "writer": "w1", "at": NOW - 900 * HOUR,
+        "account": format!("maker/{account}"), "session": session, "evidence": "response" });
+    Fact::Account(serde_json::from_value(link).unwrap())
+}
+
+fn reading(account: &str, minutes: i64, percent: u32) -> Fact {
+    let reading = json!({ "provider": "agent-a", "writer": "w1", "at": NOW - minutes * 60_000,
+        "source": "plugin", "account": format!("maker/{account}"), "window": "week",
+        "window_kind": "fixed", "length_ms": 168 * HOUR, "scope": "account",
+        "fraction": f64::from(percent) / 100.0, "resets": NOW + HOUR });
+    Fact::Limit(serde_json::from_value(reading).unwrap())
+}
+
+/// Whatever comes, what is answered from what was kept is what is in the store.
+#[test]
+fn what_is_kept_is_never_wrong() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let steps = [
+        vec![
+            link("s1", "acme"),
+            request("r1", 800, "s1"),
+            request("r2", 40, "s1"),
+            request("r3", 41, "s2"),
+        ],
+        vec![request("r4", 1, "s1"), request("r5", 2, "s2")],
+        // Whose that was all the time is only heard now.
+        vec![link("s2", "globex")],
+        vec![request("r6", 0, "s2"), reading("acme", 9, 20)],
+        // A transcript of another day turns up.
+        vec![request("r7", 30, "s1"), request("r8", 130, "s3")],
+        vec![reading("acme", 3, 30), reading("globex", 2, 70)],
+    ];
+    let mut told = world.answers(&world.keep, NOW);
+    for (nth, facts) in steps.into_iter().enumerate() {
+        world.store(facts);
+        let kept = world.answers(&world.keep, NOW);
+        assert_ne!(kept, told, "step {nth} is no news");
+        assert_eq!(kept, world.answers(&Keep::default(), NOW), "step {nth}");
+        told = kept;
+    }
+    // Then time goes by: the limit begins anew, and another day.
+    for later in [1, 2 * HOUR, 20 * HOUR] {
+        let kept = world.answers(&world.keep, NOW + later);
+        assert_eq!(kept, world.answers(&Keep::default(), NOW + later));
+    }
+}
+
+/// One look at the limits is enough for all who ask in the same moment.
+#[test]
+fn limits_are_looked_at_once_for_several_questions() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let limits = |at: i64| world.keep.limits(&world.store, UtcMs(at)).unwrap();
+    let first = limits(NOW);
+    assert!(Arc::ptr_eq(&first, &limits(NOW + 999)));
+    // What was used says nothing of them.
+    world.store([request("r1", 0, "s1")]);
+    assert!(Arc::ptr_eq(&first, &limits(NOW + 999)));
+    // Time does in the end, and so does a clock that was set back.
+    assert!(!Arc::ptr_eq(&first, &limits(NOW + 1000)));
+    assert!(!Arc::ptr_eq(&limits(NOW + 1000), &limits(NOW)));
+    world.store([reading("acme", 1, 25)]);
+    assert_eq!(limits(NOW)[0].window.percent, 25.0);
+}

@@ -61,7 +61,9 @@ impl Stored {
 /// What was read and written lately.
 #[derive(Default)]
 pub struct Readings {
-    said: HashMap<i64, LimitReading>,
+    /// With what they say besides, which for most is nothing or the same again.
+    said: HashMap<(i64, Option<String>), LimitReading>,
+    sessions: HashMap<i64, SessionId>,
     series: HashMap<String, i64>,
 }
 
@@ -117,22 +119,35 @@ impl Readings {
         self.all(db, select!("n > ?1 ORDER BY n LIMIT ?2"), &[&n, &limit])
     }
 
-    fn read(&mut self, db: &Connection, row: &Row) -> Result<Stored> {
-        let said: i64 = row.get(2)?;
-        let rest: Option<String> = row.get(7)?;
-        let mut reading = match (&rest, self.said.get(&said)) {
-            (None, Some(reading)) => reading.clone(),
-            _ => said::read::<LimitReading>(db, said, rest.as_deref(), ",\"at\":0")?,
-        };
-        if rest.is_none() && !self.said.contains_key(&said) {
-            if self.said.len() >= REMEMBERED {
-                self.said.clear();
-            }
-            self.said.insert(said, reading.clone());
+    fn session(&mut self, db: &Connection, id: i64) -> Result<SessionId> {
+        if let Some(session) = self.sessions.get(&id) {
+            return Ok(session.clone());
         }
+        let session = SessionId::new(texts::read(db, id)?);
+        if self.sessions.len() >= REMEMBERED {
+            self.sessions.clear();
+        }
+        self.sessions.insert(id, session.clone());
+        Ok(session)
+    }
+
+    fn read(&mut self, db: &Connection, row: &Row) -> Result<Stored> {
+        let says = (row.get(2)?, row.get(7)?);
+        let mut reading = match self.said.get(&says) {
+            Some(reading) => reading.clone(),
+            None => {
+                let (said, rest) = &says;
+                let reading: LimitReading = said::read(db, *said, rest.as_deref(), ",\"at\":0")?;
+                if self.said.len() >= REMEMBERED {
+                    self.said.clear();
+                }
+                self.said.insert(says, reading.clone());
+                reading
+            }
+        };
         reading.session = match row.get(3)? {
             0 => None,
-            id => Some(SessionId::new(texts::read(db, id)?)),
+            id => Some(self.session(db, id)?),
         };
         reading.at = UtcMs(row.get(4)?);
         reading.amount.fraction = row.get(5)?;
@@ -343,6 +358,7 @@ fn limit_text(limit: &LimitId) -> String {
 /// See [`pacer_ports::Views::latest_limits`].
 pub fn latest(
     db: &Connection,
+    readings: &mut Readings,
     account: Option<&AccountId>,
     until: UtcMs,
 ) -> Result<Vec<LimitReading>> {
@@ -357,13 +373,13 @@ pub fn latest(
                   FROM series WHERE ?1 IS NULL OR account = ?1 ORDER BY key";
     let mut select = db.prepare_cached(series)?;
     let mut rows = select.query(params![only, until.0])?;
-    let (mut readings, mut latest) = (Readings::default(), Vec::new());
+    let mut latest = Vec::new();
     while let Some(row) = rows.next()? {
         // A series can be empty, when all its readings found another account.
         let Some(at) = row.get::<_, Option<i64>>(2)? else {
             continue;
         };
-        let copies = copies(db, &mut readings, row.get(0)?, at, until.0)?;
+        let copies = copies(db, readings, row.get(0)?, at, until.0)?;
         latest.extend(of_account(db, row.get(1)?, copies)?.pop());
     }
     Ok(latest)
@@ -384,7 +400,7 @@ fn copies(
 }
 
 /// See [`pacer_ports::Views::open_limits`].
-pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
+pub fn open(db: &Connection, readings: &mut Readings, now: UtcMs) -> Result<Vec<LimitReading>> {
     // By the index alone, in its order: a week can have a lot of them.
     let sql = "SELECT resets, series, max(at) FROM reading WHERE resets > ?1 AND at <= ?1 \
                GROUP BY resets, series";
@@ -401,12 +417,12 @@ pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
     let before = "SELECT max(at) FROM reading \
                   WHERE series = ?1 AND at < ?2 AND resets > ?3 AND resets >= ?4 AND resets < ?5";
     let mut before = db.prepare_cached(before)?;
-    let (mut readings, mut open) = (Readings::default(), Vec::with_capacity(last.len()));
+    let mut open = Vec::with_capacity(last.len());
     for ((series, ends), at) in last {
         let account = account.query_row([series], |row| row.get(0))?;
         let mut at = Some(at);
         while let Some(last) = at {
-            let copies = copies(db, &mut readings, series, last, now.0)?;
+            let copies = copies(db, readings, series, last, now.0)?;
             let mut settled = of_account(db, account, copies)?;
             settled.retain(|reading| reading.resets.map(UtcMs::nearest_minute) == Some(ends));
             if let Some(reading) = settled.pop() {
@@ -426,13 +442,18 @@ pub fn open(db: &Connection, now: UtcMs) -> Result<Vec<LimitReading>> {
 }
 
 /// See [`pacer_ports::Views::limit_history`].
-pub fn history(db: &Connection, limit: &LimitId, since: UtcMs) -> Result<Vec<LimitReading>> {
+pub fn history(
+    db: &Connection,
+    readings: &mut Readings,
+    limit: &LimitId,
+    since: UtcMs,
+) -> Result<Vec<LimitReading>> {
     let Some(limit) = texts::find(db, &limit_text(limit))? else {
         return Ok(vec![]);
     };
     let mut select = db.prepare_cached("SELECT id, account FROM series WHERE \"limit\" = ?1")?;
     let mut rows = select.query([limit])?;
-    let (mut readings, mut account, mut history) = (Readings::default(), 0, Vec::new());
+    let (mut account, mut history) = (0, Vec::new());
     while let Some(row) = rows.next()? {
         account = row.get(1)?; // the same for all of one limit
         let sql = select!("series = ?1 AND at >= ?2 ORDER BY at");
@@ -444,6 +465,7 @@ pub fn history(db: &Connection, limit: &LimitId, since: UtcMs) -> Result<Vec<Lim
 /// See [`pacer_ports::Views::readings`].
 pub fn between(
     db: &Connection,
+    readings: &mut Readings,
     account: Option<&AccountId>,
     time: &Range<UtcMs>,
     most: usize,
@@ -464,7 +486,7 @@ pub fn between(
     let sql = select!("at >= ?1 AND at < ?2 ORDER BY at");
     let mut select = db.prepare_cached(sql)?;
     let mut rows = select.query([time.start.0, time.end.0])?;
-    let (mut readings, mut found) = (Readings::default(), Vec::<Stored>::new());
+    let mut found = Vec::<Stored>::new();
     while let Some(row) = rows.next()? {
         if !series.contains(&row.get(1)?) {
             continue;
