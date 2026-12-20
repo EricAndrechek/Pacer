@@ -1,6 +1,7 @@
 import AppKit
 import PacerCore
 import PacerFeed
+import UserNotifications
 
 /// How Pacer starts, what reaches it from macOS, and how it ends.
 ///
@@ -60,6 +61,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Log.write("Lifecycle", "launched")
         if LaunchMode.isDiagnosticRun { return runDiagnostic() }
 
+        UNUserNotificationCenter.current().delegate = NoticesInFront.shared
         Task { await Engine.keepCounting() }
         Engine.lookAfter()
         CoreFeed.shared.start()
