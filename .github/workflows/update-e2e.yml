@@ -19,6 +19,19 @@ name: Update e2e
 #
 # A release that bumps Sparkle is installed by the old one. Before such a
 # release: `-f scenarios=all -f client_sparkle=<the version Macs have now>`.
+#
+# Not here: a Pacer 0.9, with its store, that becomes the one with the engine.
+# 0.9.23 takes only an archive that the release key signed, so that can only be
+# a step at the end of release.yml's manual run, on its runner, which has the
+# signed and notarized DMG and its signature. No other secret, about 15 minutes:
+#   - a home with some transcripts, the published 0.9.23 on it until its store
+#     has them, and its totals from `pacer report`;
+#   - an appcast with the new DMG at an https address (0.9 has no exception for
+#     http), as `defaults write com.ericandrechek.pacer SUFeedURL`, which
+#     Sparkle takes before the one in the app;
+#   - nobody clicking: with no window open 0.9.23 installs after ten minutes;
+#   - then the new build runs, `pacerd` answers with the same totals, and the old
+#     store is where it was.
 
 on:
   workflow_dispatch:
