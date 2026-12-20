@@ -33,6 +33,14 @@ pub const INBOX: &str = "inbox";
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A number that is larger in a later build: the app's script has one compiled in, as several
+/// of the app's versions can have one of this program's.
+pub fn build() -> Option<u64> {
+    let tried = reports::trial("BUILD");
+    let built = tried.as_deref().or(option_env!("PACER_BUILD"));
+    built?.parse().ok()
+}
+
 /// While a daemon reads a long history for the first time, a command that wants all of
 /// it would wait for minutes. It says that some is missing instead.
 const PATIENCE_WITH_DAEMON: Duration = Duration::from_secs(2);

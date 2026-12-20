@@ -70,7 +70,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | Field | |
 | --- | --- |
 | `name`, `version`, `schemaVersion`, `endpoints` | Served. `name` is `Pacer` in both. |
-| `build` | The app's. |
+| `build` | Served by the program that comes in the Mac app: a number that is larger in a later build, for who has to tell two of one `version` apart. Absent in every other, so nothing can be said of one without it. `pacer --version` has it too, in a second line. |
 | `store` | New: which store it keeps. Two daemons never share one. |
 | `storeVersion` | New: the version of that store's file. A command that reads another one says that the daemon is another build, and what to do. |
 | `upToDate` | New: the sources, as `claude-code/transcript 0123456789abcdef`, of which everything is in the store and which are watched, so that it stays so. A `pacer` command of the same version, with the same store and the same folders (the number stands for them), need not look at these itself. Empty while a history is read for the first time, where nothing can be watched, and while something in it cannot be opened. Asked as `/?fresh`, the daemon first takes in what it was told of, which takes it a few milliseconds and no time when there is nothing, and after 0.1 s says that nothing is up to date. Without it, it can be up to five seconds behind. |

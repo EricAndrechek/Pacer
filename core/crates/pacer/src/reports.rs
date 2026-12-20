@@ -227,7 +227,7 @@ fn addresses() -> Where {
 
 /// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
 /// for it is missing.
-fn trial(name: &str) -> Option<String> {
+pub fn trial(name: &str) -> Option<String> {
     let is_one = cfg!(any(debug_assertions, pacer_trial));
     let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
     value.ok()
