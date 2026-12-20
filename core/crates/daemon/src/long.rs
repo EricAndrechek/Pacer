@@ -14,6 +14,7 @@ use serde::Serialize;
 
 use crate::answers::Answers;
 use crate::answers::question::{Question, ReadingsQuestion};
+use crate::door::Guest;
 use crate::http::{self, Line};
 use crate::hub::Hub;
 use crate::routes::{Refused, Reply, pairs};
@@ -27,7 +28,13 @@ const PAGE: usize = 2000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Answers one of [`PATHS`].
-pub fn answer(line: &mut dyn Line, hub: &Hub, path: &str, query: &str) -> io::Result<()> {
+pub fn answer(
+    line: &mut dyn Line,
+    hub: &Hub,
+    guest: Guest,
+    path: &str,
+    query: &str,
+) -> io::Result<()> {
     let asked = pairs(query);
     let refused = match path {
         USAGE => {
@@ -36,6 +43,9 @@ pub fn answer(line: &mut dyn Line, hub: &Hub, path: &str, query: &str) -> io::Re
                 answers.used(question)
             });
             match used {
+                Ok(used) if guest == Guest::Anybody => {
+                    return send(line, hub, &used.without_names().answer());
+                }
                 Ok(used) => return send(line, hub, &used.answer()),
                 Err(reply) => reply,
             }

@@ -31,6 +31,15 @@ pub struct Used {
 }
 
 impl Used {
+    /// For somebody who may be anybody. What a session is called says what it is about: a
+    /// model made it of what the person wrote, or the person did.
+    pub fn without_names(mut self) -> Self {
+        for session in self.sessions.iter_mut().flatten() {
+            session.name = None;
+        }
+        self
+    }
+
     pub fn answer(&self) -> impl Serialize + '_ {
         let words = self.question.by.iter();
         let words = words.map(|dim| self.question.by_word(*dim));

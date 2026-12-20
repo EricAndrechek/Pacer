@@ -26,8 +26,8 @@ use crate::token;
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
 
-const ONLY_PRIVATE: &str = "What people set up is told at the socket pacer.sock, or at a port that \
-    asks for a token (pacer config token)\n";
+const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at the socket \
+    pacer.sock, or at a port that asks for a token (pacer config token)\n";
 
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 
@@ -240,7 +240,9 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
                     false => changes(line, hub, query, &may_stay),
                 };
             }
-            Ok(_) if long::PATHS.contains(&path) => return long::answer(line, hub, path, query),
+            Ok(guest) if long::PATHS.contains(&path) => {
+                return long::answer(line, hub, guest, path, query);
+            }
             Ok(_) if FROM_THE_STORE.contains(&path) => hub.reply(&target),
             Ok(_) => Reply::text(404, "Not Found\n"),
         }
