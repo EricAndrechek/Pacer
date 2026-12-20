@@ -37,6 +37,12 @@ const WATCHED: i64 = 1000;
 /// Where looking is the only way to see anything.
 const UNWATCHED: i64 = 100;
 
+/// Whether there is something to read now, where there was nothing: somebody may be setting
+/// Pacer up at this moment, or has just begun to use an agent, and waits for a first number.
+const ASK_AGAIN: i64 = 5 * SECOND;
+/// Why there is nothing can change too, as when a folder is there that nobody may open.
+const SAY_AGAIN: i64 = 5 * MINUTE;
+
 /// When the store did not take something, as on a full disk.
 const TRY_AGAIN: i64 = 30 * SECOND;
 
@@ -113,6 +119,9 @@ struct Source {
     complete: bool,
     /// All of it was looked at once.
     was_read: bool,
+    /// The last look found that there is nothing yet. Until then another one finds the same,
+    /// unless there is.
+    empty_until: UtcMs,
     /// When to look at everything again.
     due: UtcMs,
     /// What was last said about it, so that it is said once.
@@ -134,6 +143,7 @@ impl<'a> Following<'a> {
                 watched: None,
                 complete: false,
                 was_read: false,
+                empty_until: UtcMs(i64::MIN),
                 due: UtcMs(i64::MIN),
                 said: None,
             })
@@ -173,7 +183,12 @@ impl<'a> Following<'a> {
                 continue;
             }
             // First watched and then looked at, or what changes in between is missed.
-            self.watch(nth);
+            let is_there = self.watch(nth);
+            let source = &mut self.sources[nth];
+            if !is_there && source.empty_until > began {
+                source.due = UtcMs(began.0 + ASK_AGAIN);
+                continue;
+            }
             let fresh = self.take_in(&self.sources[nth].alone, None);
             let is_complete = fresh.state == State::CaughtUp && is_whole(&fresh);
             let took = self.now().0 - began.0;
@@ -183,6 +198,8 @@ impl<'a> Following<'a> {
             let took = if source.complete { took } else { 0 };
             source.complete = is_complete;
             source.was_read |= fresh.state == State::CaughtUp;
+            let is_empty = !is_there && fresh.state == State::CaughtUp;
+            source.empty_until = UtcMs(if is_empty { now.0 + SAY_AGAIN } else { now.0 });
             source.due = UtcMs(now.0 + source.next_look(&fresh.state, took));
             self.tell(&fresh);
         }
@@ -302,19 +319,20 @@ impl<'a> Following<'a> {
             .hear(fresh, up_to_date.collect(), self.folders_left);
     }
 
-    /// Watches what the source says to watch, if it is not watched yet.
-    fn watch(&mut self, nth: usize) {
+    /// Watches what the source says to watch, if it is not watched yet. Returns whether there
+    /// is anything.
+    fn watch(&mut self, nth: usize) -> bool {
         let source = &mut self.sources[nth];
         let Wake::Changes(roots) = source.alone[0].sources[0].wake() else {
             source.watched = None;
-            return;
+            return false;
         };
         if source
             .watched
             .as_ref()
             .is_some_and(|(watched, _)| *watched == roots)
         {
-            return;
+            return true;
         }
         // What was watched until now first lets go: there may be few to be had.
         source.watched = None;
@@ -328,6 +346,7 @@ impl<'a> Following<'a> {
             }
             Err(why) => source.say(self.hub, &why),
         }
+        true
     }
 }
 
@@ -368,8 +387,7 @@ impl Source {
             return (took * WATCHED).clamp(2 * MINUTE, 30 * MINUTE);
         }
         match self.alone[0].sources[0].wake() {
-            // There is nothing to watch yet.
-            Wake::Every(time) => i64::try_from(time.as_millis()).unwrap_or(30 * MINUTE),
+            Wake::NotYet => ASK_AGAIN,
             Wake::Changes(_) => (took * UNWATCHED).clamp(5 * SECOND, 5 * MINUTE),
         }
     }

@@ -28,7 +28,7 @@ impl UsageSource for Ends {
         SourceId::new("ends")
     }
     fn wake(&self) -> Wake {
-        Wake::Every(Duration::from_secs(60))
+        Wake::NotYet
     }
     fn catch_up(
         &self,

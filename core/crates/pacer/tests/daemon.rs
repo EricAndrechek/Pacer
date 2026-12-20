@@ -129,16 +129,8 @@ fn whoever_shows_something_hears_when_to_ask_again() {
     );
 }
 
-#[test]
-fn a_reading_left_in_the_inbox_is_taken_in() {
-    let home = Home::new();
-    let inbox = home.data().join("inbox");
-    fs::create_dir_all(&inbox).unwrap();
-    home.transcript("acme/s1.jsonl", &[]);
-    let daemon = Daemon::start(&home);
-    daemon.wait_until_up_to_date();
-    assert_eq!(daemon.json("/v1/snapshot")["limits"], json!({"scoped": []}));
-
+/// What the plugin leaves after an answer: a quarter of a limit.
+fn leave_a_reading(home: &Home) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let now = now.unwrap();
     let reading = json!({
@@ -155,16 +147,48 @@ fn a_reading_left_in_the_inbox_is_taken_in() {
             "unified-5h-status": "allowed",
         },
     });
-    let name = format!("plugin-s1-{}.json", now.as_millis());
-    fs::write(inbox.join(name), reading.to_string()).unwrap();
+    let name = format!("inbox/plugin-s1-{}.json", now.as_millis());
+    fs::write(home.data().join(name), reading.to_string()).unwrap();
+}
+
+fn knows_the_reading(daemon: &Daemon) -> bool {
     let field = API_WINDOWS[0].field;
-    wait_for("the reading", || {
-        daemon.json("/v1/snapshot")["limits"][field]["usedPercent"] == 25
-    });
+    daemon.json("/v1/snapshot")["limits"][field]["usedPercent"] == 25
+}
+
+#[test]
+fn a_reading_left_in_the_inbox_is_taken_in() {
+    let home = Home::new();
+    let inbox = home.data().join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    home.transcript("acme/s1.jsonl", &[]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    assert_eq!(daemon.json("/v1/snapshot")["limits"], json!({"scoped": []}));
+
+    leave_a_reading(&home);
+    wait_for("the reading", || knows_the_reading(&daemon));
     wait_for("an empty inbox", || {
         let left = fs::read_dir(&inbox).unwrap().flatten();
         left.filter(|it| it.path().is_file()).count() == 0
     });
+}
+
+/// As where the app starts it, and somebody goes through setup after that, or begins to use
+/// Claude Code.
+#[test]
+fn what_it_reads_can_come_after_it() {
+    let home = Home::new();
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_it_looked_for_logins();
+    assert_eq!(daemon.json("/")["upToDate"], json!([]));
+
+    fs::create_dir_all(home.data().join("inbox")).unwrap();
+    leave_a_reading(&home);
+    home.transcript("acme/s1.jsonl", &[line(FIRST, "1", OPUS, "/work/acme")]);
+    wait_for("the reading", || knows_the_reading(&daemon));
+    wait_for("the request", || cost(&daemon) > 0.0);
+    daemon.wait_until_up_to_date();
 }
 
 #[test]

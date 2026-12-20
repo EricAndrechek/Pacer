@@ -133,7 +133,7 @@ impl UsageSource for ListSource {
     }
 
     fn wake(&self) -> Wake {
-        Wake::Every(Duration::from_secs(60))
+        Wake::NotYet
     }
 
     fn catch_up(
