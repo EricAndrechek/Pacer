@@ -67,7 +67,11 @@ fn each_source_goes_on_from_where_it_stopped() {
         .catch_up(&machine.work(), &mut |progress| seen.push(progress));
     assert_eq!(requests(&machine), 2);
     // Only what is new was read.
-    assert_eq!(seen[0], Progress::Reading { requests: 1 });
+    let first = Progress::Reading {
+        requests: 1,
+        files: None,
+    };
+    assert_eq!(seen[0], first);
 }
 
 #[test]

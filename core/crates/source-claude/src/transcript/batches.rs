@@ -9,7 +9,7 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread;
 
 use pacer_domain::{Fact, FactKey, WriterId};
-use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, Why};
+use pacer_ports::{Batch, Checkpoint, Pass, Portion, SourceError, Stop, Why};
 
 use super::checkpoint::{Saved, SoFar, Stamp};
 use super::desktop::Records;
@@ -56,7 +56,7 @@ pub fn read(
         .filter_map(|file| News::of(file, &known, with.records));
     let news: Vec<_> = news.collect();
     if readers == 1 || news.len() < WORTH_SHARING {
-        let mut gathered = Gathered::new(with);
+        let mut gathered = Gathered::new(with, news.len());
         for news in &news {
             gathered.read(news, out)?;
         }
@@ -145,7 +145,7 @@ fn read_some(
     send: &SyncSender<Batch>,
 ) -> Result<Pass, SourceError> {
     let mut out = |batch| send.send(batch).map_err(|_| Stop);
-    let mut gathered = Gathered::new(with);
+    let mut gathered = Gathered::new(with, news.len());
     while let Some(news) = news.get(next.fetch_add(1, Ordering::Relaxed)) {
         gathered.read(news, &mut out)?;
     }
@@ -161,17 +161,20 @@ struct Gathered<'a> {
     places: HashMap<FactKey, usize>,
     checkpoints: Vec<Checkpoint>,
     gaps: Vec<pacer_ports::Gaps>,
+    /// Files that were finished, of all that any reader has.
+    portion: Portion,
     pass: Pass,
 }
 
 impl<'a> Gathered<'a> {
-    fn new(with: With<'a>) -> Self {
+    fn new(with: With<'a>, of: usize) -> Self {
         Self {
             with,
             facts: Vec::new(),
             places: HashMap::new(),
             checkpoints: Vec::new(),
             gaps: Vec::new(),
+            portion: Portion { files: 0, of },
             pass: Pass::default(),
         }
     }
@@ -241,6 +244,7 @@ impl<'a> Gathered<'a> {
                     told = Some(gaps.clone());
                 }
             }
+            self.portion.files += usize::from(!more);
             if full || self.checkpoints.len() >= FILES {
                 self.hand_over(out)?;
             }
@@ -271,6 +275,10 @@ impl<'a> Gathered<'a> {
             facts: std::mem::take(&mut self.facts),
             checkpoints: std::mem::take(&mut self.checkpoints),
             gaps: std::mem::take(&mut self.gaps),
+            portion: Some(Portion {
+                files: std::mem::take(&mut self.portion.files),
+                ..self.portion
+            }),
             ..Batch::default()
         })
     }

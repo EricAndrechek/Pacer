@@ -2,8 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use pacer_domain::settings::{AccountName, SettingName, SettingValue};
 use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UtcMs, WriterId};
 use pacer_ports::{Store, StoreResult};
+
+use crate::set_up::settings_here;
 
 /// When an account was first and last heard of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,8 @@ enum Login {
 pub struct KnownAccounts {
     pub heard: BTreeMap<AccountId, Heard>,
     pub described: BTreeMap<AccountId, Described>,
+    /// What the person calls them, which goes before what anybody else does.
+    pub named: BTreeMap<AccountId, String>,
     /// The last login of this computer that is not one of several.
     login: Login,
     /// The last link of each session.
@@ -112,6 +117,13 @@ impl KnownAccounts {
             account: account.clone(),
             since: None,
         });
+        for (name, change) in settings_here(store)? {
+            if let (SettingName::AccountName(account), Some(value)) = (name, change.value)
+                && let Ok(said) = AccountName::read(&value)
+            {
+                known.named.insert(account, said.name);
+            }
+        }
         Ok(known)
     }
 
@@ -144,6 +156,13 @@ impl KnownAccounts {
         });
         heard.first = heard.first.min(at);
         heard.last = heard.last.max(at);
+    }
+
+    /// What to call it, where anybody said anything.
+    pub fn name(&self, account: &AccountId) -> Option<&str> {
+        let observed = || self.described.get(account)?.name.as_ref();
+        let name = self.named.get(account).or_else(observed)?;
+        Some(name)
     }
 
     /// Whose a new session would be: the one that is logged in. While nothing says that

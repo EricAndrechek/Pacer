@@ -6,6 +6,7 @@ use pacer_domain::AccountId;
 use pacer_engine::limits::limits_now;
 use pacer_ports::{Dim, StoreResult};
 
+use super::accounts::fallback_name;
 use super::{Answers, Whose};
 
 const USED: &str = "Current rate-limit utilization (0–1).";
@@ -193,14 +194,16 @@ fn add_tokens(
 
 fn add_account(metrics: &mut Metrics, account: &Account) {
     // This is sent to servers of others as a rule, and an organization can be called by the
-    // address of who made it.
-    let name = account.organization_name.as_deref();
-    let name = name.filter(|name| !name.is_empty() && !name.contains('@'));
+    // address of who made it, as a person can call an account.
+    let usual = fallback_name(&account.id);
+    let given = Some(&account.display_name).filter(|name| **name != usual);
+    let mut names = given.into_iter().chain(&account.organization_name);
+    let name = names.find(|name| !name.is_empty() && !name.contains('@'));
     let plan = account.plan.as_ref().or(account.subscription_type.as_ref());
     let unknown = |word: Option<&String>| word.map_or("unknown", String::as_str).to_owned();
     let labels = [
         ("account", &*account.id),
-        ("name", name.unwrap_or(&account.display_name)),
+        ("name", name.unwrap_or(&usual)),
         ("plan", &unknown(plan)),
         ("tier", &unknown(account.rate_limit_tier.as_ref())),
         ("active", if account.is_active { "true" } else { "false" }),

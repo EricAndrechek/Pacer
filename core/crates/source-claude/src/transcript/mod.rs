@@ -73,6 +73,18 @@ impl Transcripts {
         }
     }
 
+    /// How many transcripts there are, with how many bytes: what Claude Code takes on the disk for
+    /// what Pacer reads. Looks at every one, and reads none.
+    pub fn on_disk(&self) -> (u64, u64) {
+        let projects = self.places.projects();
+        let (linked, _) = places::linked(&projects);
+        let roots = Desktop::find(&self.places).roots().0.into_iter();
+        let roots = roots.chain(projects.into_iter().map(Root::of_projects));
+        let found = files::find(&roots.chain(linked).collect::<Vec<_>>(), None).transcripts;
+        let bytes = found.iter().map(|file| file.stamp.size).sum();
+        (found.len() as u64, bytes)
+    }
+
     /// How many transcripts to read at once, at most, when there are many.
     #[must_use]
     pub fn readers(mut self, most: usize) -> Self {
