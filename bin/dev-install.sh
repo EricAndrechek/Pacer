@@ -337,7 +337,8 @@ if [ "${APP_WAS_RUNNING}" = "1" ] || [ "${RESTORE_APP}" = "1" ]; then
     # the window onto the active Space. Pacer is a background agent
     # (LSUIElement) whose window is meant to sit where it was left, so
     # activating it on relaunch was never right — it was just the default.
-    open -g "${INSTALLED_APP}"
+    # Not with this shell's environment, which is often an agent's.
+    "${REPO_ROOT}/bin/clean-env.sh" open -g "${INSTALLED_APP}"
 fi
 
 echo

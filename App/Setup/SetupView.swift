@@ -30,6 +30,7 @@ struct SetupView: View {
             heading.padding(.bottom, 18)
             rows
             if screen.stage == .choosing { privacy.padding(.top, 14).padding(.horizontal, 4) }
+            if let note = screen.note { self.note(note).padding(.top, 14).padding(.horizontal, 4) }
             Spacer(minLength: 12)
             foot.frame(minHeight: 30)
         }
@@ -139,6 +140,14 @@ struct SetupView: View {
     }
 
     // MARK: - Below them
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 
     private var privacy: some View {
         HStack(alignment: .lastTextBaseline, spacing: 4) {

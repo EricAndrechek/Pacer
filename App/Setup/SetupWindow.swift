@@ -2,8 +2,9 @@ import PacerCore
 import PacerFeed
 import SwiftUI
 
-/// The window "Set Up Pacer". It opens by itself until somebody has answered it, and from Settings
-/// at any time. Closed without an answer, it is there again at the next launch.
+/// The window "Set Up Pacer", for the first time only. It opens by itself until somebody has answered
+/// it, and after "Not Now" from the banner of the dashboard. Closed without an answer, it is there
+/// again at the next launch. Once it is done, Settings has a switch for each thing that it did.
 struct SetupWindow: View {
     static let id = "setup"
 
@@ -74,7 +75,7 @@ final class SetupSession {
         if case .working = run?.stage { return }
         let run = SetupRun(tools: MacSetup.tools, client: CoreFeed.shared.client)
         self.run = run
-        Task { [state] in await run.look(first: state == .done ? nil : await MacSetup.firstChoices()) }
+        Task { await run.look(first: await MacSetup.firstChoices()) }
     }
 
     func notNow() {

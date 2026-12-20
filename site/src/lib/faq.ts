@@ -83,7 +83,7 @@ export const FAQ: Faq[] = [
   {
     id: 'remove',
     q: 'How do I remove it?',
-    a: 'Open Set Up Pacer Again… in Settings → General, switch everything off and press Set Up: that takes Pacer out of your login items, Claude Code\'s settings and the terminal. Then put Pacer in the Trash. <a href="https://github.com/EricAndrechek/Pacer#removing-pacer">The folders it leaves</a> are yours to delete.',
+    a: 'In Settings, switch off “Keep counting in the background” and “Open Pacer at login” (General) and the three switches of “Claude Code” (Integrations), and press Remove at “Command line”: that takes Pacer out of your login items, Claude Code\'s settings and the terminal. Then put Pacer in the Trash. <a href="https://github.com/EricAndrechek/Pacer#removing-pacer">The folders it leaves</a> are yours to delete.',
   },
   {
     id: 'problem',

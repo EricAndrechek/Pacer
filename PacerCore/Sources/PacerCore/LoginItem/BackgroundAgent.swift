@@ -60,6 +60,8 @@ public actor BackgroundAgent {
     private let socket: String
     /// What the widgets are drawn from. The login agent's plist names the same one.
     private let widgetFile: String?
+    /// What the child has. The login agent has launchd's.
+    private let environment: [String: String]
     /// As launchd does it: an engine that ends at once is not started more often than this.
     private let between: Duration
     /// What the child has to end by itself. Nothing is lost by killing it, only its last second.
@@ -86,6 +88,7 @@ public actor BackgroundAgent {
         notes: UserDefaults = PacerPreferences.privateStore,
         socket: URL = BackgroundAgent.usualSocket,
         widgetFile: URL? = WidgetFile.place,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
         between: Duration = .seconds(10),
         patience: Duration = .seconds(3)
     ) {
@@ -95,6 +98,7 @@ public actor BackgroundAgent {
         self.notes = notes
         self.socket = socket.path
         self.widgetFile = widgetFile?.path
+        self.environment = environment
         self.between = between
         self.patience = patience
     }
@@ -235,6 +239,7 @@ public actor BackgroundAgent {
         process.executableURL = program
         process.arguments = ["daemon", "--in-background", "--while-stdin-open"]
             + (widgetFile.map { ["--widget-file", $0] } ?? [])
+        process.environment = environment
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

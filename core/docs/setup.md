@@ -32,11 +32,12 @@ nobody's own Claude Code runs a build that is being tried out.
 ## For a program that asks the person itself
 
 `pacer setup --json` says what there is and what it would change, and changes nothing. With `--yes` it
-does that and nothing else, and says how things are then. The Mac app's screen is made of this: it
-asks once for each switch, so it always says all of them (`--limits` or `--no-limits`, `--agents` or
-`--no-agents`, `--background-requests` or `--no-background-requests`). The exit codes are those without `--json`, but for 0 where it only looks. Where there
-is no answer at all, the reason is on stderr, as ever. Alerts are not part of it: whoever shows a screen
-asks the system itself and sets [`alerts.on`](settings.md#alerts).
+does that and nothing else, and says how things are then. The Mac app's window for the first time and
+the card "Claude Code" in its Settings are made of this. They ask once for each switch, so they always
+say all of them (`--limits` or `--no-limits`, `--agents` or `--no-agents`, `--background-requests` or
+`--no-background-requests`). The exit codes are those without `--json`, but for 0 where it only looks.
+Where there is no answer at all, the reason is on stderr, as ever. Alerts are not part of it: whoever
+shows a screen asks the system itself and sets [`alerts.on`](settings.md#alerts).
 
 ```json
 {"schemaVersion":1,"version":"0.1.0","claudeCode":"2.1.353",

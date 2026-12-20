@@ -5,9 +5,9 @@ import SwiftUI
 
 /// What runs when somebody logs in: the window's app, and the engine that counts.
 struct StartupCard: View {
-    @Environment(\.openWindow) private var openWindow
+    /// The card of Claude Code's goes by it too.
+    @Binding var engine: BackgroundAgent.Status?
     @State private var loginItem = LoginItemController.Status.unknown
-    @State private var engine: BackgroundAgent.Status?
     @State private var countsInBackground = PacerPreferences.keepCounting()
     @State private var isBusy = false
     @State private var trouble: String?
@@ -35,11 +35,6 @@ struct StartupCard: View {
                     }
                 }
                 TroubleLine(text: trouble)
-                HStack {
-                    Spacer(minLength: 8)
-                    Button(SetupSession.shared.state == .done ? "Set Up Pacer Again…" : "Set Up Pacer…") { openWindow(id: SetupWindow.id) }
-                        .pacerDenseControl()
-                }
             }
         }, footer: {
             Text("Pacer's engine reads what Claude Code writes, and your limits. In the background it starts when you log in and counts while Pacer is closed. Otherwise it counts while Pacer is open, and catches up on what was used in between. At login Pacer opens without a window.")

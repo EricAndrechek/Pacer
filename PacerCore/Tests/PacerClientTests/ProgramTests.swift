@@ -40,6 +40,33 @@ struct ProgramTests {
         #expect(String(decoding: ended.output, as: UTF8.self) == "app telemetry usage off")
     }
 
+    @Test("It is not given what a Claude Code session gave to the app that was opened from it")
+    func environment() {
+        let person = ["PATH": "/usr/bin", "HOME": "/Users/x", "OTEL_LOGS_EXPORTER": "otlp", "CLAUDE_CONFIG_DIR": "/Users/x/work"]
+        // Somebody's own, as from a terminal that is no session.
+        #expect(PacerProgram.environment(of: person) == person)
+        let session = person.merging(["CLAUDECODE": "1", "CLAUDE_CODE_ENABLE_TELEMETRY": "1", "CLAUDE_CODE_SESSION_ID": "abc"]) { $1 }
+        #expect(PacerProgram.environment(of: session)
+                == ["PATH": "/usr/bin", "HOME": "/Users/x", "OTEL_LOGS_EXPORTER": "otlp"])
+    }
+
+    @Test("Why Claude Code does not tell of its requests", arguments: [
+        (#""on":true"#, nil), (#""on":false"#, nil),
+        (#""on":false,"why":"other","name":"OTEL_LOGS_EXPORTER","path":"~/.claude/settings.json""#,
+         .other(name: "OTEL_LOGS_EXPORTER", path: "~/.claude/settings.json")),
+        (#""on":false,"why":"other","name":"OTEL_LOGS_EXPORTER""#, .other(name: "OTEL_LOGS_EXPORTER", path: nil)),
+        (#""on":false,"why":"no-service""#, .noService), (#""on":false,"why":"old""#, .old),
+        (#""on":false,"why":"declined""#, .declined),
+        (#""on":false,"why":"No port is free.""#, .trouble("No port is free.")),
+        (#""on":false,"trouble":"No port is free.""#, .trouble("No port is free.")),
+    ] as [(String, SetupAnswer.Requests.Why?)])
+    func requests(_ said: String, _ why: SetupAnswer.Requests.Why?) async throws {
+        let answer = #"{"requests":{\#(said)},"limits":{"on":true},"agents":{"on":true},"changes":[],"byHand":[]}"#
+        let found = try await program("echo '\(answer)'").lookAtSetup(for: SetupWish(limits: true, agents: true, requests: true))
+        #expect(found.requests?.why == why)
+        #expect(found.requests?.on == said.contains("true"))
+    }
+
     @Test("The statusline's step, which an older program does not say", arguments: [
         ("", nil), (#""statuslineStep":true,"#, true), (#""statuslineStep":false,"#, false),
     ] as [(String, Bool?)])

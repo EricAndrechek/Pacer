@@ -11,7 +11,7 @@ public struct SourceLines: Equatable, Sendable {
         public let state: DoctorAnswer.Check.State
         /// What to type in a terminal.
         public let commands: [String]
-        /// The window that sets Pacer up puts it right, which is what `pacer setup` does there.
+        /// The card "Claude Code" puts it right, which is what `pacer setup` does there.
         public let isForSetup: Bool
     }
 

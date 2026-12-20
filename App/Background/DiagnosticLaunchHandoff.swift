@@ -1,4 +1,5 @@
 import AppKit
+import PacerClient
 import PacerCore
 
 /// The process side of `LaunchHandoff`: how a diagnostic run hands an open
@@ -107,7 +108,7 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: command[0])
         process.arguments = Array(command.dropFirst())
-        process.environment = LaunchMode.environmentForRealLaunch(from: ProcessInfo.processInfo.environment)
+        process.environment = LaunchMode.environmentForRealLaunch(from: PacerProgram.environment())
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         let errors = Pipe()

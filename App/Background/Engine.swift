@@ -5,7 +5,9 @@ import SwiftUI
 
 /// The app's side of the engine: that one runs, and what the window says when none answers.
 enum Engine {
-    static let agent = BackgroundAgent()
+    /// Without what a Claude Code session gives to what it starts: with its `CLAUDE_CONFIG_DIR` the
+    /// engine would count only what is there.
+    static let agent = BackgroundAgent(environment: PacerProgram.environment())
 
     /// At launch, and when the switch "Keep counting in the background" was turned.
     @discardableResult

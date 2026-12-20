@@ -61,8 +61,29 @@ into Claude Code's settings and macOS asks nothing. The link "Show what changes"
 be written, and to which file. What it does is the program's: `pacer setup --json`
 ([`core/docs/setup.md`](../core/docs/setup.md)). "Not Now" leaves Pacer counting while it is open.
 With limits and counting in the background both on, Claude Code also tells the daemon of each request,
-for those that no transcript has. Once all is done the window says so, also while the history is still
+for those that no transcript has. Where that was left out, as somebody has telemetry of their own, the
+window says so at its end and names it. Once all is done the window says so, also while the history is still
 read in: the bar has a percentage (`import.share`), and nobody has to wait for it.
+
+The window is for the first time only: it opens by itself until it was answered, and after "Not Now"
+from the banner of the dashboard. After that each thing it did has its switch in Settings (decided
+2026-12-20: opened a second time, with every switch on already, nobody could tell whether it had changed
+anything). Counting in the background is under Startup, notices under Notifications, the command under
+Command line, and what goes into Claude Code's settings under **Claude Code**: limits, requests, agents
+(`ClaudeCodeCard`, `ClaudeCodeSwitches`).
+
+- A switch there shows how it **is**, by `pacer setup --json`, and not what was once wanted. Pressed, it
+  shows the lines that would go in or out, and only the button below them writes. They are looked at once
+  more before that: where the file has changed meanwhile, the new lines are shown and nothing is written.
+- What was not done says why in a line. Nothing looks done that is not.
+- **Telemetry of the person's own** is left alone. The program sees what is in Claude Code's settings and
+  in its own environment. An app has nothing of a shell's, so the app reads the files that set the shell up
+  (`ShellStartup`, as for the PATH) and does not ask for the lines where one gives an `OTEL_…` variable or
+  `CLAUDE_CODE_ENABLE_TELEMETRY` a value. A file that one of these reads in is not followed.
+- **An app has the environment of whoever opened it.** One opened by a Claude Code session has that
+  session's `CLAUDE…` variables, and the engine once took its telemetry for the person's. So neither the
+  program nor the engine that the app starts is given them (`PacerProgram.environment`), and our scripts
+  open Pacer through `bin/clean-env.sh`.
 
 ## Alerts
 

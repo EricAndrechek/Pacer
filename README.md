@@ -236,10 +236,11 @@ Never your prompts, projects, files or accounts. Turn either off in
 
 ## Removing Pacer
 
-Open **Set Up Pacer Again…** (Settings → General), switch everything off and press
-**Set Up**: that takes Pacer out of your login items, Claude Code's settings and
-the terminal. Then quit it and put it in the Trash. What it kept stays in your
-Library folder until you delete it:
+In **Settings**, switch off **Keep counting in the background** and **Open Pacer at
+login** (General) and the three switches of **Claude Code** (Integrations), and press
+**Remove** at **Command line**: that takes Pacer out of your login items, Claude
+Code's settings and the terminal. Then quit it and put it in the Trash. What it kept
+stays in your Library folder until you delete it:
 
 | In `~/Library` | |
 | --- | --- |

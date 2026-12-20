@@ -50,6 +50,8 @@ struct SetupRender: View {
         var trouble = after
         (trouble.background, trouble.command) = (.needsApproval, .off)
         trouble.program = answer(limits: false, byHand: true)
+        var leftOut = all
+        leftOut.program = answer(limits: true, requests: #"{"on":false,"why":"other","name":"OTEL_LOGS_EXPORTER","path":"~/.claude/settings.json"}"#)
         let failed = [SetupPart.command: "It needs your password once."]
 
         func screen(_ name: String, _ scheme: ColorScheme, _ screen: SetupScreen) -> Case {
@@ -86,6 +88,8 @@ struct SetupRender: View {
             screen("meanwhile", .dark, meanwhile), screen("meanwhile-light", .light, meanwhile),
             screen("all", .light, SetupScreen(stage: .done, choices: .usual, found: all)),
             screen("trouble", .light, SetupScreen(stage: .done, choices: .usual, found: trouble, failed: failed)),
+            screen("left-out", .dark, SetupScreen(stage: .done, choices: .usual, found: leftOut)),
+            screen("left-out-light", .light, SetupScreen(stage: .done, choices: .usual, found: leftOut)),
             Case(name: "changes", width: 420, view: Self(shown: .changes(SetupChanges(answer(limits: false))))),
             Case(name: "changes-light", scheme: .light, width: 420,
                  view: Self(shown: .changes(SetupChanges(answer(limits: false, byHand: true))))),
@@ -96,7 +100,7 @@ struct SetupRender: View {
     }
 
     /// As the program in the app says it.
-    private static func answer(limits: Bool, byHand: Bool = false) -> SetupAnswer {
+    private static func answer(limits: Bool, byHand: Bool = false, requests: String? = nil) -> SetupAnswer {
         let step = #"'~/Library/Application Support/Pacer/bin/pacer-statusline' "#
         var adds = [
             #"\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"#,
@@ -114,7 +118,7 @@ struct SetupRender: View {
         let change = #"{\#(path),"adds":["\#(adds.joined(separator: #"",""#))"],"removes":[],"inFront":"\#(step)"}"#
         let left = #"{\#(path),"why":"it is not JSON that Pacer can read","adds":"\#(adds[0])"}"#
         let text = #"""
-            {"limits":{"on":\#(limits)},"agents":{"on":false},
+            {"limits":{"on":\#(limits)},"agents":{"on":false},"requests":\#(requests ?? #"{"on":\#(limits)}"#),
              "changes":[\#(limits || byHand ? "" : change)],"byHand":[\#(byHand ? left : "")]}
             """#
         do { return try JSONDecoder().decode(SetupAnswer.self, from: Data(text.utf8)) } catch { fatalError("\(error)") }

@@ -8,9 +8,23 @@ public struct PacerProgram: Sendable {
     public let file: URL
     private let environment: [String: String]
 
-    public init(file: URL, environment: [String: String] = ProcessInfo.processInfo.environment) {
+    public init(file: URL, environment: [String: String] = PacerProgram.environment()) {
         self.file = file
         self.environment = environment
+    }
+
+    /// What a program of Pacer's is given of this process's environment: all but what a Claude Code
+    /// session gives to everything that it starts. An app that was opened from one has it too
+    /// (Launch Services passes it on), and the engine would judge by that session: its
+    /// `CLAUDE_CODE_ENABLE_TELEMETRY` was taken for telemetry that the person had set up.
+    ///
+    /// `CLAUDECODE` is in every one that a session started, and in no other, so a `CLAUDE_CONFIG_DIR`
+    /// of the person's own stays.
+    public static func environment(
+        of process: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String: String] {
+        guard process["CLAUDECODE"] != nil else { return process }
+        return process.filter { !$0.key.hasPrefix("CLAUDE") }
     }
 
     public struct Ended: Sendable, Equatable {
