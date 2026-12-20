@@ -311,6 +311,37 @@ fn doctor_says_how_the_service_is_and_setup_mends_it() {
     assert_eq!(mac.doctor()[0].0, "ok");
 }
 
+/// launchd counts every start.
+#[test]
+fn doctor_tells_of_ends_that_nobody_meant() {
+    let mac = Mac::new();
+    mac.text(YES);
+    let end = |how: &str| {
+        let before = mac.process();
+        let mut kill = Command::new("kill");
+        kill.arg(how).arg(&before).status().unwrap();
+        wait_for("the next start", || {
+            let shown = mac.shown().unwrap();
+            shown.contains("\tpid = ") && !shown.contains(&format!("\tpid = {before}\n"))
+        });
+        wait_for("its answer", || mac.doctor()[0].0 == "ok");
+    };
+    for _ in 0..6 {
+        end("-TERM");
+    }
+    assert_eq!(mac.doctor().len(), 1, "{:?}", mac.doctor());
+    for _ in 0..5 {
+        end("-KILL");
+    }
+    let doctor = mac.doctor();
+    assert_eq!(doctor[1].0, "todo", "{doctor:?}");
+    assert_eq!(
+        doctor[1].1,
+        "It ended 5 times in the last day, and nobody had asked it to."
+    );
+    assert!(doctor[1].2[0].contains("daemon.log"), "{doctor:?}");
+}
+
 #[test]
 fn another_daemon_in_the_folder_is_said_and_where_the_log_is() {
     let mac = Mac::new();

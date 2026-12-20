@@ -4,10 +4,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use pacer_api::{About, SOCKET, source_name};
-use pacer_daemon::only_one;
-use pacer_platform_native::SystemWatcher;
+use pacer_daemon::{fell_over, only_one};
 use pacer_platform_native::services::{self, Manager, Service};
-use pacer_ports::{Store, Wake, Watcher};
+use pacer_platform_native::{SystemClock, SystemWatcher};
+use pacer_ports::{Clock, Store, Wake, Watcher};
 use pacer_store_sqlite::SCHEMA;
 use pacer_update::Version;
 
@@ -29,8 +29,8 @@ struct Seen {
     log: String,
 }
 
-/// So often in one login is no accident.
-const MANY_RESTARTS: u32 = 5;
+/// So often in one day is no accident.
+const OFTEN: usize = 5;
 
 pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks: &mut Vec<Check>) {
     let manager = manager();
@@ -67,15 +67,10 @@ pub fn look(here: &Here, pacer: Option<&Pacer>, record: Option<&Record>, checks:
         let commands = commands.chain([differs.for_the_service()]);
         checks.push(commands.fold(check, Check::run));
     }
-    if service.is_running && service.restarts >= MANY_RESTARTS {
-        let times = service.restarts;
-        checks.push(
-            Check::todo(
-                ABOUT,
-                format!("It ended {times} times and was started again."),
-            )
-            .run(&seen.log),
-        );
+    let times = fell_over(&here.data, is_running, SystemClock.now());
+    if (service.is_running || is_in_app()) && times >= OFTEN {
+        let text = format!("It ended {times} times in the last day, and nobody had asked it to.");
+        checks.push(Check::todo(ABOUT, text).run(&seen.log));
     }
     if service.is_loaded && !service.is_enabled {
         checks.push(Check::todo(ABOUT, "It does not start by itself.").run("pacer setup"));

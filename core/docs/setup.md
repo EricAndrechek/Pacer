@@ -178,6 +178,11 @@ without which systemd would say no. Commands need no service and go on.
 No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
 that was started by hand), as the token of a login is in there.
 
+How often the daemon fell over is for itself to say: systemd and launchd count each end alike, also
+one for a new version. Every run writes down when it began, in `daemon.running` in Pacer's folder, and
+takes that out again as it ends for a reason (asked to, or for another program or store in its place).
+What is left in there of the last day are ends that nobody meant, and from five on `pacer doctor` says so.
+
 After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
 does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
 

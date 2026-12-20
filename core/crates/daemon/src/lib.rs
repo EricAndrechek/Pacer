@@ -34,6 +34,7 @@ mod own;
 mod port;
 mod renew;
 mod routes;
+mod runs;
 mod server;
 mod settings;
 #[cfg(test)]
@@ -42,7 +43,7 @@ mod token;
 mod widgets;
 
 pub use alerts::{Alerting, say_alerts};
-pub use door::{Door, OnlyOne, only_one};
+pub use door::Door;
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
 pub use follow::{Follow, follow};
 pub use hub::{Hub, OnDisk, Parts};
@@ -52,6 +53,7 @@ pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};
 pub use routes::{Reply, decoded, reply};
+pub use runs::{OnlyOne, fell_over, only_one};
 pub use server::{GUEST, Server, Standing, endpoints};
 pub use token::{TokenFile, fitting};
 pub use widgets::{Put, keep_widgets};

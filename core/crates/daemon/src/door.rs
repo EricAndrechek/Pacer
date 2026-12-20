@@ -1,9 +1,8 @@
 //! The ways in: a socket in the data folder, and a port for those who want one.
 
-use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -267,28 +266,10 @@ fn is_same(given: &str, token: &str) -> bool {
     given.len() == token.len() && std::hint::black_box(differ) == 0
 }
 
-/// Held by the daemon of a data folder for as long as it runs, however it ends.
-pub struct OnlyOne(#[expect(dead_code)] File);
-
-/// `None` when another daemon runs for this folder.
-///
-/// Not the store's lock: that is for a moment, whenever something is written.
-pub fn only_one(folder: &Path) -> io::Result<Option<OnlyOne>> {
-    let path: PathBuf = folder.join("daemon.running");
-    let mut options = OpenOptions::new();
-    options.create(true).truncate(false).write(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let file = options.open(path)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(OnlyOne(file))),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
