@@ -602,8 +602,8 @@ struct PacerShareListLineLayout: Layout {
     }
 }
 
-/// A list line that opens something: the hover highlight of `HoverRow`,
-/// with the list's own padding so its numbers stay in their columns.
+/// A list line that opens something: lit under the pointer as Finder's and Mail's
+/// rows are, with the arrow kept (a hand is for links), and with the list's own padding so its numbers stay in their columns.
 private struct HoverLine<Content: View>: View {
     let action: () -> Void
     @ViewBuilder let content: () -> Content

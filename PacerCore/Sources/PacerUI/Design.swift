@@ -301,8 +301,7 @@ public struct Chip: View {
 
 // MARK: - Freshness pulse
 
-/// Tiny live-state indicator: a colored dot with a subtle pulsing
-/// halo when "fresh." Used in the sidebar header and dashboard hero.
+/// How fresh the data is, as a colored dot in the toolbar.
 public struct FreshnessPulse: View {
     public enum Freshness: Equatable, Sendable {
         case live      // <2 min
@@ -312,17 +311,6 @@ public struct FreshnessPulse: View {
     }
 
     public let state: Freshness
-    /// Honor the user's "Reduce motion" accessibility preference — the
-    /// repeating halo animation is decorative, the colored dot alone
-    /// communicates freshness just as well without motion.
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Window-visibility tracker. When the main window isn't on
-    /// screen, the TimelineView still kept ticking and re-rendering
-    /// at 12fps — meaningful CPU for a decorative halo with no
-    /// audience. Pausing here drops it to zero work while the user is
-    /// using another app.
-    @State private var visibility = PacerWindowVisibility.shared
-
     public init(state: Freshness) {
         self.state = state
     }
@@ -336,37 +324,13 @@ public struct FreshnessPulse: View {
         }
     }
 
-    private var shouldPulse: Bool {
-        state == .live && !reduceMotion && visibility.isMainWindowVisible
-    }
-
     public var body: some View {
-        // Static colored dot, NO TimelineView, NO animation.
-        //
-        // **Why no halo:** the previous `TimelineView(.animation(12fps))`
-        // halo measured ~25 % MainActor CPU in `sample(1)` when the
-        // main window was open and `state == .live`. The dominant cost
-        // was `[NSWindow updateConstraintsIfNeeded]` →
-        // `[NSToolbarItem _scalableMinSize]` running on every
-        // TimelineView tick — NSToolbarItem's AutoLayout chain
-        // re-validates whenever its hosted SwiftUI subtree rebuilds,
-        // even though FreshnessPulse's external 14×14 frame is fixed
-        // and the scaleEffect was purely a render transform. Going
-        // static eliminates the per-tick AppKit constraint pass while
-        // preserving the colored-dot freshness signal (the toolbar's
-        // accompanying "live" / "3m ago" text label is the primary
-        // signal anyway; the halo was decoration). `_ = visibility`
-        // keeps the `@State` reference alive so the type stays valid
-        // for a future re-introduction via a CALayer-driven animation
-        // that bypasses SwiftUI's per-frame body re-eval.
-        _ = visibility
-        _ = reduceMotion
-        return Circle()
+        // A static dot on purpose: an animation here made `NSToolbarItem` lay the whole toolbar
+        // out on every frame, about a quarter of the main thread while the window was open
+        // (AGENTS.md, "Anti-patterns that hide behind benign SwiftUI/SwiftData APIs").
+        Circle()
             .fill(color)
             .frame(width: 7, height: 7)
-            // Reserve the same 14×14 footprint the prior halo
-            // implementation used so the toolbar pill's layout
-            // doesn't shift across the build.
             .frame(width: 14, height: 14)
     }
 }
@@ -470,41 +434,6 @@ public struct PageScaffold<Trailing: View, Content: View>: View {
             trailing()
         }
         .padding(.bottom, 4)
-    }
-}
-
-// MARK: - Hover row
-
-/// A button-styled row that lights up on hover the way Linear / Things
-/// rows do. Wrap any HStack of cells with this and you get a consistent
-/// list-row interaction model without fighting NSTableView.
-public struct HoverRow<Content: View>: View {
-    public let action: () -> Void
-    @ViewBuilder public let content: () -> Content
-    @State private var hovering = false
-
-    public init(action: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
-        self.action = action
-        self.content = content
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            content()
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(hovering ? Color.primary.opacity(0.06) : Color.clear)
-                )
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        // Arrow cursor (default) — macOS HIG reserves the pointing-hand
-        // for hyperlinks. Native Mac list rows (Finder, Mail, Things)
-        // keep the arrow; the hover background is the affordance.
     }
 }
 

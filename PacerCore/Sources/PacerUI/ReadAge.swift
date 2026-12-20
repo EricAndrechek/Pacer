@@ -10,8 +10,8 @@ import PacerCore
 /// toolbar's freshness pill, the hover on a window's number and the menu
 /// bar's tooltip all go through `string(_:now:)` or `text(_:now:)`.
 ///
-/// **One schedule.** In the app every label is drawn on `Schedule`: the whole
-/// minutes of the wall clock. Every age on screen, and the hover or tooltip
+/// **One schedule.** In the app every label is drawn on `PacerMinuteTimeline`:
+/// the whole minutes of the wall clock. Every age on screen, and the hover or tooltip
 /// beside it, changes at the same instant, once a minute at most, and nothing
 /// ticks per second. A hover (`.help`) or an AppKit tooltip is a plain string
 /// and cannot keep itself current; built on the same instants as the label,
@@ -30,7 +30,7 @@ import PacerCore
 public enum PacerReadAge {
 
     public enum Style: Sendable {
-        /// "3m ago", drawn on `Schedule`.
+        /// "3m ago", drawn on `PacerMinuteTimeline`.
         case short
         /// `Text(date, style: .relative)`: "3 min, 12 sec ago", self-updating.
         case relative
@@ -63,8 +63,8 @@ public enum PacerReadAge {
         }
     }
 
-    /// The age as a `Text`, for a label drawn on `Schedule` with that
-    /// schedule's date as `now`. In the two SwiftUI styles it keeps itself
+    /// The age as a `Text`, for a label drawn on `PacerMinuteTimeline`
+    /// with its date as `now`. In the two SwiftUI styles it keeps itself
     /// current between the schedule's instants.
     public static func text(_ at: Date, now: Date) -> Text {
         switch style {
@@ -117,35 +117,10 @@ public enum PacerReadAge {
         Date(timeIntervalSince1970: ((date.timeIntervalSince1970 / 60).rounded(.down) + 1) * 60)
     }
 
-    /// The one schedule every age label, countdown and the hover beside each
-    /// is drawn on: the moment the view appears, then each whole minute of
-    /// the wall clock. The app's views draw on it through
-    /// `PacerMinuteTimeline`, which holds it while every display sleeps
-    /// (#428); a `TimelineView(PacerReadAge.Schedule())` runs on SwiftUI's
-    /// clock, which nothing can hold.
-    public struct Schedule: TimelineSchedule {
-        public init() {}
-
-        public func entries(from startDate: Date, mode: TimelineScheduleMode) -> Entries {
-            Entries(upcoming: startDate)
-        }
-
-        public struct Entries: Sequence, IteratorProtocol {
-            var upcoming: Date?
-
-            public mutating func next() -> Date? {
-                guard let current = upcoming else { return nil }
-                upcoming = PacerReadAge.nextChange(after: current)
-                return current
-            }
-        }
-    }
 }
 
-/// A label whose words include an age, drawn on `PacerReadAge.Schedule`
-/// (through `PacerMinuteTimeline`, which holds it while every display
-/// sleeps), with
-/// its hover built on the same instant: "read 3m ago", "last sample 3m ago",
+/// A label whose words include an age, drawn on `PacerMinuteTimeline` (which
+/// holds it while every display sleeps), with its hover built on the same instant: "read 3m ago", "last sample 3m ago",
 /// "Last activity 3m ago — Opus 4.7."
 ///
 /// `content` gets the age as a `Text` (`PacerReadAge.text`) and returns the

@@ -16,7 +16,7 @@ public struct ProcessActivity: Sendable, Equatable {
     public var cpu: TimeInterval
     /// Time its threads spent ready to run, on a core or not, summed over them.
     public var runnable: TimeInterval
-    /// Pages brought in from disk: mapped files (the forecast networks) and swap.
+    /// Pages brought in from disk: mapped files and swap.
     public var pageins: UInt64
     /// Bytes read from disk, those pages included.
     public var diskRead: UInt64
@@ -160,7 +160,6 @@ public struct WorkMeter: Sendable {
         public let activity: ProcessActivity
 
         public var verdict: WorkVerdict { .of(wall: wall, awake: awake, activity: activity) }
-        public var awakeMilliseconds: Int { Int(awake * 1000) }
 
         /// What a slow stretch of work sends, in bands: enumerable values, no
         /// exact figures about the Mac (AGENTS.md → Telemetry). Reads the
