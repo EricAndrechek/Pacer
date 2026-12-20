@@ -27,6 +27,8 @@ enum LiveRenderMode {
         case sidebar
         /// The window to send feedback, in each state.
         case feedback
+        /// The first tab, whole.
+        case dashboard
         /// The tabs.
         case history, models
         /// The detail of today, and that of the session that cost the most today: all of it, where
@@ -141,6 +143,8 @@ enum LiveRenderMode {
                     EngineLine()
                 }
                 .background(Color(nsColor: .windowBackgroundColor))))
+        case .dashboard:
+            Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
         case .sidebar, .feedback, .projectSheets:
             nil
         case .history:
@@ -179,6 +183,7 @@ enum LiveRenderMode {
     private static func states(of page: Page) -> [Picture] {
         switch page {
         case .label, .menu, .frame, .models, .day, .session, .project: []
+        case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
         case .history: HistoryRender.states.map { Picture(name: $0.name, width: 1200, view: $0.view) }
         case .sidebar: sidebars
         case .feedback: feedbackWindows

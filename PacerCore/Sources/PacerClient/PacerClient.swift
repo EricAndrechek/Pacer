@@ -54,6 +54,10 @@ public struct PacerClient: Sendable {
         try await answer("/v1/usage", question.parameters)
     }
 
+    public func limits() async throws -> AllLimits {
+        try await answer("/v1/limits")
+    }
+
     public func readings(_ question: ReadingsQuestion) async throws -> Readings {
         try await answer("/v1/limits/readings", question.parameters)
     }

@@ -1,0 +1,209 @@
+import Foundation
+import PacerClient
+import PacerCore
+import PacerUI
+
+/// How full each limit is and how it came to that: the card "Rate-limit pace".
+///
+/// What depends on the clock is asked of it with the moment, as nothing tells that a minute went
+/// by: where an even pace would be, that a limit ran out, how far the line goes.
+public struct PaceCard: Equatable, Sendable {
+    /// Nil for all accounts.
+    public let scope: String?
+    /// The one that is logged in first.
+    public private(set) var accounts: [Account]
+
+    public struct Account: Equatable, Sendable, Identifiable {
+        /// Empty where nobody knows whose the limits are.
+        public let id: String
+        public let name: String
+        public let plan: String?
+        public let isSignedIn: Bool
+        public internal(set) var limits: [Limit]
+
+        let loginEnded: Bool
+        let lastUsedAt: Date?
+
+        public var readAt: Date? { limits.compactMap(\.readAt).max() }
+
+        /// The login ran out while nobody used the account. Whoever used it since the last reading
+        /// is about to renew it, and between two readings there is nothing to say.
+        public func isPaused(at now: Date) -> Bool {
+            guard loginEnded, let readAt, now.timeIntervalSince(readAt) >= 10 * 60 else { return false }
+            return lastUsedAt.map { $0 <= readAt } ?? true
+        }
+    }
+
+    /// A limit of an account, with what its column draws.
+    public struct Limit: Equatable, Sendable, Identifiable {
+        /// Of all columns, as two accounts have the same limits.
+        public let id: String
+        public let name: String
+        /// From one reset to the next, in seconds.
+        public let duration: TimeInterval
+        /// Of some models, and not of everything.
+        public let isScoped: Bool
+        /// Nil when nobody ever read it.
+        public let used: Double?
+        public let readAt: Date?
+        /// Nil while nothing is used, when no window is running.
+        public let resetsAt: Date?
+        /// The one of those of some models that binds now.
+        public let isActive: Bool
+        public let severity: Severity?
+        /// Others are read, and this one is not any more.
+        public internal(set) var isStale = false
+        /// Why, where that is known.
+        public internal(set) var whyStale: String?
+
+        let burnPerHour: Double?
+        /// As far as it was read.
+        let line: PaceChartView.Data?
+
+        public func cycle(at now: Date) -> DisplayCycle? {
+            resetsAt.map { DisplayCycle.resolve(resetsAt: $0, duration: duration, now: now) }
+        }
+
+        /// The line up to `now`. A limit that ran out has none.
+        public func line(at now: Date) -> PaceChartView.Data? {
+            cycle(at: now)?.isAwaiting == false ? line?.reaching(now) : nil
+        }
+
+        /// "+16%/hr", while it goes up and is still read.
+        public func burn(at now: Date) -> String? {
+            guard let burnPerHour, burnPerHour >= 0.05, !isStale, let readAt,
+                  now.timeIntervalSince(readAt) <= 30 * 60, cycle(at: now)?.isAwaiting == false else { return nil }
+            return String(format: burnPerHour >= 9.95 ? "+%.0f%%/hr" : "+%.1f%%/hr", burnPerHour)
+        }
+    }
+
+    /// That the server itself calls a limit close, and in which color that is said.
+    public struct Severity: Equatable, Sendable {
+        public let word: String
+        public let band: UsageBand
+
+        /// Nil for a word that says nothing is wrong, and for one that nobody here knows.
+        init?(_ word: String?, used: Double) {
+            switch word?.lowercased() {
+            case "warning", "warn", "elevated", "approaching", "near_limit":
+                band = UsageBand(percentage: max(used, 75))
+            case "critical", "exceeded", "blocked", "hard", "over_limit", "throttled":
+                band = .red
+            default: return nil
+            }
+            self.word = word?.lowercased() ?? ""
+        }
+    }
+
+    public var hasReading: Bool { accounts.contains { $0.limits.contains { $0.used != nil } } }
+    public var hasScoped: Bool { accounts.contains { $0.limits.contains(where: \.isScoped) } }
+
+    // MARK: - Asking
+
+    /// Further behind than this of what was read last of anybody, an account is not read any more:
+    /// each is asked about every ten minutes.
+    private static let longestLag: TimeInterval = 15 * 60
+
+    public init(_ daemon: PacerClient, scope: String?, now: Date = PacerClock.now) async throws {
+        self.scope = scope
+        let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
+        let limits = try await daemon.limits().accounts
+        // Two accounts' limits do not add up, so all of them means each.
+        let shown = known.filter { scope == nil || $0.id == scope }
+        accounts = []
+        for account in shown.isEmpty ? [nil] : shown.map(Optional.some) {
+            let its = limits.first { $0.account == account?.id }
+            accounts.append(try await Self.read(daemon, account, its, now: now))
+        }
+        if accounts.count > 1 { markStale() }
+    }
+
+    private static func read(
+        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?, now: Date
+    ) async throws -> Account {
+        let items = its?.limits.items ?? MenuBarWindows.unread
+        let lines = try await lines(of: items, daemon, account: account?.id, now: now)
+        let windows = Dictionary((its?.limits.windows ?? []).map { ($0.identity, $0) }) { first, _ in first }
+        let limits = items.map { item in
+            let window = windows[item.key]
+            return Limit(
+                id: "\(account?.id ?? "")|\(item.key)", name: item.displayName, duration: item.duration,
+                isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
+                resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
+                severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
+                whyStale: its?.trouble?.sentence, burnPerHour: window?.recentBurnPercentPerHour, line: lines[item.key])
+        }
+        return Account(
+            id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
+            isSignedIn: account?.isActive ?? false, limits: limits,
+            loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+    }
+
+    /// How the windows that run filled, by identity. Those of one length are asked together, as
+    /// a week of readings of a window of five hours is a lot that nobody draws.
+    private static func lines(
+        of items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, now: Date
+    ) async throws -> [String: PaceChartView.Data] {
+        var lines: [String: PaceChartView.Data] = [:]
+        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }
+        for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
+            let from = items.compactMap(\.resetsAt).min().map { $0.addingTimeInterval(-duration) } ?? now
+            // So that no gap is hidden in a stretch.
+            let stretch = min(duration / Double(PaceChartView.Data.plotPointCap), ReadingCoverage.maxGap * 0.8)
+            let answer = try await daemon.readings(ReadingsQuestion(
+                from: .at(from), account: account, windows: items.map(\.key), stretch: max(1, Int(stretch))))
+            for item in items {
+                guard let used = item.usedPercentage, let resetsAt = item.resetsAt, let readAt = item.sampledAt
+                else { continue }
+                lines[item.key] = .cycle(
+                    of: answer.line(of: item.key), usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
+            }
+        }
+        return lines
+    }
+
+    private mutating func markStale() {
+        guard let newest = accounts.compactMap(\.readAt).max() else { return }
+        for account in accounts.indices {
+            for limit in accounts[account].limits.indices {
+                guard let readAt = accounts[account].limits[limit].readAt else { continue }
+                accounts[account].limits[limit].isStale = newest.timeIntervalSince(readAt) > Self.longestLag
+            }
+        }
+    }
+}
+
+extension Readings {
+    /// Those of one window. One that a session drew again without saying of when it is can be older
+    /// than it was heard, so it counts only where it says that more is used than was known.
+    func line(of window: String) -> [PaceReading] {
+        var line: [PaceReading] = []
+        for reading in readings where reading.window == window {
+            if reading.undated == true, let last = line.last, reading.usedPercent <= last.percent { continue }
+            line.append(PaceReading(at: reading.at, percent: reading.usedPercent, resetsAt: reading.resetsAt))
+        }
+        return line
+    }
+}
+
+/// What each account was used for, ever: "12,431 turns · 3 Jun – 9 Sep". By id.
+///
+/// Not in `PaceCard`: this changes with every request, and the limits do not.
+public struct AccountsUsed: Equatable, Sendable {
+    public let byId: [String: String]
+
+    public init(_ daemon: PacerClient, calendar: Calendar = .current) async throws {
+        let rows = try await daemon.usage(UsageQuestion(by: [.account])).rows
+        let said = rows.compactMap { row in row.account.map { ($0, Self.sentence(row, calendar)) } }
+        byId = Dictionary(said) { first, _ in first }
+    }
+
+    private static func sentence(_ row: Usage.Row, _ calendar: Calendar) -> String {
+        let turns = "\(row.requests.formatted()) turns"
+        guard let first = row.firstAt, let last = row.lastAt else { return turns }
+        let style = Date.FormatStyle(timeZone: calendar.timeZone).day().month(.abbreviated)
+        let days = calendar.isDate(first, inSameDayAs: last)
+            ? last.formatted(style) : "\(first.formatted(style)) – \(last.formatted(style))"
+        return "\(turns) · \(days)"
+    }
+}

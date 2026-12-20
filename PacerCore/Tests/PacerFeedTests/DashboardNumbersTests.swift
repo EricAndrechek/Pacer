@@ -1,0 +1,190 @@
+import Foundation
+import PacerClient
+import PacerCore
+@testable import PacerFeed
+import PacerTestSandbox
+import PacerUI
+import Testing
+
+/// The dashboard's numbers about use: what happens, today, and the days before.
+@Suite struct DashboardNumbersTests {
+    private static let now = Say.at("15 20:00")
+    private static let opus = #""model":"claude-opus-5-5""#
+    private static let haiku = #""model":"claude-haiku-4-5""#
+
+    // MARK: - Today, whole
+
+    private func today(_ rows: [String]) async throws -> Asked<TodaysParts> {
+        try await Asked({ $0.answer(body: Say.usage(rows)) }) {
+            try await TodaysParts($0, account: "acme", now: Self.now, calendar: Say.calendar)
+        }
+    }
+
+    private static func hour(_ hour: String, _ model: String, cost: Double?) -> String {
+        Say.row(#""at":"\#(Say.iso("15 \(hour):00"))",\#(model)"#, cost: cost)
+    }
+
+    @Test func oneAnswerIsTheDayItsHoursAndItsModels() async throws {
+        let asked = try await today([
+            Self.hour("09", Self.opus, cost: 2), Self.hour("09", Self.haiku, cost: 0.5),
+            Self.hour("14", Self.opus, cost: 4),
+        ])
+        #expect(asked.questions == ["/v1/usage?from=2026-10-15&grain=hour&by=model&account=acme"])
+        let today = asked.value
+        #expect(today.day == "2026-10-15")
+        #expect(today.whole.total == 6.5)
+        #expect(today.whole.tokens.all == 3000)
+        #expect(today.hours.map(\.id) == PacerChartBucket.allHourKeys)
+        #expect(today.hours.filter { $0.total > 0 }.map(\.id) == ["09", "14"])
+        #expect(today.hours.reduce(0) { $0 + $1.total } == today.whole.total)
+        #expect(today.peakHour == 14)
+        let models = Dictionary(uniqueKeysWithValues: today.models.map { ($0.id, $0.cost) })
+        #expect(models == ["claude-opus-5-5": 6, "claude-haiku-4-5": 0.5])
+    }
+
+    @Test func aModelWithoutAPriceHasTheMarkAlsoWhenOneOfItsHoursHasAPrice() async throws {
+        let models = try await today([
+            Self.hour("09", Self.opus, cost: 2), Self.hour("10", Self.opus, cost: nil),
+        ]).value.models
+        #expect(models.map(\.cost) == [2])
+        #expect(models.map(\.pricePendingModels) == [["claude-opus-5-5"]])
+        #expect(models.map(\.tokens.all) == [2000])
+    }
+
+    @Test func aDayWithoutUseIsEmptyAndHasNoPeak() async throws {
+        let today = try await today([]).value
+        #expect(today.isEmpty)
+        #expect(today.peakHour == nil)
+        #expect(today.models.isEmpty)
+    }
+
+    /// The chart writes the cost on the later one of two, and the chip names the same.
+    @Test func ofTwoHoursThatCostTheSameTheLaterIsThePeak() async throws {
+        let today = try await today([Self.hour("09", Self.opus, cost: 2), Self.hour("11", Self.opus, cost: 2)]).value
+        #expect(today.peakHour == 11)
+    }
+
+    // MARK: - The days before
+
+    @Test func aMonthOfDaysHasTheWeekAndTheOneBefore() async throws {
+        func day(_ date: String, _ model: String, cost: Double) -> String {
+            Say.row(#""date":"\#(date)",\#(model)"#, cost: cost)
+        }
+        let rows = [
+            day("2026-09-16", Self.opus, cost: 32), day("2026-10-01", Self.opus, cost: 16),
+            day("2026-10-02", Self.opus, cost: 1), day("2026-10-08", Self.opus, cost: 2),
+            day("2026-10-09", Self.opus, cost: 4), day("2026-10-09", Self.haiku, cost: 4),
+            day("2026-10-15", Self.opus, cost: 8),
+        ]
+        let asked = try await Asked({ $0.answer(body: Say.usage(rows)) }) {
+            try await LastDays($0, account: nil, now: Self.now, calendar: Say.calendar)
+        }
+        #expect(asked.questions == ["/v1/usage?from=2026-09-16&grain=day&by=model"])
+        let last = asked.value
+        #expect(last.costUSD == 67)
+        #expect(last.days.count == 6)
+        #expect(last.thisWeek.costUSD == 16)
+        #expect(last.thisWeek.activeDays == 2)
+        #expect(last.thisWeek.tokens == 3000)
+        #expect(last.thisWeek.costPerMillionTokens.map { abs($0 - 16 / 0.003) < 1e-6 } == true)
+        #expect(last.weekBefore.costUSD == 3)
+        #expect(last.weekBefore.activeDays == 2)
+    }
+
+    @Test func aWeekWithoutUseHasNoPriceForAMillionTokens() async throws {
+        let last = try await Asked({ $0.answer(body: Say.usage([])) }) {
+            try await LastDays($0, account: nil, now: Self.now, calendar: Say.calendar)
+        }.value
+        #expect(last.thisWeek.costPerMillionTokens == nil)
+        #expect(last.thisWeek.activeDays == 0)
+    }
+
+    // MARK: - Now
+
+    private func happening(_ answer: @escaping @Sendable (FakeDaemon.Request) -> String) async throws -> Asked<HappeningNow> {
+        try await Asked({ $0.answer(body: answer($0)) }) {
+            try await HappeningNow($0, .init(account: nil, minute: Self.now))
+        }
+    }
+
+    private static func used(_ model: String, _ session: String, last: String, cost: Double) -> String {
+        Say.row(#"\#(model),"session":"\#(session)","lastAt":"\#(Say.iso("15 \(last)"))""#, requests: 3, cost: cost)
+    }
+
+    @Test func theSessionThatWasUsedLastIsTheOneThatRuns() async throws {
+        let asked = try await happening { request in
+            if request.number == 0 {
+                return Say.usage([
+                    Self.used(Self.haiku, "s1", last: "19:20", cost: 1), Self.used(Self.opus, "s2", last: "19:55", cost: 2),
+                ])
+            }
+            let whole = #""session":"s2","project":"p","firstAt":"\#(Say.iso("15 17:55"))","lastAt":"\#(Say.iso("15 19:55"))""#
+            return Say.usage([Say.row(whole, cost: 40)], more: """
+            ,"projects":[{"id":"p","name":"site"}],"sessions":[{"id":"s2","model":"claude-opus-5-5","project":"p"}]
+            """)
+        }
+        #expect(asked.questions == [
+            "/v1/usage?from=2026-10-15T19:00:00Z&grain=all&by=model,session",
+            "/v1/usage?grain=all&by=session&session=s2",
+        ])
+        let now = asked.value
+        #expect(now.costUSD == 3)
+        #expect(now.requests == 6)
+        #expect(now.last == .init(at: Say.at("15 19:55"), model: "claude-opus-5-5"))
+        let session = try #require(now.running(at: Self.now))
+        #expect(session.project == "site")
+        #expect(session.costUSD == 40)
+        #expect(session.length == "2.0 hr")
+        #expect(now.isLive(at: Self.now))
+        // Ten minutes without anything, and it is over, without asking again.
+        #expect(now.running(at: Say.at("15 20:05")) == nil)
+        #expect(!now.isLive(at: Say.at("15 20:05")))
+    }
+
+    @Test func withoutUseInTheLastHourItSaysWhenTheLastWas() async throws {
+        let asked = try await happening { request in
+            request.number == 0 ? Say.usage([]) : Say.usage([
+                Say.row(#"\#(Self.haiku),"lastAt":"\#(Say.iso("12 10:00"))""#),
+                Say.row(#"\#(Self.opus),"lastAt":"\#(Say.iso("13 10:00"))""#),
+            ])
+        }
+        #expect(asked.questions.count == 2)
+        #expect(asked.value.last == .init(at: Say.at("13 10:00"), model: "claude-opus-5-5"))
+        #expect(asked.value.session == nil)
+        #expect(asked.value.tokens == 0)
+    }
+
+    @Test func afterAWeekWithoutUseItLooksThroughAllOfIt() async throws {
+        let asked = try await happening { _ in Say.usage([]) }
+        #expect(asked.questions == [
+            "/v1/usage?from=2026-10-15T19:00:00Z&grain=all&by=model,session",
+            "/v1/usage?from=2026-10-08T20:00:00Z&grain=all&by=model", "/v1/usage?grain=all&by=model",
+        ])
+        #expect(asked.value.last == nil)
+    }
+
+    @Test func aShortSessionIsInMinutes() {
+        func length(_ last: String) -> String {
+            HappeningNow.Session(id: "s", project: "p", costUSD: 1, firstAt: Say.at("15 19:00"), lastAt: Say.at(last)).length
+        }
+        #expect(length("15 19:00") == "1 min")
+        #expect(length("15 19:25") == "25 min")
+        #expect(length("15 20:24") == "1.4 hr")
+    }
+
+    // MARK: - Today, as one number
+
+    private func budget(_ value: String) async throws -> Double? {
+        try await Asked({ request in
+            let isSetting = request.path.hasPrefix("/v1/settings")
+            request.answer(body: isSetting ? #"{"name":"alert.day_cost","here":false,"value":\#(value)}"#
+                : Say.usage([Say.row(Self.opus, cost: 12)]))
+        }) { try await TodaysSum($0, account: nil, now: Self.now) }.value.budgetUSD
+    }
+
+    @Test func theBudgetIsTheAlertsAsLongAsThatOneIsOn() async throws {
+        #expect(try await budget(#"{"on":true,"usd":80}"#) == 80)
+        #expect(try await budget(#"{"on":false,"usd":80}"#) == nil)
+        #expect(try await budget(#"{"on":true,"usd":0}"#) == nil)
+    }
+}

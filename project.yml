@@ -105,22 +105,11 @@ targets:
           # Still on the old store, and so not built: each stays where it is until the package
           # that rewrites it takes its line off this list, which then is gone
           # (docs/mac-app-design.md, "The order of work").
-          - "Views/DashboardView.swift"                     # dashboard
-          - "Views/NowStrip.swift"                          # dashboard
-          - "Views/PaceChartCard.swift"                     # dashboard
-          - "Views/DailyCostChartCard.swift"                # dashboard
-          - "Views/PerModelTodayCard.swift"                 # dashboard
-          - "Views/TodayTimelineCard.swift"                 # dashboard
-          - "Views/TodayDetailsCard.swift"                  # dashboard
-          - "Views/WeeklyComparisonCard.swift"              # dashboard
           - "Views/SettingsView.swift"                      # settings
           - "Background/AdminShell.swift"                   # settings
           - "Views/WelcomeCard.swift"                       # setup
           - "AppIntents/PacerAppIntents.swift"              # App Intents
           - "Export/CSVExporter.swift"                      # export
-          - "Share/ChartImageRenderer.swift"                # share
-          - "Share/ChartShareSheet.swift"                   # share
-          - "Share/ShareCard.swift"                         # share
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The widgets' views, for what draws them off-screen: `make render-live PAGES=widgets` and

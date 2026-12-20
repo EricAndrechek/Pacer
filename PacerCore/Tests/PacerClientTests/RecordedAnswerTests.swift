@@ -27,6 +27,9 @@ import Testing
         #expect(now.limits.windows.map(\.identity).prefix(2) == ["five_hour", "seven_day"])
         #expect(now.limits.fiveHour?.usedPercent == 37)
         #expect(now.limits.fiveHour?.resetsAt == date("2026-10-15T21:00:00Z"))
+        // As the server said it of the windows of one model.
+        #expect(now.limits.scoped?.first?.isActive == false)
+        #expect(now.limits.scoped?.first?.severity == "normal")
         #expect(now.cost.todayUSD > 0)
         #expect(now.session?.project == "site")
     }
@@ -107,6 +110,16 @@ import Testing
         let answer = try await client.usage(UsageQuestion())
         #expect(answer.projects?.first?.name == "site")
         #expect(answer.sessions?.first?.id == "s-busy")
+    }
+
+    @Test func theLimitsOfEveryAccount() async throws {
+        let (client, daemon) = try client(of: Self.screens.appending(path: "limits.json"))
+        defer { daemon.stop() }
+        let answer = try await client.limits()
+        #expect(daemon.questions == ["/v1/limits"])
+        #expect(answer.accounts.map(\.limits.windows.count) == [3, 2])
+        #expect(answer.accounts.first?.account?.hasPrefix("aaaa") == true)
+        #expect(answer.accounts.first?.limits.sevenDay?.lengthSeconds == 604_800)
     }
 
     @Test func theReadings() async throws {

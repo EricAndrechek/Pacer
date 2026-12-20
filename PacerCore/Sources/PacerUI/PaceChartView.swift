@@ -31,8 +31,8 @@ public struct PaceChartView: View {
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
             public let value: Double
-            /// Pacer wasn't reading between the previous point and this one
-            /// (`ReadingCoverage.isGap`, #423): the line breaks here and
+            /// Pacer wasn't reading between the previous point and this one, and the limit
+            /// moved meanwhile (`ReadingCoverage.hidesChange`, #423): the line breaks here and
             /// nothing is drawn across the gap. Set by `PaceChartView.Data.cycle`
             /// on the raw readings, before they are decimated, because a
             /// decimated neighbour can sit further away than a reading was.
@@ -392,11 +392,12 @@ public extension PaceChartView.Data.Point {
     }
 
     /// `points` (sorted ascending) with `gapBefore` set wherever consecutive
-    /// readings are a `ReadingCoverage` gap apart. Call on raw readings, before
+    /// readings hide a change between them (`ReadingCoverage`). Call on raw readings, before
     /// any decimation.
     static func markingGaps(_ points: [PaceChartView.Data.Point]) -> [PaceChartView.Data.Point] {
         points.enumerated().map { i, p in
-            let gap = i > 0 && ReadingCoverage.isGap(from: points[i - 1].time, to: p.time)
+            let gap = i > 0 && ReadingCoverage.hidesChange(
+                from: (points[i - 1].time, points[i - 1].value), to: (p.time, p.value))
             return gap == p.gapBefore ? p : .init(time: p.time, value: p.value, gapBefore: gap)
         }
     }

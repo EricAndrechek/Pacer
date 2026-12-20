@@ -30,6 +30,10 @@ APP="${PACER_RENDER_APP:-/Applications/Pacer.app}"
 BIN="$APP/Contents/MacOS/Pacer"
 
 [ -x "$BIN" ] || { echo "no Pacer at $BIN — run 'make install' first, or name one with APP="; exit 1; }
+# An app from before the daemon does not know PACER_SOCKET: it would draw the numbers of the person
+# at this Mac where an invented history was meant.
+[ -x "$APP/Contents/MacOS/pacerd" ] || { echo "$APP is from before the daemon. Build one with 'make verify' and name it with APP="; exit 1; }
+[ -z "${PACER_SOCKET:-}" ] || [ -n "${PACER_RENDER_APP:-}" ] || { echo "PACER_SOCKET without APP=: name the app that is to draw"; exit 1; }
 
 mkdir -p "$OUT"
 # Or the last run's would be listed as this one's. Only this script's own (live-<page>-<scope>):
