@@ -1,6 +1,6 @@
 import Foundation
 
-/// When the daily check-in (`DailyCheckIn.runIfDue`) is due: once per local
+/// When the daily check-in (`CheckInSender`) is due: once per local
 /// day, and again when the app's release changed since the last one.
 ///
 /// **Why the release too**: a Mac that checked in on the old version keeps
@@ -17,7 +17,7 @@ public enum CheckInSchedule {
         case version
     }
 
-    /// The defaults keys `DailyCheckIn` stores beside each other, before the
+    /// The defaults keys `CheckInSender` stores beside each other, before the
     /// work, so a check-in is never started twice.
     public static let lastDayKey = "pacer.telemetry.checkin.lastDay"
     public static let lastReleaseKey = "pacer.telemetry.checkin.lastRelease"

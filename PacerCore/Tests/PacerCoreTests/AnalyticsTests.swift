@@ -27,9 +27,9 @@ struct AnalyticsTests {
     @Test("a fixture full of ids, paths, emails and tokens comes out clean")
     func fixtureClean() throws {
         let attributes: Telemetry.Attributes = [
-            "settings.cost_mode": .string("auto"),
+            "settings.time_range": .string("30d"),
             "accounts.count": .int(2),
-            "collections.count": .int(CheckInFields.collectionsBand(3)),
+            "collections.count": .int(3),
             "note": .string("failed at \(Self.fakePath) for \(Self.fakeEmail)"),
             "account": .string(Self.fakeAccountId),
             "dir": .string("~/.claude/projects/\(Self.fakeProjectDir)/x.jsonl"),
@@ -50,7 +50,7 @@ struct AnalyticsTests {
         }
         let props = try #require(AnalyticsPayload.item(event, context: context, home: home)["properties"] as? [String: Any])
         for key in ["email", "account_id", "env.path", "project"] { #expect(props[key] == nil) }
-        #expect(props["settings.cost_mode"] as? String == "auto")
+        #expect(props["settings.time_range"] as? String == "30d")
         #expect(props["accounts.count"] as? Int == 2)
         #expect(props["collections.count"] as? Int == 3)
         #expect((props["$set"] as? [String: Any])?["org_id"] == nil)

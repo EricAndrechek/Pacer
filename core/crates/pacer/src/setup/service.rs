@@ -61,7 +61,7 @@ pub fn manager() -> Manager {
 
 /// Whether this program is a part of the Mac app, which then starts the service itself.
 pub fn is_in_app() -> bool {
-    cfg!(target_os = "macos") && own_path().is_ok_and(|program| pacer_update::is_in_app(&program))
+    cfg!(target_os = "macos") && crate::update::is_in_app()
 }
 
 /// The unit's file, and what it is to hold.

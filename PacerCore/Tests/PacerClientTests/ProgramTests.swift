@@ -32,6 +32,23 @@ struct ProgramTests {
             """)
     }
 
+    /// Or it would take the app's word about its switches for that of somebody at a terminal
+    /// (`core/docs/reports.md`, "In the Mac app").
+    @Test("It knows that the app asks")
+    func whoAsks() async throws {
+        let ended = try await program(#"printf '%s' "$PACER_ASKED_BY $*""#).run(["telemetry", "usage", "off"])
+        #expect(String(decoding: ended.output, as: UTF8.self) == "app telemetry usage off")
+    }
+
+    @Test("The statusline's step, which an older program does not say", arguments: [
+        ("", nil), (#""statuslineStep":true,"#, true), (#""statuslineStep":false,"#, false),
+    ] as [(String, Bool?)])
+    func step(_ said: String, _ has: Bool?) async throws {
+        let answer = #"{\#(said)"limits":{"on":true},"agents":{"on":true},"changes":[],"byHand":[]}"#
+        let found = try await program("echo '\(answer)'").lookAtSetup(for: SetupWish(limits: true, agents: true))
+        #expect(found.statuslineStep == has)
+    }
+
     @Test("One that says no JSON says why, and one that is not there is known")
     func troubles() async throws {
         let wish = SetupWish(limits: true, agents: true)

@@ -2,8 +2,8 @@ import Foundation
 import Synchronization
 
 /// The install's descriptive, slow-changing profile (Mac model, plan tiers,
-/// account and client counts, install date, widgets, settings summaries,
-/// toggles, version), carried on every PostHog event as `$set`.
+/// account counts, install date, widgets, settings summaries, how it is set
+/// up, toggles, version), carried on every PostHog event as `$set`.
 ///
 /// Why: person data used to arrive only through `daily_checkin`, sent within
 /// about 30 s of the first launch of a day or version. An event sent before
@@ -11,12 +11,11 @@ import Synchronization
 /// dropped, described nobody. The check-in stays the backstop and the only
 /// carrier of everything that must not repeat.
 ///
-/// **Only these keys, never more** (`keys`). Per-day tallies, counters,
-/// forecast accuracy, usage bands, `cli.*` and `refreshes.*` stay on the
-/// check-in: repeated on every event they would double count, and most need
-/// store reads that must never run per click (AGENTS.md, "Hot paths stay
-/// hot"). Every key here is already sent by the check-in, so no new kind of
-/// data leaves.
+/// **Only these keys, never more** (`keys`). Per-day tallies, counters, usage
+/// bands and `refreshes.*` stay on the check-in: repeated on every event they
+/// would double count, and most are asked of the daemon, which must never
+/// happen per click (AGENTS.md, "Hot paths stay hot"). Every key here is
+/// already sent by the check-in, so no new kind of data leaves.
 ///
 /// **Cost per event**: the saved profile is read from disk once and cached in
 /// memory; a stamp is a dictionary merge. The check-in refreshes it through
@@ -32,16 +31,16 @@ public final class AnalyticsProfile: Sendable {
         "env.model", "env.model_name",
     ]
 
-    /// Known only once the check-in has gathered them (store, accounts,
-    /// widgets, clients, install date): saved by it, replayed from disk.
+    /// Known only once the check-in has gathered them (accounts, widgets,
+    /// install date, setup): saved by it, replayed from disk.
     public static let savedKeys: Set<String> = [
         "accounts.count", "accounts.plans",
         "install.first_seen", "install.age_days",
-        "clients.cli_count", "clients.desktop_count", "clients.profile_count",
         "widgets.count", "widgets.installed",
         "settings.menu_bar_chips", "settings.menu_bar_scoped_chips", "settings.menu_bar_icon_style",
-        "settings.api_server_on", "settings.notifications_on", "settings.cost_mode",
-        "settings.desktop_credentials_on", "settings.switcher_on", "settings.skill_delivery",
+        "settings.api_server_on", "settings.notifications_on", "settings.skill_delivery",
+        "setup.state", "setup.background", "setup.old_history",
+        "setup.readings_plugin", "setup.agents_plugin", "setup.statusline_step",
         "lifecycle.login_item",
     ]
 

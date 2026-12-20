@@ -366,12 +366,22 @@ fn a_program_in_an_app_leaves_the_service_to_it() {
     let mut mac = Mac::new();
     mac.program = mac.home.path("Acme.app/Contents/MacOS/pacer");
     put_program(Path::new(PACER), &mac.program);
-    let said = mac.text(YES);
-    assert!(said.contains("this program is part of an app"), "{said}");
+    let text = mac.text(YES);
+    assert!(text.contains("this program is part of an app"), "{text}");
     assert!(!mac.agents().exists() && mac.shown().is_none());
     assert!(mac.home.path(".claude/settings.json").exists());
     let doctor = mac.doctor();
     assert!(doctor[0].1.contains("The app that"), "{doctor:?}");
+
+    // As people type it: a link to it that the shell finds.
+    let link = mac.home.path("bin/pacer");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&mac.program, &link).unwrap();
+    let path = mac.path(&format!("{}:", mac.home.path("bin").display()));
+    mac.program = link;
+    let (code, text) = said(&mac.command(YES).env("PATH", &path).output().unwrap());
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!mac.agents().exists() && mac.shown().is_none(), "{text}");
 }
 
 #[test]

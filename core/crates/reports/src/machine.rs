@@ -14,6 +14,9 @@ pub struct Machine {
     pub processor: Processor,
     pub libc: Libc,
     pub kind: Kind,
+    /// Of the Mac app that this program is a part of, whose releases it comes with.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<Version>,
 }
 
 impl Machine {
@@ -33,6 +36,7 @@ impl Machine {
                 ("linux", Some(false)) => "metal",
                 (kind, _) => kind,
             }),
+            app_version: None,
         }
     }
 
