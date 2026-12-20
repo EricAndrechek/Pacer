@@ -504,7 +504,9 @@ check "the bundle in /Applications is ${NEW_VERSION}, build ${NEW_BUILD}" \
     test "$(plist CFBundleShortVersionString)|$(plist CFBundleVersion)" = "${NEW_VERSION}|${NEW_BUILD}"
 check "it is validly signed by Developer ID" quiet_signed
 check "it is notarized (spctl)" bash -c "v=\$(spctl -a -vv '${APP}' 2>&1); echo \"\$v\"; echo \"\$v\" | grep -q 'source=Notarized Developer ID'"
-check "its ticket is stapled (stapler validate)" xcrun stapler validate "${APP}"
+# The ticket is stapled to the DMG, which covers the app inside (release.yml, "Sign + notarize DMG"); the
+# app itself has none, and macOS asks Apple about it (spctl above).
+check "the DMG it came from has its ticket stapled (stapler validate)" xcrun stapler validate "${NEW_DMG}"
 check "the app runs" test -n "$(pids_of Pacer)"
 check "the engine answers: $(healthz | head -1)" bash -c "curl -s -m 5 --unix-socket '${SOCKET}' http://localhost/healthz | grep -q '^ok'"
 check "the engine is the new app's own program" bash -c "ps -axo command= | grep -F '${APP}/Contents/MacOS/pacerd' | grep -qv grep"
@@ -537,9 +539,14 @@ crash_reports() {
     local found
     found="$(find "${HOME}/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -maxdepth 2 -type f \
         \( -name 'Pacer*' -o -name 'pacerd*' -o -name 'Sparkle*' -o -name 'Autoupdate*' -o -name 'Updater*' \) \
-        -newer "${WORK}/began" 2>/dev/null)"
+        ! -name '*.diag' -newer "${WORK}/began" 2>/dev/null)"
     [ -z "${found}" ] || { echo "${found}"; return 1; }
 }
+# A .diag is a resource report (CPU or disk writes), not a crash; it is told, with its head.
+while IFS= read -r file; do
+    echo "  resource report: ${file}"; head -n 12 "${file}" | sed 's/^/    | /'
+done < <(find "${HOME}/Library/Logs/DiagnosticReports" /Library/Logs/DiagnosticReports -maxdepth 2 -type f \
+    -name '*.diag' -newer "${WORK}/began" 2>/dev/null)
 check "no crash report of Pacer, pacerd, the widgets or the updater" crash_reports
 check "no [Hang] in the app's log since the update" bash -c \
     "! tail -n +${HANGS_AT} '${APP_LOG}' 2>/dev/null | grep -F '[Hang]'"
