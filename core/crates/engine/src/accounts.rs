@@ -8,6 +8,9 @@ use pacer_ports::{Store, StoreResult};
 
 use crate::set_up::settings_here;
 
+/// The earliest time a fact can have (`pacer-import-mac` gives it to what held "since ever").
+const SINCE_EVER: UtcMs = UtcMs(0);
+
 /// When an account was first and last heard of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Heard {
@@ -154,7 +157,14 @@ impl KnownAccounts {
             first: at,
             last: at,
         });
-        heard.first = heard.first.min(at);
+        // A link at `SINCE_EVER` is the old app's account that a person chose by hand for
+        // everything before. It says whose the past
+        // was, not that the account was heard of then; the first that was is a later time.
+        heard.first = match (heard.first, at) {
+            (SINCE_EVER, at) => at,
+            (first, SINCE_EVER) => first,
+            (first, at) => first.min(at),
+        };
         heard.last = heard.last.max(at);
     }
 
@@ -415,5 +425,32 @@ mod tests {
         assert_eq!(of(&nobody, "late"), since("one", None));
         links.push((5, "one", None, None));
         assert_eq!(known(&links, 9).current().cloned(), since("one", Some(5)));
+    }
+
+    #[test]
+    fn a_choice_since_ever_is_no_time_the_account_was_heard_of() {
+        let heard = |first, last| Heard {
+            first: UtcMs(first),
+            last: UtcMs(last),
+        };
+        let before_and_after = [
+            (0, "one", None, None),
+            (5, "one", None, None),
+            (7, "one", None, None),
+        ];
+        assert_eq!(
+            known(&before_and_after, 9).heard[&account("one")],
+            heard(5, 7)
+        );
+        let after_and_before = [(5, "one", None, None), (0, "one", None, None)];
+        assert_eq!(
+            known(&after_and_before, 9).heard[&account("one")],
+            heard(5, 5)
+        );
+        // Never heard of at any other time, it is still known, from then.
+        assert_eq!(
+            known(&[(0, "one", None, None)], 9).heard[&account("one")],
+            heard(0, 0)
+        );
     }
 }
