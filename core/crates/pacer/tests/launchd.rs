@@ -19,6 +19,8 @@ use serde_json::Value;
 use common::{Home, PACER, put_program, wait_for};
 
 const LABEL: &str = "com.ericandrechek.pacer.core";
+/// The app's own, which setup neither adds nor takes away.
+const OF_THE_APP: &str = "com.ericandrechek.pacer.engine";
 const YES: &str = "setup --yes";
 const REMOVE: &str = "setup --remove --yes";
 
@@ -76,9 +78,54 @@ impl Mac {
     }
 
     fn shown(&self) -> Option<String> {
-        let shown = self.launchctl("print", LABEL);
+        self.shown_of(LABEL)
+    }
+
+    fn shown_of(&self, label: &str) -> Option<String> {
+        let shown = self.launchctl("print", label);
         let is_there = shown.status.success();
         is_there.then(|| String::from_utf8(shown.stdout).unwrap())
+    }
+
+    fn bootstrap(&self, plist: &Path) {
+        let mut command = Command::new(self.home.path("bin/launchctl"));
+        command.arg("bootstrap").arg("gui/501").arg(plist);
+        assert!(command.status().unwrap().success());
+    }
+
+    /// Has the engine of an app run as a login agent, as macOS does once that was opened.
+    fn install_app(&self) {
+        let program = self.home.path("Acme.app/Contents/MacOS/pacerd");
+        put_program(Path::new(PACER), &program);
+        let (data, log) = (self.home.data(), self.home.path("Acme.app/log"));
+        let text = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+             <key>Label</key><string>{OF_THE_APP}</string>\
+             <key>ProgramArguments</key><array><string>{}</string><string>daemon</string></array>\
+             <key>EnvironmentVariables</key><dict>\
+             <key>PACER_DATA_DIR</key><string>{}</string></dict>\
+             <key>StandardErrorPath</key><string>{}</string></dict></plist>\n",
+            program.display(),
+            data.display(),
+            log.display(),
+        );
+        let plist = self.home.path("Acme.app/Contents/engine.plist");
+        fs::write(&plist, text).unwrap();
+        self.bootstrap(&plist);
+        wait_for("the app's engine", || self.is_in_own_home(OF_THE_APP));
+        wait_for("its answer", || self.doctor()[0].0 == "ok");
+    }
+
+    /// Whether the service is in the home of the test, and not in that of whoever
+    /// runs it, whose transcripts and logins it would take for its own.
+    fn is_in_own_home(&self, label: &str) -> bool {
+        let shown = self.shown_of(label).unwrap_or_default();
+        let process = shown.lines().find_map(|it| it.strip_prefix("\tpid = "));
+        let mut ps = Command::new("ps");
+        ps.args(["-Eww", "-o", "command=", "-p", process.unwrap_or("0")]);
+        let (_, runs) = said(&ps.output().unwrap());
+        let bin = self.home.path("bin");
+        runs.contains(&format!("HOME={} ", bin.parent().unwrap().display()))
     }
 
     /// The process of the service.
@@ -138,8 +185,10 @@ impl Mac {
 
 impl Drop for Mac {
     fn drop(&mut self) {
-        self.launchctl("bootout", LABEL);
-        wait_for("the end of the service", || self.shown().is_none());
+        for label in [LABEL, OF_THE_APP] {
+            self.launchctl("bootout", label);
+            wait_for("the end of the service", || self.shown_of(label).is_none());
+        }
     }
 }
 
@@ -311,6 +360,37 @@ fn doctor_says_how_the_service_is_and_setup_mends_it() {
     assert_eq!(mac.doctor()[0].0, "ok");
 }
 
+/// launchd counts every start.
+#[test]
+fn doctor_tells_of_ends_that_nobody_meant() {
+    let mac = Mac::new();
+    mac.text(YES);
+    let end = |how: &str| {
+        let before = mac.process();
+        let mut kill = Command::new("kill");
+        kill.arg(how).arg(&before).status().unwrap();
+        wait_for("the next start", || {
+            let shown = mac.shown().unwrap();
+            shown.contains("\tpid = ") && !shown.contains(&format!("\tpid = {before}\n"))
+        });
+        wait_for("its answer", || mac.doctor()[0].0 == "ok");
+    };
+    for _ in 0..6 {
+        end("-TERM");
+    }
+    assert_eq!(mac.doctor().len(), 1, "{:?}", mac.doctor());
+    for _ in 0..5 {
+        end("-KILL");
+    }
+    let doctor = mac.doctor();
+    assert_eq!(doctor[1].0, "todo", "{doctor:?}");
+    assert_eq!(
+        doctor[1].1,
+        "It ended 5 times in the last day, and nobody had asked it to."
+    );
+    assert!(doctor[1].2[0].contains("daemon.log"), "{doctor:?}");
+}
+
 #[test]
 fn another_daemon_in_the_folder_is_said_and_where_the_log_is() {
     let mac = Mac::new();
@@ -341,9 +421,7 @@ fn a_service_of_that_name_from_elsewhere_stays() {
          <key>StandardErrorPath</key><string>/dev/null</string></dict></plist>\n"
     );
     fs::write(&other, text).unwrap();
-    let mut command = Command::new(mac.home.path("bin/launchctl"));
-    command.arg("bootstrap").arg("gui/501").arg(&other);
-    assert!(command.status().unwrap().success());
+    mac.bootstrap(&other);
     wait_for("the other one", || {
         mac.shown().unwrap().contains("\tpid = ")
     });
@@ -382,6 +460,69 @@ fn a_program_in_an_app_leaves_the_service_to_it() {
     let (code, text) = said(&mac.command(YES).env("PATH", &path).output().unwrap());
     assert_eq!(code, Some(0), "{text}");
     assert!(!mac.agents().exists() && mac.shown().is_none(), "{text}");
+}
+
+/// Two for one folder cannot be: the second would be started every ten seconds for ever.
+#[test]
+fn beside_the_engine_of_an_app_there_is_no_service() {
+    let mac = Mac::new();
+    fs::create_dir(mac.home.path("Library")).unwrap();
+    mac.install_app();
+    let text = mac.text(YES);
+    assert!(
+        text.contains("Pacer.app counts in the background already"),
+        "{text}"
+    );
+    assert!(!text.contains("The service asks"), "{text}");
+    assert!(text.contains("\nDone."), "{text}");
+    assert!(!mac.agents().exists() && mac.shown().is_none());
+    assert!(mac.home.path(".claude/settings.json").exists());
+    assert_eq!(mac.doctor().len(), 1, "{:?}", mac.doctor());
+
+    // For a folder that the app's engine does not keep there is one.
+    let own = |line: &str| {
+        let mut command = mac.command(line);
+        command.env("PACER_DATA_DIR", mac.home.path("own"));
+        said(&command.output().unwrap()).1
+    };
+    let text = own("setup");
+    assert!(text.contains("  Add a background service, "), "{text}");
+
+    let says = "“Keep counting in the background” in the app's Settings.";
+    for again in [false, true] {
+        let (_, text) = mac.run(REMOVE);
+        assert!(text.contains(says), "{text}");
+        assert_eq!(text.contains("nothing to take back"), again, "{text}");
+        assert!(mac.shown_of(OF_THE_APP).is_some());
+    }
+}
+
+/// As where setup ran before the app came, or the app's part was off for a while.
+#[test]
+fn a_service_that_an_app_keeps_from_running_is_taken_away() {
+    let mac = Mac::new();
+    fs::create_dir(mac.home.path("Library")).unwrap();
+    mac.text(YES);
+    mac.launchctl("bootout", LABEL);
+    wait_for("the end of the service", || mac.shown().is_none());
+    mac.install_app();
+    mac.bootstrap(&mac.plist());
+
+    let says = |check: &(String, String, Vec<String>)| {
+        check.1.contains("started again every ten seconds") && check.2 == ["pacer setup"]
+    };
+    wait_for("doctor to see it", || mac.doctor().iter().any(says));
+    let text = mac.text(YES);
+    assert!(
+        text.contains("  Take the background service away, ~/Library/LaunchAgents/"),
+        "{text}"
+    );
+    assert!(text.contains("\nDone."), "{text}");
+    assert!(!mac.agents().exists() && mac.shown().is_none());
+    assert!(mac.shown_of(OF_THE_APP).is_some());
+    assert_eq!(mac.doctor().len(), 1, "{:?}", mac.doctor());
+    let again = mac.text(YES);
+    assert!(again.contains("nothing had to be changed"), "{again}");
 }
 
 #[test]

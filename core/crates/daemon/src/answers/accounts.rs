@@ -112,14 +112,15 @@ impl Answers<'_> {
     fn account_limits(&self, account: &AccountId, all: &[LimitNow]) -> AccountLimits {
         let mut limits = AccountLimits::default();
         let is_its = |limit: &&LimitNow| limit.reading.account.as_ref() == Some(account);
-        for LimitNow {
-            reading, window, ..
-        } in all.iter().filter(is_its)
-        {
+        for limit in all.iter().filter(is_its) {
+            let LimitNow {
+                reading, window, ..
+            } = limit;
             if let Some(own) = self.names.own(reading) {
                 limits.set(own, window.percent, reading.resets.map(Moment));
             }
-            limits.polled_at = limits.polled_at.max(Some(Moment(reading.at)));
+            let read_at = self.last_said(limit).at;
+            limits.polled_at = limits.polled_at.max(Some(Moment(read_at)));
         }
         limits
     }

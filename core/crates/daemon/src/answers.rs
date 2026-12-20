@@ -15,7 +15,7 @@ mod usage;
 mod widgets;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
-use pacer_domain::{AccountId, Day, UtcMs, Zone};
+use pacer_domain::{AccountId, Day, LimitReading, UtcMs, Zone};
 use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
@@ -32,6 +32,8 @@ pub struct Answers<'a> {
     /// For how many seconds a change has been waiting to be taken in, if anyone knows.
     pub lag: Option<i64>,
     pub online: &'a LimitsOnline,
+    /// What was heard last of limits that did not move since, and so is not in the store.
+    pub said_again: &'a [LimitReading],
     /// Of this Pacer.
     pub version: &'a str,
 }

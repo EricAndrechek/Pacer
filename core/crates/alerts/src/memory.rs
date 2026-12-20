@@ -50,6 +50,22 @@ pub(crate) struct OfLimit {
     pub fell: Option<Fell>,
 }
 
+impl OfLimit {
+    /// The setting that mutes it until it is reset, and its value.
+    pub fn mute(&self, now: UtcMs) -> (SettingName, UtcMs) {
+        let until = match self.ends {
+            Some(ends) => ends.0.saturating_add(GRACE_MS),
+            None => now.0.saturating_add(self.length_ms),
+        };
+        let name = SettingName::AlertsMutedUntil {
+            agent: self.agent.clone(),
+            account: self.account.clone(),
+            limit: self.limit.clone(),
+        };
+        (name, UtcMs(until))
+    }
+}
+
 /// The one notice of a limit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Showing {
@@ -130,17 +146,7 @@ impl Memory {
     /// setting and its value. Without a moment for that it is as long as the limit is.
     pub fn mute(&self, notice: &str, now: UtcMs) -> Option<(SettingName, UtcMs)> {
         let is_it = |it: &&OfLimit| it.showing.as_ref().is_some_and(|it| it.id == notice);
-        let of = self.limits.iter().find(is_it)?;
-        let until = match of.ends {
-            Some(ends) => ends.0.saturating_add(GRACE_MS),
-            None => now.0.saturating_add(of.length_ms),
-        };
-        let name = SettingName::AlertsMutedUntil {
-            agent: of.agent.clone(),
-            account: of.account.clone(),
-            limit: of.limit.clone(),
-        };
-        Some((name, UtcMs(until)))
+        self.limits.iter().find(is_it).map(|it| it.mute(now))
     }
 
     /// Whether the day that was looked at last was summed up.

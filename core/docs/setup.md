@@ -178,6 +178,11 @@ without which systemd would say no. Commands need no service and go on.
 No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
 that was started by hand), as the token of a login is in there.
 
+How often the daemon fell over is for itself to say: systemd and launchd count each end alike, also
+one for a new version. Every run writes down when it began and its process, in `daemon.running` in Pacer's folder, and
+takes that out again as it ends for a reason (asked to, or for another program or store in its place).
+What is left in there of the last day are ends that nobody meant, and from five on `pacer doctor` says so.
+
 After it started the service, setup looks for up to 3 seconds whether it runs and answers. If not, it
 does not say "Done": it says why, as far as the journal knows, where to look, and ends with 1.
 
@@ -209,6 +214,14 @@ The same in all that is said above but for this (`platform-native/src/launchd.rs
   file is written anew, and one that setup was ended in the middle of is started by the next setup.
   A service of the same name from another file is neither ended nor replaced.
 - It runs while the person is logged in at the screen. There is nothing like lingering.
+
+**Where the Mac app counts in the background already,** for the same folder, setup adds no service and
+says why: the second of two ends at once, and launchd would start it every ten seconds for ever. One that
+an earlier setup added and that is in that state goes; `pacer doctor` names it and sends people to setup.
+Whose daemon keeps the folder is known by its process: that of the app's login agent
+(`com.ericandrechek.pacer.engine`) is in `daemon.running`. Where the app counts only while it is open, the
+service is added as ever, and takes over when the app is closed. `pacer setup --remove` leaves the app's
+part alone, and says so and where it is turned off.
 
 **Beside the Mac app** it has nothing in common with it: no port of the app's API (it opens one only
 if [told to](settings.md#the-local-api), and says so where another program has it), not the App Group, `~/Library/Application Support/Pacer`, its defaults, `~/.claude/skills/pacer`, nor a name

@@ -25,6 +25,11 @@ objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-user-notifications.workspace = true
 
+# It is about the main thread, and the usual harness gives a test any other.
+[[test]]
+name = "presses"
+harness = false
+
 # The workspace's, but for `unsafe`: the system is called from here.
 [lints.clippy]
 undocumented_unsafe_blocks = "warn"

@@ -342,6 +342,7 @@ impl Pacer {
             now,
             lag: None,
             online: &LimitsOnline::default(),
+            said_again: &[],
             version: VERSION,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
@@ -389,7 +390,7 @@ fn is_up_to_date(daemon: &About, agents: &[Provider]) -> bool {
         let sources = agent.sources.iter();
         sources.map(|source| match source.wake() {
             Wake::Changes(folders) => Some(source_name(&agent.id, &source.id(), &folders)),
-            Wake::Every(_) => None,
+            Wake::NotYet => None,
         })
     });
     sources.all(|source| source.is_some_and(|source| daemon.up_to_date.contains(&source)))

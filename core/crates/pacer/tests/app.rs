@@ -16,10 +16,16 @@ use common::{Daemon, Home, PACER, wait_for};
 
 const PLACE: &str = "Contents/MacOS/pacerd";
 
+/// Without it macOS does not take the folder for an app, nor does the program.
+const INFO: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+    <plist version=\"1.0\"><dict><key>CFBundleIdentifier</key>\
+    <string>com.example.acme.unknown</string></dict></plist>\n";
+
 /// An app with the program in it.
 fn app(home: &Home, name: &str) -> PathBuf {
     let app = home.path(name);
     common::put_program(Path::new(PACER), &app.join(PLACE));
+    fs::write(app.join("Contents/Info.plist"), INFO).unwrap();
     app
 }
 
@@ -53,9 +59,13 @@ fn by_the_name_pacer_it_is_the_command_line() {
 
 /// Sparkle puts the new app where the old one was, and the old one somewhere else.
 #[test]
-fn it_ends_when_its_app_is_replaced_and_when_it_is_taken_away() {
+fn it_ends_when_it_is_asked_to_when_its_app_is_replaced_and_when_that_is_taken_away() {
     let home = Home::new();
     let here = app(&home, "Acme.app");
+    let mut daemon = Daemon::of(&here.join(PLACE), &home);
+    daemon.signal("-TERM");
+    ends_well(&mut daemon.process);
+
     let mut daemon = Daemon::of(&here.join(PLACE), &home);
     let next = app(&home, "Next.app");
     fs::rename(&here, home.path("Old.app")).unwrap();

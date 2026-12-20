@@ -103,6 +103,12 @@ impl Repeats {
         rest
     }
 
+    /// What is held of each limit: it did not move since then, and that is when it was looked
+    /// at last.
+    pub fn held(&self) -> impl Iterator<Item = &LimitReading> {
+        self.limits.values().filter_map(|last| last.held.as_ref())
+    }
+
     /// Whether the session's account is another than at its last answer.
     pub fn is_new_link(&mut self, link: &AccountLink) -> bool {
         let (Some(session), Some(account)) = (&link.session, &link.account) else {

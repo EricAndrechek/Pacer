@@ -11,6 +11,9 @@ use super::{LOG_FILE, typed};
 /// Nothing of the Mac app's has this name, nor begins with it.
 pub const NAME: &str = "com.ericandrechek.pacer.core";
 
+/// The login agent of the Mac app (`Engine/` in the repository), which is the app's alone.
+pub const OF_THE_APP: &str = "com.ericandrechek.pacer.engine";
+
 /// By this a file is known to be setup's, and may be written again and taken away.
 pub const OURS: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- Written by `pacer setup`";
 

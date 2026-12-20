@@ -63,7 +63,7 @@ impl UsageSource for Folder {
     fn wake(&self) -> Wake {
         match *self.there.lock().unwrap() {
             true => Wake::Changes(vec![Self::root()]),
-            false => Wake::Every(Duration::from_secs(60)),
+            false => Wake::NotYet,
         }
     }
 
@@ -395,12 +395,34 @@ fn a_folder_made_later_is_watched_from_then_on() {
     world.follow(|following| {
         following.look();
         assert!(!world.is_up_to_date());
+        assert_eq!(world.folder.asked(), [None]);
+        // It asks whether there is a folder, and reads nothing as long as there is none.
+        for _ in 0..10 {
+            world.wait(5 * SECOND);
+            assert!(following.due() <= following.now());
+            following.look();
+        }
+        assert_eq!(world.folder.asked(), []);
         *world.folder.there.lock().unwrap() = true;
-        world.wait(MINUTE);
+        world.wait(5 * SECOND);
         following.look();
         assert!(world.is_up_to_date());
+        assert_eq!(world.folder.asked(), [None]);
+
+        // What is wrong there can be another thing than it was.
+        *world.folder.there.lock().unwrap() = false;
+        world
+            .watcher
+            .inner
+            .lose(&PlatformError::Unavailable("the folder is gone"));
+        following.take_changes();
+        following.look();
+        assert_eq!(world.folder.asked(), [None]);
+        world.wait(5 * MINUTE);
+        following.look();
+        assert_eq!(world.folder.asked(), [None]);
     });
-    assert_eq!(world.said(), [""; 0]);
+    assert_eq!(world.said().len(), 1, "that the folder is gone");
 }
 
 #[test]

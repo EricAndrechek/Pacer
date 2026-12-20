@@ -3,10 +3,16 @@
 use super::{Text, user_name};
 use crate::open::Pacer;
 use crate::setup::remove::{self, Back};
+use crate::setup::service::is_app_in_background;
 use crate::setup::{Here, listed};
 
 const HELD: &str =
     "All else stays and works until that is done. Then run `pacer setup --remove` again.";
+
+const THE_APPS_STAYS: [&str; 2] = [
+    "Pacer.app goes on to count in the background. That is the app's own: to end it, turn off",
+    "“Keep counting in the background” in the app's Settings.",
+];
 
 pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
     let mut text = Text::default();
@@ -54,6 +60,9 @@ pub fn remove(here: &Here, plan: &remove::Plan) -> Text {
             "  What else Pacer has in {}, but for your history",
             here.short(&here.data)
         )]);
+    }
+    if is_app_in_background() {
+        text.part(THE_APPS_STAYS);
     }
     for settings in &plan.settings {
         if let Back::ByHand { why, ours } = &settings.back {
@@ -134,4 +143,11 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     text.done()
 }
 
-pub const NOT_SET_UP: &str = "Pacer is not set up here, so there is nothing to take back.\n";
+pub fn not_set_up() -> String {
+    let mut text = Text::default();
+    text.part(["Pacer is not set up here, so there is nothing to take back."]);
+    if is_app_in_background() {
+        text.part(THE_APPS_STAYS);
+    }
+    text.done()
+}

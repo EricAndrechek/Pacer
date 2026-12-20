@@ -40,6 +40,7 @@ fn drawn_after(times: &[&str]) -> Value {
             keep: &keep,
             lag: None,
             online: &LimitsOnline::default(),
+            said_again: &[],
             version: "0",
             zone: &Zone::utc(),
             now: ms(time),

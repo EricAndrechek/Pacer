@@ -6,9 +6,15 @@ use super::{Here, Plan, Service};
 use crate::setup::is_in_app;
 use crate::{online, reports};
 
-/// `None` without a service, as no command does any of this.
+/// `None` without a service of this program's, as no command does any of this.
 pub fn sending(here: &Here, plan: &Plan) -> Option<Vec<&'static str>> {
-    if matches!(plan.service, Service::None | Service::Impossible(_)) {
+    let is_other = match plan.service {
+        Service::None | Service::Impossible(_) | Service::InVain(_) => true,
+        // Of the other program's it was said when that was set up.
+        Service::OfTheApp => !is_in_app(),
+        _ => false,
+    };
+    if is_other {
         return None;
     }
     let asks = online::will_ask(&here.places);

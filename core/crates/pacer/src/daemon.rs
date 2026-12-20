@@ -11,12 +11,13 @@ use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
-    Alerting, Door, Follow, GLANCE, Hub, OnDisk, Parts, Server, TokenFile, endpoints, follow,
-    keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
+    follow, keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::{UtcMs, Zone};
 use pacer_platform_native::{
-    SystemClock, SystemNotifier, SystemWatcher, background, files, open_app, signals,
+    SystemClock, SystemNotifier, SystemWatcher, background, files, hear_presses_during, open_app,
+    signals,
 };
 use pacer_ports::{Clock, Store};
 
@@ -56,9 +57,10 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let only =
         only_one(&pacer.data).map_err(|error| cannot("The data folder cannot be used", &error))?;
-    let Some(_only) = only else {
+    let Some(only) = only.map(Arc::new) else {
         return runs_already(&pacer.data);
     };
+    only.begins(clock.now());
     // Not before that: the log is the other one's too, and what it said would be gone.
     keep_log_short(&pacer.data);
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
@@ -85,7 +87,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         }),
         import: imported::last(&folder),
     }));
-    let _ = answering.set(Arc::clone(&hub));
+    let _ = answering.set((Arc::clone(&hub), Arc::clone(&only)));
     let door = socket.open()?;
     let opened = Server::new(&hub).answer_at(door);
     opened.map_err(|error| cannot("The API cannot be started", &error))?;
@@ -138,20 +140,27 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         ));
     }
 
-    follow(
-        &Follow {
-            engine: pacer.engine(),
-            agents: &pacer.agents,
-            watcher: &SystemWatcher,
-            before: &|| {
-                pacer.renew_prices();
-                telling.before();
+    let following = hear_presses_during("follow", || {
+        follow(
+            &Follow {
+                engine: pacer.engine(),
+                agents: &pacer.agents,
+                watcher: &SystemWatcher,
+                before: &|| {
+                    pacer.renew_prices();
+                    telling.before();
+                },
+                after: &|fresh| {
+                    hub.limits_said_again(pacer.inbox.said_again());
+                    telling.after(fresh);
+                },
             },
-            after: &|fresh| telling.after(fresh),
-        },
-        &hub,
-    );
+            &hub,
+        );
+    });
+    following.map_err(|error| cannot("A thread cannot be started", &error))?;
     socket.remove();
+    only.ends_as_meant();
     Ok(0)
 }
 
@@ -315,22 +324,26 @@ fn open_when_it_can_be(here: Option<&Here>) -> Option<Pacer> {
     }
 }
 
+/// What there is to end.
+type Running = (Arc<Hub>, Arc<OnlyOne>);
+
 /// Called before any thread is started, as this must be. What is told of `answering` has to
 /// finish something first. `while_stdin_open`: the end of that asks for the end too.
 fn end_when_asked(
     socket: Arc<Socket>,
     while_stdin_open: bool,
-) -> Result<Arc<OnceLock<Arc<Hub>>>, Failure> {
+) -> Result<Arc<OnceLock<Running>>, Failure> {
     let cannot = |error: &dyn std::fmt::Display| {
         Failure::no_answer(format!("Pacer could not start: {error}."))
     };
     let answering = Arc::new(OnceLock::new());
-    let ending: Arc<OnceLock<Arc<Hub>>> = Arc::clone(&answering);
+    let ending: Arc<OnceLock<Running>> = Arc::clone(&answering);
     let end = Arc::new(move || {
-        if let Some(hub) = ending.get() {
+        if let Some((hub, only)) = ending.get() {
             hub.stop();
             SystemClock.sleep(ENDING);
             socket.remove();
+            only.ends_as_meant();
         }
         process::exit(0);
     });
