@@ -85,8 +85,8 @@ struct SetupRender: View {
     private static func answer(limits: Bool, byHand: Bool = false) -> SetupAnswer {
         let step = #"'~/Library/Application Support/Pacer/bin/pacer-statusline' "#
         let adds = [
-            #"\"enabledPlugins\": { \"pacer@pacer\": true }"#,
-            #"\"extraKnownMarketplaces\": { \"pacer\": { \"source\": { \"source\": \"directory\", \"path\": \"~/Library/Application Support/Pacer/plugins\" } } }"#,
+            #"\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"#,
+            #"\"extraKnownMarketplaces\": { \"pacer-local\": { \"source\": { \"source\": \"directory\", \"path\": \"~/Library/Application Support/Pacer/plugins\" } } }"#,
         ]
         let path = #""path":"~/.claude/settings.json""#
         let change = #"{\#(path),"adds":["\#(adds.joined(separator: #"",""#))"],"removes":[],"inFront":"\#(step)"}"#
