@@ -156,8 +156,29 @@ pub fn off_by(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static st
 fn consent(folder: &std::path::Path) -> Consent {
     match off_by_variable() {
         Some(_) => Consent::NONE,
-        None => addresses().of(Consent::read(folder)),
+        None => addresses().of(switches(folder)),
     }
+}
+
+/// What the two switches say.
+fn switches(folder: &std::path::Path) -> Consent {
+    Consent::read(folder, unsaid())
+}
+
+/// What holds until somebody has turned a switch. A part of the Mac app waits for the app,
+/// which has the switches for both: somebody may have said no to it, or to a Pacer before this
+/// one, and this program would send before it is told.
+fn unsaid() -> Consent {
+    match is_in_app() {
+        true => Consent::NONE,
+        false => Consent::ALL,
+    }
+}
+
+/// Asked once, as the app may be replaced while this runs.
+fn is_in_app() -> bool {
+    static IS_IN_APP: OnceLock<bool> = OnceLock::new();
+    *IS_IN_APP.get_or_init(crate::update::is_in_app)
 }
 
 /// Cargo takes no other versions than those that can be read.
@@ -206,10 +227,16 @@ pub fn trial_panic(here: &str) {
 }
 
 fn teller(here: &Locations) -> Option<Teller> {
+    let app = trial("APP_VERSION");
+    let app = app.as_deref().or(option_env!("PACER_APP_VERSION"));
     Some(Teller {
         to: addresses(),
         version: version()?,
-        machine: Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual()),
+        machine: Machine {
+            app_version: app.and_then(Version::read),
+            ..Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual())
+        },
+        unsaid: unsaid(),
         home: here.home.to_string_lossy().into_owned(),
     })
 }

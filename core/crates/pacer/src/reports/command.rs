@@ -23,7 +23,7 @@ use pacer_reports::state::{Kept, Message, State, Waiting};
 use pacer_reports::words::{Command, Doing, Function, Thread, Wrong};
 use serde_json::Value as Json;
 
-use super::{addresses, day, folder, off_by_variable, teller};
+use super::{addresses, day, folder, is_in_app, off_by_variable, switches, teller};
 use crate::Failure;
 use crate::args::misused;
 use crate::open::locations;
@@ -43,6 +43,9 @@ it does.
 Without options it says how things stand. Whatever is started with
 PACER_TELEMETRY=off or DO_NOT_TRACK=1 sends nothing either, and `pacer setup`
 turns all of it off when it sees one of them.
+
+On a Mac with Pacer's app the two switches are in its Settings, under Privacy, for
+the app and for this program, and `on` and `off` change nothing here.
 ";
 
 /// Two things have this name.
@@ -81,11 +84,27 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let here = locations()?;
     match task {
         Task::Show => return show(&here),
+        Task::Turn(..) if is_in_app() && !is_called_by_app() => return Err(not_here()),
         Task::Turn(thing, on) => turn(&folder(&here), thing, on)
             .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?,
         Task::Say | Task::Help => {}
     }
     Ok(says(&Standing::of(&here)))
+}
+
+/// The app brings these switches to what its own are, at each of its starts. So whatever is
+/// typed here would hold until then, and whoever typed it would not know.
+fn not_here() -> Failure {
+    Failure::misused(format!("Nothing was changed. {IN_APP} Turn them there."))
+}
+
+const IN_APP: &str = "The switches are in the Settings of Pacer's app, under Privacy, for the app \
+                      and for this program.";
+
+/// People type `pacer`, which is a link to it. Only the app calls it by what it is called there.
+fn is_called_by_app() -> bool {
+    let name = std::env::args_os().next().unwrap_or_default();
+    Path::new(&name).file_name() == Some("pacerd".as_ref())
 }
 
 /// For setup, where somebody has said with a variable that nothing is to be told: that one
@@ -94,10 +113,10 @@ pub fn turn_off(here: &Locations) -> std::io::Result<()> {
     turn(&folder(here), Thing::Both, false)
 }
 
-/// Whether there is something to turn off, also where this build sends nothing: the next
-/// one may.
+/// Whether there is something that setup may turn off, also where this build sends nothing:
+/// the next one may.
 pub fn has_switch_on(here: &Locations) -> bool {
-    !Consent::read(&folder(here)).is_none()
+    !is_in_app() && !switches(&folder(here)).is_none()
 }
 
 /// Whether a no to it stays.
@@ -108,7 +127,7 @@ pub fn forget(here: &Locations) -> std::io::Result<bool> {
 /// What waits is gone when this returns, also when no daemon runs.
 fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
     make_folder(folder)?;
-    let mut consent = Consent::read(folder);
+    let mut consent = switches(folder);
     match thing {
         Thing::Crashes => consent.crashes = on,
         Thing::Usage => consent.usage = on,
@@ -120,6 +139,7 @@ fn turn(folder: &Path, thing: Thing, on: bool) -> std::io::Result<()> {
 
 struct Standing {
     consent: Consent,
+    app: Option<OfApp>,
     to: Where,
     /// Of this shell, and so of this command.
     variable: Option<&'static str>,
@@ -131,10 +151,22 @@ struct Service {
     off_by: Option<String>,
 }
 
+/// Where the app has the switches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfApp {
+    /// And has not been started yet, or could not say.
+    Unsaid,
+    Said,
+}
+
 impl Standing {
     fn of(here: &Locations) -> Self {
         Self {
-            consent: Consent::read(&folder(here)),
+            consent: switches(&folder(here)),
+            app: is_in_app().then(|| match Consent::is_unsaid(&folder(here)) {
+                true => OfApp::Unsaid,
+                false => OfApp::Said,
+            }),
             to: addresses(),
             variable: off_by_variable(),
             service: pacer_client::any_daemon(&here.data).map(|about| Service {
@@ -149,7 +181,10 @@ impl Standing {
         if self.consent.is_none() {
             return None;
         }
-        let everywhere = "To turn it off everywhere: pacer telemetry off";
+        let everywhere = match self.app {
+            Some(_) => "To turn it off everywhere: the Settings of Pacer's app, under Privacy",
+            None => "To turn it off everywhere: pacer telemetry off",
+        };
         Some(match (&self.service, self.variable) {
             (Some(Service { off_by: Some(name) }), _) => format!(
                 "The background service was started with {name}, so it sends nothing, whatever is \
@@ -211,8 +246,20 @@ Usage data: {usage}.
     if let Some(really) = now.really() {
         let _ = writeln!(out, "\n{really}");
     }
-    out += "\n`pacer telemetry show` prints the next messages. `pacer telemetry off` turns both off,\n\
-            `pacer telemetry crashes off` and `pacer telemetry usage off` one of them.\n\n";
+    if now.app == Some(OfApp::Unsaid) {
+        out += "\nNothing is sent until Pacer's app has said once what its switches are.\n";
+    }
+    out += match now.app {
+        Some(_) => {
+            "\nThis is of the program that counts in the background, and the app sends its own. The\n\
+             switches for both are in the app's Settings, under Privacy.\n\
+             `pacer telemetry show` prints the next messages of this program.\n\n"
+        }
+        None => {
+            "\n`pacer telemetry show` prints the next messages. `pacer telemetry off` turns both off,\n\
+             `pacer telemetry crashes off` and `pacer telemetry usage off` one of them.\n\n"
+        }
+    };
     out + OTHER
 }
 
@@ -224,7 +271,7 @@ pub fn is_told(here: &Locations) -> bool {
 /// The next message of each kind. Those that wait, or what there would be.
 fn show(here: &Locations) -> Result<String, Failure> {
     let kept = Kept::new(folder(here));
-    let consent = Consent::read(&folder(here));
+    let consent = switches(&folder(here));
     let mut state = kept.look();
     let now = SystemClock.now();
     // As the daemon will take them.
@@ -424,6 +471,7 @@ mod tests {
     fn standing() -> Standing {
         Standing {
             consent: Consent::ALL,
+            app: None,
             to: examples(),
             variable: None,
             service: Some(Service { off_by: None }),
@@ -460,6 +508,36 @@ mod tests {
         );
         assert!(!nowhere.contains("on."), "{nowhere}");
     }
+
+    #[test]
+    fn in_an_app_it_says_where_the_switches_are() {
+        let of = |app, consent| {
+            let said = says(&Standing {
+                app: Some(app),
+                consent,
+                ..standing()
+            });
+            assert!(
+                said.lines().all(|line| line.chars().count() <= 88),
+                "{said}"
+            );
+            assert!(
+                said.contains("in the app's Settings, under Privacy"),
+                "{said}"
+            );
+            assert!(!said.contains("pacer telemetry off"), "{said}");
+            said
+        };
+        assert!(!of(OfApp::Said, Consent::ALL).contains("Nothing is sent"));
+        assert!(of(OfApp::Unsaid, Consent::NONE).contains("Nothing is sent until Pacer's app"));
+        let variable = Standing {
+            app: Some(OfApp::Said),
+            variable: Some("DO_NOT_TRACK"),
+            ..standing()
+        };
+        assert!(variable.really().unwrap().ends_with("under Privacy"));
+    }
+
     #[test]
     fn what_a_shell_has_is_not_what_the_service_does() {
         let with = |variable, service: Option<Option<&str>>| Standing {

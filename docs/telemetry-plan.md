@@ -62,15 +62,21 @@ counters (`data.*`, `oauth.*`, `cred.*`, `telemetry.*`, `main_thread.*`,
 
 ## Linux
 
-The Rust core (`core/`, #696): its daemon and commands. What follows is every signal. How it is
+The Rust core (`core/`, #696): its daemon and commands, on Linux and as the engine of the new Mac
+app, where it tells of itself and the app of the app. What follows is every signal. How it is
 kept, cleaned and sent is in [`core/docs/reports.md`](../core/docs/reports.md); the toggles have the
 Mac's names and defaults, and a release without addresses sends nothing. `pacer telemetry show`
 prints the real messages. Nothing else of this document is about Linux.
 
+In the Mac app the two toggles are the app's, and the program sends nothing until the app has said
+once what they are. Its messages are told from the app's by `$lib` (`pacer-core`, not `pacer-macos`)
+and the release (`pacer-core@…`), from a Linux machine's by `distribution` (`macos`), and have a
+random id of their own: the same Mac is another one to each of the two.
+
 **Every message** says of the computer: version, distribution and its version (`debian` `13`; a
 name that is not among the common ones is `other`), processor (`x86_64`, `arm64`), C library
-(`glibc`, `musl`), and what kind it is (`container`, `wsl`, `vm`, `metal`, or `linux` where nothing
-says which). No host or user name, time zone, hardware id or number of processors. And a random id,
+(`glibc`, `musl`, `mac`), and what kind it is (`container`, `wsl`, `vm`, `metal`, `mac`, or `linux`
+where nothing says which). In the Mac app also `app_version`, the version of the app. No host or user name, time zone, hardware id or number of processors. And a random id,
 made for this alone.
 
 ### Crash reports and performance (Sentry)
@@ -94,7 +100,7 @@ Once a day, for the last whole day by the computer's clock.
 
 | Field | |
 | --- | --- |
-| `day`, `version`, `installed` | `script`, `homebrew`, `package`, `by-hand` |
+| `day`, `version`, `installed` | `script`, `homebrew`, `package`, `by-hand`, `app` (a part of the Mac app) |
 | `parts` | on or off: `service`, `readings_plugin`, `agents_plugin`, `statusline_step`, `background_requests`, `limits_online`, `prices_online`, `automatic_updates`, `crash_reports` (the other toggle) |
 | `sources` | who told of a limit in the last day and a half: `plugin`, `plugin-usage`, `statusline`, `usage-endpoint`, `claude-swap`, `telemetry` |
 | `plans` | of the accounts that were used: `Pro`, `Max`, `Team`, `Ultra`, `Enterprise`, `Free` |
