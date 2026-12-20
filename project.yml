@@ -118,11 +118,6 @@ targets:
           - "Views/WelcomeCard.swift"                       # setup
           - "Background/WidgetExtensionRelauncher.swift"    # widgets
           - "Background/WidgetRefreshCoordinator.swift"     # widgets
-          - "AppIntents/PacerAppIntents.swift"              # App Intents
-          - "Export/CSVExporter.swift"                      # export
-          - "Share/ChartImageRenderer.swift"                # share
-          - "Share/ChartShareSheet.swift"                   # share
-          - "Share/ShareCard.swift"                         # share
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The Claude Code skill, shipped inside the app so it can be installed
