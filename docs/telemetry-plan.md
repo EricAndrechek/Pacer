@@ -583,7 +583,14 @@ User-Agent itself, cookies, the query string. Every property is one of the
 checked shapes above, so there is no free text for `TelemetryScrubber` to
 clean; the Worker never runs the app's code.
 
-**Reading it.** Macs per day, every Mac, no id (#634): count price-history
+**Reading it.** Since 1.0, count the appcast's requests with `first_today`, for
+every version: the app asks for nothing else, and its engine fetches the prices
+as `Pacer/<the engine's version>` without any of the headers, every six hours or
+every hour while a price is missing. Those requests, and the same ones from
+Linux, have an `app_version` below 0.9 and no `build`, and are no Macs to count.
+What follows is how 0.9 was read.
+
+Macs per day, every Mac, no id (#634): count price-history
 requests with `first_today` (one per Mac per local day; a day whose first
 request never reached the site is missed, and a Mac that crosses midnight
 in another time zone can count twice; older apps send none). Tell source

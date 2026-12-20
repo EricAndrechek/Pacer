@@ -436,7 +436,7 @@ export function feedEvent(request: Request, file: FeedFile, status: number, now:
   const since = allowListed(request.headers.get('X-Pacer-Since-Last-Check'), SINCE_LAST_CHECK);
   if (since) properties.since_last_check = since;
   // X-Pacer-First-Today (#634): exactly `1`, else left out. Counting these on
-  // the price history is Macs per day, telemetry-off ones included.
+  // the appcast is Macs per day, telemetry-off ones included.
   if (request.headers.get('X-Pacer-First-Today') === '1') properties.first_today = true;
   // X-Pacer-Build (#634): source builds are told apart from releases.
   const build = allowListed(request.headers.get('X-Pacer-Build'), BUILD_KINDS);
