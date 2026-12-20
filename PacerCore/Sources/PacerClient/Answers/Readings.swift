@@ -8,16 +8,22 @@ public struct ReadingsQuestion: Hashable, Sendable {
     public var account: String?
     /// Only of the windows with these identities.
     public var windows: [String]
+    /// In seconds. A line needs no reading between two others of one such stretch of time, and
+    /// there can be ten thousand of a window in a week.
+    public var stretch: Int?
 
-    public init(from: When? = nil, to: When? = nil, account: String? = nil, windows: [String] = []) {
+    public init(from: When? = nil, to: When? = nil, account: String? = nil, windows: [String] = [],
+                stretch: Int? = nil) {
         self.from = from
         self.to = to
         self.account = account
         self.windows = windows
+        self.stretch = stretch
     }
 
     var parameters: [(String, String?)] {
-        [("from", from?.parameter), ("to", to?.parameter), ("account", account)] + windows.map { ("window", $0) }
+        [("from", from?.parameter), ("to", to?.parameter), ("account", account),
+         ("stretch", stretch.map { String($0) })] + windows.map { ("window", $0) }
     }
 }
 

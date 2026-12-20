@@ -176,52 +176,6 @@ struct StackedPartChartRender {
         try render(card("Daily activity", chart), width: 600, name: "days-90-narrow-hover")
     }
 
-    /// The "This month" card, the real `PacerMonthSummary`, for `monthDays`
-    /// of the buckets; a month with none is the 1st before any use.
-    private func monthCard(
-        _ buckets: [PacerChartBucket], monthDays: Int, name: String, daysLeft: Int
-    ) -> some View {
-        let month: [PacerChartBucket] = Array(buckets.suffix(monthDays))
-        let breakdown: CostBreakdown = month.reduce(CostBreakdown.zero) { $0 + $1.breakdown }
-        let model = PacerMonthSummary.Model(
-            name: name, daysLeft: daysLeft, breakdown: breakdown,
-            activeDays: month.count)
-        return PacerMonthSummary(model)
-    }
-
-    /// The dashboard's two cards, as `DashboardView` stacks them: the last
-    /// 30 days, then this month mid-month (the 22nd).
-    @Test func thirtyDaysThenThisMonth() throws {
-        let buckets: [PacerChartBucket] = Self.days(30, endingDay: 22)
-        let total: Double = buckets.reduce(0) { $0 + $1.total }
-        let month = monthCard(
-            buckets, monthDays: 22, name: "October", daysLeft: 9)
-        let page = VStack(spacing: 16) {
-            PacerCard("Last 30 days", trailing: {
-                Text("total \(pacerCost(total))")
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            }) {
-                PacerStackedPartChart(buckets, kind: .day)
-            }
-            month
-        }
-        try render(page, width: 860, name: "dashboard-30-days-then-month")
-        try render(month, width: 860, name: "month-card")
-    }
-
-    /// The 1st: the month is today, every number still drawn.
-    @Test func thisMonthOnTheFirst() throws {
-        let buckets: [PacerChartBucket] = Self.days(30, endingMonth: 11, endingDay: 1)
-        let card = monthCard(
-            buckets, monthDays: 1, name: "November", daysLeft: 29)
-        try render(card, width: 860, name: "month-card-the-1st")
-        // Just past midnight on the 1st, before any use: zeros, not a blank.
-        let before: [PacerChartBucket] = Self.days(30, endingDay: 31)
-        let empty = monthCard(
-            before, monthDays: 0, name: "November", daysLeft: 29)
-        try render(empty, width: 860, name: "month-card-the-1st-no-use")
-    }
-
     @Test func hoverCardAlone() throws {
         let b: PacerChartBucket = Self.bucket("2026-10-21", total: 42.37)
         let axis = PacerChartXAxis(kind: .day, ids: [b.id])

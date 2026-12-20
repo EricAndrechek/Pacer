@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use pacer_api::{
-    DataSource, LimitHistory, Limits, Moment, Point, SCHEMA_VERSION, Series, Window, percent,
-    seconds_between,
+    AllLimits, DataSource, LimitHistory, Limits, LimitsOfOne, Moment, Point, SCHEMA_VERSION,
+    Series, Window, percent, public_id, seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
 use pacer_engine::limits::{LimitNow, limits_now};
@@ -57,6 +57,7 @@ impl Answers<'_> {
             source.last_sample_at = Some(Moment(newest.at));
             source.age_seconds = Some(seconds_between(newest.at, self.now));
         }
+        source.trouble = self.online.trouble(account);
         for limit in now() {
             let window = self.window(limit);
             match self.names.own(&limit.reading) {
@@ -76,6 +77,9 @@ impl Answers<'_> {
             identity: reading.identity(),
             label: self.names.label(reading),
             group: self.names.group(reading),
+            length_seconds: reading.length_ms.map(|length| length / 1000),
+            is_active: reading.binding,
+            severity: reading.severity.clone(),
             used_percent: window.percent,
             resets_at: reading.resets.map(Moment),
             resets_in_seconds: None,
@@ -87,6 +91,37 @@ impl Answers<'_> {
             sample_age_seconds: 0,
         };
         window.at(self.now)
+    }
+
+    /// `/v1/limits`. To work them out takes as long for one account as for all of them, so
+    /// whoever shows several asks once.
+    pub fn all_limits(&self) -> StoreResult<AllLimits> {
+        let revision = self.store.revision()?.0;
+        let now = limits_now(self.store, self.now)?;
+        let known = self.keep.accounts(self.store, self.now)?;
+        let current = known.current().map(|current| &current.account);
+        let mut accounts: Vec<_> = known.heard.keys().collect();
+        accounts.sort_by_key(|id| (current != Some(*id), public_id(id)));
+        let of = |account: Option<&AccountId>| {
+            let (limits, source) = self.limits_of(&now, account);
+            LimitsOfOne {
+                account: account.map(|id| public_id(id).to_owned()),
+                limits,
+                trouble: source.trouble,
+            }
+        };
+        let nobodys = now.iter().any(|it| it.reading.account.is_none());
+        let nobodys = (nobodys || accounts.is_empty()).then_some(None);
+        Ok(AllLimits {
+            generated_at: Moment(self.now),
+            revision,
+            accounts: accounts
+                .into_iter()
+                .map(Some)
+                .chain(nobodys)
+                .map(of)
+                .collect(),
+        })
     }
 
     /// `/v1/limits/history`.

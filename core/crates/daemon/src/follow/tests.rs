@@ -16,6 +16,7 @@ use pacer_ports::{
 
 use super::*;
 use crate::hub::Parts;
+use crate::online::LimitsOnline;
 use crate::testing::request;
 use crate::token::TokenFile;
 
@@ -251,6 +252,24 @@ fn what_changes_is_taken_in_and_told() {
         assert_eq!(world.folder.asked(), [None]);
     });
     assert_eq!(world.said(), [""; 0]);
+}
+
+/// It is in no store, so nothing else would tell of it.
+#[test]
+fn what_is_in_the_way_of_limits_is_told_once() {
+    let world = World::new();
+    let trouble = || world.hub.now().unwrap().snapshot.data_source.trouble;
+    assert_eq!(trouble(), None);
+    let news = world.hub.news();
+    for _ in 0..2 {
+        world.hub.limits_online(LimitsOnline::Off);
+        assert_eq!(trouble(), Some(pacer_api::Why::Off.into()));
+        assert_eq!(world.hub.news(), news + 1);
+    }
+    world
+        .hub
+        .limits_online(LimitsOnline::Of([(None, None)].into()));
+    assert_eq!(trouble(), None);
 }
 
 #[test]

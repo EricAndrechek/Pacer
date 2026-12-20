@@ -1,0 +1,302 @@
+import Foundation
+import PacerClient
+import PacerCore
+@testable import PacerFeed
+import PacerTestSandbox
+import PacerUI
+import Testing
+
+/// The pace card and the chip beside the dashboard's title: the limits, as they were read.
+@Suite struct PaceCardTests {
+    private static let now = Say.at("15 20:00")
+
+    // MARK: - What the daemon says
+
+    private struct Window {
+        var identity: String
+        var label: String
+        var group = "weekly"
+        var used = 40.0
+        var readAt = "15 19:55"
+        var resetsAt: String? = "19 15:00"
+        var length: Int? = 7 * 86_400
+        var more = ""
+
+        static let fiveHour = Window(
+            identity: "five_hour", label: "5-hour", group: "session", used: 37, resetsAt: "15 21:00", length: 5 * 3600)
+        static let week = Window(identity: "seven_day", label: "7-day")
+        static let fable = Window(identity: "weekly_scoped|Fable|", label: "Fable")
+
+        func with(_ change: (inout Window) -> Void) -> Window {
+            var copy = self
+            change(&copy)
+            return copy
+        }
+
+        var json: String {
+            let resets = resetsAt.map { #","resetsAt":"\#(Say.iso($0))""# } ?? ""
+            let length = length.map { #","lengthSeconds":\#($0)"# } ?? ""
+            return """
+            {"identity":"\(identity)","label":"\(label)","group":"\(group)","usedPercent":\(used),
+            "sampledAt":"\(Say.iso(readAt))"\(resets)\(length)\(more)}
+            """
+        }
+    }
+
+    private static func limits(_ windows: [Window]) -> String {
+        func one(_ name: String, _ identity: String) -> [String] {
+            windows.filter { $0.identity == identity }.map { #""\#(name)":\#($0.json)"# }
+        }
+        let scoped = windows.filter { $0.identity.contains("|") }.map(\.json).joined(separator: ",")
+        let limits = one("fiveHour", "five_hour") + one("sevenDay", "seven_day") + [#""scoped":[\#(scoped)]"#]
+        return "{\(limits.joined(separator: ","))}"
+    }
+
+    private static func snapshot(source: String) -> String {
+        """
+        {"generatedAt":"2026-10-15T20:00:00Z","cost":{"todayUSD":0,"weekUSD":0,"monthUSD":0,"allTimeUSD":0},
+        "tokens":{"todayInput":0,"todayOutput":0,"todayCacheRead":0,"todayTotal":0},
+        "dataSource":{\(source)},"limits":{"scoped":[]}}
+        """
+    }
+
+    private static func reading(_ window: String, _ at: String, _ used: Double, resets: String, more: String = "") -> String {
+        """
+        {"window":"\(window)","at":"\(Say.iso(at))","usedPercent":\(used),"resetsAt":"\(Say.iso(resets))"\(more)}
+        """
+    }
+
+    private static func readings(_ readings: [String]) -> String {
+        #"{"generatedAt":"2026-10-15T20:00:00Z","readings":[\#(readings.joined(separator: ","))],"windows":[]}"#
+    }
+
+    /// The card of accounts that have `windows` by name, the first being logged in.
+    private func card(
+        _ accounts: [(String, [Window])], scope: String? = nil, readings: [String] = [],
+        trouble: String? = nil, lastUsed: String = "15 19:00"
+    ) async throws -> Asked<PaceCard> {
+        let list = Say.accounts(accounts.map(\.0), lastUsed: lastUsed)
+        let trouble = trouble.map { #","trouble":{"why":"\#($0)"}"# } ?? ""
+        let limits = accounts.map { name, windows in
+            #"{"account":"\#(name.lowercased())","limits":\#(Self.limits(windows))\#(trouble)}"#
+        }.joined(separator: ",")
+        let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[\#(limits)]}"#
+        return try await Asked({ request in
+            if request.path == "/v1/accounts" { return request.answer(body: list) }
+            request.answer(body: request.path == "/v1/limits" ? all : Self.readings(readings))
+        }) { try await PaceCard($0, scope: scope, now: Self.now) }
+    }
+
+    // MARK: - Which columns there are
+
+    @Test func allAccountsAreEachAndOneIsThatOne() async throws {
+        let two: [(String, [Window])] = [("Acme", [.fiveHour, .week]), ("Globex", [.week])]
+        let all = try await card(two).value
+        #expect(all.accounts.map(\.name) == ["Acme", "Globex"])
+        #expect(all.accounts.map(\.isSignedIn) == [true, false])
+        #expect(all.accounts.map(\.plan) == ["Max 5x", "Max 5x"])
+        #expect(all.accounts.flatMap(\.limits).map(\.id)
+            == ["acme|five_hour", "acme|seven_day", "globex|seven_day"])
+        let one = try await card(two, scope: "globex").value
+        #expect(one.accounts.map(\.name) == ["Globex"])
+    }
+
+    /// Nobody knows whose that work was, so it has no limits.
+    @Test func workOfNobodyHasNoColumns() async throws {
+        let card = try await card([("Acme", [.week]), ("Unattributed", [])]).value
+        #expect(card.accounts.map(\.name) == ["Acme"])
+    }
+
+    /// The Ultra plan. Beside it, one that was never read has both, and says so.
+    @Test func aPlanWithoutASessionHasNoColumnForIt() async throws {
+        let card = try await card([("Acme", [.week, .fable]), ("Globex", [])]).value
+        #expect(card.accounts[0].limits.map(\.name) == ["7-day", "Fable"])
+        #expect(card.accounts[1].limits.map(\.name) == ["5-hour", "7-day"])
+        #expect(card.accounts[1].limits.allSatisfy { $0.used == nil && $0.line(at: Self.now) == nil })
+        #expect(card.hasScoped && card.hasReading)
+    }
+
+    @Test func withoutAnAccountTheLimitsAreStillThere() async throws {
+        let card = try await Asked({ request in
+            let nobodys = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"limits":{"scoped":[]}}]}"#
+            request.answer(body: request.path == "/v1/accounts" ? Say.accounts([]) : nobodys)
+        }) { try await PaceCard($0, scope: nil, now: Self.now) }.value
+        #expect(card.accounts.map(\.limits.count) == [2])
+        #expect(!card.hasReading)
+    }
+
+    // MARK: - The line
+
+    /// Each length is asked from the beginning of its own cycle.
+    @Test func theLineIsOfTheCycleAndReachesNow() async throws {
+        let resets = "19 15:00"
+        let asked = try await card([("Acme", [.fiveHour, .week])], readings: [
+            // The cycle before, which ended with more.
+            Self.reading("seven_day", "12 14:00", 90, resets: "12 15:00"),
+            Self.reading("seven_day", "12 16:00", 1, resets: resets),
+            // The server says it some seconds differently each time.
+            #"{"window":"seven_day","at":"2026-10-12T16:20:00Z","usedPercent":5,"resetsAt":"2026-10-19T14:59:59.7Z"}"#,
+            Self.reading("seven_day", "15 19:55", 40, resets: resets),
+        ])
+        #expect(asked.questions.filter { $0.hasPrefix("/v1/limits/readings") } == [
+            "/v1/limits/readings?from=2026-10-15T16:00:00Z&account=acme&stretch=45&window=five_hour",
+            "/v1/limits/readings?from=2026-10-12T15:00:00Z&account=acme&stretch=1440&window=seven_day",
+        ])
+        let week = try #require(asked.value.accounts[0].limits.last)
+        let line = try #require(week.line(at: Self.now))
+        #expect(line.points.map(\.value) == [1, 5, 40, 40])
+        #expect(line.points.last?.time == Self.now)
+        // Three days without a reading are a gap, five minutes are none.
+        #expect(line.points.map(\.gapBefore) == [false, false, true, false])
+        // An hour later, without another reading, the end is drawn apart.
+        let later = try #require(week.line(at: Say.at("15 21:00")))
+        #expect(later.points.last?.gapBefore == true)
+        #expect(later.points.last?.time == Say.at("15 21:00"))
+    }
+
+    /// A session that is drawn again says what it knew, and not when that was.
+    @Test func anUndatedReadingCountsOnlyWhenItSaysMore() async throws {
+        let undated = #","undated":true"#
+        let card = try await card([("Acme", [.week])], readings: [
+            Self.reading("seven_day", "15 19:30", 30, resets: "19 15:00"),
+            Self.reading("seven_day", "15 19:40", 12, resets: "19 15:00", more: undated),
+            Self.reading("seven_day", "15 19:50", 40, resets: "19 15:00", more: undated),
+        ]).value
+        #expect(card.accounts[0].limits[0].line(at: Self.now)?.points.map(\.value).prefix(2) == [30, 40])
+    }
+
+    @Test func aLimitThatPassedItsResetIsAskedForNoLineAndWaits() async throws {
+        let over = Window.fiveHour.with { $0.resetsAt = "15 19:50"; $0.readAt = "15 19:00" }
+        let asked = try await card([("Acme", [over])])
+        #expect(!asked.questions.contains { $0.hasPrefix("/v1/limits/readings") })
+        let limit = asked.value.accounts[0].limits[0]
+        #expect(limit.cycle(at: Self.now)?.isAwaiting == true)
+        #expect(limit.line(at: Self.now) == nil)
+    }
+
+    /// While the card is open, too, nothing tells that a limit passed its reset.
+    @Test func aLineEndsWithItsCycle() async throws {
+        let card = try await card([("Acme", [.fiveHour])], readings: [
+            Self.reading("five_hour", "15 19:30", 30, resets: "15 21:00"),
+            Self.reading("five_hour", "15 19:55", 37, resets: "15 21:00"),
+        ]).value
+        let limit = card.accounts[0].limits[0]
+        #expect(limit.line(at: Say.at("15 20:59")) != nil)
+        #expect(limit.line(at: Say.at("15 21:01")) == nil)
+    }
+
+    @Test func aLimitOfWhichNothingIsUsedHasNoCycle() async throws {
+        let idle = Window.fiveHour.with { $0.used = 0; $0.resetsAt = nil }
+        let limit = try await card([("Acme", [idle])]).value.accounts[0].limits[0]
+        #expect(limit.used == 0)
+        #expect(limit.cycle(at: Self.now) == nil)
+        #expect(limit.line(at: Self.now) == nil)
+    }
+
+    // MARK: - Beside the number
+
+    @Test func itSaysHowFastItFillsWhileItDoes() async throws {
+        func burn(_ perHour: Double, at now: Date = Self.now) async throws -> String? {
+            let window = Window.fiveHour.with { $0.more = #","recentBurnPercentPerHour":\#(perHour)"# }
+            return try await card([("Acme", [window])]).value.accounts[0].limits[0].burn(at: now)
+        }
+        #expect(try await burn(16.2) == "+16%/hr")
+        #expect(try await burn(1.26) == "+1.3%/hr")
+        #expect(try await burn(0.04) == nil)
+        #expect(try await burn(16, at: Say.at("15 20:26")) == nil)
+        #expect(try await burn(16, at: Say.at("15 21:01")) == nil)
+    }
+
+    @Test func aLimitOfSomeModelsSaysThatItBindsAndWhatTheServerCallsIt() async throws {
+        func fable(_ severity: String, used: Double) async throws -> PaceCard.Limit {
+            let window = Window.fable.with {
+                $0.used = used
+                $0.more = #","isActive":true,"severity":"\#(severity)""#
+            }
+            return try #require(try await card([("Acme", [.week, window])]).value.accounts[0].limits.last)
+        }
+        let calm = try await fable("normal", used: 40)
+        #expect(calm.isActive)
+        #expect(calm.severity == nil)
+        let warned = try await fable("warning", used: 40)
+        #expect(warned.severity?.word == "warning")
+        #expect(warned.severity?.band == .orange)
+        #expect(try await fable("Warning", used: 95).severity?.band == .red)
+        #expect(try await fable("critical", used: 40).severity?.band == .red)
+        // The two of every plan have no such mark.
+        let week = Window.week.with { $0.more = #","isActive":true,"severity":"critical""# }
+        let limit = try await card([("Acme", [week])]).value.accounts[0].limits[0]
+        #expect(!limit.isActive && limit.severity == nil)
+    }
+
+    // MARK: - One that is not read any more
+
+    @Test func anAccountThatIsReadNoMoreWhileOthersAreIsStale() async throws {
+        let old = Window.week.with { $0.readAt = "15 19:30" }
+        let card = try await card([("Acme", [.week]), ("Globex", [old])], trouble: "refused").value
+        #expect(card.accounts.map { $0.limits[0].isStale } == [false, true])
+        #expect(card.accounts[1].limits[0].whyStale == "Anthropic is refusing to share this account's usage.")
+        // One alone can only be as old as it is.
+        #expect(try await self.card([("Globex", [old])]).value.accounts[0].limits[0].isStale == false)
+    }
+
+    @Test func aLoginThatEndedWhileNobodyUsedItIsAPause() async throws {
+        func isPaused(lastUsed: String, why: String = "login-ended", now: String = "15 20:10") async throws -> Bool {
+            let card = try await card([("Acme", [.week])], trouble: why, lastUsed: lastUsed).value
+            return card.accounts[0].isPaused(at: Say.at(now))
+        }
+        #expect(try await isPaused(lastUsed: "15 19:00"))
+        // Its next request renews the login.
+        #expect(try await !isPaused(lastUsed: "15 19:58"))
+        #expect(try await !isPaused(lastUsed: "15 19:00", why: "refused"))
+        #expect(try await !isPaused(lastUsed: "15 19:00", now: "15 20:00"))
+    }
+
+    // MARK: - What each account was used for
+
+    @Test func anAccountHasItsTurnsAndItsDays() async throws {
+        func row(_ account: String, _ first: String, _ last: String) -> String {
+            let days = #""firstAt":"\#(Say.iso(first))","lastAt":"\#(Say.iso(last))""#
+            return Say.row(#""account":"\#(account)",\#(days)"#, requests: 12_431)
+        }
+        let both = Say.usage([row("acme", "03 10:00", "15 10:00"), row("globex", "15 10:00", "15 11:00")])
+        let asked = try await Asked({ $0.answer(body: both) }) { try await AccountsUsed($0, calendar: Say.calendar) }
+        #expect(asked.questions == ["/v1/usage?grain=all&by=account"])
+        let turns = 12_431.formatted()
+        #expect(asked.value.byId["acme"]?.hasPrefix("\(turns) turns · ") == true)
+        #expect(asked.value.byId["acme"]?.contains(" – ") == true)
+        #expect(asked.value.byId["globex"]?.contains(" – ") == false)
+    }
+
+    // MARK: - The chip beside the title
+
+    private func source(_ names: [String], _ said: String, account: String? = nil) async throws -> LimitSource? {
+        try await Asked({ request in
+            request.answer(body: request.path == "/v1/accounts" ? Say.accounts(names) : Self.snapshot(source: said))
+        }) { try await LimitSource.read($0, account: account) }.value
+    }
+
+    private static let oauth = #""source":"oauth","lastSampleAt":"2026-10-15T19:55:00Z""#
+
+    @Test func theChipSaysWhoseTheLimitsAreWhereThatIsAQuestion() async throws {
+        #expect(try await source(["Acme"], Self.oauth)?.text == "via oauth")
+        #expect(try await source(["Acme", "Globex"], Self.oauth)?.text == "Acme · via oauth")
+        #expect(try await source(["Acme", "Globex"], Self.oauth, account: "globex")?.text == "Globex · via oauth")
+        #expect(try await source(["Acme"], "") == nil)
+    }
+
+    @Test func itWarnsOnceTheReadingIsOldAndSomethingIsInTheWay() async throws {
+        let refused = try #require(await source(["Acme"], Self.oauth + #","trouble":{"why":"refused"}"#))
+        #expect(refused.warning(at: Self.now) == nil)
+        let warning = try #require(refused.warning(at: Say.at("15 20:15")))
+        #expect(warning.hasPrefix("No fresh data since "))
+        #expect(warning.hasSuffix("Anthropic is refusing to share this account's usage."))
+        // A quiet computer is no trouble, and neither is what somebody wanted.
+        let off = try #require(await source(["Acme"], Self.oauth + #","trouble":{"why":"off"}"#))
+        #expect(off.warning(at: Say.at("15 22:00")) == nil)
+        #expect(try await source(["Acme"], Self.oauth)?.warning(at: Say.at("15 22:00")) == nil)
+        // A newer daemon's word.
+        let new = try #require(await source(["Acme"], Self.oauth + #","trouble":{"why":"solar-flare"}"#))
+        #expect(new.warning(at: Say.at("15 22:00"))?.hasSuffix("Recent polls failed.") == true)
+    }
+}

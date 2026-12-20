@@ -251,6 +251,8 @@ fn beside_requests(now: i64) -> Vec<Batch> {
             resets: Some(UtcMs(now - n * 41_000 / 86_400_000 * 86_400_000 + n % 900)),
             at_end: vec![],
             refusing: None,
+            binding: None,
+            severity: None,
             extras: Extras::default(),
         })
     };

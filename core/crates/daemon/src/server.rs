@@ -316,6 +316,9 @@ fn changes(
         if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
             changes.topics.push(Changed::Settings);
         }
+        if times.online != told.online && !changes.topics.contains(&Changed::Limits) {
+            changes.topics.push(Changed::Limits);
+        }
         told = times;
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;

@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pacer_api::{About, WindowName, WindowNames, source_name};
-use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::settings::SettingName;
 use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work};
 use pacer_platform_native::files::user;
@@ -295,6 +295,7 @@ impl Pacer {
             zone: &zone(now),
             now,
             lag: None,
+            online: &LimitsOnline::default(),
             version: VERSION,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
