@@ -5,6 +5,8 @@ use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 
+use pacer_domain::UtcMs;
+use pacer_domain::settings::SettingName;
 use zbus::OwnedVariant;
 
 use super::*;
@@ -127,7 +129,7 @@ fn a_notice_is_shown_replaced_muted_and_taken_away() {
     notifier.post(&notice("a")).unwrap();
     assert_eq!(asked(), "Pacer 0 Pacer: A &amp; &lt;B&gt; [] 1 -1");
     let muted = Notice {
-        can_mute: true,
+        mute: Some((SettingName::AlertsOn, UtcMs(0))), // any
         is_quiet: true,
         ..notice("a")
     };

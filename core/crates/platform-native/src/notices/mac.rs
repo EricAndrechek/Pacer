@@ -15,7 +15,7 @@ use block2::{DynBlock, RcBlock};
 use objc2::rc::Retained;
 use objc2::runtime::{Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, ClassType, DefinedClass, define_class, msg_send};
-use objc2_foundation::{NSArray, NSBundle, NSError, NSSet, NSString, NSURL};
+use objc2_foundation::{NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString, NSURL};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNAuthorizationStatus, UNMutableNotificationContent, UNNotification,
     UNNotificationAction, UNNotificationActionIcon, UNNotificationActionOptions,
@@ -24,6 +24,8 @@ use objc2_user_notifications::{
     UNNotificationSettings, UNNotificationSound, UNUserNotificationCenter,
     UNUserNotificationCenterDelegate,
 };
+use pacer_domain::UtcMs;
+use pacer_domain::settings::SettingName;
 use pacer_ports::{Notice, Notifier, OnPressed, Permission, PlatformError, Pressed};
 
 use super::MUTE;
@@ -42,6 +44,9 @@ const WITH_MUTE: &str = "pacer.window";
 const PLAIN: &str = "pacer.alert";
 const PRESSED_MUTE: &str = "pacer.mute";
 const PRESSED_OPEN: &str = "pacer.open";
+/// The setting that a notice's button sets, and its value.
+const MUTES: &str = "pacer.mutes";
+const UNTIL: &str = "pacer.until";
 
 #[derive(Debug, Default)]
 pub struct SystemNotifier(());
@@ -172,7 +177,14 @@ impl Notifier for SystemNotifier {
         let content = UNMutableNotificationContent::new();
         content.setTitle(&NSString::from_str(&notice.title));
         content.setBody(&NSString::from_str(&notice.body));
-        let category = if notice.can_mute { WITH_MUTE } else { PLAIN };
+        let category = match &notice.mute {
+            Some(mute) => {
+                // SAFETY: texts alone, which a property list can have.
+                unsafe { content.setUserInfo(&for_the_app(mute)) };
+                WITH_MUTE
+            }
+            None => PLAIN,
+        };
         content.setCategoryIdentifier(&NSString::from_str(category));
         if notice.is_quiet {
             content.setInterruptionLevel(UNNotificationInterruptionLevel::Passive);
@@ -209,6 +221,17 @@ impl Notifier for SystemNotifier {
         let listener = Box::leak(Box::new(Listener::new(pressed)));
         center.setDelegate(Some(ProtocolObject::from_ref(&**listener)));
     }
+}
+
+/// What the button sets, for the app: macOS 15 tells that alone of the press while it runs
+/// (`NoticePress` in Swift).
+fn for_the_app((name, until): &(SettingName, UtcMs)) -> Retained<NSDictionary> {
+    let (name, until) = (name.key(), until.0.to_string());
+    let words = [name, until].map(|it| NSString::from_str(&it));
+    let keys = [MUTES, UNTIL].map(NSString::from_str);
+    let texts = NSDictionary::from_retained_objects(&[&*keys[0], &*keys[1]], &words);
+    // SAFETY: every dictionary of texts is one of objects.
+    unsafe { Retained::cast_unchecked(texts) }
 }
 
 /// The buttons that notices have, for the app's own too: whoever says it last says it for
@@ -316,6 +339,16 @@ mod tests {
         for refused in refused {
             assert!(matches!(refused, Err(PlatformError::Unavailable(_))));
         }
+    }
+
+    #[test]
+    fn the_app_is_told_what_the_button_sets() {
+        let told = for_the_app(&(SettingName::AlertsOn, UtcMs(1_766_300_000_000)));
+        let text = |key: &str| {
+            let text = told.objectForKey(&NSString::from_str(key)).unwrap();
+            text.downcast::<NSString>().unwrap().to_string()
+        };
+        assert_eq!([text(MUTES), text(UNTIL)], ["alerts.on", "1766300000000"]);
     }
 
     #[test]

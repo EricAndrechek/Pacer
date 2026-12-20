@@ -172,7 +172,7 @@ impl Notifier for SystemNotifier {
             true => plain(&notice.body),
             false => notice.body.clone(),
         };
-        let buttons: &[&str] = match notice.can_mute {
+        let buttons: &[&str] = match notice.mute.is_some() {
             true => &[PRESSED_MUTE, MUTE],
             false => &[],
         };

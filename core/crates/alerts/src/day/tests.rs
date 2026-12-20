@@ -277,7 +277,7 @@ fn a_day_is_summed_up_once_and_not_before_its_hour() {
         say.post[0].body,
         "$1,234.50 today across 2 models. Top: model-b."
     );
-    assert!(say.post[0].is_quiet && !say.post[0].can_mute);
+    assert!(say.post[0].is_quiet && say.post[0].mute.is_none());
     told.today = Day(told.today.0 + 1);
     assert_eq!(
         told.spends(&spent(&[])),

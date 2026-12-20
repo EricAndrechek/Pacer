@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use pacer_domain::settings::SettingName;
 use pacer_domain::{LoginId, MachineObservation, ProviderId, UtcMs, WriterId};
 
 use crate::failed;
@@ -145,8 +146,9 @@ pub struct Notice {
     pub body: String,
     /// Good to know, and nothing to look up for: it makes no sound.
     pub is_quiet: bool,
-    /// It has a button that keeps its limit quiet until that is reset.
-    pub can_mute: bool,
+    /// What its button sets that keeps its limit quiet until that is reset, for a notice that
+    /// has one. It goes with the notice, as not only who posted it can be told of the press.
+    pub mute: Option<(SettingName, UtcMs)>,
 }
 
 /// What a person did with a notice.

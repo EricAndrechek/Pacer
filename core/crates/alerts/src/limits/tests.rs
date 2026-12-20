@@ -89,7 +89,9 @@ fn accounts_and_limits_are_apart() {
     assert_eq!(say.post.len(), 1);
     assert_eq!(say.post[0].title, "Pacer rate-limit warning");
     assert_eq!(say.post[0].body, "5-hour usage hit 80% (threshold 75%).");
-    assert!(say.post[0].can_mute && !say.post[0].is_quiet);
+    assert!(!say.post[0].is_quiet);
+    let pressed = told.memory.mute(&say.post[0].id, minutes(1));
+    assert!(pressed.is_some() && pressed == say.post[0].mute);
     let say = told.judge(minutes(2), &of(2, [80.0, 81.0, 80.0]), None);
     let bodies: Vec<_> = say.post.iter().map(|it| &*it.body).collect();
     assert_eq!(
@@ -265,7 +267,7 @@ fn it_says_that_a_limit_is_back_where_somebody_waited_for_that() {
         told.hears(&in_window(end - 10, before));
         let now = week(level(end + 1, after, resets));
         let say = told.judge(now.level.at, std::slice::from_ref(&now), None);
-        assert!(say.post.iter().all(|it| it.is_quiet && !it.can_mute));
+        assert!(say.post.iter().all(|it| it.is_quiet && it.mute.is_none()));
         assert!(
             told.hears(&Limit {
                 level: Level {
