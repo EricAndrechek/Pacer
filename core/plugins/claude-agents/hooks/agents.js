@@ -4,8 +4,9 @@
 // when there is room. In `claude -p` and the Agent SDK, where nobody can start a turn, the
 // next request waits. No tool is ever refused.
 //
-// Rules: Pacer absent, old, silent, hanging or wrong makes no difference to a session; a
-// wait always has an end; while nobody works, nothing runs.
+// Rules: Pacer absent, old, silent or hanging makes no difference to a session; a pause is what
+// its exit code says, also where it could write nothing down; a wait always has an end; while
+// nobody works, nothing runs.
 //
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
@@ -75,8 +76,11 @@ function inForce(model) {
   return pause?.state === 'on' ? pause : undefined
 }
 
-const standsUntil = pause =>
-  pause.state === 'lost' ? pause.lostAt + LEAVE_ALONE_MS : (pause.until ?? pause.at + RUN_WAITS_MS) + LATE_MS
+/** Whether what became of `pause` still holds. Not before it began: then the clock was set back. */
+function stands(pause, now) {
+  if (pause.state === 'lost') return now >= pause.lostAt && now < pause.lostAt + LEAVE_ALONE_MS
+  return now >= pause.at && now < (pause.until ?? pause.at + RUN_WAITS_MS) + LATE_MS
+}
 
 /** The pause `model` is in, if any, whatever became of it. */
 async function pauseOf($, model, isFresh = false) {
@@ -84,10 +88,10 @@ async function pauseOf($, model, isFresh = false) {
   const now = await $.clock.now()
   const known = pauses.get(model)
   if (!isFresh) {
-    if (known && now < standsUntil(known)) return known
+    if (known && stands(known, now)) return known
     pauses.delete(model)
     const last = looks.get(model)
-    if (last && now - last.at < GOOD_FOR_MS) return last.answer
+    if (last && now >= last.at && now - last.at < GOOD_FOR_MS) return last.answer
   }
   const look = { at: now, answer: newPause($, model) }
   looks.set(model, look)
@@ -203,7 +207,8 @@ async function watchPause($, pause) {
   // Its length is known at its end. Until then, more than any.
   if (!attended) await moveCeiling($, SESSION_WAITS_MS).catch(() => {})
   const state = await outcome($, pause).catch(() => 'lost')
-  if (!attended) await moveCeiling($, (await $.clock.now()) - began - SESSION_WAITS_MS).catch(() => {})
+  // Never less than none, as by a clock that was set back.
+  if (!attended) await moveCeiling($, Math.max(0, (await $.clock.now()) - began) - SESSION_WAITS_MS).catch(() => {})
   pause.lostAt = await $.clock.now().catch(() => began)
   tell?.cancel()
   settle($, pause, state)

@@ -9,7 +9,8 @@ export const LEAVE_ALONE_MS = 15 * 60_000
 const TRY_AGAIN_MS = 60_000
 
 let pacer
-let leaveAloneUntil = 0
+// Nobody asks from the one moment to the other. A clock that is set back leaves that time.
+let leaveAlone = { from: 0, until: 0 }
 let wasLate = false
 // What a run says of itself, for `pacer`.
 const self = {}
@@ -32,6 +33,22 @@ async function find($) {
 }
 
 /**
+ * What `pacer gate` wrote down of the pause that its exit code has just told, if it could: on a
+ * full disk there is no file, or the one of an earlier look.
+ */
+async function written($, file, since) {
+  try {
+    const said = JSON.parse(await $.fs.read(file))
+    // In whole seconds there.
+    const isOld = Date.parse(said.updatedAt) < since - 1000
+    if (!isOld && said.status === 'paused' && typeof said.tripWindow === 'string') return said
+  } catch {
+    // As if there were none.
+  }
+  return undefined
+}
+
+/**
  * A run begins. It has the login that is there now, whatever the session that it goes on with
  * was last heard on. A token in its environment counts more than the login file, and Claude
  * Code keeps it from what it starts: `pacer` hears that there is one, and nothing else of it.
@@ -43,7 +60,8 @@ export async function begins($) {
 }
 
 /**
- * The pause `model` is in: its limit, when that resets, and the command that waits for it.
+ * The pause `model` is in: its limit and when that resets, if Pacer could write them down, and
+ * the command that waits for it.
  * Nothing when there is room, and nothing when Pacer is absent, broken or has no answer.
  * `isNew` says that Pacer knows nothing of this session: it judged the login it knows, and
  * this can be another. `before` is the login that the session used before it was resumed,
@@ -51,7 +69,7 @@ export async function begins($) {
  */
 export async function ask($, model) {
   const now = await $.clock.now()
-  if (now < leaveAloneUntil) return undefined
+  if (now >= leaveAlone.from && now < leaveAlone.until) return undefined
   try {
     // An API key or another provider is not under the limits that Pacer knows.
     if ((await $.session.authorize())?.kind !== 'bearer') return undefined
@@ -66,9 +84,9 @@ export async function ask($, model) {
     const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode !== 10) return undefined
-    // Believed only when the file says the same.
-    const said = JSON.parse(await $.fs.read(file))
-    if (said.status !== 'paused' || typeof said.tripWindow !== 'string') throw new Error('no pause')
+    // The exit code is enough. Without the file nobody knows which limit it is, when it resets,
+    // and whether Pacer knows this session: its first answer tells that.
+    const said = (await written($, file, now)) ?? { newSession: true }
     const until = Number.isFinite(said.resetsInSeconds) ? now + said.resetsInSeconds * 1000 : undefined
     const when = until && clock(until, now)
     const isNew = said.newSession === true
@@ -78,7 +96,7 @@ export async function ask($, model) {
     return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env }
   } catch {
     const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
-    leaveAloneUntil = now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS)
+    leaveAlone = { from: now, until: now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }
     wasLate = isLate
     pacer = undefined
     return undefined

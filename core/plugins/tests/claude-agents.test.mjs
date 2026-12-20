@@ -158,7 +158,7 @@ test('nothing said is a usage to plan with', () => {
   const pause = { limit: '5h', when: '2:30 PM', since: '10:00 AM' }
   const texts = [...Object.values(words), ...Object.values(words.wake)].map(it => {
     if (typeof it !== 'function') return String(it)
-    return it === words.clock ? '' : it(pause) + it({ ...pause, when: undefined })
+    return it === words.clock ? '' : it(pause) + it({ ...pause, when: undefined }) + it({ since: pause.since })
   })
   assert.ok(texts.length > 12)
   for (const text of texts) assert.doesNotMatch(text, /%|percent|budget|cheap|undefined|NaN/)
@@ -190,8 +190,6 @@ for (const [what, more] of Object.entries({
   'an old Pacer': { gate: 1 },
   'a Pacer that cannot be started': { gate: new Error('ENOEXEC') },
   'a Pacer that hangs': { gate: Object.assign(new Error('timeout'), { after: 5_000 }) },
-  nonsense: { gate: '\0{' },
-  'a pause without a limit': { gate: {} },
   'an API key': { login: 'api-key' },
   'another provider': { login: null },
 })) {
@@ -211,6 +209,84 @@ for (const [what, more] of Object.entries({
     }
   })
 }
+
+// Third review, findings 3 and 4.
+const FILE = '/home/acme/.claude/pace/state-session-abcdef01-claude-haiku-5-5.json'
+const before = said => ({ [FILE]: JSON.stringify({ updatedAt: '2026-01-04T00:00:00Z', ...said }) })
+
+for (const [what, { gate = 10, files = {} }] of Object.entries({
+  'could not be written': {},
+  'is not one': { gate: '\0{' },
+  'names no limit': { gate: {} },
+  'is the one from before, with room': { files: before({ status: 'go' }) },
+  'is the one from before, with a pause': { files: before({ status: 'paused', tripWindow: '7d', resetsInSeconds: 60 }) },
+})) {
+  test(`a pause is believed when its file ${what}`, async () => {
+    const it = await run({ gate: 0 })
+    Object.assign(it.files, files)
+    await it.request()
+    await it.pass(MINUTE)
+    it.gate = gate
+    const request = await it.request()
+    assert.equal(request.isSent, false)
+    assert.equal(it.line, 'this run waits at a usage limit until there is room')
+    // As for any limit that does not say when it resets, and it ends like that.
+    assert.match(it.child('wait').name, / --max-wait 21600$/)
+    it.gate = 0
+    await it.room()
+    assert.equal(request.isSent, true)
+
+    const other = await session({ gate })
+    Object.assign(other.files, files)
+    const note = await other.tool()
+    assert.match(note, /^Pacer: a usage limit is nearly used up\. Stop here/)
+    assert.equal(other.asked, 1)
+    other.gate = 0
+    await other.room()
+    assert.deepEqual(other.said, [words.wake.over({ since: '10:00 AM' })])
+  })
+}
+
+test('whose limit it is cannot be told either, so a first request goes out', async () => {
+  const it = await run({ gate: 10 })
+  assert.equal((await it.request()).isSent, true)
+  assert.equal((await it.request()).isSent, false)
+})
+
+test('a clock that is set back keeps nobody from asking', async () => {
+  const it = await run({ gate: 0 })
+  await it.request()
+  it.now -= 3 * HOUR
+  it.gate = FULL
+  assert.equal((await it.request()).isSent, false)
+
+  // After one that failed, and after a wait that died.
+  const failed = await run({ gate: new Error('ENOEXEC') })
+  await failed.request()
+  failed.now -= 3 * HOUR
+  failed.gate = FULL
+  assert.equal((await failed.request()).isSent, false)
+  await failed.child('wait').end(143)
+  failed.now -= 3 * HOUR
+  assert.equal((await failed.request()).isSent, false)
+
+  // And after one that was too far off.
+  const far = await run({ gate: { tripWindow: '7d', resetsInSeconds: 50 * 3600 } })
+  await far.request()
+  await far.child('wait').end(20)
+  far.now -= 3 * HOUR
+  far.gate = FULL
+  assert.equal((await far.request()).isSent, false)
+})
+
+test('a clock that is set back while a run waits leaves its subagents their time', async () => {
+  const it = await run({ ceiling: '600000' })
+  await it.request()
+  it.now -= 3 * HOUR
+  it.gate = 0
+  await it.room()
+  assert.equal(it.env[CEILING], '600000')
+})
 
 test('one look is good for a minute', async () => {
   const it = await run({ gate: 0 })

@@ -210,6 +210,13 @@ test('an answer that was heard is not told a second time', async () => {
   it.now += HOUR_MS
   await it.measure()
   assert.match(Object.keys(it.files).at(-1), /\/usage-/)
+
+  // The same where the clock was set back since.
+  const other = claudeCode()
+  await other.answer()
+  other.now -= 3 * HOUR_MS
+  await other.measure()
+  assert.match(Object.keys(other.files).at(-1), /\/usage-/)
 })
 
 test('only what an answer brought is told, and the same only once a minute', async () => {

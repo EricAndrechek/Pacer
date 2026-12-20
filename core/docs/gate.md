@@ -224,6 +224,14 @@ suite fails on any difference.
 - **A session that nothing is known of** is judged on the login that is known, like on the Mac,
   and the verdict of its pause has `"newSession": true`. The agents' plugin lets its first
   request go, as the answer says whose it is.
+- **A verdict that could not be written** (a full disk, a folder that cannot be written) is in the
+  exit code all the same, and `gate` says in one line that no file has it. The agents' plugin
+  believes a 10 without a readable file, or with one that is older than its question: a pause of
+  which neither the limit nor the reset is known. Its wait ends with `pacer wait`, which judges for
+  itself, and after six hours at the latest. Whether Pacer knows the session is not known then
+  either, so a first request goes.
+- **A clock that is set back** while the plugin waits or leaves Pacer alone: what it heard later than
+  now counts for nothing, and it asks again at once.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
