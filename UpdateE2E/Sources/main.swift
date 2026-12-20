@@ -78,6 +78,9 @@ final class E2EDelegate: NSObject, NSApplicationDelegate {
     private var updater: PacerUpdater?
     private var timer: Timer?
     private var lastStatus = ""
+    /// All that was counted in this launch. Nothing else takes the counts here: Pacer's daily
+    /// check-in is not part of this app.
+    private var counted: [String: Int] = [:]
     private var sparkleLog: SparkleLogMirror?
     private var ticks = 0
 
@@ -106,7 +109,8 @@ final class E2EDelegate: NSObject, NSApplicationDelegate {
             sparkle.checkForUpdatesInBackground()
         }
         let scheduler = UpdateInstallScheduler.shared
-        let counters = TelemetryCounters.peek()
+        counted.merge(TelemetryCounters.drain(), uniquingKeysWith: +)
+        let counters = counted
             .filter { $0.key.hasPrefix("update.") }
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
