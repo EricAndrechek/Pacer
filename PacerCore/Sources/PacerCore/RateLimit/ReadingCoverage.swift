@@ -14,4 +14,15 @@ public enum ReadingCoverage {
     public static func isGap(from earlier: Date, to later: Date) -> Bool {
         later.timeIntervalSince(earlier) > maxGap
     }
+
+    /// Whether a line drawn from one reading to the next could say something that was not so. Within
+    /// its window a limit only rises: where it stands (nearly) as high after a gap as before it,
+    /// nothing happened in between that a line would get wrong. So a week that only sessions tell of
+    /// is a line, and not a dash for each session. The daemon's `afterGap` in the widgets' file goes
+    /// by the same rule.
+    public static func hidesChange(
+        from earlier: (at: Date, percent: Double), to later: (at: Date, percent: Double)
+    ) -> Bool {
+        isGap(from: earlier.at, to: later.at) && abs(later.percent - earlier.percent) >= 2
+    }
 }

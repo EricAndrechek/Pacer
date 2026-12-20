@@ -38,6 +38,15 @@ struct PaceChartGapTests {
         #expect(data.runs.count == 1)
     }
 
+    /// A limit only rises within its window, so nothing happened in between that a line gets wrong.
+    @Test func aGapThatChangedNothingIsDrawnAcross() {
+        let data = chart([sample(0, 10), sample(100, 10), sample(200, 11.9), sample(290, 14)], nowMinutes: 290)
+        #expect(data.runs.map { $0.map(\.value) } == [[10, 10, 11.9], [14]])
+        // Nor is a correction downwards hidden.
+        let fell = chart([sample(0, 10), sample(100, 8)], nowMinutes: 100)
+        #expect(fell.runs.count == 2)
+    }
+
     @Test func valuesAndTimesAreUntouchedSoBandsAreToo() {
         let samples = [sample(0, 1), sample(10, 2), sample(100, 40), sample(110, 41)]
         let data = chart(samples, nowMinutes: 110)
