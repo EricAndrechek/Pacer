@@ -16,7 +16,9 @@ struct StartupCard: View {
         let line = BackgroundLine(engine, wanted: countsInBackground)
         PacerCard("Startup", content: {
             VStack(alignment: .leading, spacing: 10) {
-                Toggle("Keep counting in the background", isOn: Binding(get: { countsInBackground }, set: keepCounting))
+                // `{ keepCounting($0) }` and not `keepCounting`, which the compiler of Xcode 26 crashes on.
+                Toggle("Keep counting in the background",
+                       isOn: Binding(get: { countsInBackground }, set: { keepCounting($0) }))
                     .disabled(isBusy)
                 if let line {
                     NeedsYouLine(text: line.text, button: line.isInLoginItems ? "Open System Settings" : nil) {
@@ -26,7 +28,7 @@ struct StartupCard: View {
                 // On for `.requiresApproval` too: that is registered and waiting on the user, which
                 // the warning below says. Reading it as off hid the choice.
                 Toggle("Open Pacer at login", isOn: Binding(
-                    get: { LoginItemController.isOn(loginItem) }, set: openAtLogin))
+                    get: { LoginItemController.isOn(loginItem) }, set: { openAtLogin($0) }))
                 if loginItem == .requiresApproval {
                     NeedsYouLine(text: "Approval required.", button: "Open System Settings") {
                         LoginItemController.openSystemSettingsApproval()
