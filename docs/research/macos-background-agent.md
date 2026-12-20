@@ -101,13 +101,16 @@ What works is `.regular`, `makeKeyAndOrderFront(nil)` and then `NSApp.activate(i
 
 `DashboardWindow` does that when somebody asked for the window: the menu, the shortcut, a widget, a
 notice. Pressed with Pacer in front, behind, without a window and quit, a notice brought the dashboard
-in front of the Finder's window on 15.7 and 27.3. Two things are left:
+in front of the Finder's window on 15.7 and 27.3. Three things are left:
 
 - Opened anew by its icon after it was quit, its dashboard stays behind what is open, on 15 and 27: the
   app cannot tell that from a launch that nobody asked for.
 - On 15, after a press that has to start Pacer, its window is in front but the menu bar keeps the menus
-  of the app before it, until the next click. A window that is made in a running Pacer has Pacer's, as
+  of the app before it. A window that is made in a running Pacer has Pacer's, as
   it goes into the Dock when it is asked for, and not when the window is there.
+- Quit while its window is closed, the app is opened by macOS at the next login (27.3), also with
+  "Reopen windows" off. Without its place in the Dock macOS does not notice that it was quit. Quit with
+  its window open, it stays closed.
 
 ## The administrator's password on macOS 27
 

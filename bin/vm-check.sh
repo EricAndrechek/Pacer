@@ -71,9 +71,11 @@ mkdir -p "$PICTURES" "$SHARE"
 # ---- The machine
 
 inside() { tart exec "$VM" /bin/bash -c "PATH=/usr/bin:/bin:/usr/sbin:/sbin; $1"; }
-# With every start: what the checks need, no reports, and no way out.
+# With every start: what the checks need, no reports, and no way out. Its network is switched off and
+# not only closed, as that lasts over the restart: what runs at login is there before this is.
 settle='cp -R "/Volumes/My Shared Files/pacer/vm" /tmp/vm
-sudo pfctl -Ef /tmp/vm/pf.conf 2>/dev/null
+networksetup -listallnetworkservices | sed "1d; s/^[*]//" | while read -r service; do
+    sudo networksetup -setnetworkserviceenabled "$service" off; done
 launchctl setenv PACER_TELEMETRY off
 ! curl -s -m 4 -o /dev/null https://1.1.1.1 || { echo "the machine still gets out"; exit 1; }'
 start() {
@@ -118,11 +120,6 @@ cp "$ROOT/bin/dev-invented.py" "$SHARE/vm/"
 pack() { tar -C "$(dirname "$1")" --no-mac-metadata -cf "$SHARE/$2.tar" "$(basename "$1")"; }
 pack "$APP" first
 [ -z "$NEWER" ] || pack "$NEWER" newer
-cat >"$SHARE/vm/pf.conf" <<'EOF'
-set skip on lo0
-pass out quick on en0 proto udp from any port 68 to any port 67
-block return out quick on en0 all
-EOF
 cat >"$SHARE/vm/press.swift" <<'EOF'
 // press <process> <label> [on|off]: the button or menu item that is called so, through Accessibility,
 // also one that a notice has or a window's AXCloseButton, or the switch, which ends with 0 once it is
@@ -207,6 +204,8 @@ notice() { # when macOS last said that Pacer can run in the background
 # The engine in macOS's own list of what runs in the background, under the app that brought it.
 rows() { sudo sfltool dumpbtm | grep -cE '^ *Identifier: [0-9]+\.com\.ericandrechek\.pacer\.engine$'; }
 muted() { curl -s -m 5 --unix-socket "$SOCKET" http://localhost/v1/settings | grep -q '"alerts.muted_until"'; }
+knows() { # knows <percent>: the engine has that reading
+    curl -s -m 5 --unix-socket "$SOCKET" http://localhost/v1/limits | grep -qE "\"usedPercent\" ?: ?$1(\.0)?,?"; }
 often() { # a notice at each of three percentages, of which the checks need one after the other
     curl -s -m 5 --unix-socket "$SOCKET" -X PUT -d '{"at":[75,85,95],"on":true}' \
         http://localhost/v1/settings/alert.limit/claude-code/five_hour | grep -q '"on"'; }
@@ -249,7 +248,10 @@ picture 2-set-up
 # The dashboard closed and the Finder's window in front, then a limit that fills.
 until_true 10 '/tmp/vm/press Pacer "Open Pacer"' || true
 until_true 10 '/tmp/vm/press Pacer AXCloseButton' || true
-inside "$L often; open /System/Applications/Utilities; python3 /tmp/vm/history.py 40; sleep 5; python3 /tmp/vm/history.py 80"
+inside "$L often; open /System/Applications/Utilities; python3 /tmp/vm/history.py 40"
+# Of the first reading that it ever sees of a limit the engine says nothing, so it has to have seen it.
+until_true 60 "$L knows 40" || say 2 1 "the engine takes what the plugin says"
+inside 'sleep 5; python3 /tmp/vm/history.py 80'
 if until_true 30 '/tmp/vm/press NotificationCenter "Open Pacer"' && until_true 10 "$L in_front Pacer"; then
     say 2 0 "a notice near the limit, and what it opens is in front"
 else say 2 1 "a notice near the limit, and what it opens is in front"; fi
@@ -261,8 +263,10 @@ inside 'python3 /tmp/vm/history.py 97'
 if until_true 10 '/tmp/vm/press NotificationCenter "Mute until reset"'; then say 2 1 "and nothing more is said of it"
 else say 2 0 "and nothing more is said of it"; fi
 
-# macOS is not to open again what was open, and takes a moment to notice that it is closed.
-inside 'osascript -e "quit app id \"com.ericandrechek.pacer\""
+# macOS is not to open again what was open, and takes a moment to notice that it is closed. Of a Pacer
+# that is quit without a window, and so without its place in the Dock, it does not notice.
+inside 'open -a /Applications/Pacer.app; sleep 3
+    osascript -e "quit app id \"com.ericandrechek.pacer\""
     defaults write com.apple.loginwindow TALLogoutSavesState -bool false
     sleep 5' || true
 until_true 10 '! pgrep -xq Pacer' || true
