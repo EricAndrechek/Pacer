@@ -3,8 +3,8 @@
 //! the crate `pacer-reports`; here is what knows this program.
 //!
 //! Only the daemon sends ([`running`]). Everything else leaves a line for it, and where
-//! nothing can be sent, as in every build but our releases, not even that. The one in
-//! Pacer.app is such a build too: there the app is the one that tells us things.
+//! nothing can be sent, as in every build but our releases, not even that. Nor in Pacer.app
+//! before the app has said once what its switches are ([`unsaid`]).
 
 mod command;
 mod day;
@@ -35,8 +35,7 @@ use pacer_reports::state::Kept;
 use pacer_reports::words::{Command, PauseEnd, Timed, Verdict, Version};
 
 use crate::gate::Passed;
-use crate::open::VERSION;
-use crate::setup::is_in_app;
+use crate::open::{VERSION, trial};
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
@@ -71,7 +70,10 @@ pub fn begin() {
 
 /// Called last of all, with what the program ends with.
 pub fn end(code: u8) {
-    let run = RUN.get().filter(|run| !run.command.is_other());
+    // What the app does at each of its starts is nothing that somebody used.
+    let run = RUN
+        .get()
+        .filter(|run| !run.command.is_other() && !is_asked_by_app());
     let Some(run) = run else {
         return;
     };
@@ -107,14 +109,8 @@ pub fn feedback(text: &str, verdict: Option<&str>) -> Passed {
         return Passed::ToNobody;
     };
     let folder = folder(&here);
-    if off_by_variable().is_some() || !Consent::read(&folder).crashes {
+    if !consent(&folder).crashes {
         return Passed::ToNobody;
-    }
-    if addresses().sentry.is_none() {
-        return match is_in_app() {
-            true => Passed::ToTheApp,
-            false => Passed::ToNobody,
-        };
     }
     let now = SystemClock.now();
     let home = here.home.to_string_lossy();
@@ -208,8 +204,34 @@ pub fn off_by(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static st
 fn consent(folder: &std::path::Path) -> Consent {
     match off_by_variable() {
         Some(_) => Consent::NONE,
-        None => addresses().of(Consent::read(folder)),
+        None => addresses().of(switches(folder)),
     }
+}
+
+/// What the two switches say.
+fn switches(folder: &std::path::Path) -> Consent {
+    Consent::read(folder, unsaid())
+}
+
+/// What holds until somebody has turned a switch. A part of the Mac app waits for the app,
+/// which has the switches for both: somebody may have said no to it, or to a Pacer before this
+/// one, and this program would send before it is told.
+fn unsaid() -> Consent {
+    match is_in_app() {
+        true => Consent::NONE,
+        false => Consent::ALL,
+    }
+}
+
+/// Whether the Mac app started this, and nobody at a terminal (`PacerProgram` in its code).
+fn is_asked_by_app() -> bool {
+    std::env::var_os("PACER_ASKED_BY").is_some_and(|who| who == "app")
+}
+
+/// Asked once, as the app may be replaced while this runs.
+fn is_in_app() -> bool {
+    static IS_IN_APP: OnceLock<bool> = OnceLock::new();
+    *IS_IN_APP.get_or_init(crate::update::is_in_app)
 }
 
 /// Cargo takes no other versions than those that can be read.
@@ -234,14 +256,6 @@ fn addresses() -> Where {
     }
 }
 
-/// What a test says with `PACER_TEST_…`. Never in a build that anybody gets: there the code
-/// for it is missing.
-pub fn trial(name: &str) -> Option<String> {
-    let is_one = cfg!(any(debug_assertions, pacer_trial));
-    let value = is_one.then(|| std::env::var(format!("PACER_TEST_{name}")))?;
-    value.ok()
-}
-
 /// Where a test wants to see what happens when this goes wrong: `PACER_TEST_PANIC=errands`,
 /// or `zone in guest` for what more than one thread does.
 pub fn trial_panic(here: &str) {
@@ -258,10 +272,16 @@ pub fn trial_panic(here: &str) {
 }
 
 fn teller(here: &Locations) -> Option<Teller> {
+    let app = trial("APP_VERSION");
+    let app = app.as_deref().or(option_env!("PACER_APP_VERSION"));
     Some(Teller {
         to: addresses(),
         version: version()?,
-        machine: Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual()),
+        machine: Machine {
+            app_version: app.and_then(Version::read),
+            ..Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual())
+        },
+        unsaid: unsaid(),
         home: here.home.to_string_lossy().into_owned(),
     })
 }

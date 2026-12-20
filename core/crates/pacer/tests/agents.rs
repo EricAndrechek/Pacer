@@ -99,7 +99,7 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     let said = out(&done);
     let start = format!("pace: feedback saved to {}", inbox.display());
     assert!(said.starts_with(&start), "{said}");
-    // A build for tests is not in Pacer.app and has no address.
+    // A build for tests has no address.
     assert!(said.contains("nothing was sent anywhere"), "{said}");
     assert!(said.contains("Last%20verdict%3A%20go%20%E2%80%94%205h%2012%25%20%28model%20opus"));
     assert_eq!(run(&home, "feedback -- --help", &[]).status.code(), Some(0));
@@ -113,7 +113,6 @@ fn feedback_is_a_line_with_what_the_session_was_told_last() {
     assert_eq!(lines[0]["sessionId"], SESSION);
     assert_eq!(lines[0]["lastVerdict"]["model"], "opus");
     assert!(lines[0]["ts"].as_str().unwrap().ends_with('Z'));
-    assert!(lines[0].get("send").is_none());
     assert_eq!(lines[1]["text"], "--help");
 }
 

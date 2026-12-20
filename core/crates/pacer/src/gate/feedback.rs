@@ -27,8 +27,6 @@ use crate::open::VERSION;
 pub enum Passed {
     /// The background service sends it within a minute.
     ToTheDaemon,
-    /// Pacer.app does, which this program is a part of.
-    ToTheApp,
     /// It was turned off, or this build has no address to send to.
     ToNobody,
     /// Too much was said today already.
@@ -146,10 +144,6 @@ pub fn answer(
         let as_json = serde_json::from_str(&whole);
         line["lastVerdict"] = as_json.unwrap_or_else(|_| Value::from(&*whole));
     }
-    if passed == Passed::ToTheApp {
-        // The app reads the file, and passes on what has this and nothing else.
-        line["send"] = json!(true);
-    }
     let inbox = pace_folder(env).join("feedback.jsonl");
     let shown = inbox.display();
     if add(&inbox, &line).is_err() {
@@ -161,10 +155,6 @@ pub fn answer(
     match passed {
         Passed::ToTheDaemon => io.out(&format!(
             "{saved}, and Pacer's background service sends the text to its makers. {keep}\n"
-        )),
-        Passed::ToTheApp => io.out(&format!(
-            "{saved}, and Pacer.app sends the text to its makers, unless its crash reports are \
-             off. {keep}\n"
         )),
         Passed::ToNobody | Passed::NotToday => {
             let why = match passed {

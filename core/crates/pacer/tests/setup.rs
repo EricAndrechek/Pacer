@@ -112,6 +112,7 @@ fn a_program_hears_what_would_change_and_has_done_just_what_it_asks_for() {
     let plugin = "\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }";
     assert!(adds.contains(&plugin.into()), "{change}");
     assert_eq!(shown["limits"], serde_json::json!({ "on": false }));
+    assert_eq!(shown["statuslineStep"], false);
     assert!(shown["ownFiles"].is_string() && shown["done"].is_null());
     assert_eq!(read(&settings(&home)), SETTINGS);
 
@@ -126,6 +127,21 @@ fn a_program_hears_what_would_change_and_has_done_just_what_it_asks_for() {
     let (again, _) = told(&home, "--yes --limits --no-agents");
     assert_eq!(again["done"]["isAll"], true);
     assert_eq!(read(&settings(&home)), changed);
+}
+
+#[test]
+fn a_program_hears_whether_the_statusline_has_the_step() {
+    for (line, has_step) in [
+        ("'/acme/bin/pacer-statusline' '/acme'", false),
+        (
+            "[ -x '/acme/bin/pacer-statusline' ] && '/acme/bin/pacer-statusline' '/acme'; date",
+            true,
+        ),
+    ] {
+        let line = serde_json::json!({ "statusLine": { "type": "command", "command": line } });
+        let (shown, _) = told(&with_settings(&line.to_string()), "");
+        assert_eq!(shown["statuslineStep"], has_step, "{line}");
+    }
 }
 
 #[test]
