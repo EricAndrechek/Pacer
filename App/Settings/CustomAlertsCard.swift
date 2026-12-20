@@ -110,7 +110,7 @@ private struct RuleRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Toggle("", isOn: Binding(get: { rule.on }, set: turn))
+            Toggle("", isOn: Binding(get: { rule.on }, set: { turn($0) }))
                 .labelsHidden()
             VStack(alignment: .leading, spacing: 2) {
                 Text(rule.name)

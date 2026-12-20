@@ -176,7 +176,7 @@ struct DatabaseCard: View {
 }
 
 struct LogsCard: View {
-    static let folder = URL.homeDirectory.appending(path: "Library/Logs/Pacer")
+    nonisolated static let folder = URL.homeDirectory.appending(path: "Library/Logs/Pacer")
 
     var body: some View {
         PacerCard("Logs") {

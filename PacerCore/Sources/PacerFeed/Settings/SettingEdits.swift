@@ -2,6 +2,9 @@ import Foundation
 import Observation
 import PacerClient
 
+/// For the views, as SwiftUI has a `Settings` too.
+public typealias SaidSettings = Settings
+
 /// What somebody changes in Settings, on its way to the daemon.
 ///
 /// A control shows the new value at once, and the daemon's again as soon as an answer has it or it

@@ -13,7 +13,7 @@ struct SourcesCard: View {
     @State private var found: SourceLines?
     @State private var isLooking = false
     @State private var trouble: String?
-    @State private var read = Answer<Settings>()
+    @State private var read = Answer<SaidSettings>()
     @State private var edits = SettingEdits.ofTheApp()
 
     var body: some View {
@@ -53,7 +53,7 @@ struct SourcesCard: View {
         .onAppear { if found == nil { look() } }
     }
 
-    private func switched(_ name: SettingName, _ settings: Settings?) -> Binding<Bool> {
+    private func switched(_ name: SettingName, _ settings: SaidSettings?) -> Binding<Bool> {
         Binding(get: { edits.isOn(name, in: settings) }, set: { edits.turn(name, $0, in: settings) })
     }
 

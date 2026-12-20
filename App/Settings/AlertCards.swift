@@ -19,10 +19,10 @@ struct AlertCards: View {
             }
             // Each says nothing while the switch above is off.
             VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
-                DailyCostAlertCard(settings: alerts?.settings, edits: edits)
-                ResetAlertCard(settings: alerts?.settings, edits: edits)
+                DailyCostAlertCard(alerts: alerts, edits: edits)
+                ResetAlertCard(alerts: alerts, edits: edits)
                 CustomAlertsCard(alerts: alerts, edits: edits)
-                DailySummaryCard(settings: alerts?.settings, edits: edits)
+                DailySummaryCard(alerts: alerts, edits: edits)
             }
             .disabled(!edits.isOn(.alertsOn, in: alerts?.settings))
             NoticeTestCard()
@@ -57,10 +57,11 @@ extension SettingEdits {
 // MARK: - Daily cost
 
 private struct DailyCostAlertCard: View {
-    let settings: Settings?
+    let alerts: AlertSettings?
     let edits: SettingEdits
 
     var body: some View {
+        let settings = alerts?.settings
         let isOn = edits.isOn(.alertDayCost, in: settings)
         // Always USD: what a request costs is in dollars, whatever the Mac's own currency is.
         let usd = Binding {
@@ -92,10 +93,11 @@ private struct DailyCostAlertCard: View {
 // MARK: - Resets
 
 private struct ResetAlertCard: View {
-    let settings: Settings?
+    let alerts: AlertSettings?
     let edits: SettingEdits
 
     var body: some View {
+        let settings = alerts?.settings
         PacerCard("Reset notifications", content: {
             VStack(alignment: .leading, spacing: 12) {
                 Toggle("Notify when a rate-limit window resets", isOn: Binding(
@@ -115,10 +117,11 @@ private struct ResetAlertCard: View {
 // MARK: - Daily summary
 
 private struct DailySummaryCard: View {
-    let settings: Settings?
+    let alerts: AlertSettings?
     let edits: SettingEdits
 
     var body: some View {
+        let settings = alerts?.settings
         let isOn = edits.isOn(.alertDaySummary, in: settings)
         let hour = Binding {
             edits.value(.alertDaySummary, in: settings)?["hour"]?.number.map { Int($0) } ?? 21
