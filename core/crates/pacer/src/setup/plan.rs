@@ -79,7 +79,9 @@ pub struct Plan {
     /// It was asked for or would help, and this build does not have it.
     pub step_missing: bool,
     pub agents_missing: bool,
-    /// The person turned the plugin that hears the limits off, and setup leaves it so.
+    /// What to remember of whether the plugin that hears the limits is wanted.
+    pub limits_declined: bool,
+    /// The person turned that one off in the settings, and setup leaves it so.
     pub readings_off_in: Option<PathBuf>,
     /// The plugin that pauses work is off, would work, and nobody said no to it.
     pub can_offer_agents: bool,
@@ -146,8 +148,14 @@ pub fn make(
     let old_client = claude.is_old();
     let mut plugins = vec![];
     // What a person wrote in their own settings is not setup's to change, `--yes` or not.
-    let readings_off_in = claude.turned_off_in(Plugin::Readings).map(Path::to_owned);
-    if old_client.is_none() && readings_off_in.is_none() {
+    let limits_declined = options
+        .limits
+        .map_or(record_or_none.limits_declined, |it| !it);
+    let turned_off = claude.turned_off_in(Plugin::Readings);
+    // Unless they say now that they want it.
+    let turned_off = turned_off.filter(|_| options.limits.is_none() && !limits_declined);
+    let readings_off_in = turned_off.map(Path::to_owned);
+    if old_client.is_none() && readings_off_in.is_none() && !limits_declined {
         plugins.push(Plugin::Readings);
     }
     let agents = options.agents == Some(true);
@@ -155,11 +163,15 @@ pub fn make(
     if agents && old_client.is_none() && !agents_missing {
         plugins.push(Plugin::Agents);
     }
-    let off = match options.agents {
-        Some(false) => &[Plugin::Agents][..],
-        _ => &[],
-    };
+    let off = [
+        (Plugin::Agents, options.agents == Some(false)),
+        (Plugin::Readings, limits_declined),
+    ];
+    let off: Vec<_> = off.iter().filter(|it| it.1).map(|it| it.0).collect();
     let mut step = why_step(options, claude, &record_or_none, now, heard);
+    if limits_declined && step != Some(Why::Asked) {
+        step = None;
+    }
     let step_missing = step.is_some() && carried::STEP.is_none();
     let manager = manager();
     let service = service(here, options, &manager);
@@ -188,13 +200,15 @@ pub fn make(
             sends = Sends::AsIs;
         }
         is_somewhere |= matches!(sends, Sends::To(_));
-        let need = need(found, (&plugins, off), step, sends, &here.data);
+        let need = need(found, (&plugins, &off), step, sends, &here.data);
         let behind = found.behind_link().map(Path::to_owned);
         (found.path.clone(), behind, need)
     });
     let settings: Vec<_> = settings.collect();
-    let tells_nothing =
-        old_client.is_some() && !claude.has_step() && (step.is_none() || step_missing);
+    let tells_nothing = old_client.is_some()
+        && !limits_declined
+        && !claude.has_step()
+        && (step.is_none() || step_missing);
     if claude.has_step() && step != Some(Why::Asked) {
         step = None;
     }
@@ -222,6 +236,7 @@ pub fn make(
         step,
         step_missing,
         agents_missing,
+        limits_declined,
         readings_off_in,
         can_offer_agents: options.agents.is_none()
             && !record_or_none.agents_declined

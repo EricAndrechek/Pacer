@@ -127,6 +127,8 @@ pub struct Pacer {
     /// Where what Claude Code shows of the limits is left for Pacer. One of the sources
     /// above, unless there is no such folder yet and nobody waits for it.
     pub inbox: Arc<Inbox>,
+    /// The same as one of the sources above, for what only it can say.
+    pub transcripts: Arc<Transcripts>,
     rules: Rules,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
@@ -188,11 +190,9 @@ impl Pacer {
         if has_inbox {
             sources.push(inbox.clone());
         }
+        let transcripts = Arc::new(Transcripts::new(places(&here), store.id().clone()));
         if what != For::Limits {
-            sources.push(Arc::new(Transcripts::new(
-                places(&here),
-                store.id().clone(),
-            )));
+            sources.push(transcripts.clone());
         }
         let claude = Provider {
             id: pacer_source_claude::provider(),
@@ -206,6 +206,7 @@ impl Pacer {
             store: Arc::new(store),
             agents: vec![claude],
             inbox,
+            transcripts,
             rules,
             clock,
             folders: GitFolders::default(),

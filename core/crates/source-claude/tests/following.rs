@@ -327,6 +327,31 @@ fn a_read_that_is_stopped_goes_on_where_it_was() {
     assert_eq!(machine.ids().len(), 8000);
 }
 
+/// For whoever waits for a long history: each file counts once, when its end was reached.
+#[test]
+fn batches_say_how_many_files_are_read() {
+    let machine = Machine::new();
+    let portions = |batches: &[Batch]| -> Vec<(usize, usize)> {
+        let portions = batches.iter().filter_map(|batch| batch.portion);
+        portions
+            .map(|portion| (portion.files, portion.of))
+            .collect()
+    };
+    let line = |n: u32| answer(&format!("r{n:05}"), "10:00:00.000", 1, true);
+    machine.write("acme/long.jsonl", (0..3000).map(line).collect::<String>());
+    let (_, batches) = machine.catch_up(None);
+    assert_eq!(portions(&batches), [(0, 1), (1, 1)]);
+
+    // And with several readers at once.
+    for file in 0..20 {
+        machine.write(&format!("acme/s{file}.jsonl"), line(5000 + file));
+    }
+    let (_, batches) = machine.catch_up(None);
+    let portions = portions(&batches);
+    assert_eq!(portions.iter().map(|(files, _)| files).sum::<usize>(), 20);
+    assert!(portions.iter().all(|(_, of)| *of == 20), "{portions:?}");
+}
+
 /// The same files read all at once by several readers, one at a time in another
 /// order, and in pieces that end anywhere.
 #[test]

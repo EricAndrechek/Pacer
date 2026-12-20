@@ -2,6 +2,7 @@
 //! the values. A value is read here and nowhere else, so that nobody stores one that the next
 //! reader cannot use.
 
+mod accounts;
 mod alerts;
 mod api;
 mod collections;
@@ -9,6 +10,7 @@ pub(crate) mod fields;
 mod name;
 mod projects;
 
+pub use accounts::AccountName;
 pub use alerts::{
     AlertRule, DayCostAlert, DaySummary, EARLY_RESET_IS_ON, LimitAlert, Metric, Switched,
 };
