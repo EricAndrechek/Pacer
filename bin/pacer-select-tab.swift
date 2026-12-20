@@ -11,7 +11,7 @@ import Foundation
 
 let args = CommandLine.arguments
 if args.count == 3, args[1] == "--window" {
-    // Reopening never activates (MainWindowPlacement.reopenInBackground).
+    // Reopening never activates (`DashboardWindow.make`).
     DistributedNotificationCenter.default().postNotificationName(
         Notification.Name("com.ericandrechek.pacer.dashboardWindow"),
         object: args[2], userInfo: nil, deliverImmediately: true)

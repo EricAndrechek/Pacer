@@ -8,27 +8,20 @@ enum AppLaunch {
     private static let launchesKey = "pacer.telemetry.lifecycle.launches"
     private static let uncleanKey = "pacer.telemetry.lifecycle.unclean"
 
-    /// Who opened it. `.other` in a diagnostic run, which nobody opens to see a window.
-    private(set) static var origin = LaunchOrigin.other
-
-    /// In `applicationWillFinishLaunching`: as early as can be, as whoever opened it may end soon. The
-    /// address of a widget or a notice comes later, and asks for the window itself
-    /// (`DashboardWindow.open`).
-    static func captureOrigin() {
-        let opener = opener()
-        origin = .of(
-            opener: opener,
-            isForWindow: LaunchOrigin.takeComesBackToFront()
-                || CommandLine.arguments.contains(LaunchOrigin.windowArgument))
-        Log.write("Lifecycle", "opened by \(opener ?? "no app"): \(origin.rawValue)")
-    }
+    /// Who opened it, worked out once, as the scenes are made. The address of a widget or a notice comes
+    /// later, and asks for the window itself (`DashboardWindow.open`). `.other` in a diagnostic run,
+    /// which nobody opens to see a window.
+    static let origin: LaunchOrigin = LaunchMode.isDiagnosticRun ? .other : .of(
+        opener: opener,
+        isForWindow: LaunchOrigin.takeComesBackToFront()
+            || CommandLine.arguments.contains(LaunchOrigin.windowArgument))
 
     /// The bundle identifier of the app that asked macOS to open this one. Nil if it was none, or has
     /// ended.
     ///
     /// Only the old Process Manager tells it. It is marked as deprecated, so Swift does not see it; and
     /// it is looked up here, so that Pacer starts without it on a macOS that no longer has it.
-    private static func opener() -> String? {
+    static let opener: String? = {
         typealias CopyInformation = @convention(c) (
             UnsafePointer<ProcessSerialNumber>, UInt32) -> Unmanaged<CFDictionary>?
         typealias GetPID = @convention(c) (
@@ -47,7 +40,7 @@ enum AppLaunch {
         var pid: pid_t = 0
         guard unsafeBitCast(getPID, to: GetPID.self)(&parent, &pid) == noErr else { return nil }
         return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-    }
+    }()
 
     /// Counts the launch, and the run before as one that crashed or was killed if it left no mark.
     /// The daily check-in sends both.

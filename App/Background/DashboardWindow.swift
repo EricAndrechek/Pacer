@@ -15,7 +15,8 @@ final class DashboardWindow {
     }
     static let request = Request()
 
-    /// Makes it, which only SwiftUI can. Nil until the app has its scenes.
+    /// Has SwiftUI make the window and show it, which only a scene can (`openWindow`). It takes nobody
+    /// the front. Nil until the app has its scenes.
     static var make: (() -> Void)?
 
     private var observers: [NSObjectProtocol] = []
@@ -43,16 +44,8 @@ final class DashboardWindow {
             revealAcrossSpaces(window)
             return
         }
-        // Closed, SwiftUI has no window, and only a view can have it made (`openWindow`). Opening
-        // the app again has the same effect. While it quits, that would start a second one.
-        guard !PacerAppDelegate.isQuitting else {
-            Log.write("Placement", "not reopening the dashboard: quitting")
-            return
-        }
         Self.waitForWindow()
-        // Where the launch began with another window, macOS has none to open again.
-        if SetupWindow.isAtLaunch, let make = Self.make { return make() }
-        NSWorkspace.shared.open(Bundle.main.bundleURL)
+        Self.make?()
     }
 
     /// The order is what macOS 27 wants of an app that had no window. Before it is one of those in
@@ -135,8 +128,18 @@ final class DashboardWindow {
         }
     }
 
+    /// Opened again while it runs, by somebody or by a script: macOS knows which, and puts Pacer in
+    /// front or not. Says whether macOS is to go on with it: of a launch that began without the window
+    /// it makes none.
+    func reopen(hasVisibleWindows: Bool) -> Bool {
+        noteDockOpen(hasVisibleWindows: hasVisibleWindows)
+        if hasVisibleWindows { return true }
+        Self.make?()
+        return false
+    }
+
     /// The Dock, Raycast or the Finder, unless something more exact is known of this opening.
-    func noteDockOpen(hasVisibleWindows: Bool) {
+    private func noteDockOpen(hasVisibleWindows: Bool) {
         if !hasVisibleWindows, [.other, .launch].contains(AnalyticsUsage.shared.nextDashboardTrigger) {
             AnalyticsUsage.shared.nextDashboardTrigger = .dock
         }
@@ -160,7 +163,7 @@ final class DashboardWindow {
                     if let window = self?.window, window.isVisible { window.close() }
                 case "reopen":
                     Log.write("Placement", "reopening the dashboard (external request)")
-                    MainWindowPlacement.reopenInBackground()
+                    Self.make?()
                 case DiagnosticLaunchHandoff.handoffRequest:
                     self?.takeHandoff(activate: activate, urls: urls)
                 default:
@@ -192,8 +195,7 @@ final class DashboardWindow {
         }
         // The diagnostic run has yielded to this one.
         if activate { Self.waitForWindow() }
-        // Not by opening the bundle, which can reach that run again.
-        MainWindowPlacement.reopenThroughOwnEvent()
+        Self.make?()
     }
 
     // MARK: - Following it

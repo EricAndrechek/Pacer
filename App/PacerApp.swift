@@ -6,9 +6,6 @@ import SwiftUI
 struct PacerApp: App {
     @NSApplicationDelegateAdaptor(PacerAppDelegate.self) private var appDelegate
 
-    /// A diagnostic run shows no window, except the one for the README, which photographs it.
-    private static let hasNoWindow = LaunchMode.isDiagnosticRun && !ScreenshotMode.showsWindow
-
     /// Sparkle 2.x updater. `init()` starts the on-launch check + 6h
     /// recurrence using the SUFeedURL declared in Info.plist. Owned
     /// here so its lifetime matches the app's, and so the "Check for
@@ -59,8 +56,8 @@ struct PacerApp: App {
         // window at launch, exactly over the owner's. Closing it then is a flash on his screen at
         // every render, so it is not opened.
         // The launch that begins with setting up has the other window (below) in its place.
-        .defaultLaunchBehavior(Self.hasNoWindow || SetupWindow.isAtLaunch ? .suppressed : .automatic)
-        .restorationBehavior(Self.hasNoWindow ? .disabled : .automatic)
+        .defaultLaunchBehavior(MainWindowPlacement.isWantedAtLaunch ? .presented : .suppressed)
+        .restorationBehavior(MainWindowPlacement.isWantedAtLaunch ? .automatic : .disabled)
         // First-launch placement. These apply only when AppKit has no
         // autosaved frame to restore (genuinely first ever open or a
         // wiped UserDefaults). Once the user moves or resizes the
