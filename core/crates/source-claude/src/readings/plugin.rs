@@ -84,8 +84,10 @@ pub fn read(
     let session = message.session.get().map(SessionId::new);
 
     let headers = Headers::sorted(limits, message.status.get() == Some(429), pass);
-    let mut readings = headers.windows(&seen, model, pass);
-    readings.extend(headers.scopes(&seen, model, scopes, pass));
+    let (mut claimed, others) = headers.scopes(&seen, model, scopes, pass);
+    let mut readings = headers.windows(&seen, model, claimed.as_mut(), pass);
+    readings.extend(claimed);
+    readings.extend(others);
     // Of the account and of none of its windows, so it is kept once.
     if let Some(reading) = readings.first_mut() {
         for (name, value) in headers.beside_windows() {
@@ -161,7 +163,14 @@ impl<'a> Headers<'a> {
         sorted
     }
 
-    fn windows(&self, seen: &Seen, model: Option<&str>, pass: &mut Pass) -> Vec<LimitReading> {
+    /// `claimed` is the numbered limit that the request counted towards.
+    fn windows(
+        &self,
+        seen: &Seen,
+        model: Option<&str>,
+        mut claimed: Option<&mut LimitReading>,
+        pass: &mut Pass,
+    ) -> Vec<LimitReading> {
         let mut readings = Vec::new();
         for (name, fields) in &self.windows {
             let Some(window) = Window::from_short(name, model) else {
@@ -178,9 +187,25 @@ impl<'a> Headers<'a> {
                     continue;
                 }
             }
-            let mut reading = seen.reading(window, used);
             let resets = fields.get("reset").and_then(|at| at.parse().ok());
-            reading.resets = resets.and_then(seconds);
+            let resets = resets.and_then(seconds);
+            // One limit under two names would be shown twice.
+            if let Some(claimed) = claimed.as_deref_mut()
+                && Window::is_of_the_asked(name)
+                && claimed.resets == resets
+            {
+                if refused {
+                    claimed.refusing = Some(true);
+                }
+                // It was never heard to be another than the numbered one's.
+                if used.is_some() && used != claimed.amount.fraction {
+                    let field = format!("{name}-utilization");
+                    keep(claimed, &field, fields["utilization"]);
+                }
+                continue;
+            }
+            let mut reading = seen.reading(window, used);
+            reading.resets = resets;
             reading.at_end = self.at_end();
             reading.refusing = Some(refused);
             for (field, value) in fields {
@@ -195,29 +220,31 @@ impl<'a> Headers<'a> {
         readings
     }
 
+    /// The one that the request counted towards, and the others.
     fn scopes(
         &self,
         seen: &Seen,
         model: Option<&str>,
         known: &mut Scopes,
         pass: &mut Pass,
-    ) -> Vec<LimitReading> {
+    ) -> (Option<LimitReading>, Vec<LimitReading>) {
         let Some(text) = self.overall.get("usage-scopes") else {
-            return vec![];
+            return (None, vec![]);
         };
         let Ok(UsageScopes { claimed, others }) = serde_json::from_str(text) else {
             pass.drift.insert("limits.usage-scopes".to_owned());
-            return vec![];
+            return (None, vec![]);
         };
-        let mut readings = Vec::new();
+        let mut of_the_asked = None;
         if let Some(scope) = claimed.0.get()
             && let Some(number) = scope.usage_scope.get()
         {
             if let Some(model) = model {
                 known.0.insert(number.to_owned(), model.to_owned());
             }
-            readings.extend(self.scope(seen, number, scope, known, self.refusing));
+            of_the_asked = self.scope(seen, number, scope, known, self.refusing);
         }
+        let mut readings = Vec::new();
         for (number, scope) in others.0.get().into_iter().flatten() {
             if let Some(scope) = scope.0.get() {
                 // Nothing was asked of it, so nothing says whether it would refuse: it
@@ -226,7 +253,7 @@ impl<'a> Headers<'a> {
                 readings.extend(self.scope(seen, number, scope, known, refusing));
             }
         }
-        readings
+        (of_the_asked, readings)
     }
 
     fn scope(
