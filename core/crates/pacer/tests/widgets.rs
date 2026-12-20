@@ -87,6 +87,16 @@ fn it_is_the_same_whenever_it_was_made_before() {
     }
 }
 
+/// Of the week in the history: 40%, 41% the next day, and 44% hours later.
+#[test]
+fn a_line_breaks_only_where_a_rise_was_missed() {
+    let drawn = drawn_after(&[]);
+    let week = &drawn["accounts"][0]["windows"][1];
+    let points = week["points"].as_array().unwrap().iter();
+    let gaps: Vec<bool> = points.map(|point| point["afterGap"] == true).collect();
+    assert_eq!(gaps, [false, false, true]);
+}
+
 /// The accounts, with what nobody is known for, are everything.
 #[test]
 fn it_adds_up_to_what_the_app_says() {
