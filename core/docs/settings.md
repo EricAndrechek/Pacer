@@ -94,6 +94,18 @@ One with a `*` or `?` in it is a pattern for the whole of a project's folder: `*
 `/`, `?` one such character, `**` anything, and `**/` any number of folders or none. Folders are
 whole paths: `~` means something to a shell only.
 
+## Accounts
+
+### `account.name/<account>`
+
+```json
+{"name":"account.name/anthropic%2Facme","scope":"everywhere","value":{"name":"Work"},"at":1766000000000,"writer":"w1"}
+```
+
+What the person calls an account. Every answer that names one uses it, whatever a login, an
+organization or an account switcher calls it. Without one it is what those say, and where they say
+nothing, `Account ` and the end of its id.
+
 ## Alerts
 
 An alert is said once for each limit and account until the limit resets, or once a day. Whether a

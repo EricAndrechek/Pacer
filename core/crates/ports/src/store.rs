@@ -202,6 +202,17 @@ pub struct Batch {
     /// cut can take it back. That takes the disk some milliseconds. What can be read again
     /// does not need it: the checkpoints are lost together with the facts.
     pub only_copy: bool,
+    /// How far the source is with what it has to read, for whoever waits. Not stored.
+    pub portion: Option<Portion>,
+}
+
+/// Files of which a source read what is new.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Portion {
+    /// Those that it finished since it gave the last batch.
+    pub files: usize,
+    /// All that had something new when it began.
+    pub of: usize,
 }
 
 /// How far a source has read one thing, such as a file. Only the source knows

@@ -26,6 +26,8 @@ pub struct Record {
     /// Whose copies are in the data folder.
     pub copies: Copies,
     pub settings: Vec<SettingsFile>,
+    /// Claude Code is not to tell of the limits.
+    pub limits_declined: bool,
     /// The statusline step was offered, and this person said no.
     pub step_declined: bool,
     /// The same of the plugin that pauses work.
