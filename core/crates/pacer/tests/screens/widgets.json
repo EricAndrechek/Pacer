@@ -112,6 +112,7 @@
         {
           "group": "weekly",
           "identity": "weekly_scoped|Fable|",
+          "isActive": false,
           "label": "Fable",
           "lengthSeconds": 604800,
           "points": [
@@ -127,6 +128,7 @@
           ],
           "resetsAt": "2026-10-19T15:00:00Z",
           "sampledAt": "2026-10-15T19:55:00Z",
+          "scoped": true,
           "usedPercent": 16
         }
       ]

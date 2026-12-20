@@ -167,7 +167,7 @@ How Pacer.app starts it, as nothing else there can say so:
   --while-stdin-open ends when its input does, which is when whoever started it
                      has ended, however that came
   --widget-file FILE keeps in FILE what the widgets draw, as they can open
-                     nothing else of Pacer's
+                     nothing else of Pacer's. ~/ is your home folder
 ";
 
 pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {

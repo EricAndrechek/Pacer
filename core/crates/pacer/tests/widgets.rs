@@ -242,7 +242,8 @@ fn two_projects_that_somebody_joins_are_one_in_it() {
         all.map(|it| it["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let daemon = start(&home, &file);
+    // As the app's service names it. No shell reads that.
+    let daemon = start(&home, Path::new("~/group/widgets.json"));
     let mut told = Told::by(&daemon);
     told.of_widgets();
     wait_for("both projects", || projects() == ["acme", "old-acme"]);
