@@ -110,8 +110,6 @@ targets:
           - "Views/WelcomeCard.swift"                       # setup
           - "Background/WidgetExtensionRelauncher.swift"    # widgets
           - "Background/WidgetRefreshCoordinator.swift"     # widgets
-          - "AppIntents/PacerAppIntents.swift"              # App Intents
-          - "Export/CSVExporter.swift"                      # export
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The skill for agents, for a copy of it that Pacer 0.9 put into

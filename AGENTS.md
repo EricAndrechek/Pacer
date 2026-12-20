@@ -560,6 +560,8 @@ App/
     Engine.swift            that the engine runs, and the line for when it does not answer
     LiveRenderMode.swift    `make render-live`; OffscreenRenderer draws
     MainWindowPlacement.swift, HotkeyManager.swift, MainThreadStallWatchdog.swift, …
+  AppIntents/               the actions in Shortcuts; what they give is `ShortcutAnswers`
+  Export/, Share/           the CSV files (`UsageExport`), and a chart as a picture
   Settings/PacerSettings.swift   the enums behind this Mac's own preferences
   Telemetry/                the only place that knows Sentry and PostHog
   Update/                   Sparkle, and when an update may install itself

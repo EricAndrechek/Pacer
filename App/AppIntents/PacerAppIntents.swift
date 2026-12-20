@@ -5,45 +5,49 @@
 // Apple finishes annotating the framework.
 @preconcurrency import AppIntents
 import Foundation
-import SwiftData
+import PacerClient
 import PacerCore
-import PacerUI
+import PacerFeed
 
 /// Pacer's Shortcuts.app / Spotlight / Siri integration — the supported,
 /// permissionless way for third-party automations (Stream Deck, Raycast,
 /// menu-bar scripts, …) to read Pacer's usage data.
 ///
-/// **Design:** every intent reads the shared App Group store directly via a
-/// short-lived `ModelContext` (reads only — no migrations, no writes). Like
-/// the widgets, that means the intents answer correctly **whether or not the
-/// Pacer app is running**, and they never reach into the in-process
-/// intelligence engine actor. Forecast/pace numbers come from the
-/// `EngineSnapshot` the app exports into `ClaudeCodeMeta` after every refit —
-/// the *same* projection the dashboard and widgets draw.
-///
-/// One `PacerSnapshotBuilder.build()` assembles the whole picture once; the
-/// scalar intents pull a single field from it and `GetPacerSnapshotIntent`
-/// serialises the lot as versioned JSON, so all surfaces report numbers that
-/// agree with each other and with the UI.
+/// What each action gives is in `ShortcutAnswers`; here it has its name. **A struct's name is its
+/// identity** in the shortcuts that people made: renaming one, or giving it another kind of value,
+/// breaks those.
 ///
 /// The `AppShortcuts` provider at the bottom registers a curated subset with
 /// system Shortcuts so they appear in the picker / Spotlight without the user
 /// authoring a shortcut first. Every intent defined here is usable as a
 /// Shortcuts *action* regardless of whether it's in that gallery list.
 
-// MARK: - Errors
+// MARK: - Asking
 
-enum PacerIntentError: Error, CustomLocalizedStringResourceConvertible {
-    case noRateLimitData
-    case noFiveHourLimit
+/// Why an action gives nothing, as Shortcuts shows it.
+struct PacerIntentError: Error, CustomLocalizedStringResourceConvertible {
+    let sentence: String
 
-    var localizedStringResource: LocalizedStringResource {
-        switch self {
-        case .noRateLimitData:
-            return "No rate-limit data yet — open Pacer once so it can poll your usage."
-        case .noFiveHourLimit:
-            return "This account has no 5-hour limit."
+    var localizedStringResource: LocalizedStringResource { "\(sentence)" }
+}
+
+@MainActor
+private extension AppIntent {
+    /// Runs the action, counts that it ran, and turns whatever went wrong into a sentence.
+    func counted<Value>(_ run: () async throws -> Value) async throws -> Value {
+        TelemetryCounters.add("intent.\(Self.self)")
+        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
+        do {
+            return try await run()
+        } catch let error as PacerClientError {
+            throw PacerIntentError(sentence: error.whyNoAnswer)
+        } catch let missing as ShortcutAnswers.Missing {
+            throw PacerIntentError(sentence: missing.sentence)
         }
+    }
+
+    func answer<Value>(_ pick: (ShortcutAnswers) throws -> ShortcutAnswer<Value>) async throws -> ShortcutAnswer<Value> {
+        try await counted { try pick(try await ShortcutAnswers(CoreFeed.shared.client)) }
     }
 }
 
@@ -54,26 +58,12 @@ struct GetUsageIntent: AppIntent {
     static let description = IntentDescription(
         "Returns the current 5-hour rate-limit utilization as a percentage (0–100)."
     )
-    /// Surface Pacer in the Shortcuts gallery's "What's New" / suggested
-    /// section. Cheap and silent — no permission prompts, no write
-    /// side effects.
     static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let snap = try PacerSnapshotBuilder.build()
-        guard let pct = snap.limits.fiveHour?.usedPercent else {
-            // A 7-day reading with no 5-hour one: the account has no 5-hour
-            // limit (verified Ultra). 0 is true there — all of it is room —
-            // but say why, so it does not read as a missing sample.
-            if snap.limits.sevenDay != nil {
-                return .result(value: 0, dialog: "This account has no 5-hour limit.")
-            }
-            return .result(value: 0, dialog: "5-hour usage is unavailable — no rate-limit samples yet.")
-        }
-        return .result(value: pct, dialog: "5-hour usage is \(SafeInt.value(pct, rounding: .toNearestOrAwayFromZero))%.")
+        let answer = try await answer { try $0.fiveHourUsage() }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -88,13 +78,8 @@ struct GetSevenDayUsageIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let snap = try PacerSnapshotBuilder.build()
-        guard let pct = snap.limits.sevenDay?.usedPercent else {
-            return .result(value: 0, dialog: "7-day usage is unavailable — no rate-limit samples yet.")
-        }
-        return .result(value: pct, dialog: "7-day usage is \(SafeInt.value(pct, rounding: .toNearestOrAwayFromZero))%.")
+        let answer = try await answer { try $0.sevenDayUsage() }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -109,10 +94,8 @@ struct GetTodayCostIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let cost = try PacerSnapshotBuilder.build().cost.todayUSD
-        return .result(value: cost, dialog: "Today's Claude Code cost is \(pacerCostExact(cost)).")
+        let answer = try await answer { $0.todayCost }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -127,10 +110,8 @@ struct GetWeekCostIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let cost = try PacerSnapshotBuilder.build().cost.weekUSD
-        return .result(value: cost, dialog: "This week's Claude Code cost is \(pacerCostExact(cost)).")
+        let answer = try await answer { $0.weekCost }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -145,10 +126,8 @@ struct GetMonthCostIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let cost = try PacerSnapshotBuilder.build().cost.monthUSD
-        return .result(value: cost, dialog: "This month's Claude Code cost is \(pacerCostExact(cost)).")
+        let answer = try await answer { $0.monthCost }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -163,33 +142,8 @@ struct GetTodayTokensIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Int> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let tokens = try PacerSnapshotBuilder.build().tokens.todayTotal
-        return .result(value: tokens, dialog: "You've used \(tokens.formatted()) tokens today.")
-    }
-}
-
-// MARK: - Get projected today's cost
-
-struct GetProjectedTodayCostIntent: AppIntent {
-    static let title: LocalizedStringResource = "Get Projected Cost Today"
-    static let description = IntentDescription(
-        "Returns Pacer's projected end-of-day Claude Code spend in USD. Falls back to spend-so-far when there isn't enough history to project."
-    )
-    static let openAppWhenRun = false
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let snap = try PacerSnapshotBuilder.build()
-        if let projected = snap.cost.projectedTodayUSD {
-            return .result(value: projected, dialog: "Projected to spend \(pacerCostExact(projected)) today.")
-        }
-        let soFar = snap.cost.todayUSD
-        return .result(value: soFar,
-                       dialog: "Not enough history to project — you've spent \(pacerCostExact(soFar)) so far today.")
+        let answer = try await answer { $0.todayTokens }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -204,69 +158,8 @@ struct GetFiveHourResetIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Date> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let limits = try PacerSnapshotBuilder.build().limits
-        guard let resetsAt = limits.fiveHour?.resetsAt else {
-            throw limits.fiveHour == nil && limits.sevenDay != nil
-                ? PacerIntentError.noFiveHourLimit : PacerIntentError.noRateLimitData
-        }
-        return .result(value: resetsAt,
-                       dialog: "Your 5-hour limit resets \(pacerIntentRelative(resetsAt)).")
-    }
-}
-
-// MARK: - Will I hit my limit?
-
-struct GetWillHitLimitIntent: AppIntent {
-    static let title: LocalizedStringResource = "Will I Hit My Limit"
-    static let description = IntentDescription(
-        "Returns true if Pacer projects you'll reach 100% of any of your rate-limit windows before it resets."
-    )
-    static let openAppWhenRun = false
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Bool> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let limits = try PacerSnapshotBuilder.build().limits
-        // Every window, named by its own label — the 5-hour and 7-day blocks
-        // and any scoped per-model cap. This asked about exactly two until the
-        // payload could carry the rest, so a Shortcut could answer "no" while a
-        // "Fable · weekly" window was the one about to run out.
-        let crossing = limits.all
-            .compactMap { w -> (name: String, at: Date)? in
-                guard w.willHitLimit, let at = w.limitEtaAt else { return nil }
-                return (w.label, at)
-            }
-            .min { $0.at < $1.at }
-        if let crossing {
-            return .result(value: true,
-                           dialog: "On pace to hit your \(crossing.name) limit \(pacerIntentRelative(crossing.at)).")
-        }
-        return .result(value: false, dialog: "You're not on pace to hit a limit before it resets.")
-    }
-}
-
-// MARK: - Get pace status
-
-struct GetPaceStatusIntent: AppIntent {
-    static let title: LocalizedStringResource = "Get Spending Pace"
-    static let description = IntentDescription(
-        "Returns how today's projected spend compares to your own norm: \"running hot\", \"about normal\", or \"quieter than usual\"."
-    )
-    static let openAppWhenRun = false
-
-    @MainActor
-    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let pace = try PacerSnapshotBuilder.build().pace
-        guard let status = pace.status else {
-            return .result(value: "unknown",
-                           dialog: "Not enough history yet to judge your pace.")
-        }
-        return .result(value: status, dialog: "Today is \(status) for you.")
+        let answer = try await answer { try $0.fiveHourReset() }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -277,26 +170,17 @@ struct GetPacerSnapshotIntent: AppIntent {
     static let description = IntentDescription(
         """
         Returns the full Pacer usage snapshot as a JSON string: 5-hour and 7-day \
-        limits with reset times and projections, costs (today/week/month/all-time \
-        plus projections), token totals, spending pace, the running session, and \
-        data-source freshness. Pipe into "Get Dictionary from Input" to read any \
-        field. Schema is versioned for forward compatibility.
+        limits with reset times, costs (today/week/month/all-time), token totals, \
+        the running session, and data-source freshness. Pipe into "Get Dictionary \
+        from Input" to read any field. Schema is versioned for forward compatibility.
         """
     )
     static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        let snap = try PacerSnapshotBuilder.build()
-        let json = try snap.encodedJSON()
-        // No 5-hour limit on the account → leave it out rather than "5h —".
-        let five: String? = snap.limits.fiveHour.map { "5h \(SafeInt.value($0.usedPercent, rounding: .toNearestOrAwayFromZero))%" }
-            ?? (snap.limits.sevenDay == nil ? "5h —" : nil)
-        let seven = snap.limits.sevenDay.map { "7d \(SafeInt.value($0.usedPercent, rounding: .toNearestOrAwayFromZero))%" } ?? "7d —"
-        let parts = [five, seven, "\(pacerCostExact(snap.cost.todayUSD)) today"].compactMap { $0 }
-        return .result(value: json, dialog: "\(parts.joined(separator: ", ")).")
+        let answer = try await answer { try $0.json() }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
     }
 }
 
@@ -305,34 +189,15 @@ struct GetPacerSnapshotIntent: AppIntent {
 struct RefreshScanIntent: AppIntent {
     static let title: LocalizedStringResource = "Refresh Pacer Scan"
     static let description = IntentDescription(
-        "Triggers an immediate JSONL scan and project-attribution refresh. Use after editing project aliases from outside the app."
+        "Has Pacer take in what Claude Code wrote since the last look, so that the next action has it."
     )
-    /// True so the trigger reaches `AppBackgroundService` even when
-    /// Pacer hasn't been launched. Shortcuts.app can fire intents
-    /// against a non-running app for some intent classes; for our
-    /// case we need the running scan coordinator, so the system
-    /// brings the app up if needed.
-    static let openAppWhenRun = true
+    static let openAppWhenRun = false
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        TelemetryCounters.add("intent.\(Self.self)")
-        Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
-        NotificationCenter.default.post(
-            name: .pacerRequestImmediateScan,
-            object: nil
-        )
+        try await counted { try await ShortcutAnswers.catchUp(CoreFeed.shared.client) }
         return .result(dialog: "Refresh requested.")
     }
-}
-
-
-/// Compact "in 2h 14m" / "5m ago" for intent dialogs (kept local so the
-/// intents don't depend on PacerUI formatter internals).
-private func pacerIntentRelative(_ date: Date, now: Date = Date()) -> String {
-    let fmt = RelativeDateTimeFormatter()
-    fmt.unitsStyle = .abbreviated
-    return fmt.localizedString(for: date, relativeTo: now)
 }
 
 // MARK: - AppShortcutsProvider
@@ -341,9 +206,9 @@ private func pacerIntentRelative(_ date: Date, now: Date = Date()) -> String {
 /// appear in the picker (and Spotlight) without the user authoring a custom
 /// shortcut first. The `phrases` are the natural-language triggers; they
 /// expand `applicationName` into the actual app name at runtime. Apple
-/// surfaces a limited number of gallery entries, so the rarer intents
-/// (today's tokens, projected cost) are intentionally left off this list —
-/// they're still available as Shortcuts actions.
+/// surfaces a limited number of gallery entries, so a rarer one (today's
+/// tokens) is intentionally left off this list — it's still available as a
+/// Shortcuts action.
 struct PacerAppShortcuts: AppShortcutsProvider {
     static let appShortcuts: [AppShortcut] = [
         AppShortcut(
@@ -397,23 +262,6 @@ struct PacerAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "5-hour reset",
             systemImageName: "clock.arrow.circlepath"
-        ),
-        AppShortcut(
-            intent: GetWillHitLimitIntent(),
-            phrases: [
-                "Will I hit my \(.applicationName) limit",
-                "Am I going to run out of \(.applicationName)"
-            ],
-            shortTitle: "Will I hit my limit",
-            systemImageName: "exclamationmark.triangle"
-        ),
-        AppShortcut(
-            intent: GetPaceStatusIntent(),
-            phrases: [
-                "What's my \(.applicationName) pace"
-            ],
-            shortTitle: "Spending pace",
-            systemImageName: "speedometer"
         ),
         AppShortcut(
             intent: GetPacerSnapshotIntent(),

@@ -27,9 +27,20 @@ public struct PacerClient: Sendable {
         try await answer("/")
     }
 
+    /// The same once the daemon took in what it was told of, so that the next answer has it. Where
+    /// that takes longer than a moment it says that nothing is `upToDate`.
+    public func catchUp() async throws -> About {
+        try await answer("/?fresh")
+    }
+
     /// How things are now: of `account`, or of all with the limits of the one logged in.
     public func snapshot(account: String? = nil) async throws -> Snapshot {
         try await answer("/v1/snapshot", [("account", account)])
+    }
+
+    /// The same with all that the daemon says, for whoever passes it on.
+    public func wholeSnapshot() async throws -> Whole<Snapshot> {
+        try await answer("/v1/snapshot")
     }
 
     public func accounts() async throws -> Accounts {
@@ -120,6 +131,17 @@ public struct PacerClient: Sendable {
     }
 }
 
+/// An answer as this client reads it, beside all of it, with the fields that it does not know.
+public struct Whole<Answer: Decodable & Sendable>: Decodable, Sendable {
+    public let answer: Answer
+    public let json: JSON
+
+    public init(from decoder: any Decoder) throws {
+        answer = try Answer(from: decoder)
+        json = try JSON(from: decoder)
+    }
+}
+
 /// Why there is no answer.
 public enum PacerClientError: Error, Equatable, Sendable {
     /// Nobody listens at the socket.
@@ -137,6 +159,18 @@ public enum PacerClientError: Error, Equatable, Sendable {
     /// Not an answer this client knows.
     case unreadable
     case unexpected(status: Int, String)
+
+    /// In one sentence for the person who asked.
+    public var whyNoAnswer: String {
+        switch self {
+        case .away: "Pacer's engine is not running."
+        case .busy: "Pacer's engine is busy. Try again in a moment."
+        case .noAnswer, .brokenOff: "Pacer's engine stopped answering."
+        case .refused(let why): why
+        case .notFound: "This Pacer's engine is older than the app and does not know that."
+        case .unreadable, .unexpected: "Pacer's engine said something the app does not understand."
+        }
+    }
 }
 
 /// Runs `body` with a connection of its own on a thread that may block, and ends the connection
