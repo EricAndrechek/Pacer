@@ -206,14 +206,13 @@ export function linkHeader(path, options) {
 /**
  * What the published skill needs, said where agents choose skills (the index
  * and the AI catalog): the skill's own description assumes Pacer is there,
- * because Pacer is what installs it. A copy installed by hand has no `pacer`
- * command beside it, and Pacer's installer leaves a directory it did not
- * write alone (ClaudeSkillInstaller, `.foreign`), so the way in is the app.
+ * because it comes with the plugin that Pacer sets up. Without the plugin
+ * nothing pauses by itself, so that is the way in.
  */
 export const SKILL_REQUIREMENT =
   `Needs Pacer, the free macOS menu-bar app (${BREW_COMMAND}); ` +
-  "then install the skill as Pacer's Claude Code plugin (claude plugin install pacer --marketplace EricAndrechek/Pacer), " +
-  "or copy it in from Pacer's Settings, which keeps it in step with the app.";
+  "then turn on its Claude Code plugin, which has the skill, in Pacer's Settings " +
+  '(or: claude plugin install pacer --marketplace EricAndrechek/Pacer).';
 
 /**
  * The description agents see for the skill: its SKILL.md description, then
@@ -225,7 +224,7 @@ export const skillIndexDescription = (skillDescription) => `${skillDescription} 
 /**
  * Agent Skills discovery index (Cloudflare's Agent Skills Discovery RFC
  * v0.2.0). The skill has supporting files (reference.md, planning.md,
- * pacing.md, pace-guard.sh), which the RFC distributes as an archive; its
+ * pacing.md and the script `pacer`), which the RFC distributes as an archive; its
  * digest is the SHA-256 of the archive's bytes.
  * @param {{ description: string, digest: string }} skill
  */

@@ -1,5 +1,5 @@
 // One place for the facts every page repeats. Copy here is sourced from the
-// repo's README.md, AGENTS.md, Skills/pacer and docs/release-notes; keep it
+// repo's README.md, AGENTS.md, the skill in core/plugins and docs/release-notes; keep it
 // in step with those rather than inventing new claims.
 import { latestVersion } from './releases';
 import { BREW_COMMAND, REPO } from '../../scripts/discovery.mjs';

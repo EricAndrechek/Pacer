@@ -6,7 +6,7 @@ import { defineConfig } from 'vitest/config';
 // directly with their own `env`, so no built dist/ is needed. The site's own
 // tests (test/: the discovery files agreeing with each other, the price page's
 // logic, the comparison data) run in Node, because they read the repo
-// (../Skills/pacer, public/price-history.json) the way the build does. Neither
+// (../core/plugins, public/price-history.json) the way the build does. Neither
 // needs a build: `pnpm build:ci` runs the tests first.
 export default defineConfig({
   test: {

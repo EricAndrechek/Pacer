@@ -4,12 +4,12 @@
     "name": "Pacer",
     "url": "https://pacer.andrechek.com"
   },
-  "description": "Pacer's Claude Code plugin. Needs the Pacer app on a Mac (https://pacer.andrechek.com).",
+  "description": "Pacer's Claude Code plugin. Needs Pacer on this computer (https://pacer.andrechek.com).",
   "plugins": [
     {
       "name": "pacer",
-      "source": "./Skills",
-      "description": "Pause long autonomous runs and subagent fan-outs at a Claude Code rate limit, checkpoint, and resume when there is room again. Reads the Pacer app on this Mac.",
+      "source": "./core/plugins/claude-agents",
+      "description": "Pauses Claude's work before a usage limit and starts it again when there is room, in every session and every subagent. With a skill for agents that plan around it themselves.",
       "category": "productivity"
     }
   ]

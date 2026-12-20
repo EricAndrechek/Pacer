@@ -143,25 +143,20 @@ exactly as it always has.
   (50 / 75 / 90%) — on any window, including a per-model cap — or blow past a
   daily spending limit you set. Off by default.
 - **Pace your agents, not just yourself.** Pacer ships a Claude Code plugin.
-  Install it and Claude can read every window before it fans out a hundred
-  subagents — per-model caps and your other account included — pause and
-  checkpoint when one is nearly full, and wait out the reset rather than
-  losing the run. One shared read serves the whole fan-out, and pacing is on
-  in every session with nothing to add to your `CLAUDE.md`:
+  With it, every session, its subagents and `claude -p` stop with their work
+  saved just before a limit, per-model caps included, and go on by themselves
+  when there is room again, or when you switch to another account that has
+  some. Turn it on in Settings → Integrations, which shows first what it adds
+  to Claude Code's settings. Or get it from this repository:
 
   ```sh
   claude plugin install pacer --marketplace EricAndrechek/Pacer
   ```
 
-  Or press Install in Settings → Integrations, or run `pacer plugin install`:
-  both run that same command after you confirm, since it changes Claude
-  Code's settings. `pacer plugin status` says which you have. Settings can
-  still copy the skill into `~/.claude/skills` instead, kept in step with the
-  app, with one optional `CLAUDE.md` line that makes it the default for long
-  runs.
+  A skill in it tells agents how to ask Pacer themselves.
 - **`pacer` in your terminal.** `pacer report` shows every window for the
-  account you're on; `pacer gate` and `pacer wait` are what the skill paces
-  with, for your own scripts too. It reads Pacer directly, so the local API
+  account you're on; `pacer gate` and `pacer wait` stop and start your own
+  scripts the same way. It reads Pacer directly, so the local API
   can stay off. A Homebrew install puts `pacer` on your PATH; with the
   download, Settings → Integrations → Command line does it (no password if
   `/usr/local/bin` is already yours).
@@ -265,7 +260,7 @@ see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 | `Pacer.app` | The menu bar item and the window, in SwiftUI. A client of the engine's socket. |
 | `PacerWidgets` | The WidgetKit extension. |
 | `PacerCore` | The Swift package beneath the app: the client of the engine, what the screens draw, and the views they share. |
-| `Skills/` | The Claude Code plugin (#132), listed by the marketplace in `.claude-plugin/marketplace.json`: `pacer/` is the skill, `hooks/` loads its `pacing.md` into every session, `.claude-plugin/plugin.json` carries the version (the newest release's). The same `Skills/pacer` is copied into `Pacer.app/Contents/Resources` and, on request, into `~/.claude/skills/`; `ClaudeSkillInstaller` re-syncs that copy after an app update. |
+| `core/plugins/claude-agents` | The Claude Code plugin that pauses agents, with their skill. The app sets it up from the copy that `pacerd` has inside; `.claude-plugin/marketplace.json` lists it for everybody else. |
 
 ### Building from source
 

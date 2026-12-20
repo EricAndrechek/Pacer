@@ -16,8 +16,7 @@ on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    # Only what nothing in the build or the tests reads. NOT `**/*.md`:
-    # Skills/pacer/*.md is read by SkillTextTests. NOT
+    # Only what nothing in the build or the tests reads. NOT
     # site/public (FeedLocationTests reads it; it was already ignored here,
     # and a feed change reaches CI through the push to main).
     paths-ignore:

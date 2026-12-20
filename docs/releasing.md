@@ -78,11 +78,13 @@ The steps `bin/ship.sh` automates, spelled out:
    [`docs/screenshots.md`](screenshots.md).
 2. Decide the version number. The release-notes PR that adds
    `docs/release-notes/<version>.md` also sets `version` in
-   `Skills/.claude-plugin/plugin.json` to it: users of the Claude Code plugin
-   get a new copy only when that string changes
+   `core/plugins/claude-agents/.claude-plugin/plugin.json` to it: who has the
+   Claude Code plugin from this repository (`pacer@pacer`) gets a new copy only
+   when that string changes
    ([plugins/host-marketplace.md](https://code.claude.com/docs/en/plugins/host-marketplace.md),
-   "Release a new version"), and `ClaudePluginTests` fails until the two
-   agree. Pacer pre-1.0 uses `0.<minor>.<patch>`
+   "Release a new version"), and `AgentsPluginTests` fails until the two
+   agree. Who has it from `pacer setup` gets the copy that `pacerd` carries,
+   whatever the version says. Pacer pre-1.0 uses `0.<minor>.<patch>`
    semver-ish. A schema change bumps the minor; bug fixes / additive UX
    bump the patch. Nothing resets the store: the engine migrates it in place,
    from whatever release the Mac had (`SCHEMA` in

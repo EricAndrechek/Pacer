@@ -196,7 +196,7 @@ export function writeDiscovery(dist, origin, built, now = new Date()) {
   }
   writeJson(dist, PATHS.searchIndex, buildSearchIndex(searchPages));
 
-  // The skill, byte for byte from ../Skills/pacer: each file, and the archive
+  // The skill, byte for byte from the plugin in ../core/plugins: each file, and the archive
   // the Agent Skills index lists with its digest.
   const skill = readSkill();
   for (const f of skill) write(dist, `${PATHS.skillDir}${f.name}`, f.bytes);

@@ -600,7 +600,7 @@ Debug is `#if DEBUG` (`build.config` debug).
   nil over budget), `tracesSampler` (root transactions; over budget samples at
   0), `beforeSendMetric` (per name; stall has its own), the Send Feedback
   window (its endpoint POST; over the cap it offers the GitHub issue instead),
-  the CLI's `pacer feedback` POST, and
+  `FeedbackForwardingService` (`pacer feedback`), and
   `CrashReportForwardingService` (widget/CLI crash envelopes; these bypass the
   SDK's hooks, so they spend the crash budget directly).
 - **State**: two dictionaries (UTC day + counts), so a relaunch loop cannot
@@ -652,8 +652,8 @@ Debug is `#if DEBUG` (`build.config` debug).
   (`PacerPreferences.isTestProcess`), or with `PACER_TELEMETRY=off` in the environment.
 - New central `LaunchMode` classifier replaces the four hand-written lists in
   `PacerAppDelegate` (`:92`, `:138`, `:317`, `:379`); telemetry gates on `.normal`.
-- Not in the widget (sandboxed, no network entitlement) and not in the CLI process except the
-  feedback send, which attaches the app's install ID read from the shared `cacheDirectoryPath`.
+- Not in the widget (sandboxed, no network entitlement) and not in the CLI process: what
+  `pacer feedback` says is passed on by the app, with the install ID that its other messages have.
 - Debug builds (`make install`) report as environment `development`, release `com.ericandrechek.pacer@dev+<CFBundleVersion>` (the per-build timestamp, so each dev build is its own release and issues can resolve and regress); release
   builds as `production`, `com.ericandrechek.pacer@<version>+<build>`.
 - DSN lives in `project.yml` as an Info.plist value (`PacerSentryDSN`); empty disables telemetry
@@ -690,7 +690,7 @@ Unit: **one session per Mac per local day, from the app process only.**
 | --- | --- | --- | --- | --- |
 | Menu bar + dashboard window | the app (one process) | yes | one per app-day | window and menu opens counted locally, reported in the check-in |
 | Widgets | sandboxed extension, no network | no | none | the app reports installed widgets (kind + size) from `WidgetCenter.getCurrentConfigurations` |
-| `pacer` CLI | short-lived, run constantly by agents | no (feedback send only) | none | the CLI bumps a per-subcommand counter in App Group defaults (only when usage data is on); the app reports yesterday's counts |
+| `pacer` CLI | short-lived, run constantly by agents | no (the app passes `pacer feedback` on) | none | the CLI bumps a per-subcommand counter in App Group defaults (only when usage data is on); the app reports yesterday's counts |
 
 App session lifecycle:
 - Launch: `startSession()` if "Share usage data" is on.
@@ -760,9 +760,11 @@ CLI crashes are not reported.
    answer, 400, 413, 415, other errors) gives its budget take back (`TelemetryBudget.refund`):
    only a 2xx or a 429 spends one of the day's five.
    Only a normal launch sends (`LaunchMode.isNormalLaunch`). And
-   `pacer feedback` POSTs a `feedback` envelope with the DSN (scrubbed, ≤ 4096 chars, 3 s timeout,
-   falls back to today's local inbox + issue link). Off with `--local`, `PACER_FEEDBACK=local`, or
-   the crash-reports toggle. This replaces #290's Worker + GitHub App design.
+   `pacer feedback` writes a line with `"send": true` into `~/.claude/pace/feedback.jsonl`, and the
+   app sends its text as a `feedback` envelope within an hour (`FeedbackForwardingService`: scrubbed,
+   ≤ 4096 chars, the last verdict's kind as a tag, the same five a day; what does not arrive is
+   tried again). Not with `--local` or `PACER_FEEDBACK=local`. What was said while the crash-reports
+   toggle was off is never sent. This replaces #290's Worker + GitHub App design.
 
 ## Scrubbing (`PacerCore/Util/TelemetryScrubber.swift`, pure, unit-tested)
 

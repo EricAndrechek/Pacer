@@ -135,17 +135,15 @@ Ported from room-planner's (its `docs/DEPLOY.md`, "Discovery for agents").
 | `/.well-known/api-catalog` | RFC 9727 linkset: `/claude-prices.json`, with `service-desc` (its JSON Schema), `service-doc` (`/claude-prices/` and its twin) and the privacy policy. The appcast is the app's update feed, not an API, and is left out | `apiCatalog` |
 | `/price-history.schema.json` | JSON Schema 2020-12 of the price history, validated against the real file in `test/prices.test.ts` | `public/` |
 | `/.well-known/ai-catalog.json`, `/.well-known/ard.json` | One document at both paths: an AI Catalog (v0.9) of ARD (v0.91) entries for llms.txt, the full text, the skill (with SKILL.md's digest), the API catalog and the price history | `aiCatalog` |
-| `/.well-known/agent-skills/index.json`, `/.well-known/agent-skills/pacer.tar.gz`, `/.well-known/agent-skills/pacer/*` | Agent Skills Discovery (Cloudflare's RFC v0.2.0): the `pacer` skill as an archive (it has supporting files), with the archive's SHA-256, and each file on its own. Copied from `../Skills/pacer` at build time, byte for byte, so it never drifts from the repo. The description adds that the skill needs the app, the Homebrew command, and to install the skill from Pacer's Settings (so it differs from SKILL.md's own, which the RFC allows) | `scripts/skill.mjs`, `agentSkillsIndex` |
+| `/.well-known/agent-skills/index.json`, `/.well-known/agent-skills/pacer.tar.gz`, `/.well-known/agent-skills/pacer/*` | Agent Skills Discovery (Cloudflare's RFC v0.2.0): the `pacer` skill as an archive (it has supporting files), with the archive's SHA-256, and each file on its own. Copied from `../core/plugins/claude-agents/skills/pacer` at build time, byte for byte, so it never drifts from the repo. The description adds that the skill needs the app, the Homebrew command, and to turn on the plugin in Pacer's Settings (so it differs from SKILL.md's own, which the RFC allows) | `scripts/skill.mjs`, `agentSkillsIndex` |
 | `/.well-known/search`, `/search-index.json` | Search for Agents: `GET ?q=` (or `QUERY` with a text or JSON body) answers with the best sections of the pages, in Markdown. A BM25 pass over the twins' sections, indexed at build time and read through the assets binding once per isolate | `scripts/search.mjs`, `worker/search.ts` |
 | `/.well-known/security.txt` | RFC 9116: GitHub private advisories (on for the repo) and issues; expires a year after each build | `securityTxt` |
 
-Two things to know about the published skill (owner's call, 2026-11-27): a
-copy installed from the site, by hand or by an agent, shows as `.foreign` in
-Pacer's Settings (`ClaudeSkillInstaller`: Pacer did not write it, so it leaves
-it alone; its `pacer` is the plugin's script that finds the app, not Pacer's
-link); and it tracks `main`, so it can be ahead of the latest release. The
-Claude Code plugin (#132) is the same skill from the repo's marketplace,
-`.claude-plugin/marketplace.json`.
+Two things to know about the published skill (owner's call, 2026-11-27): Pacer
+does not renew a copy installed from the site, by hand or by an agent, as it
+did not write it; and it tracks `main`, so it can be ahead of the latest
+release. The Claude Code plugin (#132) in the repo's marketplace,
+`.claude-plugin/marketplace.json`, has the same skill and what pauses sessions.
 
 Not published, because nothing needs them: OAuth or OpenID metadata
 (`/.well-known/oauth-protected-resource`, `oauth-authorization-server`,
@@ -287,10 +285,11 @@ GitHub secrets. Same setup as room-planner's `docs/DEPLOY.md`.
   follow `workers_dev`. Previews are public; the Worker must have been deployed
   once first. A preview serves its own branch's `public/appcast.xml`.
 - **Watch paths:** the site also changes when `docs/release-notes/`,
-  `docs/screenshots/` or `Skills/pacer/` do (the build reads all three from the
+  `docs/screenshots/` or `core/plugins/claude-agents/skills/` do (the build reads all three from the
   repo root, which Workers Builds checks out whole: root directory `site` only
   sets where the build runs), so if build watch paths are set, include `site/*`,
-  `docs/release-notes/*`, `docs/screenshots/*` and `Skills/pacer/*`, and
+  `docs/release-notes/*`, `docs/screenshots/*` and
+  `core/plugins/claude-agents/skills/*`, and
   nothing else; app-only commits then don't redeploy the site. Every release's feed commit
   (`site/public/`) must deploy: `site/*` covers it, and the commit never
   carries `[skip ci]`, which Workers Builds honours.

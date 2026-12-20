@@ -478,7 +478,7 @@ save_no5() {
 # The accounts this loop's decision pass would switch to, for the heartbeat
 # below; empty when the pass did not run.
 hb_targets=""
-# Pacer's heartbeat contract (Skills/pacer/reference.md, "Rotation"): every loop,
+# Pacer's heartbeat contract (core/plugins/claude-agents/skills/pacer/reference.md, "Account switchers"): every loop,
 # the active account, whether we hold, and the targets with room, so a paused
 # session's `pacer gate`/`wait` knows a switch is coming instead of treating a
 # weekly limit on this login as days without room. PACE_ROTATION overrides the

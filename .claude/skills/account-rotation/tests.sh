@@ -547,7 +547,7 @@ AUTO=1 API=http://127.0.0.1:$port t "D11 Pacer's whole reading above its estimat
   1 "$DA" 'EARLY=0'
 kill "$srv" 2>/dev/null
 
-# --- the heartbeat Pacer reads (Skills/pacer/reference.md, "Rotation") -------------
+# --- the heartbeat Pacer reads (reference.md of the skill, "Account switchers") -----
 # hb NAME REGEX ACTIVE ACCOUNTS [LAST_SWITCH_RECORD]: one dry pass writing the
 # heartbeat to a temp file. A last-switch record makes the pass honour
 # MIN_SWITCH_GAP (DRY_HONOR_GAP), as the live loop does.

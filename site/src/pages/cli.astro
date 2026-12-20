@@ -1,8 +1,8 @@
 ---
 import Base from '../layouts/Base.astro';
 
-// Sourced from Skills/pacer (SKILL.md, reference.md, pacing.md, pace-guard.sh)
-// and the command's own help (PacerCore/Sources/PacerPace/Pace.swift).
+// Sourced from the skill (core/plugins/claude-agents/skills/pacer), core/docs/gate.md and
+// the command's own help (`pacer gate --help`).
 const commands = [
   ['report', 'Every window for the account this session is signed into, then a line about your other logins.'],
   ['accounts', 'Every login: its plan, the sessions drawing on it, its windows, and whether it has room.'],
@@ -13,7 +13,7 @@ const commands = [
   ['wait', 'Block until there is room again, then exit 0. Exit 20 when the reset is further out than a wait sleeps through (6 hours).'],
   ['safecap', 'The limit gate applies to each window, one per line, for scripts.'],
   ['mode', 'Show the pacing mode and where it came from, or set it for this session.'],
-  ['feedback "…"', 'Report a wrong verdict or a missing flag to Pacer’s issue tracker, scrubbed of paths and names. --local keeps it on your Mac.'],
+  ['feedback "…"', 'Tell Pacer’s makers of a wrong verdict or a missing option. Keys, emails and home folders are taken out; --local keeps it on your Mac.'],
 ];
 
 const exits = [
@@ -22,19 +22,19 @@ const exits = [
   ['20', 'wait: the reset is beyond --max-wait. Checkpoint and stop.'],
   ['3', 'status: the verdict is unknown or stale. Proceed, and say so.'],
   ['2', 'No Pacer on this Mac. No signal, not no budget: proceed ungated.'],
-  ['4', 'Misconfigured, usually a token set in Pacer but not in PACE_TOKEN. The run is unpaced: tell the user.'],
+  ['4', 'Pacer answered that it cannot say, and why. The run is not paced: tell the user.'],
   ['1', 'A --window that matches nothing.'],
 ];
 ---
 
 <Base
-  title="The pacer command and Claude Code skill | Pacer"
-  description="Pacer's Claude Code skill and pacer command turn a rate limit into a resumable pause: gate before each wave, save work and wait at a limit, resume when there is room."
+  title="The pacer command and Claude Code plugin | Pacer"
+  description="Pacer's Claude Code plugin and pacer command turn a rate limit into a resumable pause: gate before each wave, save work and wait at a limit, resume when there is room."
 >
   <header class="wrap page-head">
     <h1>Pace your agents</h1>
     <p class="lede">
-      A long Claude Code run that hits a rate limit halfway loses its place. Pacer's skill and <code>pacer</code> command
+      A long Claude Code run that hits a rate limit halfway loses its place. Pacer's plugin and <code>pacer</code> command
       turn that into a pause: save the work, wait, resume.
     </p>
   </header>
@@ -52,34 +52,26 @@ const exits = [
       <h2 id="install">Set it up</h2>
       <ul>
         <li>
-          <strong>The skill:</strong> install Pacer's Claude Code plugin. It paces long runs in every session, with
-          nothing to add to your <code>CLAUDE.md</code>:
+          <strong>The plugin:</strong> turn it on in Pacer's Settings → Integrations, which shows what it adds to Claude
+          Code's settings first. Every session then stops by itself before a limit, subagents and
+          <code>claude -p</code> included, with nothing to add to your <code>CLAUDE.md</code>. Or get it from GitHub:
         </li>
       </ul>
       <pre>claude plugin install pacer --marketplace EricAndrechek/Pacer</pre>
-      <p>
-        Or press Install in Pacer's Settings → Integrations, or run <code>pacer plugin install</code>: both run that
-        command after you confirm. <code>pacer plugin status</code> says which you have.
-      </p>
       <ul>
         <li>
           <strong>The command:</strong> a Homebrew install puts <code>pacer</code> on your PATH. With the download, use
-          Settings → Integrations → Command line. The skill runs the <code>pacer</code> beside it either way.
-        </li>
-        <li>
-          <strong>Or copy the skill</strong> into <code>~/.claude/skills</code> from Pacer's Settings, kept in step with
-          the app, and make it the default for long runs with one line in your <code>CLAUDE.md</code>:
+          Settings → Integrations → Command line. The plugin finds Pacer either way.
         </li>
       </ul>
-      <pre>@~/.claude/skills/pacer/pacing.md</pre>
-      <p>
-        Paste the line, not the text it points to: the file ships inside Pacer and is replaced when Pacer updates, so it
-        never needs re-pasting. Settings → Integrations has a copy button.
-      </p>
     </section>
 
     <section aria-labelledby="run">
       <h2 id="run">How a run uses it</h2>
+      <p>
+        With the plugin there is nothing to do: at a limit Claude is asked to save its work, and it is woken when there is
+        room. In another agent, or in a script of yours, the commands do the same:
+      </p>
       <ol class="steps">
         <li>
           <strong>Before each wave of subagents,</strong> the orchestrator runs <code>pacer gate --model opus</code> (the
@@ -199,17 +191,16 @@ Fable        99% used · +8%/h now (+2 avg) · full in 6h 24m · resets in 3d 16
       </table>
       <p class="small muted">
         Every flag and every number is explained in the skill's
-        <a href="https://github.com/EricAndrechek/Pacer/blob/main/Skills/pacer/reference.md" data-track="docs">reference</a>.
+        <a href="https://github.com/EricAndrechek/Pacer/blob/main/core/plugins/claude-agents/skills/pacer/reference.md" data-track="docs">reference</a>.
       </p>
     </section>
 
     <section aria-labelledby="guard">
       <h2 id="guard">Outside Claude Code</h2>
       <p>
-        <code>pace-guard.sh</code>, beside the skill, waits until there is room and then starts <code>claude</code> with
-        your arguments. Use it to wrap an unattended run from your own terminal:
+        To start an unattended run from your own terminal once there is room, and not at all when that is too far off:
       </p>
-      <pre>~/.claude/skills/pacer/pace-guard.sh -p "keep working on the migration"</pre>
+      <pre>pacer wait; [ $? -eq 20 ] || claude -p "keep working on the migration"</pre>
     </section>
   </div>
 </Base>

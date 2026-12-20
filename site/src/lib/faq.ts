@@ -1,6 +1,6 @@
 // The FAQ, used by the page and its FAQPage JSON-LD. Answers are small HTML
 // fragments (links, code, emphasis only); JSON-LD gets them as plain text.
-// Every answer is sourced from README.md, Skills/pacer or docs/release-notes.
+// Every answer is sourced from README.md, the skill in core/plugins or docs/release-notes.
 import { BREW_COMMAND, REQUIREMENTS } from './site';
 
 export interface Faq {
@@ -63,7 +63,7 @@ export const FAQ: Faq[] = [
   {
     id: 'cli',
     q: 'How do I get the pacer command?',
-    a: 'A Homebrew install puts <code>pacer</code> on your PATH. With the download, use Settings → Integrations → Command line. The Claude Code skill installs from Settings too. See <a href="/cli/">For agents</a>.',
+    a: 'A Homebrew install puts <code>pacer</code> on your PATH. With the download, use Settings → Integrations → Command line. The Claude Code plugin is a switch in Settings too. See <a href="/cli/">For agents</a>.',
   },
   {
     id: 'notifications',

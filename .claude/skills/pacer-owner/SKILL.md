@@ -89,8 +89,8 @@ Pick the next item from #249 (urgent first). For each wave:
   (`rc/<version>` or `batch/<version>`); don't `gh pr update-branch` PRs that will be
   folded. Full `make test` on a quiet machine, `make verify`, `make lint-hangs`.
 - **Release notes and the plugin bump live in the candidate.** Write
-  `docs/release-notes/<version>.md` and bump `Skills/.claude-plugin/plugin.json` inside
-  the release candidate, before its install. `plugin.json` is app code: a bump after the
+  `docs/release-notes/<version>.md` and bump
+  `core/plugins/claude-agents/.claude-plugin/plugin.json` inside the release candidate, before its install. `plugin.json` is app code: a bump after the
   soak makes `bin/ship.sh soak` refuse `main` (it did on 0.9.15).
 - **An independent adversarial Opus review** of the whole diff, given the code, not the
   builders' claims. Fix what it finds; review the fixes.

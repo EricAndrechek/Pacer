@@ -493,7 +493,7 @@ and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
   and `update-e2e.yml` skip every job while a PR is a draft and run on
   `opened`, `synchronize`, `reopened` and `ready_for_review`; `push` to
   `main` is unchanged. `ci.yml` ignores only paths nothing reads
-  (`paths-ignore`; never `**/*.md`, `Skills/pacer/*.md` is a test input).
+  (`paths-ignore`).
 - **Builders open DRAFT PRs** (`gh pr create --draft`), which run no CI, and
   verify locally with `make test-changed` / `make verify-changed`.
 - **The owning session folds reviewed work into one release-candidate branch**
@@ -505,8 +505,8 @@ and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
   worktree) before CI finishes**: his review is using that build. Only one
   branch can be installed at a time. Merge once CI is green.
 - **Docs, research and skill-only PRs merge without waiting for macOS CI**
-  (they open non-draft; the ignored paths start no macOS job, and a skill
-  or `Skills/` change is covered by `make test-changed`).
+  (they open non-draft; the ignored paths start no macOS job, and the
+  texts for agents are in `core/plugins`, whose tests run on Linux).
 - Marking a PR ready runs `.github/workflows/screenshots.yml`, which renders
   the README images on a `macos-26` runner and pushes a
   `docs: regenerate README screenshots` commit onto the PR branch; check that

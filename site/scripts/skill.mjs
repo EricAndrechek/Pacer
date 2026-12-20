@@ -1,6 +1,6 @@
 // Pacer's Claude Code skill, published for agents (site/README.md, "Discovery
-// for agents"): the repo's Skills/pacer, the same files Pacer.app bundles and
-// installs (ClaudeSkillInstaller), read at build time so the published copy
+// for agents"): the one in the repo's plugin for agents (core/plugins), the same
+// files that Pacer has inside, read at build time so the published copy
 // can never drift from the one the app ships. Byte for byte: the skill is
 // served as it is, and as a .tar.gz with SKILL.md at its root, which is how
 // Cloudflare's Agent Skills Discovery RFC (v0.2.0) distributes a skill with
@@ -11,15 +11,14 @@ import { join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 
 /** The repo's skill directory. site/ is the working directory of every build and test run. */
-export const SKILL_SOURCE = resolve(process.cwd(), '..', 'Skills', 'pacer');
+export const SKILL_SOURCE = resolve(process.cwd(), '../core/plugins/claude-agents/skills/pacer');
 
 /**
  * @typedef {{ name: string, bytes: Buffer, mode: number }} SkillFile
  */
 
 /**
- * Every file of the skill, sorted by name. Modes as the installer sets them
- * (`.sh` executable). Hidden files are not part of the skill.
+ * Every file of the skill, sorted by name. Hidden files are not part of the skill.
  * @param {string} [dir]
  * @returns {SkillFile[]}
  */
@@ -28,9 +27,9 @@ export function readSkill(dir = SKILL_SOURCE) {
     .filter((n) => !n.startsWith('.') && statSync(join(dir, n)).isFile())
     .sort();
   if (!names.includes('SKILL.md')) throw new Error(`skill: no SKILL.md in ${dir}`);
-  // `pacer` is the script that finds Pacer.app's command line (#132): the
+  // `pacer` is the script that finds Pacer's program (#132): the
   // skill runs it as `${CLAUDE_SKILL_DIR}/pacer`, so a copy from here works too.
-  return names.map((name) => ({ name, bytes: readFileSync(join(dir, name)), mode: name.endsWith('.sh') || name === 'pacer' ? 0o755 : 0o644 }));
+  return names.map((name) => ({ name, bytes: readFileSync(join(dir, name)), mode: name === 'pacer' ? 0o755 : 0o644 }));
 }
 
 /**
