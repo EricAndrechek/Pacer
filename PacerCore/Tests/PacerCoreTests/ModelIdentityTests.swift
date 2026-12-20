@@ -1,4 +1,5 @@
 import Foundation
+import PacerCore
 import SwiftUI
 import Testing
 import PacerUI

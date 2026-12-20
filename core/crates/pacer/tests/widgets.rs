@@ -87,6 +87,16 @@ fn it_is_the_same_whenever_it_was_made_before() {
     }
 }
 
+/// Of the week in the history: 40%, 41% the next day, and 44% hours later.
+#[test]
+fn a_line_breaks_only_where_a_rise_was_missed() {
+    let drawn = drawn_after(&[]);
+    let week = &drawn["accounts"][0]["windows"][1];
+    let points = week["points"].as_array().unwrap().iter();
+    let gaps: Vec<bool> = points.map(|point| point["afterGap"] == true).collect();
+    assert_eq!(gaps, [false, false, true]);
+}
+
 /// The accounts, with what nobody is known for, are everything.
 #[test]
 fn it_adds_up_to_what_the_app_says() {
@@ -242,7 +252,8 @@ fn two_projects_that_somebody_joins_are_one_in_it() {
         all.map(|it| it["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let daemon = start(&home, &file);
+    // As the app's service names it. No shell reads that.
+    let daemon = start(&home, Path::new("~/group/widgets.json"));
     let mut told = Told::by(&daemon);
     told.of_widgets();
     wait_for("both projects", || projects() == ["acme", "old-acme"]);

@@ -399,14 +399,15 @@ machine"). If a page you need is not in `LiveRenderMode.Page`, add a case.
 you just built:
 
 ```sh
-bin/dev-invented.py /tmp/acme &            # three accounts, 45 days, a daemon; --busy: one at work
+bin/dev-invented.py /tmp/acme &            # three accounts, 45 days, a daemon; --busy: one at work. Wait for "ready"
 make verify
 PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \
   make render-live PAGES=menu APP=$PWD/Build/Products/Debug/Pacer.app
 ```
 
 `PACER_SOCKET` is all that differs: without it the render asks the engine of the Mac it runs on,
-which a client can not change by looking. `PACER_ISOLATED_DEFAULTS=1` is for a build that nobody
+which a client can not change by looking. The widgets are drawn from a file and not from answers:
+`PAGES=widgets` takes `PACER_WIDGET_FILE=/tmp/acme/widgets.json` too. `PACER_ISOLATED_DEFAULTS=1` is for a build that nobody
 signed: it may not read Pacer's settings, and macOS would ask the person at the Mac about it.
 `bin/dev-invented.py` ends its daemon when it is ended (Ctrl-C, or `kill` with its PID).
 
@@ -574,7 +575,9 @@ PacerCore/Sources/
   PacerTestSandbox/         a private temp root for tests, and `FakeDaemon`
 Engine/                     how macOS starts the daemon (the login item's plist)
 core/                       the engine
-Widgets/                    the widgets (not built until their package)
+Widgets/                    the extension: drawn from one file that the daemon writes (`WidgetFile`),
+                            and nothing else is opened there. An entry is for a moment, so its views
+                            ask no clock
 ```
 
 The preferences that are only this Mac's look (menu bar, ranges, sorting) are in `PacerPreferences`.

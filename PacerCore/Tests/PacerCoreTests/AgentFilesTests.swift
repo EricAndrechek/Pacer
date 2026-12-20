@@ -50,6 +50,17 @@ struct AgentFilesTests {
         #expect(try files.contentsOfDirectory(atPath: root.appending(path: "Pacer/bin").path) == ["pacer"])
     }
 
+    @Test func theLinkOfAnOlderPacerIsTakenOver() throws {
+        try write("", "Old.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer", mode: 0o755)
+        try files.createDirectory(at: root.appending(path: "Pacer/bin"), withIntermediateDirectories: true)
+        try files.createSymbolicLink(
+            at: root.appending(path: "Pacer/bin/pacer"),
+            withDestinationURL: root.appending(path: "Old.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer"))
+        let new = try link(to: "Pacer.app")
+        #expect(try new.keep())
+        #expect(target == new.program.path)
+    }
+
     @Test func theLinkNeverLeadsToNothing() throws {
         let gone = ProgramLink(program: root.appending(path: "None.app/Contents/MacOS/pacerd"),
                                link: root.appending(path: "Pacer/bin/pacer"))

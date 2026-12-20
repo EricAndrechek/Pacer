@@ -69,6 +69,8 @@ vendor:  ## Build pacerd from core/ for this Mac, into Vendor/pacerd. Every buil
 prune:  ## Remove worktrees + branches already merged into main (squash merges included), older than a day. A built worktree is ~1–2 GB.
 	@wt step prune --foreground
 
+# Also for `vendor`, which it runs first.
+verify: export PACER_ENGINE_QUICK = 1
 verify: vendor  ## Verification build of every target (no signing, no install). PACER_BUILD_CACHE=1 shares compiled results across worktrees: for a worktree built once, not one you edit in (bin/build-env.sh).
 	@# A fresh worktree clones another's resolved packages instead of
 	@# downloading 3.7 GB again (bin/dev-seed-packages.sh).

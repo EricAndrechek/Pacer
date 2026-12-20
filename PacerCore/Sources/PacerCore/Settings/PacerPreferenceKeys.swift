@@ -7,6 +7,8 @@ import Foundation
 public enum PacerPreferenceKeys {
     /// "Keep counting in the background" (`BackgroundAgent`).
     public static let keepCounting           = "pacer.engine.keepCounting"
+    /// A `SetupState`.
+    public static let setup                  = "pacer.setup"
     public static let menuBarIconStyle       = "pacer.menuBarIconStyle"
     /// Which window's use colours the icon: a `MenuBarWindowItem.key`. See
     /// `MenuBarWindows.resolveDriver`.
@@ -133,8 +135,10 @@ public enum PacerPreferences {
         (store.object(forKey: PacerPreferenceKeys.telemetryUsageData) as? Bool) ?? true
     }
 
-    /// Whether the engine goes on while the app is closed. On unless it was turned off.
+    /// Whether the engine goes on while the app is closed. Only once somebody has said so, with
+    /// "Set Up" or in Settings: macOS tells them of a login item that nobody has asked for yet.
+    /// Until then it runs as long as the app does.
     public static func keepCounting(from store: UserDefaults = store) -> Bool {
-        (store.object(forKey: PacerPreferenceKeys.keepCounting) as? Bool) ?? true
+        store.bool(forKey: PacerPreferenceKeys.keepCounting)
     }
 }

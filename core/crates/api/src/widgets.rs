@@ -47,6 +47,13 @@ pub struct WidgetWindow {
     pub identity: String,
     pub label: String,
     pub group: String,
+    /// One of those in `scoped` of `/v1/snapshot`: of one model, or of another part of all
+    /// that an account is used for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scoped: bool,
+    /// As in `/v1/snapshot`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_active: Option<bool>,
     pub length_seconds: i64,
     pub used_percent: f64,
     #[serde(skip_serializing_if = "Option::is_none")]

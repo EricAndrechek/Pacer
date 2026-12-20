@@ -3,7 +3,7 @@ import Foundation
 /// What an answer is about. When one changed, whatever was drawn from it is asked for again.
 /// `core/docs/api.md` has which routes belong to which.
 public enum Topic: String, CaseIterable, Sendable {
-    case usage, sessions, limits, accounts, projects, settings, gaps
+    case usage, sessions, limits, accounts, projects, settings, gaps, widgets
 }
 
 /// What the stream of changes says.

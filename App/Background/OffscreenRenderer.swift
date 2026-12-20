@@ -28,6 +28,9 @@ enum OffscreenRenderer {
             .preferredColorScheme(scheme)
 
         let hosting = NSHostingView(rootView: AnyView(inner))
+        // Before it is laid out for the first time, not with the window: the labels of a chart's axes
+        // keep the colors they began with, and were white on white on a Mac in dark mode.
+        hosting.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         hosting.frame = NSRect(x: 0, y: 0, width: 5000, height: 5000)
         hosting.layoutSubtreeIfNeeded()
         let fit = hosting.fittingSize

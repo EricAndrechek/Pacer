@@ -1,3 +1,4 @@
+import PacerCore
 import SwiftUI
 
 /// What the "price pending" mark says, apart from the view so it is tested

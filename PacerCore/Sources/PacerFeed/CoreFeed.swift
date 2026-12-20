@@ -39,7 +39,8 @@ public final class CoreFeed {
     @ObservationIgnored private let patience: Duration
     /// The truth, whether or not anybody can see.
     @ObservationIgnored private var heard = Engine.unknown
-    @ObservationIgnored private var pending: Set<Topic> = []
+    /// What nobody was told yet.
+    @ObservationIgnored private(set) var pending: Set<Topic> = []
     @ObservationIgnored private var listeners: [UUID: (topics: Set<Topic>, wake: AsyncStream<Void>.Continuation)] = [:]
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?
@@ -82,6 +83,13 @@ public final class CoreFeed {
             Task { @MainActor in self?.listeners[id] = nil }
         }
         wake.yield()
+    }
+
+    /// The same for what draws nothing by itself. A view has `.reads`.
+    public func changes(of topics: Set<Topic>) -> AsyncStream<Void> {
+        let (wakes, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        tell(wake, of: topics)
+        return wakes
     }
 
     /// Returns at once while somebody can see, else when somebody can again.

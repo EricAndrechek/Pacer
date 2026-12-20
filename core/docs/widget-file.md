@@ -8,6 +8,9 @@ all that they draw into one file, when it is told where:
 pacer daemon --widget-file "<the app's group container>/widgets.json"
 ```
 
+`~/` at its start is the home folder, as the app's service is the same file for everybody and
+launchd, which reads it, has no word for that.
+
 Without the option there is no file, as on every computer without the app. `pacer_api::Widgets` has
 the types and `crates/daemon/src/answers/widgets.rs` what goes into them.
 `crates/pacer/tests/screens/widgets.json` is a whole one, of the invented history that the app's own
@@ -69,8 +72,10 @@ Laid out to be read; the file is one line:
 | `accounts[]` | The active one first, then by id. The last one is `unattributed`, for what no account is known for, and not there without any. **All accounts together are the sum of these**, and their last session is the one with the latest `lastActiveAt`. |
 | `id`, `label` | As in `/v1/accounts`. |
 | `windows[]` with `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `sampledAt` | As in `/v1/snapshot`, the two that every plan knows first. No `resetsAt` for one that has not begun. |
+| `windows[].scoped` | There, and true, for one that is in `scoped` of `/v1/snapshot`: of one model, or of another part of what an account is used for. |
+| `windows[].isActive` | As in `/v1/snapshot`: whether this is the one of all of them that holds the account back. Absent when nobody said it. |
 | `windows[].lengthSeconds` | So one began that long before `resetsAt`. |
-| `windows[].points[]` | How it filled since it began, the oldest first: the last reading of each 120th of it, as a widget is a few hundred dots wide. `afterGap` is there when nobody read it for more than half an hour before that, so that no line is drawn over a time of which nothing is known. |
+| `windows[].points[]` | How it filled since it began, the oldest first: the last reading of each 120th of it, as a widget is a few hundred dots wide. `afterGap` is there when nobody read it for more than half an hour before that and it is 2 points or more away from where it was, so that no line is drawn over a time of which nothing is known. With less nothing happened that a line could get wrong, as a limit only rises until it is reset. |
 | `session` | The one that was used last: where, the model that it used most, and all that it ever used. Absent for an account that never had any. |
 | `totalTokens` | Of every kind, with what was read from the cache and written to it. (`tokens.todayTotal` of the API is without.) |
 | `days[]` | The last 90, which is as far back as a widget can be set to show, the oldest first. One on which nothing was used is not there. |

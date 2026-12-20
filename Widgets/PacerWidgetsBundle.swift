@@ -20,8 +20,8 @@ import SwiftUI
 /// `LiveSessionWidget`) are static — there's nothing useful to
 /// configure on them.
 ///
-/// All widgets share the App Group SwiftData container the daemon
-/// writes to, so timelines reflect the same data the dashboard reads.
+/// All of them are drawn from one file that the daemon writes into the App
+/// Group container (`WidgetFile`), and open nothing else.
 @main
 struct PacerWidgetsBundle: WidgetBundle {
     #if PACER_WIDGET_FIXTURES

@@ -173,3 +173,11 @@ public struct PacerModelIdentity: Equatable, Sendable {
 public func pacerModelDisplayName(_ model: String) -> String {
     PacerModelIdentity(model).displayName
 }
+
+/// Strip provider prefixes like `anthropic/` so model labels stay tight.
+public func pacerShortModel(_ name: String) -> String {
+    if let lastSlash = name.lastIndex(of: "/") {
+        return String(name[name.index(after: lastSlash)...])
+    }
+    return name
+}
