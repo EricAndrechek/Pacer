@@ -22,8 +22,9 @@ final class DashboardWindow {
 
     private var window: NSWindow? { NSApp.windows.first { MainWindowPlacement.isDashboard($0) } }
 
-    /// When somebody asked for the window and it had to be made first.
+    /// `waitForWindow`
     private static var askedAt: ContinuousClock.Instant?
+    private static var isAwaited: Bool { askedAt.map { .now - $0 < .seconds(10) } ?? false }
 
     // MARK: - Opening
 
@@ -48,7 +49,7 @@ final class DashboardWindow {
             Log.write("Placement", "not reopening the dashboard: quitting")
             return
         }
-        Self.askedAt = .now
+        Self.waitForWindow()
         // Where the launch began with another window, macOS has none to open again.
         if SetupWindow.isAtLaunch, let make = Self.make { return make() }
         NSWorkspace.shared.open(Bundle.main.bundleURL)
@@ -63,13 +64,23 @@ final class DashboardWindow {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    /// Somebody asked for the window, and it has to be made first.
+    private static func waitForWindow() {
+        askedAt = .now
+        // Not only with the window: when both happen at once, macOS 15 leaves the menus of the app
+        // that was in front in the menu bar.
+        NSApp.setActivationPolicy(.regular)
+    }
+
     /// `window` was made, which is not yet on the screen. Only one that somebody waits for comes to
     /// the front: macOS makes it also at launch, and after an update.
     static func wasMade(_ window: NSWindow) {
-        guard let askedAt, .now - askedAt < .seconds(10) else { return }
-        self.askedAt = nil
+        guard isAwaited else { return }
         // SwiftUI orders it in first.
-        DispatchQueue.main.async { bringToFront(window) }
+        DispatchQueue.main.async {
+            bringToFront(window)
+            askedAt = nil
+        }
     }
 
     /// The shortcut: away when it is in front, else to the front.
@@ -171,7 +182,7 @@ final class DashboardWindow {
             return
         }
         // The diagnostic run has yielded to this one.
-        if activate { Self.askedAt = .now }
+        if activate { Self.waitForWindow() }
         // Not by opening the bundle, which can reach that run again.
         MainWindowPlacement.reopenThroughOwnEvent()
     }
@@ -237,9 +248,9 @@ final class DashboardWindow {
         MainWindowPlacement.rescueIfOffscreen(window)
     }
 
-    /// In the Dock while a window is open, and only then.
+    /// In the Dock while a window is open or on its way, and only then.
     static func applyActivationPolicy() {
-        let hasWindow = NSApp.windows.contains { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }
+        let hasWindow = isAwaited || NSApp.windows.contains { $0.isVisible && $0.canBecomeMain && !($0 is NSPanel) }
         let policy: NSApplication.ActivationPolicy = hasWindow ? .regular : .accessory
         if NSApp.activationPolicy() != policy {
             // Becoming regular puts the app in front. Whoever asked for a window has activated it
