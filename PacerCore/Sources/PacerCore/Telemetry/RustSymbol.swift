@@ -7,6 +7,10 @@
 ///
 /// The form: https://doc.rust-lang.org/rustc/symbol-mangling/v0.html
 enum RustSymbol {
+    /// After each of these comes a number that ends with `_`: a crate's hash, or a place before
+    /// this one.
+    private static let beforeNumber = Array("sBKLG".utf8)
+
     static func readable(_ symbol: String) -> String? {
         guard symbol.hasPrefix("_R") else { return nil }
         let text = Array(symbol.utf8.dropFirst(2))
@@ -25,8 +29,7 @@ enum RustSymbol {
                 guard length <= text.count - at else { return nil }
                 if length > 0 { names.append(String(decoding: text[at..<(at + length)], as: UTF8.self)) }
                 at += length
-            case UInt8(ascii: "s"), UInt8(ascii: "B"), UInt8(ascii: "K"), UInt8(ascii: "L"), UInt8(ascii: "G"):
-                // A number that ends with `_`: a crate's hash, or a place before this one.
+            case let letter where beforeNumber.contains(letter):
                 let end = text[at...].firstIndex(of: UInt8(ascii: "_")) ?? at
                 at = end + 1
             default:
