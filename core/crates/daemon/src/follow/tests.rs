@@ -625,9 +625,9 @@ fn what_somebody_sets_is_in_every_answer_once_they_hear_of_it() {
     world.follow(|following| {
         following.look();
         let revision = world.store.revision().unwrap();
-        let told = world.hub.bell.want(name.clone(), Some(true.into()));
+        let told = world.hub.want_set(name.clone(), Some(true.into()));
         assert!(told.try_recv().is_err());
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         told.try_recv().unwrap().unwrap();
         assert!(is_on(&world, &name) && !world.hub.bell.is_pausing());
         let topics = world.hub.changes_since(Some(revision)).topics;
@@ -638,14 +638,14 @@ fn what_somebody_sets_is_in_every_answer_once_they_hear_of_it() {
 
         // Either it is done, or whoever asked hears that it is not.
         let busy = world.store.writer(WriterRole::Command).unwrap();
-        let told = world.hub.bell.want(name.clone(), None);
-        following.set_what_is_wanted();
+        let told = world.hub.want_set(name.clone(), None);
+        following.do_what_is_wanted();
         assert!(told.try_recv().unwrap().is_err());
         drop(busy);
         assert!(is_on(&world, &name));
-        let told = world.hub.bell.want(name.clone(), None);
+        let told = world.hub.want_set(name.clone(), None);
         world.hub.stop();
-        assert!(told.recv().is_err() && world.hub.bell.want(name, None).recv().is_err());
+        assert!(told.recv().is_err() && world.hub.want_set(name, None).recv().is_err());
     });
 }
 
@@ -656,19 +656,19 @@ fn whoever_sets_something_does_not_wait_for_a_long_history() {
     let name = SettingName::AlertsOn;
     let wants = |world: &World| {
         let (hub, name) = (Arc::clone(&world.hub), name.clone());
-        let wants = move || drop(hub.bell.want(name, Some(true.into())));
+        let wants = move || drop(hub.want_set(name, Some(true.into())));
         *world.folder.meanwhile.lock().unwrap() = Some(Box::new(wants));
     };
     world.follow(|following| {
         wants(&world);
         following.look();
-        assert!(!world.is_up_to_date());
+        assert!(!world.is_up_to_date() && !world.hub.read_all());
         assert_eq!(world.output(), 0);
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         assert!(is_on(&world, &name));
         // And goes on at once.
         following.look();
-        assert!(world.is_up_to_date());
+        assert!(world.is_up_to_date() && world.hub.read_all());
         assert_eq!(world.output(), 5);
 
         wants(&world);
@@ -676,7 +676,7 @@ fn whoever_sets_something_does_not_wait_for_a_long_history() {
         world.change();
         following.take_changes();
         assert!(world.hub.bell.waiting_since().is_some());
-        following.set_what_is_wanted();
+        following.do_what_is_wanted();
         following.take_changes();
         assert_eq!(world.output(), 10);
         assert_eq!(world.hub.bell.waiting_since(), None);

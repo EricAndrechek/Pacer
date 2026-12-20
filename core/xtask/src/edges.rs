@@ -50,6 +50,10 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-platform-native", PLAIN)
     },
     krate("pacer-engine", PLAIN),
+    Crate {
+        outside: Some(&["serde", "serde_json"]),
+        ..krate("pacer-alerts", PLAIN)
+    },
     krate("pacer-forecast", PLAIN),
     // Every server is asked through it, so that there is one TLS stack to look at.
     krate("pacer-online", PLAIN),
@@ -67,7 +71,13 @@ const CRATES: &[Crate] = &[
     krate("pacer-api", &["pacer-domain"]),
     krate(
         "pacer-daemon",
-        &["pacer-domain", "pacer-ports", "pacer-engine", "pacer-api"],
+        &[
+            "pacer-domain",
+            "pacer-ports",
+            "pacer-engine",
+            "pacer-alerts",
+            "pacer-api",
+        ],
     ),
     krate(
         "pacer-client",
@@ -106,7 +116,10 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("rusqlite", "pacer-import-mac"), // reads a file that is not ours, and never writes
     ("libsqlite3-sys", "pacer-store-sqlite"),
     ("notify", "pacer-platform-native"),
+    ("block2", "pacer-platform-native"),
     ("objc2", "pacer-platform-native"),
+    ("objc2-foundation", "pacer-platform-native"),
+    ("objc2-user-notifications", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
     ("zbus", "pacer-platform-native"),
     ("pkcs8", "pacer-sign"),

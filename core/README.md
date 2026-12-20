@@ -10,10 +10,11 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one |
 | `crates/import-mac` | taking in what the Mac app's old store knows, once, and the check that all of it arrived ([the rules](docs/import-mac.md)) |
-| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, and what git says about a folder |
+| `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, showing a notice, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
+| `crates/alerts` | what there is to tell somebody: facts and [settings](docs/settings.md#alerts) go in, notices come out, and what was said is said once |
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them, and of the file that its [widgets](docs/widget-file.md) are drawn from |
-| `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), and answering the API |
+| `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), answering the API, and having alerts shown |
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
 | `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |

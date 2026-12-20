@@ -105,6 +105,8 @@ pub struct Plan {
     /// What would start it runs, and has nothing running for this person yet.
     pub not_logged_in: bool,
     pub linger: bool,
+    /// Whether Pacer is to say anything by itself from now on.
+    pub alerts: Option<bool>,
 }
 
 impl Plan {
@@ -232,6 +234,7 @@ pub fn make(
         obstacle: claude.plugins_are_off().cloned(),
         old_client,
         tells_nothing,
+        alerts: options.alerts,
         answers_are_kept: heard.is_some_and(|heard| heard.answers_are_kept),
         elsewhere: elsewhere(here, claude),
         telemetry_off: asked_not_to_tell(here).filter(|_| reports::has_switch_on(&here.places)),

@@ -77,6 +77,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `telemetry` | New: there once the daemon listens for what Claude Code sends (`telemetry.md`). Its `port`, `lastReceivedAt`, when something of use came since the daemon runs, `refused`, how many messages were not taken, and `dropped`, how many were thrown away as more came than it can keep until they are stored. |
 | `port` | New: how it stands with the setting `api.port`. `at`, as `http://127.0.0.1:7223`, where it answers now; `trouble`, why it does not though it is on, or lets nobody in, in a sentence without the address; `asksForToken`, whether there is a token. Only the last where nobody turned it on. |
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
+| `notices` | New: where [alerts](settings.md#alerts) are on, whether the system shows them, as the daemon last found it: `shown`, `refused`, `not_asked` (only `pacer setup --alerts` and the app ask) or `nowhere`. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 
 ### `/v1/snapshot?account=`
