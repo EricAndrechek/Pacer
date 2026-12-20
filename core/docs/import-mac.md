@@ -150,6 +150,21 @@ app's own word is kept beside it (`mac-store.source`).
 one known at that moment from `AccountPlanEvent`; before the first of those it is not known and
 not said. When a plan changes while its account is logged in, that is one more link.
 
+**What the app has taken back.** It finds out late that a login was another one, and then changes
+what it wrote about the time before: the span that was wrong ends as it begins, and the right
+account gets one from there. An import from before has stored the wrong one as a link, and a
+stored link stays. So the next import looks at each marked link of the login, and where the file
+names another account for that moment by now, it writes one more link **a millisecond later**, as
+the later word holds: to the account that the file names, or to nobody where it names none. It
+says `"mac-store.corrects":true`. Once that is there, nothing is written again.
+
+- Where this Pacer saw a login itself since the file's last word before that moment, that holds and
+  is what is written: the wrong link had only hidden it.
+- The file speaks of the time from its first span to the last thing in it. An older copy of it
+  corrects nothing that came after it.
+- A link of a session is not corrected: it counts for all that the session does, and the file
+  names no moment from which it would not. The check says when one is wrong.
+
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
 account of each request. Such a link counts for all of the session and all it does later, so
@@ -246,7 +261,8 @@ SQL over the file's own columns, against the totals that every command shows.
    the sum of each kind of token, which has to come out even.
 2. **Readings**: for each account, limit and source, every minute of the old file is here,
    with the same share, or with a later one of the same minute.
-3. **Links and folders**: every one that the old file gives is here. And each session that
+3. **Links and folders**: every one that the old file gives is here, and no imported link of the
+   login names another account than the file does, unless it is corrected. And each session that
    was linked is looked up once more in the file's two tables: a link is **wrong** when a
    request of it was made while that account was logged in, or when none was made an hour
    after a switch.

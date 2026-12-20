@@ -39,6 +39,12 @@ pub fn answer(
         counted(taken.links.added, "login"),
         counted(taken.folders.added, "folder"),
     ));
+    if taken.corrected > 0 {
+        let logins = counted(taken.corrected, "login");
+        lines.push(format!(
+            "Corrected: {logins} that the app has found wrong since the last import."
+        ));
+    }
     if !set_up.stored.is_empty() {
         let stored = set_up.stored.iter();
         let stored: Vec<_> = stored

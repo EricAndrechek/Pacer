@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pacer_domain::{AccountLink, AccountLinks, FolderObservation, Zone};
 use pacer_ports::{Deriver, Store};
 
+use crate::corrected::corrections;
 use crate::error::Result;
 use crate::folders::folders;
 use crate::logins::Links;
@@ -109,6 +110,7 @@ pub fn check(
 fn links(old: &OldStore, store: &dyn Store, here: &[AccountLink]) -> Result<Held> {
     let there = Links::read(old, store.id())?;
     let unfounded = sessions::unfounded(old, here, &there.sessions, store.id())?;
+    let taken_back = corrections(here, &there, store.id()).len() as u64;
     let key = |link: &AccountLink| (link.session.clone(), link.login.clone(), link.at);
     let here: BTreeMap<_, _> = here
         .iter()
@@ -116,7 +118,7 @@ fn links(old: &OldStore, store: &dyn Store, here: &[AccountLink]) -> Result<Held
         .map(|link| (key(link), &link.account))
         .collect();
     let mut held = Held {
-        wrong: unfounded,
+        wrong: unfounded + taken_back,
         ..Held::default()
     };
     for link in there.login.iter().chain(&there.sessions) {

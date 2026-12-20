@@ -7,6 +7,7 @@ use pacer_domain::{Fact, SourceId, UtcMs};
 use pacer_ports::{Batch, ChangeSet, Checkpoint, Deriver, Ledger, Store};
 
 use crate::SOURCE;
+use crate::corrected::corrections;
 use crate::error::Result;
 use crate::folders::folders;
 use crate::known::Known;
@@ -63,6 +64,8 @@ pub struct TakenIn {
     pub folders: Took,
     pub folders_left: u64,
     pub links: Took,
+    /// Logins that an earlier import had from the app, and that the app has taken back since.
+    pub corrected: u64,
     pub readings: Took,
     pub requests: Took,
     /// Rows of requests that transcripts have told.
@@ -159,10 +162,17 @@ pub fn take_in(
     progress(Step::Folders, taken.folders.rows);
 
     let links = Links::read(old, &writer)?;
-    let facts: Vec<_> = links.login.into_iter().chain(links.sessions).collect();
+    let facts = links.login.iter().chain(&links.sessions);
+    let facts: Vec<_> = facts.cloned().map(Fact::from).collect();
     taken.links.rows = facts.len() as u64;
-    let facts = facts.into_iter().map(Fact::from).collect();
     taken.links += &into.store(old, facts, Some(start))?;
+    // Beside these, so that one which comes by itself is not said twice.
+    let wrong = corrections(&into.store.account_links()?.value, &links, &writer);
+    taken.corrected = wrong.len() as u64;
+    if !wrong.is_empty() {
+        let facts = wrong.into_iter().map(Fact::from).collect();
+        into.store(old, facts, Some(start))?;
+    }
     progress(Step::Logins, taken.links.rows);
 
     let after = match place {

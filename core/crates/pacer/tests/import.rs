@@ -368,6 +368,54 @@ fn a_closed_folder_of_transcripts_is_not_the_same_as_none() {
     );
 }
 
+/// The first import had a login from the app that the app then found wrong. All that came after
+/// it counted for that account for good.
+#[test]
+fn a_login_that_the_app_corrected_is_corrected_by_the_next_import() {
+    let row = |id: u32, at: u32, account: &str| {
+        format!(
+            "INSERT INTO ZTOKENSAMPLE (Z_PK, ZDEDUPKEY, ZSAMPLEDAT, ZSESSIONID, ZMODEL, \
+             ZACCOUNTID, ZINPUTTOKENS, ZOUTPUTTOKENS, ZCACHEREADTOKENS, ZCACHECREATION5MTOKENS, \
+             ZCACHECREATION1HTOKENS) VALUES ({id}, 'msg_{id}:req_{id}', {at}, 's-{id}', '{OPUS}', \
+             '{account}', 1, 2, 0, 0, 0);"
+        )
+    };
+    let spans = |wrong_ends: &str| {
+        format!(
+            "DELETE FROM ZTOKENSAMPLE; UPDATE ZACCOUNTACTIVATION SET ZENDEDAT = 794613600 \
+             WHERE Z_PK = 4; INSERT INTO ZACCOUNTACTIVATION (Z_PK, ZSTARTEDAT, ZENDEDAT, \
+             ZACCOUNTID, ZSOURCE) VALUES (20, 794613600, {wrong_ends}, 'globex', 'observed');"
+        )
+    };
+    let home = home(&(spans("NULL") + &row(50, 794_614_200, "globex")));
+    fs::remove_dir_all(home.path(".claude/projects/acme")).unwrap();
+    home.text("import mac-store");
+    let accounts = || {
+        let by = home.json("usage all --by account");
+        let rows = by["rows"].as_array().unwrap().iter();
+        let rows = rows.map(|row| {
+            let requests = row["requests"].as_u64().unwrap();
+            (row["account"].as_str().unwrap().to_owned(), requests)
+        });
+        rows.collect::<Vec<_>>()
+    };
+    assert_eq!(accounts(), [("anthropic/globex".to_owned(), 1)]);
+
+    let corrected = "INSERT INTO ZACCOUNTACTIVATION (Z_PK, ZSTARTEDAT, ZACCOUNTID, ZSOURCE) \
+                     VALUES (21, 794613600, 'acme', 'credential');";
+    let rows = row(50, 794_614_200, "acme") + &row(51, 794_614_800, "acme");
+    fs::remove_file(home.path(PLACE)).unwrap();
+    let now = spans("794613600") + corrected + &rows;
+    pacer_import_mac::testing::make(&home.path(PLACE), &now).unwrap();
+    let said = home.text("import mac-store");
+    assert!(said.contains("Corrected: 1 login that the app"), "{said}");
+    assert_eq!(accounts(), [("anthropic/acme".to_owned(), 2)]);
+    let said = home.text("import mac-store");
+    assert!(!said.contains("Corrected"), "{said}");
+    assert!(said.contains("0 logins and 0 folders"), "{said}");
+    assert_eq!(accounts(), [("anthropic/acme".to_owned(), 2)]);
+}
+
 #[test]
 fn without_an_old_store_nothing_is_made() {
     let home = Home::new();
