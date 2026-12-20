@@ -16,11 +16,14 @@ public struct PacerCollectionFilterBar: View {
         /// The collection's cost, when the caller has one to show beside the
         /// name; nil draws the name alone.
         public let cost: Double?
-        public init(id: String, name: String, hue: Color, cost: Double?) {
+        /// The models in that cost that have no price yet (`PacerPricePending`).
+        public let pricePendingModels: [String]
+        public init(id: String, name: String, hue: Color, cost: Double?, pricePendingModels: [String] = []) {
             self.id = id
             self.name = name
             self.hue = hue
             self.cost = cost
+            self.pricePendingModels = pricePendingModels
         }
     }
 
@@ -60,8 +63,8 @@ public struct PacerCollectionFilterBar: View {
                     .buttonStyle(.borderless)
                     .help("Roll up related projects into a collection you can filter by, right here.")
                 } else {
-                    chip(id: "", name: "All", hue: .secondary, cost: nil)
-                    ForEach(chips) { c in chip(id: c.id, name: c.name, hue: c.hue, cost: c.cost) }
+                    chip(Chip(id: "", name: "All", hue: .secondary, cost: nil))
+                    ForEach(chips, content: chip)
                     Divider().frame(height: 16).padding(.horizontal, 2)
                     Button(action: onNew) { Image(systemName: "plus") }
                         .pacerDenseControl().buttonStyle(.borderless).help("New collection")
@@ -73,7 +76,8 @@ public struct PacerCollectionFilterBar: View {
         }
     }
 
-    private func chip(id: String, name: String, hue: Color, cost: Double?) -> some View {
+    private func chip(_ chip: Chip) -> some View {
+        let (id, hue) = (chip.id, chip.hue)
         let active = selection == id
         return Button {
             onSelect(active ? "" : id)
@@ -82,12 +86,13 @@ public struct PacerCollectionFilterBar: View {
                 if !id.isEmpty {
                     Circle().fill(hue).frame(width: 7, height: 7)
                 }
-                Text(name)
+                Text(chip.name)
                     .font(.system(size: 12, weight: active ? .semibold : .regular))
-                if let cost {
+                if let cost = chip.cost {
                     Text(pacerCost(cost))
                         .font(.system(size: 11)).monospacedDigit()
                         .foregroundStyle(.secondary)
+                    PacerPricePendingMark(models: chip.pricePendingModels)
                 }
             }
             .padding(.horizontal, 10)

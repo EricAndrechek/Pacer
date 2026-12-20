@@ -9,6 +9,9 @@ public typealias ModelUsageRow = PacerUsageRow<PacerUsageNoExtra>
 public typealias PathUsageRow = PacerUsageRow<PacerPathExtra>
 
 public extension Usage.Row {
+    /// What has no price yet and is in its tokens, but not in its cost.
+    var pendingModels: [String] { unpriced > 0 ? [model ?? PacerPricePending.unnamed] : [] }
+
     /// Its tokens, and what each kind of them cost.
     var breakdown: CostBreakdown {
         CostBreakdown(
@@ -23,6 +26,10 @@ public extension Usage.Row {
                 cacheReadTokens: Int64(cacheRead), cacheCreation5mTokens: Int64(cacheCreation5m),
                 cacheCreation1hTokens: Int64(cacheCreation1h)))
     }
+}
+
+public extension Sequence<Usage.Row> {
+    var pendingModels: [String] { Set(flatMap(\.pendingModels)).sorted() }
 }
 
 public extension Usage {
@@ -41,7 +48,7 @@ public extension Usage {
             return PacerUsageRow(
                 id: model, label: pacerModelDisplayName(model), color: pacerModelColor(model),
                 tokens: used.tokens, costParts: used.cost, cost: rows.reduce(0) { $0 + ($1.costUSD ?? 0) },
-                pricePendingModels: rows.contains { $0.unpriced > 0 } ? [model] : [])
+                pricePendingModels: rows.pendingModels)
         }
     }
 
@@ -67,6 +74,7 @@ public extension Usage {
                 id: id, label: row.subfolder.map { $0.isEmpty ? "(root)" : $0 } ?? Self.unknown,
                 subtitle: trees == 0 ? nil : "+\(trees) worktree\(trees == 1 ? "" : "s")",
                 tokens: used.tokens, costParts: used.cost, cost: row.costUSD ?? 0,
+                pricePendingModels: row.pendingModels,
                 extra: PacerPathExtra(sessions: row.sessions, path: known[id]?.path))
         }
     }
@@ -86,7 +94,8 @@ public extension Usage {
                 projectPath: project?.path ?? project?.repository ?? "",
                 projectName: project?.name ?? Self.unknown,
                 firstAt: firstAt, lastAt: lastAt,
-                tokens: used.tokens, cost: used.cost, total: row.costUSD ?? 0)
+                tokens: used.tokens, cost: used.cost, total: row.costUSD ?? 0,
+                pricePendingModels: row.pendingModels)
         }
     }
 
@@ -101,6 +110,7 @@ private extension Usage.Row {
         return PacerUsageRow(
             id: id, label: label, subtitle: place,
             tokens: used.tokens, costParts: used.cost, cost: costUSD ?? 0,
+            pricePendingModels: pendingModels,
             extra: PacerPathExtra(sessions: sessions, path: folder))
     }
 }

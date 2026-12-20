@@ -74,7 +74,8 @@ struct SessionDetailView: View {
         let cost = session.used.total, tokens = session.used.tokens.all
         return PacerCard("Summary") {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                MetricTile(value: pacerCost(cost), label: "cost", size: .hero, tooltip: pacerCostExact(cost))
+                MetricTile(value: pacerCost(cost), label: "cost", size: .hero,
+                           pricePending: session.pricePendingModels, tooltip: pacerCostExact(cost))
                 MetricTile(value: pacerTokens(tokens), label: "tokens", tooltip: pacerTokensExact(tokens))
                 MetricTile(value: session.model, label: "top model", size: .compact)
                 MetricTile(

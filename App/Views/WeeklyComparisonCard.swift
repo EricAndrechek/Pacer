@@ -29,7 +29,7 @@ struct WeeklyComparisonCard: View {
     private func tiles(_ week: LastDays.Week, _ before: LastDays.Week) -> some View {
         let column = GridItem(.flexible(), spacing: 16, alignment: .topLeading)
         return LazyVGrid(columns: Array(repeating: column, count: 4), alignment: .leading, spacing: 12) {
-            tile("cost", week.costUSD, before.costUSD, pacerCost, exact: pacerCostExact)
+            tile("cost", week.costUSD, before.costUSD, pending: week.pricePendingModels, pacerCost, exact: pacerCostExact)
             tile("tokens", Double(week.tokens), Double(before.tokens),
                  { pacerTokens(Int64($0)) }, exact: { pacerTokensExact(Int64($0)) })
             MetricTile(value: "\(week.activeDays)", label: "active days",
@@ -42,9 +42,9 @@ struct WeeklyComparisonCard: View {
         }
     }
 
-    private func tile(_ label: String, _ now: Double, _ before: Double,
+    private func tile(_ label: String, _ now: Double, _ before: Double, pending: [String] = [],
                       _ short: (Double) -> String, exact: (Double) -> String) -> MetricTile {
-        MetricTile(value: short(now), label: label, hint: hint(now, before, short),
+        MetricTile(value: short(now), label: label, hint: hint(now, before, short), pricePending: pending,
                    tooltip: before > 0 ? "\(exact(before)) → \(exact(now))" : exact(now))
     }
 

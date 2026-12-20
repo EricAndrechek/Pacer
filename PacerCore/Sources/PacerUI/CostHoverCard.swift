@@ -13,16 +13,19 @@ public struct PacerCostHoverCard: View {
     private let title: String
     private let breakdown: CostBreakdown
     private let topModels: [PacerChartModelCost]
+    private let pricePendingModels: [String]
 
     /// The compact breakdown is one row per part, about 250pt wide with its
     /// price multiples; this leaves room for the header line and padding. A
     /// narrower chart gets the chart's width.
     nonisolated public static let idealWidth: CGFloat = 300
 
-    public init(title: String, breakdown: CostBreakdown, topModels: [PacerChartModelCost] = []) {
+    public init(title: String, breakdown: CostBreakdown, topModels: [PacerChartModelCost] = [],
+                pricePendingModels: [String] = []) {
         self.title = title
         self.breakdown = breakdown
         self.topModels = topModels
+        self.pricePendingModels = pricePendingModels
     }
 
     public var body: some View {
@@ -33,6 +36,7 @@ public struct PacerCostHoverCard: View {
                 Text(pacerCost(breakdown.total))
                     .font(.system(size: 15, weight: .semibold, design: .rounded))
                     .monospacedDigit()
+                PacerPricePendingMark(models: pricePendingModels)
                 Text("\(pacerTokens(breakdown.tokens.all)) tokens")
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)

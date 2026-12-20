@@ -68,7 +68,7 @@ public struct ProjectNumbers: Equatable, Sendable {
                                            through: max(today, days.last?.id ?? today))
         let year = Calendar.current.component(.year, from: now)
         return PacerSummaryModel(
-            breakdown: whole, stats: stats, activity: activity,
+            breakdown: whole, pricePendingModels: days.pricePendingModels, stats: stats, activity: activity,
             span: pacerActivitySpan(activity) { pacerFactDay($0, currentYear: year) },
             axis: pacerDayAxis(activity, today: today, currentYear: year),
             cellHelp: pacerActivityCellHelp(activity, currentYear: year))
@@ -88,7 +88,7 @@ public extension Usage {
         var days = PacerChartBucketBuilder()
         for row in rows {
             guard let day = row.date else { continue }
-            days.add(day, row.breakdown, model: row.model ?? Self.unknown)
+            days.add(day, row.breakdown, model: row.model ?? Self.unknown, pending: row.pendingModels)
         }
         return days.buckets()
     }

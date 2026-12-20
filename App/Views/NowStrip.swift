@@ -78,9 +78,12 @@ private struct NowTile: View {
     @ViewBuilder
     private func line(_ shown: HappeningNow, _ session: HappeningNow.Session?) -> some View {
         if let session {
-            Text("\(session.project) · \(session.length) session · \(pacerCost(session.costUSD))")
-                .truncationMode(.middle)
-                .help("Session total \(pacerCostExact(session.costUSD)) since \(session.firstAt.formatted(date: .omitted, time: .shortened))")
+            HStack(spacing: 4) {
+                Text("\(session.project) · \(session.length) session · \(pacerCost(session.costUSD))")
+                    .truncationMode(.middle)
+                PacerPricePendingMark(models: session.pricePendingModels)
+            }
+            .help("Session total \(pacerCostExact(session.costUSD)) since \(session.firstAt.formatted(date: .omitted, time: .shortened))")
         } else {
             Text("\(pacerTokens(shown.tokens)) tokens · \(shown.requests) sample\(shown.requests == 1 ? "" : "s") this hour")
         }
@@ -154,10 +157,10 @@ private struct TodayTile: View {
             }
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
+        .unlessRefused(today.refusal)
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
     }
-        .unlessRefused(today.refusal)
 }
 
 /// What was spent of what may be spent in a day: green, orange from 80%, red from 100%.

@@ -11,15 +11,22 @@ public enum PacerPricePending {
     /// The mark's SF Symbol.
     public static let symbol = "hourglass"
 
+    /// Among the models of a cost: one that nobody here can name, as where the daemon was asked by
+    /// project or by session. The mark is drawn for it all the same.
+    public static let unnamed = ""
+
     /// The tooltip for a cost that includes `models` (raw ids), or nil when
     /// it includes none, which is also when no mark is drawn.
     public static func help(_ models: [String]) -> String? {
         guard !models.isEmpty else { return nil }
         // Two spellings of one model (a `[1m]` variant, a Bedrock id) are named once.
         var names: [String] = []
-        for model in models {
+        for model in models where model != unnamed {
             let name = pacerModelDisplayName(model)
             if !names.contains(name) { names.append(name) }
+        }
+        guard !names.isEmpty else {
+            return "Part of this has no price yet and is not in it; costs update once one is published"
         }
         return "No price yet for \(names.joined(separator: ", ")); costs update once one is published"
     }

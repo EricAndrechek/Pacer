@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A daemon of its own with an invented history, to draw the app's views against.
 
-    bin/dev-invented.py FOLDER [--days N] [--busy]
+    bin/dev-invented.py FOLDER [--days N] [--busy] [--unpriced]
 
 Writes into FOLDER a home with transcripts and limits of three invented accounts that end now,
 starts Vendor/pacerd/pacerd (`make vendor`) on it, and prints the socket to give to the app as
@@ -16,6 +16,9 @@ for another one.
 
 With --busy a session goes on working, for measuring: an answer every two seconds, and every
 twenty a reading of its limits.
+
+With --unpriced some of the work is done with a model that nobody has a price for, which every sum
+that it is in says with a small hourglass.
 
 Nothing is read or written outside FOLDER, and no server is asked: there is no login, and the
 proxy is a port where nobody answers. FOLDER's path has to be short (a socket's may have 103
@@ -267,7 +270,10 @@ def main() -> int:
     asked.add_argument("folder", type=Path)
     asked.add_argument("--days", type=int, default=45)
     asked.add_argument("--busy", action="store_true")
+    asked.add_argument("--unpriced", action="store_true")
     asked = asked.parse_args()
+    if asked.unpriced:
+        MODELS["claude-nimbus-1"] = (1, 5, 25)
     folder = asked.folder.resolve()
     socket = folder / "data" / "pacer.sock"
     if len(str(socket)) > 103:

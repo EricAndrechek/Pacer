@@ -34,6 +34,8 @@ public struct ProjectsTab: Equatable, Sendable {
         public let used: Int
         public let costUSD: Double
         public let tokens: Int64
+        /// The models in the cost that have no price yet (`PacerPricePending`).
+        public let pricePendingModels: [String]
         /// What it costs by the collections inside it, the most expensive first. Empty without any.
         public let parts: [Part]
         /// A project is in more than one of them, so that their shares are more than the whole.
@@ -69,6 +71,7 @@ public struct ProjectsTab: Equatable, Sendable {
                 subtitle: project?.path ?? project?.repository,
                 color: pacerProjectColor(project),
                 tokens: amounts.tokens, costParts: amounts.cost, cost: row.costUSD ?? 0,
+                pricePendingModels: row.pendingModels,
                 extra: ProjectExtra(
                     sessions: row.sessions, lastActive: row.lastAt, place: project?.place,
                     path: project?.path, collections: holding.map(\.id)))
@@ -100,6 +103,7 @@ public struct ProjectsTab: Equatable, Sendable {
             return Collection(
                 id: collection.id, name: collection.name, color: pacerCollectionColor(collection),
                 holds: holds, used: whole.used, costUSD: whole.costUSD, tokens: whole.tokens,
+                pricePendingModels: Set(rows.filter { holds.contains($0.id) }.flatMap(\.pricePendingModels)).sorted(),
                 parts: parts.sorted { $0.costUSD > $1.costUSD },
                 partsOverlap: parts.reduce(0) { $0 + $1.share } > 1.001)
         }

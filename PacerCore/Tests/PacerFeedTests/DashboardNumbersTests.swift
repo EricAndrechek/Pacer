@@ -91,6 +91,31 @@ import Testing
         #expect(last.weekBefore.activeDays == 2)
     }
 
+    /// Every sum that it is in is too low.
+    @Test func whatHasNoPriceYetIsMarkedWhereverItIsIn() async throws {
+        let saga = #""model":"claude-saga-5""#
+        let rows = [
+            Say.row(#""date":"2026-10-08",\#(Self.opus)"#, cost: 2),
+            Say.row(#""date":"2026-10-15",\#(Self.opus)"#, cost: 2), Say.row(#""date":"2026-10-15",\#(saga)"#, cost: nil),
+        ]
+        let last = try await Asked({ $0.answer(body: Say.usage(rows)) }) {
+            try await LastDays($0, account: nil, now: Self.now, calendar: Say.calendar)
+        }.value
+        #expect(last.days.map(\.pricePendingModels) == [[], ["claude-saga-5"]])
+        #expect(last.days.pricePendingModels == ["claude-saga-5"])
+        #expect(last.thisWeek.pricePendingModels == ["claude-saga-5"])
+        #expect(last.weekBefore.pricePendingModels == [])
+
+        let now = try await happening { request in
+            let when = #""firstAt":"\#(Say.iso("15 17:55"))","lastAt":"\#(Say.iso("15 19:55"))""#
+            return request.number == 0
+                ? Say.usage([Say.row(#"\#(saga),"session":"s2",\#(when)"#, cost: nil)])
+                : Say.usage([Say.row(#""session":"s2",\#(when)"#, cost: nil)])
+        }.value
+        #expect(now.pricePendingModels == ["claude-saga-5"])
+        #expect(now.running(at: Self.now)?.pricePendingModels == [PacerPricePending.unnamed])
+    }
+
     @Test func aWeekWithoutUseHasNoPriceForAMillionTokens() async throws {
         let last = try await Asked({ $0.answer(body: Say.usage([])) }) {
             try await LastDays($0, account: nil, now: Self.now, calendar: Say.calendar)
@@ -165,7 +190,8 @@ import Testing
 
     @Test func aShortSessionIsInMinutes() {
         func length(_ last: String) -> String {
-            HappeningNow.Session(id: "s", project: "p", costUSD: 1, firstAt: Say.at("15 19:00"), lastAt: Say.at(last)).length
+            HappeningNow.Session(id: "s", project: "p", costUSD: 1, pricePendingModels: [],
+                                 firstAt: Say.at("15 19:00"), lastAt: Say.at(last)).length
         }
         #expect(length("15 19:00") == "1 min")
         #expect(length("15 19:25") == "25 min")

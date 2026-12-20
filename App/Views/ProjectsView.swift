@@ -87,7 +87,8 @@ struct ProjectsView: View {
     private func collections(_ shown: ProjectsTab, selection: String) -> some View {
         PacerCollectionFilterBar(
             chips: shown.collectionsByCost.map {
-                .init(id: $0.id, name: $0.name, hue: $0.color, cost: $0.costUSD)
+                .init(id: $0.id, name: $0.name, hue: $0.color, cost: $0.costUSD,
+                      pricePendingModels: $0.pricePendingModels)
             },
             selection: selection,
             onSelect: { page.collectionFilter = $0 },

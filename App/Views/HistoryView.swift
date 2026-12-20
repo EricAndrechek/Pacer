@@ -107,10 +107,13 @@ private struct HistoryCards: View {
     private var months: some View {
         PacerCard("Last 12 months", trailing: {
             if !history.months.isEmpty {
-                Text("total \(pacerCost(history.monthsCost))")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .help(pacerCostExact(history.monthsCost))
+                HStack(spacing: 4) {
+                    PacerPricePendingMark(models: history.months.pricePendingModels)
+                    Text("total \(pacerCost(history.monthsCost))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .help(pacerCostExact(history.monthsCost))
+                }
             }
         }) {
             if history.months.isEmpty {

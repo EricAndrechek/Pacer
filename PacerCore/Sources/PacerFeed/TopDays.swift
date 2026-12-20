@@ -58,7 +58,7 @@ public extension PacerUsageRow where Extra == PacerUsageNoExtra {
             guard let day = row.date else { continue }
             used[day, default: .zero] += row.breakdown
             costs[day, default: 0] += row.costUSD ?? 0
-            if row.unpriced > 0 { unpriced[day, default: []].append(row.model ?? Usage.unknown) }
+            unpriced[day, default: []] += row.pendingModels
         }
         return used.map { day, used in
             Self(id: day, label: DayNames.short(day), sortLabel: day, tokens: used.tokens,
