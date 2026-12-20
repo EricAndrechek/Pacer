@@ -122,6 +122,8 @@ struct BackgroundAgentTests {
         #expect(it.ends() == 0)
         it.service.now = .enabled
         try await it.until { it.ends() == 1 }
+        // It says so itself, a moment before it has ended.
+        while await it.agent.status().endsWithApp { try await Task.sleep(for: .milliseconds(20)) }
         #expect(await it.agent.status() == .init(registration: .on, engine: .none, endsWithApp: false))
         #expect(it.starts().count == 1)
     }

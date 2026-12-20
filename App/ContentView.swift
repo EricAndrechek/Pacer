@@ -35,21 +35,25 @@ struct ContentView: View {
     }
 
     /// Kept, as somebody may live in History.
-    @SceneStorage("pacer.sidebar.selection") private var open = Destination.dashboard
+    @SceneStorage("pacer.sidebar.selection") private var kept = Destination.dashboard
+    /// What is asked for counts at once, and not only once the action below has kept it: that one
+    /// wiped a second request that came while it took the first.
+    private var open: Destination { DashboardWindow.request.tab ?? kept }
     /// Ours, so that the README's pictures can have the window without its sidebar.
     @State private var columns = NavigationSplitViewVisibility.all
 
     var body: some View {
         // The split view has it as a binding only, and that makes no body run (AGENTS.md).
         let _ = columns
+        let open = open
         NavigationSplitView(columnVisibility: $columns) {
-            DashboardSidebar(selection: $open)
+            DashboardSidebar(selection: Binding { self.open } set: { choose($0) })
         } detail: {
             // The title and the toolbar hang on this and not on the tab. On the tab they would be
             // made anew with each switch, and stand there empty for a moment.
             VStack(spacing: 0) {
                 EngineLine()
-                tab.frame(maxWidth: .infinity, maxHeight: .infinity)
+                tab(open).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle(open.title)
             .modifier(LimitsInTitle())
@@ -67,17 +71,16 @@ struct ContentView: View {
         .navigationSplitViewStyle(.balanced)
         // Half of a 13-inch screen.
         .frame(minWidth: 880, minHeight: 620)
-        .onChange(of: DashboardWindow.request.tab, initial: true) { _, wanted in
-            guard let wanted else { return }
-            DashboardWindow.request.tab = nil
-            open = wanted
+        .onChange(of: DashboardWindow.request.tab, initial: true) {
+            // As it is now, and not as it was when this was noticed.
+            if let wanted = DashboardWindow.request.tab { choose(wanted) }
         }
         // `make record SCENARIO=tabs` walks the tabs this way: no input event, and no change of
         // what is in front. Only its object reaches a sandboxed app.
         .onReceive(DistributedNotificationCenter.default().publisher(for: .pacerSelectDestinationExternal)) { note in
             guard let wanted = (note.object as? String).flatMap(Destination.init) else { return }
             Log.write("Navigation", "tab → \(wanted.rawValue) (external request)")
-            open = wanted
+            choose(wanted)
         }
         .onReceive(NotificationCenter.default.publisher(for: .pacerScreenshotSidebar)) { note in
             columns = (note.object as? Bool) == true ? .detailOnly : .all
@@ -90,8 +93,13 @@ struct ContentView: View {
         .onAppear { AnalyticsUsage.shared.tabShown(open.rawValue) }
     }
 
+    private func choose(_ tab: Destination) {
+        kept = tab
+        DashboardWindow.request.tab = nil
+    }
+
     @ViewBuilder
-    private var tab: some View {
+    private func tab(_ open: Destination) -> some View {
         switch open {
         case .dashboard: DashboardView()
         case .history: HistoryView()
