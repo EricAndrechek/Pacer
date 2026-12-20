@@ -48,6 +48,8 @@ enum LiveRenderMode {
         case widgets
         /// The pictures of the pace charts that can be shared.
         case share
+        /// The About window, as a build made from source has it.
+        case about
     }
 
     private struct Picture {
@@ -151,7 +153,7 @@ enum LiveRenderMode {
                 .background(Color(nsColor: .windowBackgroundColor))))
         case .dashboard:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
-        case .sidebar, .feedback, .projectSheets, .setup:
+        case .sidebar, .feedback, .projectSheets, .setup, .about:
             nil
         case .history:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
@@ -202,6 +204,10 @@ enum LiveRenderMode {
         case .dashboard: [Picture(name: "narrow", width: 660, view: AnyView(DashboardView()))]
         case .history: HistoryRender.states.map { Picture(name: $0.name, width: 1200, view: $0.view) }
         case .sidebar: sidebars
+        case .about: [ColorScheme.dark, .light].map {
+            Picture(name: $0 == .dark ? "dark" : "light", width: 400, scheme: $0,
+                    view: AnyView(AboutView(updater: PacerUpdater(signature: { .noTeam }))))
+        }
         case .feedback: feedbackWindows
         case .projects: ProjectsRender.states.map {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))

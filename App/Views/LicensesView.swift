@@ -30,18 +30,14 @@ enum LicensesWindow {
 }
 
 struct LicensesView: View {
-    @State private var text = LicenseText.load()
-
     var body: some View {
-        PlainText(text: text)
-            .frame(minWidth: 520, minHeight: 360)
+        Notices().frame(minWidth: 520, minHeight: 360)
     }
 }
 
-/// An `NSTextView`: the texts are 400 kB, which SwiftUI's `Text` would lay out in full.
-private struct PlainText: NSViewRepresentable {
-    let text: String
-
+/// An `NSTextView`: the texts are 130 kB, which SwiftUI's `Text` would lay out in full. They are
+/// read once for each window, and not whenever something redraws it.
+private struct Notices: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSTextView.scrollableTextView()
         if let view = scroll.documentView as? NSTextView {
@@ -49,7 +45,7 @@ private struct PlainText: NSViewRepresentable {
             view.isSelectable = true
             view.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
             view.textContainerInset = NSSize(width: 12, height: 12)
-            view.string = text
+            view.string = LicenseText.load()
         }
         return scroll
     }
