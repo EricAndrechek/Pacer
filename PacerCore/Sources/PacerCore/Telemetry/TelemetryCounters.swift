@@ -31,7 +31,4 @@ public enum TelemetryCounters {
             return counts
         }
     }
-
-    /// The current totals, not cleared. For diagnostics snapshots.
-    public static func peek() -> [String: Int] { tally.withLock { $0 } }
 }

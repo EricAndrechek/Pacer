@@ -41,22 +41,6 @@ public enum Telemetry {
             self.op = op; self.name = name; self.start = start; self.end = end
             self.attributes = attributes; self.children = children
         }
-
-        /// Children laid end to end from `start`, for phases measured as
-        /// durations only (ScanCoordinator's `PhaseTimings`).
-        public static func sequential(op: String, name: String, start: Date,
-                                      phases: [(String, TimeInterval)],
-                                      attributes: Attributes = [:]) -> Span {
-            var cursor = start
-            let children = phases.filter { $0.1 > 0 }.map { phase -> Span in
-                let s = Span(op: "\(op).phase", name: phase.0, start: cursor,
-                             end: cursor.addingTimeInterval(phase.1))
-                cursor = s.end
-                return s
-            }
-            return Span(op: op, name: name, start: start, end: cursor,
-                        attributes: attributes, children: children)
-        }
     }
 
     public protocol Sink: Sendable {

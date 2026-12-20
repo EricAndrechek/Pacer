@@ -27,7 +27,7 @@ public struct OldSkill: Sendable {
         FileManager.default.fileExists(atPath: copy.appending(path: Self.record).path)
     }
 
-    var hasPlugin: Bool {
+    public var hasPlugin: Bool {
         guard let text = try? Data(contentsOf: settings),
               let all = try? JSONSerialization.jsonObject(with: text) as? [String: Any],
               let plugins = all["enabledPlugins"] as? [String: Any] else { return false }

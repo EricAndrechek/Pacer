@@ -2,21 +2,39 @@
 # Builds the program for a Mac the way it is in Pacer.app: one file for Apple silicon and
 # Intel, for macOS 15 and later.
 #
-#   core/install/build-mac.sh FOLDER          FOLDER/pacer
-#   core/install/build-mac.sh FOLDER native   the same for this Mac alone, in half the time
+#   core/install/build-mac.sh FOLDER                FOLDER/pacer
+#   core/install/build-mac.sh FOLDER native         the same for this Mac alone, in half the time
+#   core/install/build-mac.sh FOLDER both release   as it is in a release of the app
 #
 # It needs Xcode's command line tools and rustup (https://rustup.rs), which brings the
 # compiler that rust-toolchain.toml names; a compiler from Homebrew builds for one kind of
 # Mac only. What it makes is signed by nobody: whoever puts it into an app signs it there.
 #
-# Without the updater, as Sparkle replaces the whole app, and without an address to send
-# anything to, as the app is the one that tells us things. So it is not built as a release
-# for Linux is, whatever the shell has set.
+# Without the updater, as Sparkle replaces the whole app.
+#
+# In a release it tells us when it crashes and how it is used (core/docs/reports.md), and in no
+# other build does it have an address to send anything to. So only the word `release` makes one,
+# and whatever a shell has left from something else does not. With it, all of these are needed:
+#
+#   PACER_SENTRY_DSN, PACER_POSTHOG_TOKEN, PACER_POSTHOG_HOST
+#                       where it sends to, as for Linux (build.sh)
+#   PACER_APP_VERSION   the version of the app, which is another than this program's
 set -eu
 
 # As MACOSX_DEPLOYMENT_TARGET in project.yml. The C in here (SQLite, TLS) goes by it too.
 export MACOSX_DEPLOYMENT_TARGET=15.0
-unset PACER_SENTRY_DSN PACER_POSTHOG_TOKEN PACER_POSTHOG_HOST RUSTFLAGS
+unset RUSTFLAGS
+told="PACER_SENTRY_DSN PACER_POSTHOG_TOKEN PACER_POSTHOG_HOST PACER_APP_VERSION"
+# shellcheck disable=SC2086 # several words
+case "${3:-}" in
+  release)
+    for name in $told; do
+      [ -n "$(printenv "$name")" ] || { echo "build-mac.sh: a release needs $name" >&2 && exit 2; }
+    done
+    ;;
+  "") unset $told ;;
+  *) echo "build-mac.sh: $3 is not release" >&2 && exit 2 ;;
+esac
 
 case "${2:-both}" in
   both) archs="arm64 x86_64" ;;
@@ -50,14 +68,15 @@ export PATH
 DYLD_FALLBACK_LIBRARY_PATH=$(rustc --print sysroot)/lib
 export DYLD_FALLBACK_LIBRARY_PATH
 
-# PROFILE PACKAGE FILE: the program of PACKAGE for each of $archs, in one FILE. One that is
-# the same already stays, or whatever has it inside would be built again.
+# PROFILE PACKAGE FILE [FOR-THE-LINKER]: the program of PACKAGE for each of $archs, in one
+# FILE. One that is the same already stays, or whatever has it inside would be built again.
 build() {
-  profile=$1 name=$2 file=$3
+  profile=$1 name=$2 file=$3 linked=${4:-}
   # Both at once: most of the time goes into a last step that uses one core.
   set --
   for arch in $archs; do set -- "$@" --target "$(triple "$arch")"; done
-  cargo build --locked --profile "$profile" --package "$name" --bin "$name" "$@"
+  set -- "$@" -- ${linked:+-C "link-arg=$linked"}
+  cargo rustc --locked --profile "$profile" --package "$name" --bin "$name" "$@"
   set --
   for arch in $archs; do set -- "$@" "$target/$(triple "$arch")/$profile/$name"; done
   mkdir -p "$(dirname "$file")"
@@ -69,7 +88,19 @@ build() {
 step=$target/mac/pacer-statusline
 build statusline pacer-statusline "$step"
 export PACER_STATUSLINE_STEP="$step"
-build release pacer "$out/pacer"
+# Without names but those of Pacer's own functions, and of what ends a program that went wrong:
+# a crash report says by them where it was (core/docs/reports.md). By the linker, as a Mac has
+# no tool that takes out some names, which is what names.sh does for Linux. It knows no more
+# than stars, so there are a few of other people's functions too. All are 1 MB.
+names=$target/mac/names
+cat >"$names" <<'EOF'
+__R*_5pacer*
+__R*_pacer_*
+__R*9panicking*
+__R*8rust_oom*
+EOF
+CARGO_PROFILE_RELEASE_STRIP=none \
+  build release pacer "$out/pacer" "-Wl,-non_global_symbols_no_strip_list,$names"
 
 # What would show only on somebody else's Mac.
 wrong() {
@@ -84,5 +115,6 @@ for arch in $archs; do
   foreign=$(otool -arch "$arch" -L "$out/pacer" | grep -E '^[[:space:]]' |
     grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' || true)
   [ -z "$foreign" ] || wrong "for $arch it needs$foreign"
+  nm -arch "$arch" "$out/pacer" | grep -q '_5pacer4main$' || wrong "for $arch it has no names"
 done
 ls -l "$out/pacer"

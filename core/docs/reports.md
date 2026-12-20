@@ -14,7 +14,7 @@ and performance" and "Usage data". `pacer setup` says so before it asks for a ye
 | `pacer telemetry show` | the next message of each kind, as it would be sent |
 | `pacer telemetry off`, `crashes off`, `usage off` | both switches or one, for every shell and the service. What waits for it is deleted before the command ends |
 | `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say, for what is started with it |
-| a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases, and the one in Pacer.app, where the app tells us things. There a line of `pacer feedback` gets `"send": true`, and the app passes it on |
+| a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases |
 | `--no-default-features` | has none of the code (`cargo xtask check`) |
 
 **A variable is true for one process, and the switches for all.** Only the service sends, and
@@ -23,6 +23,28 @@ the variables, in its shell or in a service of an earlier Pacer, and says so. It
 on: `pacer telemetry on` would then do nothing. `pacer telemetry` and `show` ask the daemon with
 which variable it was started (`reportsOffBy` of [the API](api.md)), and say what that one does, not
 what their own shell would.
+
+## In the Mac app
+
+The program in Pacer.app tells of itself like the one on Linux: its own crashes and problems, how
+commands ran, a day's use. The app tells of what only the app knows, and neither passes on what the
+other says. So an engine that falls over while the app is closed is heard of, and nothing is counted
+twice. `installed` is `app` there, and every message has the app's version too (`app_version`): the
+number of this program says nothing of which release of the app it came with.
+
+**The app has the switches for both**, in its Settings under Privacy. It brings these here to what
+its own are by `pacerd telemetry crashes off` and the like, at each of its starts and each click, with
+`PACER_ASKED_BY=app`. What is started with that is also not counted among the commands that ran.
+
+**Until it has done that once, nothing is sent and nothing is noted.** Where nobody has turned a
+switch, both are on everywhere else, and off in an app. macOS may start this program before the app
+has said a word, and somebody may have said no to a Pacer before this one, which only the app knows.
+A crash from before that moment is not told later either. One command after the other is fine too:
+the one that is not said yet stays off.
+
+At a terminal `pacer telemetry` says what is so and where the switches are. `pacer telemetry off`
+changes nothing there and says that, as the app would turn it on again at its next start. `pacer
+setup` leaves them alone for the same reason, whatever `DO_NOT_TRACK` says.
 
 ## Who sends
 
@@ -85,7 +107,14 @@ variables `CORE_SENTRY_DSN`, `CORE_POSTHOG_TOKEN` and `CORE_POSTHOG_HOST`, and w
 The program keeps the names of its own functions (`install/names.sh`), or a crash could not say
 where it was. That is 1 % of its size. The functions between two of ours have no names.
 
+For the Mac app `install/build-mac.sh FOLDER both release` takes the same three, from the same
+variables, and the app's version as `PACER_APP_VERSION`. It stops when one is missing, and without
+the word `release` it takes none of them, whatever is set: every other build sends nothing. The
+linker keeps the names there, a few more than are ours, for 1 MB.
+
 ## Not told
 
 A program that the system ends by a signal: out of memory, or a fault in SQLite's or the TLS
-library's C code. Only a panic in our own code is noticed.
+library's C code. Only a panic in our own code is noticed. On a Mac with the app, macOS writes a
+report of it, and the app sends that (`CrashReportForwarder`), but not one of a program that ended
+because of a panic, which is told already.

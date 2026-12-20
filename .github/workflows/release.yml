@@ -193,7 +193,24 @@ jobs:
       - uses: ./.github/actions/prepare-build
         with:
           generate-project: "false"
-          pacerd: "both"
+          pacerd: "false"
+
+      - name: Build the engine of a release
+        # Not from the cache of prepare-build, whose engine sends nothing: this one tells of
+        # crashes and its use (core/docs/reports.md). Variables and no secrets, as for Linux:
+        # anybody can read them in the program. Without one of them this fails.
+        env:
+          PACER_SENTRY_DSN: ${{ vars.CORE_SENTRY_DSN }}
+          PACER_POSTHOG_TOKEN: ${{ vars.CORE_POSTHOG_TOKEN }}
+          PACER_POSTHOG_HOST: ${{ vars.CORE_POSTHOG_HOST }}
+          PACER_APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          bin/build-pacerd.sh both release
+          {
+            echo "What the engine says of what it tells its makers:"
+            echo
+            Vendor/pacerd/pacerd telemetry | sed 's/^/    /'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate Xcode project
         run: bin/dev-generate.sh

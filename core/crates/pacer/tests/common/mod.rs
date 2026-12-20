@@ -7,6 +7,8 @@
 pub mod apps;
 pub mod history;
 pub mod limits;
+#[cfg(feature = "online")]
+pub mod makers;
 pub mod ports;
 
 use std::ffi::OsString;
