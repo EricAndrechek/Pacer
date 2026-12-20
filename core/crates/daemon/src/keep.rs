@@ -52,7 +52,9 @@ impl Keep {
             *kept = Kept::default();
         }
         kept.revision = news.to;
-        if news.topics.contains(&Topic::Accounts) || news.topics.contains(&Topic::Limits) {
+        // Or somebody gave one a name.
+        let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
+        if accounts.iter().any(|topic| news.topics.contains(topic)) {
             kept.accounts = None;
         }
         let names = [Topic::Machines, Topic::Settings];

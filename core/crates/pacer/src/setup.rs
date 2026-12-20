@@ -5,9 +5,10 @@
 //! one without somebody having seen it and said yes, or having said `--yes`. What it
 //! does is kept in a record (`record`) and can be taken back (`remove`).
 //!
-//! `plan` looks and decides, `say` shows it, `apply` does it.
+//! `plan` looks and decides, `say` shows it (`answer` to a program), `apply` does it.
 
 mod alerts;
+mod answer;
 mod apply;
 pub mod carried;
 mod claude;
@@ -201,14 +202,13 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
              `pacer setup --downgrade` puts the older ones back on purpose."
         )));
     }
+    if options.json {
+        return answer::run(&here, options, record.as_ref());
+    }
     let plan = find(&here, options, record.as_ref());
     let will_ask = plan.can_offer_agents && !options.yes && is_at_terminal();
     let left = if plan.is_empty() {
-        let before = record.as_ref().is_some_and(|it| it.requests_declined);
-        if plan.requests_declined != before {
-            let declined = plan.requests_declined;
-            remember(&here.data, |record| record.requests_declined = declined);
-        }
+        note_declined(&here, &plan, record.as_ref());
         print(&say::fine(&here, &plan))?;
         let left = u8::from(plan.leaves_work()) * 2;
         left.max(say_of_alerts(options.alerts.map(alerts::turn))?)
@@ -372,6 +372,17 @@ fn agreed(yes: bool, question: &str) -> Result<Answer, Failure> {
     } else {
         Answer::No
     })
+}
+
+/// Of a setup that has nothing else to do.
+fn note_declined(here: &Here, plan: &plan::Plan, record: Option<&Record>) {
+    let before = record.map(|it| (it.requests_declined, it.limits_declined));
+    let wanted = (plan.requests_declined, plan.limits_declined);
+    if before.unwrap_or_default() != wanted {
+        remember(&here.data, |record| {
+            (record.requests_declined, record.limits_declined) = wanted;
+        });
+    }
 }
 
 /// So that nothing is offered twice. What was shown as the plan is shown each time setup is

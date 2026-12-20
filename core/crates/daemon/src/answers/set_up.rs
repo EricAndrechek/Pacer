@@ -56,12 +56,8 @@ impl Answers<'_> {
         let value = said.and_then(|change| change.value.as_ref());
         let problem = value.and_then(|value| name.settle(value).err());
         let mut about = name.about();
-        if let SettingName::AlertsMutedUntil {
-            account: Some(account),
-            ..
-        } = name
-        {
-            about[1] = self.told(account)?;
+        if let Some((nth, account)) = account_in(name) {
+            about[nth] = self.told(account)?;
         }
         let mut holds = name.holding(value);
         if let Some(Value::String(account)) = holds.as_mut().and_then(|it| it.get_mut(ACCOUNT)) {
@@ -111,18 +107,15 @@ impl Answers<'_> {
             Ok(name) => name,
             Err(why) => return Ok(Err(format!("{why}\n"))),
         };
-        let name = match &name {
-            SettingName::AlertsMutedUntil {
-                account: Some(account),
-                ..
-            } => {
-                about[1] = match self.meant(account.as_str())? {
+        let name = match account_in(&name) {
+            Some((nth, account)) => {
+                about[nth] = match self.meant(account.as_str())? {
                     Ok(account) => account.to_string(),
                     Err(why) => return Ok(Err(why)),
                 };
                 SettingName::of(word, &about).unwrap_or(name)
             }
-            _ => name,
+            None => name,
         };
         if let SettingName::AlertRule(_) = name
             && let Some(Value::String(account)) = value.as_mut().and_then(|it| it.get_mut(ACCOUNT))
@@ -204,6 +197,15 @@ impl Answers<'_> {
             revision,
             collections: collections.collect(),
         })
+    }
+}
+
+/// The account that a name is about, and which of its parts that is.
+fn account_in(name: &SettingName) -> Option<(usize, &AccountId)> {
+    match name {
+        SettingName::AlertsMutedUntil { account, .. } => Some((1, account.as_ref()?)),
+        SettingName::AccountName(account) => Some((0, account)),
+        _ => None,
     }
 }
 

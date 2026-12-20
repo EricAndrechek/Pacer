@@ -4,8 +4,8 @@
 use serde_json::Value;
 
 use super::{
-    AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary, EARLY_RESET_IS_ON,
-    LimitAlert, ProjectBudget, ProjectColor, SettingValue, Switched,
+    AccountName, AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary,
+    EARLY_RESET_IS_ON, LimitAlert, ProjectBudget, ProjectColor, SettingValue, Switched,
 };
 use crate::{
     AccountId, Extras, FactKey, Invalid, ProjectId, ProjectPair, ProviderId, SettingChange,
@@ -45,6 +45,7 @@ pub enum SettingName {
     UpdateAutomatic,
     /// Where the API answers beside the socket, if anywhere.
     ApiPort,
+    AccountName(AccountId),
 }
 
 /// Those of which there is one, in the order they are listed.
@@ -69,9 +70,10 @@ const FOLDERS: &str = "collection.folders";
 const LIMIT: &str = "alert.limit";
 const RULE: &str = "alert.rule";
 const MUTED: &str = "alerts.muted_until";
+const ACCOUNT: &str = "account.name";
 
 /// Those that are about something, and the number of parts it takes to say what.
-const ABOUT: [(&str, usize); 8] = [
+const ABOUT: [(&str, usize); 9] = [
     (PAIR, 2),
     (COLOR, 1),
     (BUDGET, 1),
@@ -80,6 +82,7 @@ const ABOUT: [(&str, usize); 8] = [
     (LIMIT, 2),
     (RULE, 1),
     (MUTED, 3),
+    (ACCOUNT, 1),
 ];
 
 const NO_SUCH: Invalid = Invalid {
@@ -117,6 +120,7 @@ impl SettingName {
                 limit: last,
             },
             RULE => Self::AlertRule(last),
+            ACCOUNT => Self::AccountName(AccountId::new(last)),
             _ => Self::AlertsMutedUntil {
                 agent: ProviderId::new(first(0)),
                 account: Some(first(1))
@@ -163,6 +167,7 @@ impl SettingName {
             Self::AlertDaySummary => "alert.day_summary",
             Self::AlertsOn => "alerts.on",
             Self::AlertsMutedUntil { .. } => MUTED,
+            Self::AccountName(_) => ACCOUNT,
             Self::OnlineLimits => "online.limits",
             Self::OnlinePrices => "online.prices",
             Self::OnlineKeychain => "online.keychain",
@@ -181,6 +186,7 @@ impl SettingName {
             Self::Collection(id) | Self::CollectionFolders(id) | Self::AlertRule(id) => {
                 vec![id.clone()]
             }
+            Self::AccountName(account) => vec![account.to_string()],
             Self::AlertLimit { agent, limit } => vec![agent.to_string(), limit.clone()],
             Self::AlertsMutedUntil {
                 agent,
@@ -225,7 +231,8 @@ impl SettingName {
             | Self::AlertDayCost
             | Self::AlertReset
             | Self::AlertEarlyReset
-            | Self::AlertDaySummary => false,
+            | Self::AlertDaySummary
+            | Self::AccountName(_) => false,
             Self::CollectionFolders(_)
             | Self::AlertsOn
             | Self::AlertsMutedUntil { .. }
@@ -276,6 +283,7 @@ impl SettingName {
             | Self::OnlineKeychain
             | Self::UpdateAutomatic => settled::<bool>(value),
             Self::ApiPort => settled::<ApiPort>(value),
+            Self::AccountName(_) => settled::<AccountName>(value),
         }
     }
 
@@ -299,7 +307,8 @@ impl SettingName {
             | Self::Collection(_)
             | Self::CollectionFolders(_)
             | Self::AlertRule(_)
-            | Self::AlertsMutedUntil { .. } => None,
+            | Self::AlertsMutedUntil { .. }
+            | Self::AccountName(_) => None,
         }
     }
 
