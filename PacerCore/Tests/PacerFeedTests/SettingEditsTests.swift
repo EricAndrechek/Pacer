@@ -240,4 +240,23 @@ struct SettingsValuesTests {
         #expect(lines.map(\.title) == ["Claude Code", "Limits", ""])
         #expect(lines[0].commands == ["pacer setup"])
     }
+
+    @Test("An account in the doctor's words has the name it has everywhere else")
+    func accountNames() throws {
+        let answer: DoctorAnswer = try Recorded.read(#"""
+            {"checks":[{"about":"limits","state":"ok","text":"Account 0000ac3e: 5h 74%. Told by plugin 2 h ago."},
+              {"about":"limits","state":"ok","text":"Account 0000610b: 5h 4%. Told by plugin 9 h ago."},
+              {"about":"limits","state":"ok","text":"Account 99990000: 5h 1%."}],
+             "accounts":[{"name":"0000ac3e"},{"name":"0000610b"},{"name":"99990000"}]}
+            """#)
+        let accounts: Accounts = try Recorded.read(#"""
+            {"schemaVersion":1,"generatedAt":"2026-10-15T20:00:00Z","accounts":[
+             {"id":"0000ac3e-aaaa","label":"Acme","displayName":"Acme","isActive":true,"unattributed":false},
+             {"id":"0000610b-bbbb","label":"Account 610b","displayName":"Account 610b","isActive":false,"unattributed":false}]}
+            """#)
+        let lines = SourceLines(answer, accounts: accounts.accounts).lines.map(\.text)
+        #expect(lines == ["Acme: 5h 74%. Told by plugin 2 h ago.", "Account 610b: 5h 4%. Told by plugin 9 h ago.",
+                          "Account 99990000: 5h 1%."])
+        #expect(SourceLines(answer).lines.first?.text.hasPrefix("Account 0000ac3e: ") == true)
+    }
 }

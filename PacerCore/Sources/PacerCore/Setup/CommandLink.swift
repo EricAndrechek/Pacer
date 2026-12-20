@@ -6,7 +6,15 @@ import Foundation
 ///
 /// `/usr/local/bin` is the one folder on macOS's own PATH that a link can go in. Often it is the
 /// person's already (Homebrew on Intel, many tools), and no password is needed. On a fresh Apple
-/// Silicon Mac it is root's, or not there, and macOS asks for one, once. Either way it links
+/// Silicon Mac it is root's, or not there, and macOS would ask for one, with words that on macOS 27
+/// say it cannot tell the script is free of malware. So the places go in this order, and the first
+/// that works is the one:
+///
+/// 1. `/usr/local/bin`, where the person can write.
+/// 2. `~/.local/bin`, where it is there and their shell looks in it (`ShellStartup`).
+/// 3. `/usr/local/bin`, with the password, once.
+///
+/// Either way it links
 ///
 ///     /usr/local/bin/pacer → ~/Library/Application Support/Pacer/bin/pacer → pacerd in the app
 ///
@@ -28,6 +36,9 @@ public struct CommandLink: Sendable {
     public let program: URL
     public let own: URL
     public let shared: URL
+    /// The second place, in the person's own folder.
+    public let local: URL
+    private let shell: ShellStartup
     /// Where Homebrew's cask puts its link, on Apple Silicon and on Intel.
     private let homebrew: [URL]
 
@@ -36,10 +47,14 @@ public struct CommandLink: Sendable {
     private static let programs = ["/Contents/MacOS/pacerd", "/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer"]
 
     public init(program: URL, own: URL, shared: URL = URL(filePath: usualPath),
+                local: URL = FileManager.default.homeDirectoryForCurrentUser.appending(path: ".local/bin/pacer"),
+                shell: ShellStartup = ShellStartup(),
                 homebrew: [URL] = ["/opt/homebrew/bin/pacer", usualPath].map { URL(filePath: $0) }) {
         self.program = program
         self.own = own
         self.shared = shared
+        self.local = local
+        self.shell = shell
         self.homebrew = homebrew
     }
 
@@ -49,14 +64,44 @@ public struct CommandLink: Sendable {
                     own: ProgramLink.ofTheApp(app).link)
     }
 
+    private func isOurs(_ place: URL) -> Bool {
+        Self.target(of: place) == own.path
+    }
+
+    /// Where the link is, or would go. One that is there stays where it is; and one of another
+    /// program in the first place is not jumped over, as two different `pacer` on one PATH would be
+    /// worse than none.
+    public var place: URL {
+        if isOurs(shared) { return shared }
+        if isOurs(local) { return local }
+        let files = FileManager.default
+        if Self.target(of: shared) != nil || files.fileExists(atPath: shared.path) { return shared }
+        if !Self.needsPassword(shared) { return shared }
+        return localFits ? local : shared
+    }
+
+    /// The folder as the person says it, for the words around the switch.
+    public var folderWords: String {
+        (place.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
+    }
+
+    /// Its folder is there and can be written, and the shell looks in it.
+    private var localFits: Bool {
+        let folder = local.deletingLastPathComponent()
+        var isFolder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder) && isFolder.boolValue
+            && FileManager.default.isWritableFile(atPath: folder.path) && shell.looksInLocalBin
+    }
+
     public func state() -> State {
         let files = FileManager.default
-        if let target = try? files.destinationOfSymbolicLink(atPath: shared.path) {
+        let here = place
+        if let target = try? files.destinationOfSymbolicLink(atPath: here.path) {
             if target == own.path { return .on }
-            return isPacer(shared) ? .homebrew(path: shared.path) : .taken(path: shared.path)
+            return isPacer(here) ? .homebrew(path: here.path) : .taken(path: here.path)
         }
-        if files.fileExists(atPath: shared.path) { return .taken(path: shared.path) }
-        let cask = homebrew.first { $0 != shared && isPacer($0) }
+        if files.fileExists(atPath: here.path) { return .taken(path: here.path) }
+        let cask = homebrew.first { $0 != here && isPacer($0) }
         return cask.map { .homebrew(path: $0.path) } ?? .off
     }
 
@@ -86,10 +131,12 @@ public struct CommandLink: Sendable {
     }
 
     /// Whether macOS will ask for an administrator's password.
-    public var needsPassword: Bool {
+    public var needsPassword: Bool { Self.needsPassword(place) }
+
+    private static func needsPassword(_ place: URL) -> Bool {
         // The nearest folder that is there decides, as the others are made in it.
         let files = FileManager.default
-        var folder = shared.deletingLastPathComponent()
+        var folder = place.deletingLastPathComponent()
         while folder.path != "/" {
             var isFolder: ObjCBool = false
             if files.fileExists(atPath: folder.path, isDirectory: &isFolder) {
@@ -104,23 +151,25 @@ public struct CommandLink: Sendable {
     public func add(asRoot: (String) throws -> Void) throws {
         guard state() == .off else { return }
         try ProgramLink(program: program, link: own).keep()
-        let folder = shared.deletingLastPathComponent()
-        if needsPassword {
+        let here = place
+        let folder = here.deletingLastPathComponent()
+        if Self.needsPassword(here) {
             // Not `ln -sf`: what came there since the look is not ours to replace.
-            try asRoot("/bin/mkdir -p \(quoted(folder)) && /bin/ln -s \(quoted(own)) \(quoted(shared))")
+            try asRoot("/bin/mkdir -p \(quoted(folder)) && /bin/ln -s \(quoted(own)) \(quoted(here))")
         } else {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try FileManager.default.createSymbolicLink(at: shared, withDestinationURL: own)
+            try FileManager.default.createSymbolicLink(at: here, withDestinationURL: own)
         }
     }
 
     /// The person's own link stays: agents start Pacer by it, whether or not a terminal finds it.
     public func remove(asRoot: (String) throws -> Void) throws {
         guard state() == .on else { return }
-        if needsPassword {
-            try asRoot("[ \"$(/usr/bin/readlink \(quoted(shared)))\" = \(quoted(own)) ] && /bin/rm -f \(quoted(shared))")
+        let here = place
+        if Self.needsPassword(here) {
+            try asRoot("[ \"$(/usr/bin/readlink \(quoted(here)))\" = \(quoted(own)) ] && /bin/rm -f \(quoted(here))")
         } else {
-            try FileManager.default.removeItem(at: shared)
+            try FileManager.default.removeItem(at: here)
         }
     }
 

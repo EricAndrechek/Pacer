@@ -18,6 +18,18 @@ public struct SetupChoices: Equatable, Sendable {
     /// For somebody who never had Pacer. Agents stop at a limit only where their person says so.
     public static let usual = SetupChoices([.background, .limits, .notices, .command])
 
+    /// For somebody who never had Pacer, once it is known what the command would ask. Where it
+    /// would ask for a password, and macOS says it cannot verify the script, the person is not
+    /// met by that on a first launch: the switch is off, and theirs to turn on. Where it is there
+    /// already it stays. `distrusts` is a parameter so that a test does not depend on the macOS it
+    /// runs on.
+    public static func first(command: CommandLink.State, needsPassword: Bool,
+                             distrusts: Bool = SetupScreen.macOSDistrustsScripts) -> SetupChoices {
+        var choices = usual
+        if needsPassword, distrusts, !command.isThere { choices[.command] = false }
+        return choices
+    }
+
     /// For somebody who had 0.9: with what they had switched on. What it did not have is on as for
     /// everybody.
     public static func after09(notices: Bool, command: Bool, agents: Bool) -> SetupChoices {
@@ -182,8 +194,13 @@ extension SetupPart {
 extension SetupScreen {
     /// macOS 27 says of every script that asks for the password that it "could not verify this script is
     /// free of malware", and leaves out what the script is for. Before, it showed Pacer's words.
+    public static var macOSDistrustsScripts: Bool {
+        if #available(macOS 27, *) { return true }
+        return false
+    }
+
     static var passwordWarning: String {
-        if #available(macOS 27, *) { return "Needs your password: macOS cannot verify the script, which only adds a link." }
+        if macOSDistrustsScripts { return "Needs your password: macOS cannot verify the script, which only adds a link." }
         return "Asks for your password once."
     }
 }
