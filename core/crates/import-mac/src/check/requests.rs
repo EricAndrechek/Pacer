@@ -236,7 +236,7 @@ pub fn check(
     let mut ids: HashMap<String, Option<AccountId>> = HashMap::new();
     samples(old, i64::MIN, store.id(), |sample| {
         found.there += 1;
-        if found.there % EVERY == 0 {
+        if found.there.is_multiple_of(EVERY) {
             how_far(0.75 + 0.25 * share(found.there, of));
         }
         let [input, output, cache_read, cache_5m, cache_1h] =
