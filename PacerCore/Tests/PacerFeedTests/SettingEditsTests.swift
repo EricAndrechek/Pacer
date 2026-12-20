@@ -76,6 +76,28 @@ struct SettingEditsTests {
         #expect(edits.trouble(of: "alert.reset") == nil)
         #expect(edits.value(hour, in: before)?["hour"] == 21)
     }
+
+    @Test("What was chosen after one that is refused is written all the same")
+    func afterRefused() async throws {
+        let isOpen = Mutex(false)
+        let daemon = FakeDaemon { request in
+            while !isOpen.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.005) }
+            if request.body.contains("99") {
+                request.answer("400 Bad Request", body: #"{"error":"The hour is 0 to 23."}"#)
+            } else {
+                request.answer(body: #"{"name":"alert.day_summary","here":false,"value":null,"revision":11}"#)
+            }
+        }
+        let before = try said(#"{"hour":21,"on":true}"#, revision: 3)
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket))
+        edits.change(hour, in: before) { $0["hour"] = 99 }
+        #expect(await until { daemon.changes.count == 1 })
+        edits.change(hour, in: before) { $0["hour"] = 20 }
+        isOpen.withLock { $0 = true }
+        #expect(await until { daemon.changes.count == 2 })
+        #expect(edits.trouble(of: "alert.day_summary") == nil)
+        #expect(edits.value(hour, in: before)?["hour"] == 20)
+    }
 }
 
 @Suite("What Settings shows")

@@ -73,6 +73,7 @@ final class SetupSession {
 
     func notNow() {
         if state == .due { say(.later) }
+        MacSetup.intake.start()
     }
 
     private func say(_ state: SetupState) {

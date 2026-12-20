@@ -39,7 +39,8 @@ public final class CoreFeed {
     @ObservationIgnored private let patience: Duration
     /// The truth, whether or not anybody can see.
     @ObservationIgnored private var heard = Engine.unknown
-    @ObservationIgnored private var pending: Set<Topic> = []
+    /// What nobody was told yet.
+    @ObservationIgnored private(set) var pending: Set<Topic> = []
     @ObservationIgnored private var listeners: [UUID: (topics: Set<Topic>, wake: AsyncStream<Void>.Continuation)] = [:]
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?

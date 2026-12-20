@@ -57,7 +57,9 @@ enum MacSetup {
     /// Follows what is read in, from the launch on.
     @MainActor static let intake = HistoryIntake(
         client: CoreFeed.shared.client,
-        hasOld: { SetupState.now() == .done && OldHistory.ofThisMac?.isThere == true },
+        // Also after "Not Now": it is Pacer's own history, and without it one would think it lost.
+        // Not before an answer, as that window says what happens first.
+        hasOld: { SetupState.now() != .due && OldHistory.ofThisMac?.isThere == true },
         takeInOld: {
             Log.write("Setup", "taking in what an older Pacer kept")
             let ended = try await program.run(["import", "mac-store"])

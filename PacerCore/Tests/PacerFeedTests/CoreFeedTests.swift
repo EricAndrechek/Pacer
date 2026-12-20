@@ -51,7 +51,9 @@ struct CoreFeedTests {
         #expect(await until { limits.heard == 1 && usage.heard == 1 })
         rig.sleep()
         for _ in 0..<3 { rig.changes.say("usage") }
-        await aMoment()
+        // The last one, so the others came before it.
+        rig.changes.say("gaps")
+        #expect(await until { rig.feed.pending == [.usage, .gaps] })
         #expect(usage.heard == 1)
         rig.wake()
         #expect(await until { usage.heard == 2 })

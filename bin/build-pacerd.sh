@@ -7,8 +7,12 @@
 #   bin/build-pacerd.sh both     for Apple silicon and Intel, which a release needs
 #
 # `make vendor` runs it, so every build of the app has the core of its own checkout. Cargo
-# knows what is up to date: 4 to 5 minutes of one core the first time, a second after that.
+# knows what is up to date: 4 to 5 minutes of one core for any change, a second without one.
 # Never from another worktree, as that one's core may be another.
+#
+# PACER_ENGINE_QUICK=1, which `make verify` sets, leaves out what makes the program small and a
+# little faster and takes most of that time. It answers the same. `make app` and `make install`
+# never set it: what somebody runs or measures is built as a release is.
 
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,6 +27,10 @@ esac
 # Mac is busy.
 read -r _ jobs <<<"$("$REPO_ROOT/bin/build-env.sh" xcode-jobs)" || true
 [ -z "${jobs:-}" ] || export CARGO_BUILD_JOBS="$jobs"
+
+if [ "${PACER_ENGINE_QUICK:-}" = 1 ]; then
+  export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+fi
 
 "$REPO_ROOT/core/install/build-mac.sh" "$DEST" "${1:-native}"
 # Only when it is another one, or Xcode would copy it and sign it anew each time.

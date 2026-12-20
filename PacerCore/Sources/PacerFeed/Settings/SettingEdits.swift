@@ -96,6 +96,8 @@ public final class SettingEdits {
                     mine[name] = Mine(value: next.value, revision: stored.revision ?? 0)
                 }
             } catch {
+                // What came meanwhile may well be taken.
+                guard mine[name]?.value == next.value else { continue }
                 troubles[name] = SetupTrouble(error).sentence
                 mine[name] = nil
             }
