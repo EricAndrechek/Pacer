@@ -54,7 +54,8 @@ direction fork you shouldn't guess on.
 Do the release housekeeping and commit it to the branch **before** merging (so
 the shipped PR is self-contained):
 
-- If any UI changed: `make screenshots`, eyeball them, commit the PNGs.
+- If any UI changed: the README's pictures are drawn by CI when the PR is marked ready
+  (`docs/screenshots.md`). Look at the commit it adds.
 - Update README / docs / `docs/releasing.md` / any stale internal `.md` for what
   changed. Update your durable memory if a real lesson came out of the work.
 - **PII scan** the screenshots + new docs. Delegate to a **Haiku subagent**

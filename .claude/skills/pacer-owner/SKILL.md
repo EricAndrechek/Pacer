@@ -60,8 +60,8 @@ anywhere but its vendor.
      or names in the report.
 3. Yourself, cheaply: GitHub (`gh issue list`/`gh pr list` updated since the last
    sweep, comments from anyone else, Dependabot, CI on `main`); this Mac (Pacer running,
-   `~/Library/Logs/DiagnosticReports/Pacer-*.ips`, `[Hang]` and stall rates by display
-   state, `[Memory]`, `installed-commit` vs `main`).
+   `Pacer-*.ips` and the engine's `pacerd-*.ips` in `~/Library/Logs/DiagnosticReports`, `[Hang]`
+   and stall rates by display state, `make status`, `installed-commit` vs `main`).
 4. Triage each finding:
    - **Already tracked** → note on the issue only if it adds evidence.
    - **New** → file an issue (labels; evidence; no personal details — the repo is
@@ -95,7 +95,7 @@ Pick the next item from #249 (urgent first). For each wave:
 - **An independent adversarial Opus review** of the whole diff, given the code, not the
   builders' claims. Fix what it finds; review the fixes.
 - `make install` **in the foreground** from the candidate's worktree (a backgrounded
-  install can't reach Apple's timestamp server), confirm `ok keychain` in the log. It
+  install can't reach Apple's timestamp server), then `make status`: the engine answers. It
   may be installed before CI finishes. One non-draft PR to `main`: CI runs once on it
   (the screenshots workflow adds a commit; check it).
 - **Merge yourself** once CI is green (squash, PR body as the message, `Fixes …` lines
@@ -112,9 +112,9 @@ Follow the `ship` skill; you are pre-authorized. On top of it:
 - **Cadence:** batch; at most one release a day, unless an urgent patch is needed (a
   crash, data loss, a wrong number, a broken update path).
 - **Skipping versions must be safe:** a Mac several releases behind updates straight to
-  the newest in one install, so every migration has to compose from any shipped
-  release. Before a release that touches `Models/` or a version-gated upgrade, run the
-  upgrade check from every shipped release (see `docs/releasing.md`).
+  the newest in one install. A new version of the engine's store needs the step from the
+  one before it, with its test (`core/crates/store-sqlite/src/file.rs`). Who comes from
+  0.9 has that store taken over (`core/docs/import-mac.md`), so that has to go on working.
 - After verify: resolve the fixed Sentry issues in the new release, close or update
   issues, and record it in memory.
 

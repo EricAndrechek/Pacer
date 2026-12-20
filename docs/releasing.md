@@ -84,9 +84,9 @@ The steps `bin/ship.sh` automates, spelled out:
    ([plugins/host-marketplace.md](https://code.claude.com/docs/en/plugins/host-marketplace.md),
    "Release a new version"), and `AgentsPluginTests` fails until the two
    agree. Who has it from `pacer setup` gets the copy that `pacerd` carries,
-   whatever the version says. Pacer pre-1.0 uses `0.<minor>.<patch>`
-   semver-ish. A schema change bumps the minor; bug fixes / additive UX
-   bump the patch. Nothing resets the store: the engine migrates it in place,
+   whatever the version says. Versions are `<major>.<minor>.<patch>`,
+   semver-ish. A new version of the store bumps the minor; bug fixes /
+   additive UX bump the patch. Nothing resets the store: the engine migrates it in place,
    from whatever release the Mac had (`SCHEMA` in
    `core/crates/store-sqlite/src/file.rs`; `bin/ship.sh` says when it differs
    from the last release's).
@@ -127,6 +127,10 @@ The steps `bin/ship.sh` automates, spelled out:
    pin. It runs every six hours, and the `Homebrew tap` workflow here asks it
    to run as soon as `Release` succeeds for a tag (using
    `HOMEBREW_TAP_TRIGGER_TOKEN`, which can only start the tap's workflows).
+   The tap changes only the version and the checksum, so a release that moves
+   something the cask names needs a PR to the tap with it. 1.0.0 does: its
+   command is `Contents/MacOS/pacerd`, where 0.9 had
+   `Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer`.
    `bin/ship.sh verify` waits up to ten minutes for the cask to follow and
    warns if it doesn't. To nudge it by hand:
    `gh workflow run autobump.yml -R EricAndrechek/homebrew-tap -f cask=pacer`.
@@ -446,8 +450,7 @@ keeps offering what was pulled. Check its newest item is still a release from
 
 ## Delta updates
 
-A full update is the whole ~158 MB DMG, and most of it is the bundled forecast
-networks, which rarely change. A Sparkle *delta* is a binary patch from one
+A full update is the whole DMG. A Sparkle *delta* is a binary patch from one
 release's app to the next: 0.8.2 → 0.8.3 is 6.5 MB. Sparkle picks the delta
 whose `sparkle:deltaFrom` is the build the Mac has installed, and anyone it
 doesn't fit (an older version, a modified app) gets the full DMG as before.
@@ -562,7 +565,8 @@ copy of Pacer keeps its state in Pacer's own defaults domain
 app's installer service name (`SPUInstallerDriver.m`), and touches the
 installed copy so LaunchServices notices it (`SUFileManager.m`), which can
 register a second Pacer, widget included, beside the real one. Launching an
-old Pacer to update itself would open the shared store and the dashboard. A
+old Pacer to update itself would open the dashboard and run its engine on the
+person's own data. A
 client run belongs on a disposable machine, which is what the next section does.
 
 ### Testing the update path end to end
@@ -623,12 +627,15 @@ gh workflow run update-e2e.yml --ref <branch> -f scenarios=all -f client_sparkle
    releases itself and only ever moves forward, so it keeps installing the
    pulled version (`gh api repos/EricAndrechek/homebrew-tap/contents/Casks/pacer.rb
    --jq .content | base64 -d | grep version`).
-   - A **patch** release (no store migration): pin the cask back with a PR to
-     the tap.
-   - A **minor** release migrated the store, and the version before it cannot
-     open a migrated store. Pinning back would give a brew user who already
-     has it a Pacer that can't read their data. Ship the fix as the next
-     version instead; the tap moves forward to it.
+   - A **patch** release (the store's version is as before): pin the cask back
+     with a PR to the tap.
+   - A **minor** release changed every store it ran on, and the engine of the
+     version before it refuses a newer store. Pinning back would give a brew
+     user who already has it a Pacer that can't read their data. Ship the fix
+     as the next version instead; the tap moves forward to it.
+   - **1.0.0** keeps its data in a place of its own and leaves 0.9's store as it
+     was, until a person frees that space in Settings. So the cask can go back
+     to 0.9.23.
 
    0.9.0 (2026-11-13) is the case this is from: the appcast was pulled within
    hours, the cask stayed on 0.9.0 until 0.9.1 shipped.
@@ -1083,9 +1090,9 @@ When it goes green, you're ready to tag.
 
 `bin/ship.sh release` runs `bin/ship.sh soak` first, and refuses to tag when:
 - Pacer isn't running on this Mac;
-- the installed build is not the code being released: `make install` records the commit it built in `~/Library/Logs/Pacer/installed-commit`, and the soak fails if that commit differs from `HEAD` under `App/`, `PacerCore/`, `Widgets/`, `Relauncher/`, `CLI/` or `project.yml`, or was built from a tree with uncommitted changes. It compares content, not time, so the squash merge (which restamps everything) does not fail it; without a stamp it falls back to comparing the install time with the last change;
+- the installed build is not the code being released: `make install` records the commit it built in `~/Library/Logs/Pacer/installed-commit`, and the soak fails if that commit differs from `HEAD` in app code (`bin/app-code-paths.sh`), or was built from a tree with uncommitted changes. It compares content, not time, so the squash merge (which restamps everything) does not fail it; without a stamp it falls back to comparing the install time with the last change;
 - it has run less than `SHIP_SOAK_MIN_HOURS` (default 1; overnight is better);
-- macOS filed any `Pacer-*.ips` crash report since the install (Retired/ included).
+- macOS filed any crash report of Pacer or its engine (`Pacer-*.ips`, `pacerd-*.ips`) since the install (Retired/ included).
 
 It also prints the hangs and the awake stall lines since the install, so you can compare with the previous build. `SHIP_SKIP_SOAK=1` skips it, for an emergency fix only.
 
