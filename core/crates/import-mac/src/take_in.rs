@@ -14,6 +14,7 @@ use crate::logins::Links;
 use crate::old::OldStore;
 use crate::readings::answers;
 use crate::requests::{Taken, Why, samples};
+use crate::set_up::TokenPlace;
 
 /// Facts stored at once. A run that is killed loses no more than these.
 pub const AT_ONCE: usize = 5_000;
@@ -23,6 +24,7 @@ pub struct Target<'a> {
     pub store: &'a dyn Store,
     pub ledger: &'a mut dyn Ledger,
     pub rules: &'a dyn Deriver,
+    pub token: &'a dyn TokenPlace,
     pub at_once: usize,
 }
 

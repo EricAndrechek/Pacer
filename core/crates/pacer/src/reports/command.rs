@@ -23,7 +23,9 @@ use pacer_reports::state::{Kept, Message, State, Waiting};
 use pacer_reports::words::{Command, Doing, Function, Thread, Wrong};
 use serde_json::Value as Json;
 
-use super::{addresses, day, folder, is_in_app, off_by_variable, switches, teller};
+use super::{
+    addresses, day, folder, is_asked_by_app, is_in_app, off_by_variable, switches, teller,
+};
 use crate::Failure;
 use crate::args::misused;
 use crate::open::locations;
@@ -58,6 +60,8 @@ const NEVER: &str = "\
 Never sent: prompts, answers, files, paths, names of projects, people or computers,
 email addresses, accounts, logins, and error texts from anywhere but Pacer. Each
 message has a random id, made for this alone: it says which came from one computer.
+What you write with `pacer feedback` is sent as you wrote it, without addresses,
+home folders and keys. With --local it stays here.
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +88,7 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let here = locations()?;
     match task {
         Task::Show => return show(&here),
-        Task::Turn(..) if is_in_app() && !is_called_by_app() => return Err(not_here()),
+        Task::Turn(..) if is_in_app() && !is_asked_by_app() => return Err(not_here()),
         Task::Turn(thing, on) => turn(&folder(&here), thing, on)
             .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))?,
         Task::Say | Task::Help => {}
@@ -100,12 +104,6 @@ fn not_here() -> Failure {
 
 const IN_APP: &str = "The switches are in the Settings of Pacer's app, under Privacy, for the app \
                       and for this program.";
-
-/// People type `pacer`, which is a link to it. Only the app calls it by what it is called there.
-fn is_called_by_app() -> bool {
-    let name = std::env::args_os().next().unwrap_or_default();
-    Path::new(&name).file_name() == Some("pacerd".as_ref())
-}
 
 /// For setup, where somebody has said with a variable that nothing is to be told: that one
 /// holds only for what is started with it, and the switches for everything.

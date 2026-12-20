@@ -242,9 +242,12 @@ pub struct Written {
 impl Teller {
     /// `None` when there is nowhere to send such a message.
     pub fn letter(&self, waiting: &Waiting, who: &str) -> Option<Written> {
-        let event = match &waiting.message {
-            Message::Crash(crash) => sentry::crash(crash, &self.machine),
-            Message::Problem(noticed) => sentry::problem(noticed, &self.machine),
+        let (id, home) = (&waiting.id, &self.home);
+        let envelope = |event| sentry::envelope(id, who, event, home);
+        let body = match &waiting.message {
+            Message::Crash(crash) => envelope(sentry::crash(crash, &self.machine)),
+            Message::Problem(noticed) => envelope(sentry::problem(noticed, &self.machine)),
+            Message::Feedback(said) => sentry::said(id, who, said, &self.machine, home),
             Message::Usage(events) => {
                 let to = self.to.posthog.as_ref()?;
                 return Some(Written {
@@ -260,7 +263,7 @@ impl Teller {
             url: to.url.clone(),
             form: "application/x-sentry-envelope",
             auth: Some(to.auth()),
-            body: sentry::envelope(&waiting.id, who, event, &self.home),
+            body,
         })
     }
 }

@@ -33,7 +33,8 @@ twice. `installed` is `app` there, and every message has the app's version too (
 number of this program says nothing of which release of the app it came with.
 
 **The app has the switches for both**, in its Settings under Privacy. It brings these here to what
-its own are by `pacerd telemetry crashes off` and the like, at each of its starts and each click.
+its own are by `pacerd telemetry crashes off` and the like, at each of its starts and each click, with
+`PACER_ASKED_BY=app`. What is started with that is also not counted among the commands that ran.
 
 **Until it has done that once, nothing is sent and nothing is noted.** Where nobody has turned a
 switch, both are on everywhere else, and off in an app. macOS may start this program before the app
@@ -42,9 +43,8 @@ A crash from before that moment is not told later either. One command after the 
 the one that is not said yet stays off.
 
 At a terminal `pacer telemetry` says what is so and where the switches are. `pacer telemetry off`
-changes nothing there and says that, as the app would turn it on again at its next start. Only who
-calls the program by its own name, `pacerd`, turns them, and `pacer` is a link to it. `pacer setup`
-leaves them alone for the same reason, whatever `DO_NOT_TRACK` says.
+changes nothing there and says that, as the app would turn it on again at its next start. `pacer
+setup` leaves them alone for the same reason, whatever `DO_NOT_TRACK` says.
 
 ## Who sends
 
@@ -68,7 +68,7 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 - It looks once a minute at its own files. That is all that happens on most days.
 - A crash at once, ten a day. A kind of problem once a day. A day's use once a day, for the last
   whole day, and not in the first ten minutes: whoever turns it off after setup has sent nothing.
-  A hundred events a day. Days are counted in UTC, also across restarts.
+  A hundred events and 20 times `pacer feedback` a day. Days are counted in UTC, also across restarts.
 - What was not taken waits: five minutes, then twice as long each time, up to an hour, and as long
   as the server asks. Both servers have a pause of their own. After a week it is deleted.
 - A message is written down before it is sent and has its id from then on. Killed between sending
@@ -81,6 +81,11 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 - A message is built from `words.rs`: closed lists (what is not on one is `other`), and texts with a
   strict form (a version, the name of a field, a function of ours, a file of ours). There is no type
   for a text from outside. Model names are those in our own price list.
+- **The one exception is what somebody says with `pacer feedback`.** They wrote it to us and are told
+  where it goes, so it is a text, up to 4,096 characters. What says who they are or opens a door is
+  taken out (`scrub.rs`: emails, home folders, keys, ids), when it is written down and again when it
+  is sent. What they say of projects and commands stays. `--local` and `PACER_FEEDBACK=local` keep it
+  on the computer, where all of it is in `~/.claude/pace/feedback.jsonl`.
 - What went wrong in a panic is said by a fixed sentence for what the language says itself, and for
   everything else only by the place in our code: a message can have somebody's data in it.
 - Everything goes out through one function for each server, and both clean every text once more

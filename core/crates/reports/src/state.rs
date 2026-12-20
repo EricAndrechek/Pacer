@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::consent::Consent;
 use crate::crash::Crash;
 use crate::daily::Event;
+use crate::feedback::Feedback;
 use crate::file::write_whole;
 use crate::id::{self, Random};
 use crate::notes::{self, Note};
@@ -28,6 +29,8 @@ const LOCK: &str = "state.lock";
 /// number: each kind is told once, and there are seven.
 const MOST_CRASHES: u32 = 10;
 const MOST_EVENTS: u32 = 100;
+/// More than the Mac app's five: on a computer with many agents each can say something.
+const MOST_FEEDBACK: usize = 20;
 
 /// Nobody wants to know after this long.
 const TOO_OLD_MS: i64 = 7 * DAY_MS;
@@ -65,6 +68,8 @@ struct Today {
     day: Option<Day>,
     crashes: u32,
     events: u32,
+    #[serde(default)]
+    feedback: usize,
 }
 
 /// The last message about how Pacer is used.
@@ -87,6 +92,7 @@ pub struct Waiting {
 pub enum Message {
     Crash(Crash),
     Problem(Noticed),
+    Feedback(Feedback),
     Usage(Vec<Told>),
 }
 
@@ -97,7 +103,7 @@ impl Message {
 
     fn may_be_sent(&self, consent: Consent) -> bool {
         match self {
-            Self::Crash(_) | Self::Problem(_) => consent.crashes,
+            Self::Crash(_) | Self::Problem(_) | Self::Feedback(_) => consent.crashes,
             Self::Usage(_) => consent.usage,
         }
     }
@@ -188,12 +194,25 @@ impl State {
                     self.wait(noticed.at, Message::Problem(noticed), random);
                 }
             }
+            Note::Feedback(said) if consent.crashes => {
+                if self.takes_feedback(0, now) {
+                    self.today(now).feedback += 1;
+                    self.wait(said.at, Message::Feedback(said), random);
+                }
+            }
             Note::Ran(ran) if consent.usage => self.tally.ran(&ran),
             Note::Pause(end) if consent.usage => {
                 *self.tally.pauses.entry(end).or_default() += 1;
             }
             _ => {}
         }
+    }
+
+    /// Whether what somebody says now will be sent, behind `noted` that nobody took yet.
+    pub fn takes_feedback(&self, noted: usize, now: UtcMs) -> bool {
+        let is_today = self.today.day == Some(Zone::utc().day_of(now));
+        let taken = if is_today { self.today.feedback } else { 0 };
+        taken + noted < MOST_FEEDBACK
     }
 
     fn today(&mut self, now: UtcMs) -> &mut Today {

@@ -18,7 +18,7 @@ pub fn answer(old: &OldStore, taken: &TakenIn, set_up: &SetUp, check: &Check) ->
     if !old.has_preferences() {
         lines.push(
             "The app's preferences are not beside the file. Its alerts for whole limits, for days \
-             and for resets are only there."
+             and for resets are only there, and so is its local API."
                 .to_owned(),
         );
     }
@@ -117,9 +117,12 @@ fn called(kind: Kind) -> &'static str {
         Kind::Budget => "budget",
         Kind::Collection => "collection",
         Kind::Folders => "list of a collection's folders",
+        Kind::Name => "account that you named",
         Kind::Limit => "limit with alerts",
         Kind::Rule => "rule for alerts",
         Kind::Alert => "alert for days or resets",
+        Kind::Port => "port of the local API",
+        Kind::Token => "token of the local API",
     }
 }
 
@@ -139,6 +142,11 @@ fn not_set_up(set_up: &SetUp) -> Vec<String> {
             Left::InAnothers => {
                 "left out: projects of which a part is in another project of the app's"
             }
+            Left::OfTheSwitcher => "left out: names of accounts that an account switcher gave them",
+            Left::Api => {
+                "left out: the local API, which cannot have such an address or such a token here"
+            }
+            Left::Token => "left out: the token of the local API, which is open here without one",
             Left::Unreadable => "left out: they say what cannot be",
         };
         (*number, why)

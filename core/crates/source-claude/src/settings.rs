@@ -30,8 +30,10 @@ pub use policy::{Policy, what_is_off};
 pub use sending::{Address, ENABLE, HEADERS_FILE, Sending, Sends, is_about_telemetry};
 pub use statusline::Step;
 
-/// The marketplace. Not `pacer`, which is the Mac app's plugin on GitHub.
+/// The marketplace. Not `pacer`, which is the one on GitHub.
 pub const MARKETPLACE: &str = "pacer-local";
+/// The plugin for agents as it comes from GitHub. With that and ours, each does all of it.
+const FROM_GITHUB: &str = "pacer@pacer";
 
 const MARKETPLACES: &str = "extraKnownMarketplaces";
 const PLUGINS: &str = "enabledPlugins";
@@ -94,7 +96,9 @@ impl Wanted<'_> {
         let new = new.map(|plugin| format!("{}: true", text(&plugin.key())));
         let off = self.off.iter();
         let off = off.filter(|plugin| there.plugins.contains(plugin));
-        let off = off.map(|plugin| format!("{}: false", text(&plugin.key())));
+        let off = off.map(|plugin| plugin.key());
+        let off = off.chain(self.replaces(there).then(|| FROM_GITHUB.to_owned()));
+        let off = off.map(|key| format!("{}: false", text(&key)));
         let new: Vec<_> = new.chain(off).collect();
         if !new.is_empty() {
             entries.push(format!("\"{PLUGINS}\": {{ {} }}", new.join(", ")));
@@ -120,6 +124,11 @@ impl Wanted<'_> {
             ));
         }
         entries
+    }
+
+    /// Whether the one from GitHub is turned off, as ours has its place.
+    fn replaces(&self, there: &InPlace) -> bool {
+        there.from_github && self.plugins.contains(&Plugin::Agents)
     }
 
     /// What goes out of settings that have `there`, of [`Sends`].
@@ -232,6 +241,9 @@ pub fn add(text: &str, wanted: &Wanted) -> Result<Change, Unusable> {
     let there = in_place(&change.text)?;
     for plugin in wanted.off.iter().filter(|it| there.plugins.contains(it)) {
         set(&mut change, Some(PLUGINS), &plugin.key(), &false)?;
+    }
+    if wanted.replaces(&there) {
+        set(&mut change, Some(PLUGINS), FROM_GITHUB, &false)?;
     }
     if let Sends::To(address) = wanted.sends {
         for (name, value) in there.sending.missing(address) {
@@ -473,6 +485,8 @@ pub struct InPlace {
     pub plugins: Vec<Plugin>,
     /// Named, with whatever value. A person can turn one off there.
     pub turned_off: Vec<Plugin>,
+    /// The plugin for agents from GitHub is on. It is the person's, and not taken out.
+    pub from_github: bool,
     /// Where the marketplace is said to be.
     pub folder: Option<String>,
     pub step: Option<Step>,
@@ -521,6 +535,7 @@ pub fn in_place(text: &str) -> Result<InPlace, Unusable> {
     Ok(InPlace {
         plugins: of(true),
         turned_off: of(false),
+        from_github: value[PLUGINS][FROM_GITHUB].as_bool() == Some(true),
         folder: word(&value[MARKETPLACES][MARKETPLACE]["source"]["path"]),
         own_line: has_own.then(|| own.to_owned()),
         step: step.map(|(step, _)| step),

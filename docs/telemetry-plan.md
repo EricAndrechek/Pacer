@@ -91,6 +91,7 @@ made for this alone.
 | `Taking in what is new does not end` | once a day | after half an hour (two for the very first); minutes |
 | `Taking in what is new is slow` | once a day | more than a minute, but for the first time; seconds as a power of two |
 | `An update failed` | once a day | which step (one of ten words), what was being done, the status or the system's code. Not when the server could not be reached |
+| what somebody says with `pacer feedback` | within a minute, 20 a day; as user feedback, not an error | their text as they wrote it, but for what `scrub` takes out (emails, home folders, keys, ids), at most 4,096 characters, and `last_verdict`: what their last `pacer gate` said (`go`, `paused`, `unknown`). Not with `--local` or `PACER_FEEDBACK=local`. The program in Pacer.app sends nothing itself: it marks the line in `feedback.jsonl`, and the app sends it under its own toggle |
 
 ### Usage data (PostHog)
 

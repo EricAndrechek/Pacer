@@ -5,6 +5,7 @@
 use serde_json::{Map, Value, json};
 
 use crate::crash::Crash;
+use crate::feedback::Feedback;
 use crate::machine::Machine;
 use crate::problem::Noticed;
 use crate::scrub::clean_all;
@@ -41,15 +42,30 @@ impl Sentry {
 /// `id` is the message's, and the same when it is sent again. `who` is the random id that
 /// tells ten crashes of one computer from one of ten.
 ///
-/// Whatever is in `event`, this is the one way out, and here it is cleaned. Both ids are
-/// ours, and look like those that are taken out.
+/// Whatever is in `event`, this is the one way out but for [`said`], and here it is cleaned.
+/// Both ids are ours, and look like those that are taken out.
 pub fn envelope(id: &str, who: &str, event: Value, home: &str) -> Vec<u8> {
-    let id = id.replace('-', "");
+    written(id, who, "event", clean_all(event, home))
+}
+
+/// The same for what somebody says. Their text has a cleaning of its own: more than a
+/// sentence of it may go out.
+pub fn said(id: &str, who: &str, said: &Feedback, machine: &Machine, home: &str) -> Vec<u8> {
+    let mut event = common(said.at.0, said.version.text(), machine, "info");
+    if let Some(verdict) = said.verdict {
+        event["tags"]["last_verdict"] = json!(verdict.word());
+    }
     let mut event = clean_all(event, home);
+    event["contexts"]["feedback"] = json!({ "message": said.text(home), "source": "cli" });
+    written(id, who, "feedback", event)
+}
+
+fn written(id: &str, who: &str, kind: &str, mut event: Value) -> Vec<u8> {
+    let id = id.replace('-', "");
     event["event_id"] = json!(id);
     event["user"] = json!({ "id": who });
     let event = event.to_string();
-    let item = json!({ "type": "event", "length": event.len() });
+    let item = json!({ "type": kind, "length": event.len() });
     format!("{}\n{item}\n{event}\n", json!({ "event_id": id })).into_bytes()
 }
 
@@ -114,7 +130,7 @@ fn common(at: i64, version: &str, machine: &Machine, level: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{a_crash, a_machine, a_problem};
+    use crate::testing::{a_crash, a_feedback, a_machine, a_problem};
 
     #[test]
     fn an_address_has_a_key_a_host_and_a_project() {
@@ -195,6 +211,25 @@ mod tests {
             "a list ended before its index at a place that is not known"
         );
         assert_eq!(wrong["stacktrace"]["frames"], json!([]));
+    }
+
+    #[test]
+    fn what_somebody_says_is_in_the_form_for_feedback() {
+        let id = "0a1b2c3d-4e5f-4061-8293-a4b5c6d7e8f9";
+        let letter = said(id, "who", &a_feedback(), &a_machine(), "/home/alice");
+        let letter = String::from_utf8(letter).unwrap();
+        let lines: Vec<_> = letter.lines().collect();
+        let item: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(item["type"], "feedback");
+        assert_eq!(item["length"], lines[2].len());
+        let event: Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(event["event_id"], "0a1b2c3d4e5f40618293a4b5c6d7e8f9");
+        assert_eq!(event["user"]["id"], "who");
+        assert_eq!(event["tags"]["last_verdict"], "go");
+        let text = event["contexts"]["feedback"]["message"].as_str().unwrap();
+        // More than a sentence, which is all that any other text may be.
+        assert!(text.len() > 300, "{text}");
+        assert!(text.starts_with("pacer gate said GO in ~/acme"), "{text}");
     }
 
     #[test]

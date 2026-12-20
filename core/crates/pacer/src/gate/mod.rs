@@ -5,9 +5,11 @@
 //! The words, the streams and the exit codes are those of the Mac app's `pacer`.
 //! Agents, hooks and scripts read them, and the recorded cases hold every line.
 
+mod feedback;
 mod file;
 mod help;
 mod known;
+mod mode;
 mod options;
 mod others;
 mod pacing;
@@ -36,8 +38,9 @@ use settings::Settings;
 use sight::Sight;
 use words::{Clock, human, number};
 
+pub use feedback::Passed;
 pub use options::Task;
-pub use terminal::run;
+pub use terminal::{feedback, mode, run};
 pub use words::short;
 
 /// The environment, as it was when the program started.
@@ -109,10 +112,10 @@ fn answer(
     zone: &Zone,
 ) -> Exit {
     let read = Options::read(words, env).and_then(|asked| {
-        let pacing = Pacing::resolve(asked.pacing.as_deref(), env).map_err(NotRead::Wrong)?;
+        let pacing = Pacing::find(asked.pacing.as_deref(), env).map_err(NotRead::Wrong)?;
         Ok((asked, pacing))
     });
-    let (asked, (pacing, warnings)) = match read {
+    let (asked, (pacing, _, warnings)) = match read {
         Ok(read) => read,
         Err(NotRead::Help) => {
             io.out(&help::text(task));
@@ -135,7 +138,7 @@ fn answer(
         zone,
         settings: Settings::of(&asked),
         pacing,
-        file: state_file(&asked, env),
+        file: state_file(asked.state.clone(), env),
         asked,
         has_lock: false,
         hurried: false,
@@ -160,10 +163,9 @@ fn answer(
 }
 
 /// Each session has its own, so that the pause of one is not another's (S1).
-fn state_file(asked: &Options, env: &Env) -> StateFile {
+fn state_file(asked: Option<PathBuf>, env: &Env) -> StateFile {
     let folder = pace_folder(env);
-    let named = asked.state.clone();
-    let named = named.or_else(|| env.get("PACE_STATE").map(PathBuf::from));
+    let named = asked.or_else(|| env.get("PACE_STATE").map(PathBuf::from));
     let named = named.or_else(|| {
         let run = env.get("PACE_RUN")?;
         Some(folder.join(format!("state-{run}.json")))

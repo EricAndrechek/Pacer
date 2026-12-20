@@ -60,8 +60,9 @@ impl Mac {
 
     /// What the app does with each of its switches.
     fn app_says(&self, words: &str) {
-        let output = self.of(&self.pacerd, &format!("telemetry {words}"));
-        common::answer(&{ output }.output().unwrap());
+        let mut command = self.of(&self.pacerd, &format!("telemetry {words}"));
+        command.env("PACER_ASKED_BY", "app");
+        common::answer(&command.output().unwrap());
     }
 
     /// A command that somebody typed goes wrong.
@@ -207,9 +208,14 @@ fn at_a_terminal_the_switches_are_the_apps() {
     let mac = Mac::new(Makers::new());
     mac.app_says("crashes on");
     mac.app_says("usage on");
+    // What the app does is not what somebody used.
+    assert_eq!(mac.kept("noted.jsonl"), "");
     for words in ["off", "usage off", "crashes on"] {
         let (code, said) = mac.typed(&format!("telemetry {words}"));
         assert_eq!(code, Some(1), "{words}");
+        // By its own name too, which is how the skill for agents finds it without the link.
+        let mut other = mac.of(&mac.pacerd, &format!("telemetry {words}"));
+        assert_eq!(other.output().unwrap().status.code(), Some(1), "{words}");
         assert!(said.starts_with("pacer: Nothing was changed."), "{said}");
         assert!(
             said.contains("in the Settings of Pacer's app, under Privacy"),
@@ -222,6 +228,7 @@ fn at_a_terminal_the_switches_are_the_apps() {
     );
     let (code, said) = mac.typed("telemetry");
     assert_eq!(code, Some(0));
+    assert!(mac.kept("noted.jsonl").contains("telemetry"));
     assert!(said.contains("Usage data: on."), "{said}");
     assert!(
         said.contains("in the app's Settings, under Privacy"),

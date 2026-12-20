@@ -157,9 +157,9 @@ fn write_plugin(folder: &Path, plugin: &CarriedPlugin) -> io::Result<()> {
     let write_into = |folder: &Path| -> io::Result<()> {
         for (name, text) in plugin.files {
             let path = folder.join(name);
-            if !is_same(&path, text) {
+            if !is_as_carried(&path, text) {
                 make_folder(path.parent().unwrap_or(folder))?;
-                put(&path, text, 0o600)?;
+                put(&path, text, if is_script(text) { 0o700 } else { 0o600 })?;
             }
         }
         Ok(())
@@ -182,8 +182,17 @@ fn write_plugin(folder: &Path, plugin: &CarriedPlugin) -> io::Result<()> {
 /// Whether everything is there as this program has it.
 pub fn is_written(data: &Path) -> bool {
     let mut files = files().into_iter();
-    files.all(|(name, text)| is_same(&data.join(name), &text))
+    files.all(|(name, text)| is_as_carried(&data.join(name), &text))
         && (STEP.is_none() || is_program(&step(data)))
+}
+
+/// The skill's `pacer`, which is run as it is.
+fn is_script(text: &[u8]) -> bool {
+    text.starts_with(b"#!")
+}
+
+fn is_as_carried(path: &Path, text: &[u8]) -> bool {
+    is_same(path, text) && (!is_script(text) || is_program(path))
 }
 
 fn is_same(path: &Path, text: &[u8]) -> bool {

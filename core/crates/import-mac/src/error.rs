@@ -1,6 +1,6 @@
 //! Why something was not done. Never with a word of the file in it: it can hold anything.
 
-use std::fmt;
+use std::{fmt, io};
 
 use pacer_ports::StoreError;
 
@@ -17,6 +17,8 @@ pub enum Error {
     NotTheApps,
     /// Nothing can be made of it without this.
     Lacks(&'static str),
+    /// The token of the local API could not be written.
+    Token(io::ErrorKind),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -32,6 +34,7 @@ impl fmt::Display for Error {
             } => write!(f, "{what} failed (SQLite {code})"),
             Self::NotTheApps => f.write_str("the file is not a store of the Mac app"),
             Self::Lacks(what) => write!(f, "the file has no {what}"),
+            Self::Token(why) => write!(f, "the token of the local API cannot be written ({why})"),
         }
     }
 }

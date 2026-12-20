@@ -126,10 +126,10 @@ began last, as the app looked it up. A link is written where that differs from b
 `imported` is a new word and the weakest: the app had worked it out, and nobody saw it. The
 app's own word is kept beside it (`mac-store.source`).
 
-`name` is the organization's name. What somebody typed over it is a setting and is not taken
-in here, and the app's email address is never taken in. `plan` is the one known at that
-moment from `AccountPlanEvent`; before the first of those it is not known and not said. When
-a plan changes while its account is logged in, that is one more link.
+`name` is the organization's name. What somebody typed over it is
+[a setting](#what-somebody-set-up), and the app's email address is never taken in. `plan` is the
+one known at that moment from `AccountPlanEvent`; before the first of those it is not known and
+not said. When a plan changes while its account is logged in, that is one more link.
 
 **Sessions on another login.** The app knew of some sessions that they were not on the
 ordinary login: those of Claude Desktop, and of profiles of their own. It kept that as the
@@ -166,8 +166,8 @@ A session of Desktop's Code tab on the same account as Claude Code gets no link.
 the file shows that it was Desktop's, and its work is counted right without. When it is gone
 on with, its transcript tells.
 
-This store never writes an account into a request. Tokens, keys and which login asked are
-not taken in.
+This store never writes an account into a request. The tokens and keys of logins, and which
+login asked, are not taken in.
 
 ## Folders
 
@@ -231,7 +231,8 @@ SQL over the file's own columns, against the totals that every command shows.
    was linked is looked up once more in the file's two tables: a link is **wrong** when a
    request of it was made while that account was logged in, or when none was made an hour
    after a switch.
-4. **Settings**: each one that the app has holds here, or somebody said otherwise.
+4. **Settings**: each one that the app has holds here, or somebody said otherwise. So does the
+   token of its API: one that never came is missing, and one that was removed here is not.
 5. **Cost**, for each local day and model where the tokens are the same: against the app's
    own totals, to a hundredth of a cent.
 6. **Accounts**: how many requests have another one here than in the app.
@@ -276,10 +277,40 @@ said.
 | the other rows of `AlertRule` | `alert.rule` with its id |
 | thresholds of the 5 hours and the 7 days | `alert.limit` |
 | the day's cost, the day's summary, a reset, an early reset | `alert.day_cost`, `alert.day_summary`, `alert.reset`, `alert.early_reset` |
+| `Account.displayName`, where somebody typed it | `account.name`, see below |
+| the local API, where it was on | `api.port`, and its token, see below |
 
-The last two rows are from the app's preferences, a property list beside the store. Logins
-are in there too, so only these values are looked at. A store that was copied somewhere else
-has none beside it, which is told.
+The thresholds, the days and the local API are from the app's preferences, a property list
+beside the store. Logins are in there too, so only these values are looked at. A store that was
+copied somewhere else has none beside it, which is told.
+
+**Names of accounts.** The app had one name for each account, whoever gave it, and the time of
+none. Only what somebody typed is taken:
+
+- Not what the app made up itself: `Claude account (…)`, `Account ` and the last four letters of
+  the id, `Primary account`.
+- Not what an account switcher calls it. Where nobody had typed a name the app took the one that
+  `cswap alias` gave, and the store does not say which of the two it is. claude-swap's own list
+  does, where it is still there: the same name for the same account is left out and counted, also
+  when somebody typed it in both places.
+
+The email address and the organization's name were never in that field.
+
+**The local API** is taken over as it was, only where it was switched on: `address` and `port` go
+into the setting, and the token into the file `api-token`, as `pacer config token set` puts it
+there. Who could reach it and whether they needed a token was somebody's choice, so also an API for
+a whole network stays one, and one without a token is one without. (At `0.0.0.0` the app also
+answered IPv6, and this core does not.)
+
+- **It is taken as a whole.** Where the address cannot be one here (`http://…`, one with a port),
+  or the token cannot be sent in a header, there is no port either, and the command says so. The
+  token is written before the port is set, as a daemon opens that at once.
+- **The token comes with the port, once.** A file does not say who wrote it, nor that there was
+  one. So one that is there stays. And where `api.port` was set before, by somebody or by an
+  earlier import, a token that is not there stays away: somebody removed it, or wanted none. The
+  command says when the app has one and the port is open here without.
+- The token is in no answer, no log and no error.
+- As long as the app has the port, the daemon waits for it ([`api.port`](settings.md#the-local-api)).
 
 **Projects.** The app named a project after a folder and could count the work of any folder
 for it. Here a repository's address is the project, or else the folder, and most of what the
@@ -301,8 +332,8 @@ where `pacer.notifications.enabled` is true.
 Not taken in, as nothing here has a place for it: an alert for a limit of one account (it
 would be one for all accounts; counted), warnings about the pace, whether alerts go by
 readings or estimates, and what was muted, which is over with the limit's next reset. Neither
-is how the app looks: its menu bar, its windows, the name somebody gave an account. What the
-app worked out (totals, forecasts, prices) is worked out anew.
+is how the app looks: its menu bar and its windows. What the app worked out (totals, forecasts,
+prices) is worked out anew.
 
 ## What is least certain
 
@@ -316,3 +347,5 @@ app worked out (totals, forecasts, prices) is worked out anew.
    The hour is measured on one real file.
 3. **A session with a transcript loses its rows without a key**, also when the transcript of
    one of its subagents was deleted and only that had them.
+4. **A name that an account switcher gave once** and has changed since, or whose list is gone,
+   counts as typed in the app. It is a setting, and can be said again.
