@@ -34,7 +34,7 @@ struct PacerIntentError: Error, CustomLocalizedStringResourceConvertible {
 @MainActor
 private extension AppIntent {
     /// Runs the action, counts that it ran, and turns whatever went wrong into a sentence.
-    func counted<Value>(_ run: () async throws -> Value) async throws -> Value {
+    func counted<Value: Sendable>(_ run: () async throws -> Value) async throws -> Value {
         TelemetryCounters.add("intent.\(Self.self)")
         Analytics.capture(.shortcutRun(intent: "\(Self.self)"))
         do {
@@ -46,7 +46,9 @@ private extension AppIntent {
         }
     }
 
-    func answer<Value>(_ pick: (ShortcutAnswers) throws -> ShortcutAnswer<Value>) async throws -> ShortcutAnswer<Value> {
+    func answer<Value: Sendable>(
+        _ pick: (ShortcutAnswers) throws -> ShortcutAnswer<Value>
+    ) async throws -> ShortcutAnswer<Value> {
         try await counted { try pick(try await ShortcutAnswers(CoreFeed.shared.client)) }
     }
 }

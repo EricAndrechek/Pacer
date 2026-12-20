@@ -16,6 +16,8 @@
 #                        `pacer.models.grouping=family pacer.history.range=7d`. make: SETTINGS=
 #   PACER_WIDGET_FILE    what the widgets are drawn from; the one that bin/dev-invented.py names
 #   PACER_SOCKET         another daemon than this Mac's own. Nothing is ever written to either.
+#   PACER_RENDER_STILL   with the clock of the README's pictures, for the history that
+#                        bin/dev-invented.py --still made. make: STILL=1
 #
 # A build that nobody signed may not read Pacer's settings, and macOS would ask the person at the
 # Mac about it: run it with PACER_ISOLATED_DEFAULTS=1.
@@ -43,10 +45,16 @@ rm -f "$OUT"/live-*.png
 settings=()
 for setting in ${PACER_RENDER_SETTINGS:-}; do settings+=("-${setting%%=*}" "${setting#*=}"); done
 
+still=()
+if [ -n "${PACER_RENDER_STILL:-}" ]; then
+  while IFS= read -r line; do still+=("$line"); done < <("$(dirname "${BASH_SOURCE[0]}")/fixed-clock.sh")
+fi
+
 echo "==> Rendering scopes [$SCOPES] to $OUT"
-PACER_SCREENSHOT_MODE=1 \
-PACER_RENDER_LIVE="$SCOPES" \
-PACER_SCREENSHOT_DIR="$OUT" \
+env ${still[@]+"${still[@]}"} \
+  PACER_SCREENSHOT_MODE=1 \
+  PACER_RENDER_LIVE="$SCOPES" \
+  PACER_SCREENSHOT_DIR="$OUT" \
   "$BIN" ${settings[@]+"${settings[@]}"} > "$OUT/.render.log" 2>&1 && status=0 || status=$?
 grep -E '^\[Pacer (render|live-render)\]|\[render:Handoff\]' "$OUT/.render.log" || true
 rm -f "$OUT/.render.log"

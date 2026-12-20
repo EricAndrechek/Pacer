@@ -1,7 +1,8 @@
 name: README screenshots
 
-# Renders docs/screenshots from the app's real window over synthetic data
-# (bin/dev-screenshots.sh) and commits them to the branch under review.
+# Takes the pictures in docs/screenshots, of the app's real window over an
+# invented history (bin/dev-screenshots.sh), and commits them to the branch
+# under review.
 #
 # The flow this serves: PRs open as drafts; when one is marked ready for
 # review, this runs and pushes a "docs: regenerate README screenshots" commit
@@ -48,22 +49,14 @@ jobs:
       # Restores the existing caches; this job adds none.
       - uses: ./.github/actions/prepare-build
 
-      # Builds (make verify), starts the capture helper on a 2× virtual
-      # display, renders every scene. CI=true, set by the runner, selects it.
-      #
-      # PACER_WIDGET_FIXTURES: the widget extension serves fixture entries,
-      # for widgets.png (bin/widgetkit-sim-shots.sh). Compiled in only here,
-      # through an xcconfig xcodebuild applies over every target, so no build
-      # that ships can show fake numbers.
-      - name: Render screenshots
+      # Builds the app, starts the engine on an invented history and the
+      # capture helper on a 2× display that it adds, and takes every picture.
+      - name: Take the pictures
         env:
           # Where the capture helper writes each menu bar shot's rectangles of
           # Pacer's own windows. Not under docs/: they are not README assets.
           PACER_SCREENSHOT_SIDECARS: ${{ runner.temp }}/shot-rects
-        run: |
-          printf 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) PACER_WIDGET_FIXTURES\n' \
-              > "$RUNNER_TEMP/widget-fixtures.xcconfig"
-          XCODE_XCCONFIG_FILE="$RUNNER_TEMP/widget-fixtures.xcconfig" make screenshots
+        run: make screenshots
 
       # The menu bar scenes pin the system clock to 9:41 and put it back
       # themselves; this is for the run that died in between.
@@ -133,7 +126,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add docs/screenshots
           git commit -m "docs: regenerate README screenshots" \
-                     -m "Rendered by .github/workflows/screenshots.yml (run ${GITHUB_RUN_ID}) on macos-26 — the real Pacer window over synthetic data."
+                     -m "Rendered by .github/workflows/screenshots.yml (run ${GITHUB_RUN_ID}) on macos-26: the real Pacer window over an invented history."
           if [ "$BRANCH" = "main" ]; then
             # Never straight onto main: park it on a branch to PR by hand.
             target="automation/readme-screenshots-${GITHUB_RUN_ID}"

@@ -56,8 +56,11 @@ struct ContentView: View {
             .modifier(ModelColors())
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { AccountScopeControl() }
-                // Or the two would share one capsule, and the pill is no control.
+                // Or the two would share one capsule, and the pill is no control. Xcode 16 does not
+                // know it, and what it builds has no capsules.
+                #if compiler(>=6.2)
                 if #available(macOS 26.0, *) { ToolbarSpacer(.fixed, placement: .primaryAction) }
+                #endif
                 ToolbarItem(placement: .primaryAction) { ToolbarFreshness() }
             }
         }

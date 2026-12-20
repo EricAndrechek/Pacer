@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A daemon of its own with an invented history, to draw the app's views against.
 
-    bin/dev-invented.py FOLDER [--days N] [--busy] [--unpriced]
+    bin/dev-invented.py FOLDER [--days N] [--busy | --still] [--unpriced]
 
 Writes into FOLDER a home with transcripts and limits of three invented accounts that end now,
 starts Vendor/pacerd/pacerd (`make vendor`) on it, and prints the socket to give to the app as
@@ -13,6 +13,10 @@ for another one.
     bin/dev-invented.py /tmp/acme
     PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \\
         make render-live PAGES=menu APP=Build/Products/Debug/Pacer.app
+
+With --still the history ends at the moment of the README's pictures, in their time zone, and the
+daemon's clock stands there (bin/fixed-clock.sh): the same FOLDER gives the same picture every time.
+`make render-live STILL=1` draws with the same clock.
 
 With --busy a session goes on working, for measuring: an answer every two seconds, and every
 twenty a reading of its limits.
@@ -41,34 +45,39 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
-PACERD = Path(__file__).resolve().parent.parent / "Vendor/pacerd/pacerd"
+ROOT = Path(__file__).resolve().parent.parent
+PACERD = ROOT / "Vendor/pacerd/pacerd"
 MINUTE, HOUR, DAY = 60.0, 3600.0, 86400.0
 
-# The name, how much of the work is done with it, and what uses up its five hours and its week
-# (dollars, about).
+# The name, how much of the work is done with it, and how full its week is when the history ends.
 ACCOUNTS = {
-    "0000ac3e-0000-4000-8000-00000000ac3e": ("Acme", 0.62, 60, 900),
-    "0000610b-0000-4000-8000-00000000610b": ("Globex", 0.30, 45, 600),
-    "00001217-0000-4000-8000-000000001217": ("Initech", 0.08, 25, 250),
+    "0000ac3e-0000-4000-8000-00000000ac3e": ("Acme", 0.60, 0.62),
+    "0000610b-0000-4000-8000-00000000610b": ("Globex", 0.28, 0.19),
+    "0001217e-0000-4000-8000-00000001217e": ("Initech", 0.12, 0.44),
 }
-# The folders that agents run in, and how often. `storefront.checkout` is a worktree of `storefront`,
-# `docs-next` began as a copy of `docs-site`, `data-jobs` is no repository, and `old-shop` is gone.
-FOLDERS = {"storefront": 4, "storefront/web": 3, "storefront/server": 1, "storefront.checkout": 1, "billing-api": 5,
-           "mobile-app": 4, "infra": 2, "docs-site": 2, "docs-next": 1, "data-jobs": 1, "old-shop": 1}
-# Dollars for a million tokens, only to let the limits rise about as they would.
-MODELS = {"claude-opus-4-8": (6, 5, 25), "claude-sonnet-5": (3, 3, 15), "claude-fable-5": (2, 10, 50),
-          "claude-haiku-4-5-20251001": (2, 1, 5)}
+# The folders that agents run in, how often, and how much is written there for what is read.
+# `storefront.checkout` is a worktree of `storefront`, `docs-next` began as a copy of `docs-site`,
+# and `data-jobs` is no repository. `old-shop` is gone: only the first sessions were there.
+FOLDERS = {"storefront": (4, 1.0), "storefront/web": (3, 1.3), "storefront/server": (1, 0.8),
+           "storefront.checkout": (1, 1.0), "billing-api": (5, 0.7), "mobile-app": (4, 1.2), "infra": (2, 0.5),
+           "docs-site": (2, 2.2), "docs-next": (1, 1.9), "data-jobs": (1, 0.4), "old-shop": (0, 1.0)}
+# How often, dollars for a million tokens, only to let the limits rise about as they would, and how
+# much it writes.
+MODELS = {"claude-opus-4-8": (6, 5, 25, 1.0), "claude-sonnet-5": (4, 2, 10, 0.8), "claude-fable-5": (3, 10, 50, 1.4),
+          "claude-haiku-4-5-20251001": (1, 1, 5, 0.5), "claude-sonnet-4-6": (0, 3, 15, 0.7)}
+OPUS, SONNET, FABLE, HAIKU, OLD_SONNET = MODELS
 
 
 class Windows:
     """What an account has used of its limits."""
 
-    def __init__(self, hours: float, week: float, now: float, nth: int) -> None:
-        self.caps = (hours, week, week / 4)
+    def __init__(self, week: float, now: float, nth: int) -> None:
+        """`week` is how many dollars use it up, and the other limits are parts of that."""
+        self.caps = (week / 3.6, week, week * 0.7)
         self.hours_end = 0.0
         # Each account's week ends at another time, as they do.
-        self.week_end = (now // HOUR) * HOUR + (1.3 + 2.1 * nth) * DAY
-        while self.week_end > now - 60 * DAY:
+        self.week_end = (now // HOUR) * HOUR + (3.1 + 2.1 * nth) % 7 * DAY
+        while self.week_end > now - 400 * DAY:
             self.week_end -= 7 * DAY
         self.used = [0.0, 0.0, 0.0]
 
@@ -81,6 +90,7 @@ class Windows:
         self.used = [self.used[0] + cost, self.used[1] + cost, self.used[2] + cost * is_fable]
 
     def said(self, with_fable: bool) -> dict:
+        """What the server says of them. Of Fable's it only does to whoever asked Fable."""
         shown = [str(round(min(used / cap, 0.99), 2)) for used, cap in zip(self.used, self.caps)]
         limits = {"unified-status": "allowed"}
         for name, used, end in (("5h", shown[0], self.hours_end), ("7d", shown[1], self.week_end)) + (
@@ -96,41 +106,48 @@ def iso(at: float) -> str:
 
 class History:
     def __init__(self, folder: Path, now: float) -> None:
-        self.home, self.data, self.now = folder / "home", folder / "data", now
+        self.home, self.data, self.now = folder, folder / "data", now
         self.chance = random.Random(7)
-        self.windows = {account: Windows(hours, week, now, nth)
-                        for nth, (account, (_, _, hours, week)) in enumerate(ACCOUNTS.items())}
+        self.windows = self.limits({account: 1 for account in ACCOUNTS})
         self.answers = 0
 
-    def answer(self, at: float, session: dict, model: str) -> str:
-        """One answer of a model, as Claude Code writes it down."""
-        chance, (_, per_in, per_out) = self.chance, MODELS[model]
+    def limits(self, weeks: dict) -> dict:
+        return {account: Windows(weeks[account], self.now, nth) for nth, account in enumerate(ACCOUNTS)}
+
+    def answer(self, at: float, session: dict, model: str) -> tuple[str, float]:
+        """One answer of a model, as Claude Code writes it down, and the dollars it took."""
+        chance, (_, per_in, per_out, talks) = self.chance, MODELS[model]
         self.answers += 1
         session["read"] = min(session["read"] + chance.randrange(500, 6000), 180_000)
-        out, wrote = int(chance.lognormvariate(6.2, 1.0)), chance.randrange(300, 7000)
-        cost = (session["read"] * per_in * 0.1 + wrote * per_in * 1.25 + out * per_out) / 1e6
-        self.windows[session["account"]].add(at, cost, "fable" in model)
+        # A helper reads a part of it, and what it read is kept for five minutes and not for an hour.
+        read, hour = (session["read"] // 4, 0) if model == HAIKU else (session["read"], chance.uniform(0.5, 1))
+        out, wrote = int(chance.lognormvariate(6.6, 1.0) * talks * session["talks"]), chance.randrange(300, 9000)
+        hour = int(wrote * hour)
+        cost = (read * per_in * 0.1 + ((wrote - hour) * 1.25 + hour * 2) * per_in + out * per_out) / 1e6
         usage = {"input_tokens": chance.randrange(3, 60), "output_tokens": out,
-                 "cache_read_input_tokens": session["read"], "cache_creation_input_tokens": wrote,
-                 "cache_creation": {"ephemeral_5m_input_tokens": wrote, "ephemeral_1h_input_tokens": 0}}
+                 "cache_read_input_tokens": read, "cache_creation_input_tokens": wrote,
+                 "cache_creation": {"ephemeral_5m_input_tokens": wrote - hour, "ephemeral_1h_input_tokens": hour}}
         message = {"id": f"msg_{self.answers}", "role": "assistant", "model": model, "stop_reason": "end_turn",
                    "usage": usage, "content": []}
-        return json.dumps({"type": "assistant", "timestamp": iso(at), "requestId": f"req_{self.answers}",
+        line = json.dumps({"type": "assistant", "timestamp": iso(at), "requestId": f"req_{self.answers}",
                            "uuid": f"u{self.answers}", "sessionId": session["id"], "cwd": session["cwd"],
                            "version": "2.1.353", "message": message})
+        return line, cost
 
     def reading(self, at: float, session: dict, model: str) -> None:
         """What the plugin tells Pacer of that answer."""
-        limits = self.windows[session["account"]].said("fable" in model)
+        limits = self.windows[session["account"]].said(model == FABLE)
         told = {"v": 1, "at": int(at * 1000), "session": session["id"], "client": "2.1.353",
                 "account": session["account"], "model": model, "status": 200, "limits": limits}
         file = self.data / "inbox" / f"plugin-{session['id']}-{int(at * 1000)}.json"
         file.write_text(json.dumps(told))
         os.utime(file, (at, at))
 
-    def session(self, nth: int, account: str) -> dict:
-        cwd = self.home / "code" / self.chance.choices(list(FOLDERS), list(FOLDERS.values()))[0]
+    def session(self, nth: int, account: str, folder: str | None = None) -> dict:
+        folder = folder or self.chance.choices(list(FOLDERS), [it[0] for it in FOLDERS.values()])[0]
+        cwd = self.home / "code" / folder
         return {"id": f"{nth:08x}-0000-4000-8000-{nth:012x}", "account": account, "cwd": str(cwd), "read": 12_000,
+                "talks": FOLDERS[folder][1],
                 "file": self.home / ".claude/projects" / str(cwd).replace("/", "-").replace(".", "-")}
 
     def work(self, goes_on) -> None:
@@ -142,17 +159,21 @@ class History:
         self.answers = int(time.time())
         while goes_on():
             now = time.time()
+            line, cost = self.answer(now, session, OPUS)
+            self.windows[session["account"]].add(now, cost, False)
             with (session["file"] / f"{session['id']}.jsonl").open("a") as file:
-                file.write(self.answer(now, session, "claude-opus-4-8") + "\n")
+                file.write(line + "\n")
             if now - session.get("told", 0) > 20:
                 session["told"] = now
-                self.reading(now, session, "claude-opus-4-8")
+                self.reading(now, session, OPUS)
             time.sleep(2)
 
-    def checkouts(self) -> None:
+    def checkouts(self, began: float) -> None:
         code = self.home / "code"
         me = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM": "1"} | {
-            f"GIT_{who}_{what}": "someone@acme.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")}
+            f"GIT_{who}_{what}": "someone@acme.example" for who in ("AUTHOR", "COMMITTER") for what in ("NAME", "EMAIL")} | {
+            # A repository is known by its first commit, and that by its moment too.
+            f"GIT_{who}_DATE": f"{int(began)} +0000" for who in ("AUTHOR", "COMMITTER")}
 
         def git(*words) -> None:
             subprocess.run(["git", *map(str, words)], env=me, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -171,31 +192,48 @@ class History:
         chance, plan = self.chance, []
         names, share = list(ACCOUNTS), [it[1] for it in ACCOUNTS.values()]
         for ago in range(days, -1, -1):
-            # A working day of nine hours that ends when now is, with few at the weekend.
-            end = self.now - ago * DAY
-            rests = datetime.fromtimestamp(end).weekday() >= 5 and ago > 0
-            for _ in range(chance.randrange(0, 3) if rests else chance.randrange(5, 11)):
-                plan.append((end - chance.uniform(0.4, 9) * HOUR, chance.uniform(12, 100) * MINUTE,
-                             chance.choices(names, share)[0]))
-        plan.append((self.now - 50 * MINUTE, 49.5 * MINUTE, names[0]))
-        plan.append((self.now - 20 * MINUTE, 19 * MINUTE, names[1]))
+            # A working day from seven hours before the hour it is now to four after, with little at
+            # the weekend. Of today there is what is over.
+            hour = self.now - ago * DAY
+            rests = datetime.fromtimestamp(hour).weekday() >= 5 and ago > 0
+            for _ in range(chance.randrange(0, 3) if rests else chance.randrange(4, 14)):
+                plan.append((hour + chance.uniform(-6.9, 3) * HOUR, chance.uniform(12, 100) * MINUTE,
+                             chance.choices(names, share)[0], None))
+        # And what goes on now: the first account has begun its five hours two hours ago.
+        plan += [(self.now - 7 * HOUR, 80 * MINUTE, names[0], OPUS), (self.now - 1.95 * HOUR, DAY, names[0], FABLE),
+                 (self.now - 80 * MINUTE, 70 * MINUTE, names[1], OPUS), (self.now - 4 * HOUR, HOUR, names[2], SONNET)]
 
-        # All of them in the order of time, as the limits rise by the answers of every session.
-        answers, texts = [], {}
-        for nth, (start, length, account) in enumerate(sorted(plan)):
-            session = self.session(nth + 1, account)
-            main, at = chance.choices(list(MODELS), [it[0] for it in MODELS.values()])[0], start
+        answers = []
+        for nth, (start, length, account, main) in enumerate(sorted(plan, key=lambda it: it[0])):
+            session = self.session(nth + 1, account, "old-shop" if nth < 3 else None)
+            main = main or chance.choices(list(MODELS), [it[0] for it in MODELS.values()])[0]
+            if main == FABLE and account != names[0]:
+                main = OPUS  # only one of them has a limit of its own for it
+            # A model is followed by the next one, and people change to it one after the other.
+            if main == SONNET and start < self.now - chance.uniform(0.5, 0.75) * days * DAY:
+                main = OLD_SONNET
+            at = start
             while at < min(start + length, self.now - 5):
-                helper = chance.random() < 0.15
-                answers.append((at, session, "claude-haiku-4-5-20251001" if helper else main))
+                answers.append((at, session, HAIKU if chance.random() < 0.15 else main))
                 at += chance.uniform(15, 100)
+
+        # All of them in the order of time, as the limits rise by the answers of every session. Twice,
+        # as only all of them tell how much a week has to hold to be as full as it should be.
         (self.data / "inbox").mkdir(parents=True)
+        texts, costs = {}, []
         for at, session, model in sorted(answers, key=lambda it: it[0]):
-            texts.setdefault(session["id"], (session, []))[1].append(self.answer(at, session, model))
-            if at - session.get("told", 0) > 15 * MINUTE or at > self.now - 10 * MINUTE:
+            line, cost = self.answer(at, session, model)
+            texts.setdefault(session["id"], (session, []))[1].append(line)
+            costs.append((at, session, model, cost))
+            self.windows[session["account"]].add(at, cost, model == FABLE)
+        self.windows = self.limits({account: max(self.windows[account].used[1], 1) / full
+                                    for account, (_, _, full) in ACCOUNTS.items()})
+        for at, session, model, cost in costs:
+            self.windows[session["account"]].add(at, cost, model == FABLE)
+            if model != HAIKU and at - session.get("told", 0) > 6 * MINUTE or at > self.now - 5 * MINUTE:
                 session["told"] = at
                 self.reading(at, session, model)
-        self.checkouts()
+        self.checkouts(self.now - (days + 2) * DAY)
         for session, lines in texts.values():
             session["file"].mkdir(parents=True, exist_ok=True)
             (session["file"] / f"{session['id']}.jsonl").write_text("\n".join(lines) + "\n")
@@ -239,7 +277,7 @@ def set_up(socket: Path, goes_on) -> None:
     if not goes_on() or ask("GET", "/v1/collections")["collections"]:
         return
     shop, api, mobile = known["storefront"], known["billing-api"], known["mobile-app"]
-    code = str(socket.parent.parent / "home/code")
+    code = str(socket.parent.parent / "code")
     for name, value in {
         "collection/customers": {"name": "Customers", "order": 1, "projects": [api], "inside": ["shops"]},
         "collection/shops": {"name": "Shops", "order": 2, "projects": [shop, mobile]},
@@ -269,7 +307,9 @@ def main() -> int:
     asked = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     asked.add_argument("folder", type=Path)
     asked.add_argument("--days", type=int, default=45)
-    asked.add_argument("--busy", action="store_true")
+    ends = asked.add_mutually_exclusive_group()
+    ends.add_argument("--busy", action="store_true")
+    ends.add_argument("--still", action="store_true")
     asked.add_argument("--unpriced", action="store_true")
     asked = asked.parse_args()
     if asked.unpriced:
@@ -281,13 +321,19 @@ def main() -> int:
     if not PACERD.exists():
         return print("no Vendor/pacerd/pacerd: run `make vendor`", file=sys.stderr) or 1
 
-    history = History(folder, time.time())
+    still = {}
+    if asked.still:
+        lines = subprocess.run([ROOT / "bin/fixed-clock.sh"], check=True, capture_output=True, text=True).stdout
+        still = dict(line.split("=", 1) for line in lines.splitlines())
+        os.environ["TZ"] = still["TZ"]
+        time.tzset()
+    history = History(folder, float(still.get("PACER_FIXED_NOW", time.time())))
     if not history.data.exists():
         history.write(asked.days)
         print(f"{history.answers} invented answers in {folder}", flush=True)
     nowhere = {"ALL_PROXY": "http://127.0.0.1:1", "HTTPS_PROXY": "http://127.0.0.1:1"}
     env = {"HOME": str(history.home), "PACER_DATA_DIR": str(history.data), "PATH": "/usr/bin:/bin",
-           "PACER_TELEMETRY": "off", **nowhere} | {k: v for k, v in os.environ.items() if k in ("TZ", "LANG")}
+           "PACER_TELEMETRY": "off", **nowhere} | {k: v for k, v in os.environ.items() if k in ("TZ", "LANG")} | still
     widgets = folder / "widgets.json"
     daemon = subprocess.Popen([PACERD, "daemon", "--widget-file", widgets], env=env, stdin=subprocess.DEVNULL)
     signal.signal(signal.SIGTERM, lambda *_: daemon.terminate())

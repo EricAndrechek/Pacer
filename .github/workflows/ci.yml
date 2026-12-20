@@ -8,11 +8,11 @@ on:
   push:
     branches: [main]
     paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '.github/workflows/core.yml']
-  # The account's macOS runners take about one job at a time and a run is ~5
-  # macOS jobs, so CI runs once per release candidate, not per feature (owner,
-  # 2026-12-04): no `synchronize`-on-draft work, because every job below is
-  # skipped while the PR is a draft, and `ready_for_review` starts the run when
-  # it is marked ready. Builders verify locally (`make test-changed`).
+  # The account's macOS runners take about one job at a time, so CI runs once per
+  # release candidate, not per feature (owner, 2026-12-04): no
+  # `synchronize`-on-draft work, because the job below is skipped while the PR
+  # is a draft, and `ready_for_review` starts the run when it is marked ready.
+  # Builders verify locally (`make test-changed`).
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -32,6 +32,8 @@ on:
       - 'LICENSE'
       - '.claude/**'
       - 'research/**'
+  # For a branch that has no PR to main: `gh workflow run ci.yml --ref <branch>`.
+  workflow_dispatch:
 
 # Cancel in-flight runs for the same ref on new pushes — saves runner
 # minutes while iterating.
@@ -39,22 +41,32 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
-  pacercore-test:
+  mac:
     # Skipped while the PR is a draft; always runs on push to main.
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # Two runner images on purpose, not one.
+    # Two runner images on purpose, not one, and all of it on both.
     #
-    # macOS 26 changed Foundation behaviour the source can't see, as whether a
-    # directory's URL ends in a slash. Matrix-testing both is the only way such
-    # a divergence fails in CI rather than on a user's Mac.
+    # macos-26 is what `release.yml` builds on, so the app is compiled against
+    # the SDK that ships, which decides its appearance from macOS 26 on. Not
+    # `macos-latest`: that label moves on GitHub's schedule, and an app's
+    # appearance is not something to let drift silently.
     #
-    # macos-15 is not legacy coverage to drop once 26 is the default —
-    # it is the oldest OS Pacer supports, and the deployment target is
-    # still 15.0.
-    name: PacerCore tests (${{ matrix.os }})
+    # macos-15 is not legacy coverage to drop once 26 is the default: it is the
+    # oldest macOS Pacer supports (the deployment target is 15.0), and its
+    # Xcode 16 refuses Swift that newer compilers take. macOS 26 also changed
+    # Foundation behaviour the source can't see, as whether a directory's URL
+    # ends in a slash, and only tests on both find that before a user does.
+    #
+    # Tests and build are one job and not two, as a job of its own would wait
+    # for a runner and fetch the packages once more.
+    name: Tests and build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # Without its cache the engine is built from core/ first, some minutes.
+    timeout-minutes: 60
     strategy:
       # One image failing should not hide the other's result — the
       # interesting output is usually *which* of the two disagreed.
@@ -64,10 +76,21 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # What takes seconds and needs no compiler first, and on one image.
+
+      # Compiler intermediates carry absolute build paths, and 400 of them were
+      # once committed by accident (#309).
+      - name: No tracked compiler intermediates
+        if: matrix.os == 'macos-15'
+        run: |
+          if git ls-files | grep -E '\.(o|d|dia|swiftdeps|swiftconstvalues)$'; then
+            echo "::error::Compiler intermediates are tracked (listed above). git rm --cached them; see #309."
+            exit 1
+          fi
+
       # The main-thread hang and crash shapes production kept hitting
       # (sync notification-center calls, formatters in a view body, raw stderr
-      # writes). Seconds,
-      # bash and awk only, so it runs once, on one image.
+      # writes).
       - name: Lint for hang patterns
         if: matrix.os == 'macos-15'
         run: make lint-hangs
@@ -90,76 +113,24 @@ jobs:
           xcodebuild -version
           swift --version
 
-      # PacerCore is pure SPM — no Xcode project needed, just a warm package
-      # cache so Sparkle isn't refetched every run. Keyed on the image as
-      # well: the two runners ship different Swift versions and must not
-      # restore each other's build products.
-      - name: Cache Swift packages
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/Library/Caches/org.swift.swiftpm
-            ~/.swiftpm
-            PacerCore/.build
-          key: spm-${{ matrix.os }}-${{ runner.arch }}-${{ hashFiles('PacerCore/Package.swift', 'PacerCore/Package.resolved') }}
-          restore-keys: |
-            spm-${{ matrix.os }}-${{ runner.arch }}-
+      # XcodeGen, the Swift packages, the engine and the project, shared with
+      # the release workflow so the two can't drift.
+      - uses: ./.github/actions/prepare-build
 
-      # Standalone SPM package — no Xcode project required for the
-      # package's tests.
+      # Standalone SPM package: the tests need no Xcode project.
       - name: Run PacerCore tests
         working-directory: PacerCore
         run: swift test --parallel
 
-  app-build:
-    # Skipped while the PR is a draft; always runs on push to main.
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    name: App verify build
-    # Matches the runner `release.yml` builds on, so the verify build compiles
-    # against the same SDK that ships. That is the point of the pin: the SDK a
-    # binary links decides its appearance from macOS 26 on, and Pacer adopts
-    # the current design rather than staying on the old one. It does NOT
-    # decide compatibility — `MACOSX_DEPLOYMENT_TARGET` is 15.0 and the macOS
-    # 26 SDK's own floor is well below that, so one binary still serves
-    # macOS 15 users, who see no change because their AppKit has no new design
-    # to draw.
-    #
-    # Deliberately NOT `macos-latest`: that label moves on GitHub's schedule,
-    # and an app's appearance is not something to let drift silently.
-    runs-on: macos-26
-    # A cache miss builds the engine from core/ first, some minutes of compiling.
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-
-      # Fails fast, before the long build. Compiler intermediates carry absolute
-      # build paths, and 400 of them were once committed by accident (#309).
-      - name: No tracked compiler intermediates
-        run: |
-          if git ls-files | grep -E '\.(o|d|dia|swiftdeps|swiftconstvalues)$'; then
-            echo "::error::Compiler intermediates are tracked (listed above). git rm --cached them; see #309."
-            exit 1
-          fi
-
-      - name: Show toolchain
-        run: xcodebuild -version
-
-      # XcodeGen (pinned prebuilt, not brew) + SPM cache + project generation,
-      # shared with the release workflow so the two can't drift.
-      - uses: ./.github/actions/prepare-build
-
-      # Unsigned compile-only build — same flags `make verify` uses
-      # locally. We don't run signed builds in CI because the Developer
-      # ID cert lives on the maintainer's machine; signed + notarized
-      # builds happen in a release workflow (TBD).
-      #
-      # `xcbeautify` is preinstalled on the macos-15 runner image; if
-      # that ever changes the `|| cat` fallback keeps the build's exit
-      # code authoritative without losing log lines.
+      # Unsigned, with the flags of `make verify`: the Developer ID certificate
+      # is only where releases are made.
       - name: Build Pacer.app
+        # A failed test does not hide what does not compile.
+        if: success() || failure()
         run: |
           set -o pipefail
-          xcodebuild \
+          log="$RUNNER_TEMP/xcodebuild.log"
+          if ! xcodebuild \
             -project Pacer.xcodeproj \
             -scheme Pacer \
             -configuration Debug \
@@ -167,5 +138,10 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
-            build \
-            | (xcbeautify --renderer github-actions || cat)
+            build 2>&1 | tee "$log" \
+            | (xcbeautify --renderer github-actions || cat); then
+            # It leaves out what it does not know, as a compiler that crashed.
+            echo "::group::What xcodebuild itself said, around each error"
+            grep -nE -B2 -A40 'error:|Stack dump|^The following build commands failed' "$log" | tail -400
+            exit 1
+          fi

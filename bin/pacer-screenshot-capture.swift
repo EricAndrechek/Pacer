@@ -11,11 +11,11 @@
 // request. It runs until `stop` appears in <request-dir>.
 //
 // Why a separate process: capturing the screen needs the Screen Recording
-// permission. Held by the terminal (or the CI runner), it never has to be
-// granted to Pacer.app — a shipped app that can record the screen, for the
-// sake of its README, is not a trade worth making.
+// permission. The runner of GitHub's has it, so it never has to be granted to
+// Pacer.app — a shipped app that can record the screen, for the sake of its
+// README, is not a trade worth making.
 //
-// --virtual-display (CI): the runners' only display is 1×, and the README is
+// --virtual-display: the runners' only display is 1×, and the README is
 // 2×. A private-API virtual display (CGVirtualDisplay, the same one Chromium's
 // test harness uses) gives a 1600×1200 pt display at 2×; its id is written to
 // <request-dir>/display so the app can put its windows there. Never used on a
@@ -234,6 +234,12 @@ func captureMenuBar(_ request: Request) async throws {
     guard let display = content.displays.first(where: { $0.frame.intersects(rect) }) else {
         throw fail("menubar: no display holds \(rect)")
     }
+    // Without it there is a fine picture of an empty menu bar, and the workflow's comparison, which
+    // looks inside Pacer's windows, finds nothing that changed.
+    guard content.windows.contains(where: {
+        $0.frame.intersects(rect) && $0.owningApplication?.bundleIdentifier == "com.ericandrechek.pacer"
+            && $0.windowLayer >= Int(CGWindowLevelForKey(.popUpMenuWindow))
+    }) else { throw fail("menubar: no menu is open in \(rect)") }
     // Only Pacer's own item in the bar. The rest belong to other processes
     // (Spotlight, Control Center, the system clock) and draw what the
     // screenshot run's pinned clock cannot reach: the runner's real date,

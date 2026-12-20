@@ -20,17 +20,23 @@ struct ReadsTests {
         private let count = Mutex(0)
         private let errors: [PacerClientError]
         private let takes: Duration
+        private let isHeld: Mutex<Bool>
 
-        init(takes: Duration = .zero, failingFirst errors: [PacerClientError] = []) {
+        /// `held`: no answer before `letGo`.
+        init(takes: Duration = .zero, held: Bool = false, failingFirst errors: [PacerClientError] = []) {
             self.takes = takes
             self.errors = errors
+            isHeld = Mutex(held)
         }
+
+        func letGo() { isHeld.withLock { $0 = false } }
 
         var asked: Int { count.withLock { $0 } }
 
         func read() async throws -> Int {
             let number = count.withLock { $0 += 1; return $0 }
             if takes > .zero { try await Task.sleep(for: takes) }
+            while isHeld.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(5)) }
             if number <= errors.count { throw errors[number - 1] }
             return number
         }
@@ -66,10 +72,17 @@ struct ReadsTests {
     @Test func aSlowQuestionIsAnsweredThoughThingsGoOnChanging() async {
         let rig = Rig()
         await rig.start()
-        let reads = Reads(takes: .milliseconds(400))
+        let reads = Reads(held: true)
         let (told, task) = reading(rig, reads)
         #expect(await until { reads.asked == 1 })
+        // Its first is at once.
+        var limits = rig.feed.changes(of: [.limits]).makeAsyncIterator()
+        await limits.next(isolation: #isolation)
         for _ in 0..<5 { rig.changes.say("usage") }
+        // The last to come, so all of them are here before there is an answer.
+        rig.changes.say("limits")
+        await limits.next(isolation: #isolation)
+        reads.letGo()
         #expect(await until { told.answers.count == 2 })
         await aMoment()
         #expect(reads.asked == 2)

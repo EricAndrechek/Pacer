@@ -45,7 +45,14 @@ runs:
     # ---- Swift packages ---------------------------------------------------
     # Sparkle is fetched and compiled on every clean build otherwise. Keyed on
     # the resolved versions so a dependency bump invalidates it, and on the
-    # local package manifest so a PacerCore change does too.
+    # local package manifest so a PacerCore change does too. And on the runner's
+    # image: macos-15 and macos-26 have different Swift versions and must not
+    # restore each other's build products.
+    - name: Which image this is
+      id: image
+      shell: bash
+      run: echo "name=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+
     - name: Cache Swift packages
       uses: actions/cache@v6
       with:
@@ -53,21 +60,21 @@ runs:
           ~/Library/Caches/org.swift.swiftpm
           ~/.swiftpm
           PacerCore/.build
-        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'PacerCore/Package.swift', 'Package.resolved') }}
+        key: spm-${{ steps.image.outputs.name }}-${{ runner.arch }}-${{ hashFiles('project.yml', 'PacerCore/Package.swift', 'Package.resolved') }}
         restore-keys: |
-          spm-${{ runner.os }}-${{ runner.arch }}-
+          spm-${{ steps.image.outputs.name }}-${{ runner.arch }}-
 
     # ---- pacerd -----------------------------------------------------------
     # The engine in Pacer.app, from core/. Minutes of compiling, so once for each
-    # state of its source instead of once for each job of a run. The price list is
-    # built in, so it is in the key.
+    # state of its source instead of once for each job of a run. The price list and
+    # the plugins are built in, so they are in the key.
     - name: Cache pacerd
       if: inputs.pacerd != 'false'
       id: pacerd-cache
       uses: actions/cache@v6
       with:
         path: Vendor/pacerd
-        key: pacerd-${{ inputs.pacerd }}-${{ runner.arch }}-${{ hashFiles('core/crates/**', 'core/Cargo.*', 'core/rust-toolchain.toml', 'core/install/build-mac.sh', 'bin/build-pacerd.sh', 'site/public/price-history.json') }}
+        key: pacerd-${{ inputs.pacerd }}-${{ runner.arch }}-${{ hashFiles('core/crates/**', 'core/plugins/**', 'core/Cargo.*', 'core/rust-toolchain.toml', 'core/install/build-mac.sh', 'bin/build-pacerd.sh', 'site/public/price-history.json') }}
 
     - name: Build pacerd
       if: inputs.pacerd != 'false' && steps.pacerd-cache.outputs.cache-hit != 'true'

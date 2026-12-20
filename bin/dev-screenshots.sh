@@ -1,104 +1,82 @@
 #!/bin/zsh
-# Render the README screenshots. Window scenes are the app's real window,
-# captured through the window server (#128); everything else is rendered from
-# the views off-screen, as before. Synthetic data only — never the real store.
+# The pictures of the README, into docs/screenshots (docs/screenshots.md says which and how).
 #
-#   CI:     make screenshots            → docs/screenshots/  (committed via PR)
-#   local:  make screenshots APPROVED=1 → screenshots/preview/ (gitignored)
+# Only on a runner of GitHub's (.github/workflows/screenshots.yml), never on a Mac that somebody
+# uses: it shows Pacer's window in front, adds a display, and changes the desktop picture, the
+# clock of the Mac and its appearance. What the pictures show can be looked at anywhere, off-screen:
 #
-# The README images come from CI (.github/workflows/screenshots.yml): its
-# runner builds with the same SDK releases do, so the images show the chrome
-# users actually get, and it can make the window key, so the traffic lights are
-# in colour. A local run is a preview. It captures the screen — invisibly, the
-# window sits beneath the desktop picture and is never activated — so, like
-# `make record`, it needs the owner's go-ahead (AGENTS.md).
+#   bin/dev-invented.py /tmp/acme --still --days 100 &      # and wait for "ready"
+#   PACER_SOCKET=/tmp/acme/data/pacer.sock PACER_ISOLATED_DEFAULTS=1 \
+#       make render-live STILL=1 SCOPES=all APP=$PWD/Build/Products/Debug/Pacer.app
 set -u
 ROOT=${0:A:h:h}
-APP="$ROOT/Build/Products/Debug/Pacer.app/Contents/MacOS/Pacer"
-[[ -x $APP ]] || APP=$(ls -d "$ROOT"/Build/**/Products/Debug/Pacer.app(N) | head -1)/Contents/MacOS/Pacer
-[[ -x $APP ]] || { echo "ERROR: no Debug build under Build/ — run make verify"; exit 1; }
-
-if [[ ${CI:-} == true ]]; then
-    OUT=$ROOT/docs/screenshots
-    HELPER_ARGS=(--virtual-display)
-    LOCAL=0
-else
-    OUT=$ROOT/screenshots/preview
-    HELPER_ARGS=()
-    LOCAL=1
-    if [[ ${1:-} != --owner-approved ]]; then
-        echo "Plan: render the README scenes over synthetic data into $OUT."
-        echo "      Window scenes open the real Pacer window beneath the desktop picture —"
-        echo "      invisible, never focused — and are captured with ScreenCaptureKit."
-        echo "      The committed README images come from CI: gh workflow run screenshots.yml"
-        echo
-        echo "Not run. This captures the screen; it needs the owner's go-ahead:"
-        echo "  make screenshots APPROVED=1"
-        exit 2
-    fi
+if [[ ${CI:-} != true ]]; then
+    echo "Not here: this shows windows, and changes the clock and the desktop of the Mac it runs on."
+    echo "  the README's pictures   gh workflow run screenshots.yml --ref <branch>"
+    echo "  what they show          make render-live STILL=1 (bin/dev-screenshots.sh has the whole command)"
+    exit 2
 fi
+OUT=$ROOT/docs/screenshots
+WORK=$(mktemp -d)
+fail() { print -r -- "ERROR: $*"; exit 1; }
 
-TOOLS=$ROOT/Build/tools
-HELPER=$TOOLS/pacer-screenshot-capture
-mkdir -p "$TOOLS" "$OUT"
-if [[ ! -x $HELPER || $ROOT/bin/pacer-screenshot-capture.swift -nt $HELPER ]]; then
-    swiftc -O -import-objc-header "$ROOT/bin/screenshot-virtual-display.h" \
-        "$ROOT/bin/pacer-screenshot-capture.swift" -o "$HELPER" || exit 1
-fi
+# The widgets of this build show an invented file and nothing else (Widgets/WidgetFixtures.swift).
+# By a setting over every target that only this script makes, so no build that ships can.
+print -r -- 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) PACER_WIDGET_FIXTURES' > "$WORK/fixtures.xcconfig"
+XCODE_XCCONFIG_FILE=$WORK/fixtures.xcconfig make -C "$ROOT" verify || fail "the app does not build"
+APP=$(print -rl -- "$ROOT"/Build/**/Products/Debug/Pacer.app(N) | head -1)
+[[ -x $APP/Contents/MacOS/Pacer ]] || fail "no Pacer.app under Build/"
 
-# One instant and time zone for every run, so a PR with no UI change produces
-# no screenshot commit (#154). Both come from ScreenshotClock, the only copy;
-# bin/fixed-clock.c holds the app's wall clock at the instant, TZ the zone.
-CLOCK_SRC=$ROOT/PacerCore/Sources/PacerCore/Util/PacerClock.swift
-FIXED_NOW=$(sed -n 's/.*fixedNowUnix: TimeInterval = \([0-9_]*\).*/\1/p' "$CLOCK_SRC" | tr -d _)
-FIXED_TZ=$(sed -n 's/.*timeZoneID = "\(.*\)".*/\1/p' "$CLOCK_SRC")
-[[ -n $FIXED_NOW && -n $FIXED_TZ ]] || { echo "ERROR: could not read ScreenshotClock from $CLOCK_SRC"; exit 1; }
-CLOCK_LIB=$TOOLS/libfixedclock.dylib
-if [[ ! -f $CLOCK_LIB || $ROOT/bin/fixed-clock.c -nt $CLOCK_LIB ]]; then
-    clang -dynamiclib -O2 -framework CoreFoundation \
-        -o "$CLOCK_LIB" "$ROOT/bin/fixed-clock.c" || exit 1
-fi
+HELPER=$ROOT/Build/tools/pacer-screenshot-capture
+mkdir -p "${HELPER:h}" "$OUT"
+swiftc -O -import-objc-header "$ROOT/bin/screenshot-virtual-display.h" \
+    "$ROOT/bin/pacer-screenshot-capture.swift" -o "$HELPER" || fail "the capture helper does not compile"
 
-REQ=$(mktemp -d)
-"$HELPER" "$REQ" ${HELPER_ARGS[@]} & HELPER_PID=$!
-trap 'touch "$REQ/stop"; wait $HELPER_PID 2>/dev/null; rm -rf "$REQ"' EXIT
-for _ in $(seq 1 300); do
-    [[ -f $REQ/ready ]] && break
-    kill -0 $HELPER_PID 2>/dev/null || { echo "ERROR: capture helper exited before it was ready"; exit 1; }
-    sleep 0.1
-done
-[[ -f $REQ/ready ]] || { echo "ERROR: capture helper never became ready"; exit 1; }
+# Where the engine's history is. The folder is in the pictures, as the place of each project, so it
+# is one that could be somebody's.
+HISTORY=/Users/Shared/acme
+REQUESTS=$WORK/requests
+mkdir "$REQUESTS"
+pids=()
+cleanup() {
+    touch "$REQUESTS/stop"
+    (( $#pids )) && kill $pids 2>/dev/null
+    wait
+    rm -rf "$WORK" "$HISTORY"
+}
+trap cleanup EXIT
 
-DYLD_INSERT_LIBRARIES="$CLOCK_LIB" \
-PACER_FIXED_NOW="$FIXED_NOW" \
-TZ="$FIXED_TZ" \
-PACER_SCREENSHOT_MODE=1 \
-PACER_SCREENSHOT_DIR="$OUT" \
-PACER_SCREENSHOT_CAPTURE_DIR="$REQ" \
-PACER_SCREENSHOT_LOCAL_APPROVED=$LOCAL \
-    "$APP" & APP_PID=$!
-# A watchdog, because the app's wall clock stands still (fixed-clock.c): its
-# own waits run on the monotonic clock, but anything that waits for a wall
-# time to arrive never would. A hang fails the run in minutes rather than
-# holding a CI runner for the job's whole hour.
-(
-    trap 'kill $NAP 2>/dev/null; exit 0' TERM
-    sleep 900 & NAP=$!
-    wait $NAP
-    kill $APP_PID 2>/dev/null && echo "ERROR: screenshot run hung; killed after 15 min"
-) & WATCHDOG=$!
-wait $APP_PID
-rc=$?
-kill $WATCHDOG 2>/dev/null
-(( rc == 0 )) || { echo "ERROR: screenshot run failed (exit $rc) — see the lines above"; exit $rc; }
+# wait_for PID COMMAND… : until the command succeeds. Not if the process ends before, nor for ever.
+wait_for() {
+    local pid=$1 && shift
+    for _ in {1..3000}; do
+        "$@" && return 0
+        kill -0 $pid 2>/dev/null || return 1
+        sleep 0.1
+    done
+    return 1
+}
 
-# widgets.png: the real widget extension, rendered by WidgetKit Simulator over
-# fixture data (the build must have PACER_WIDGET_FIXTURES — the workflow sets
-# it). The simulator opens a visible window, so a local preview skips it.
-if (( LOCAL )); then
-    echo "[widgets] skipping widgets.png — WidgetKit Simulator opens a visible window; captured in CI only"
-else
-    "$ROOT/bin/widgetkit-sim-shots.sh" "${APP:h:h:h}" "$REQ" "$OUT" \
-        || { echo "ERROR: widget screenshots failed — see the lines above"; exit 1; }
-fi
-echo "Wrote PNGs to $OUT"
+rm -rf "$HISTORY"
+"$ROOT/bin/dev-invented.py" "$HISTORY" --still --days 100 > "$WORK/engine.log" 2>&1 & ENGINE=$!
+pids+=($ENGINE)
+wait_for $ENGINE grep -q '^ready' "$WORK/engine.log" || { cat "$WORK/engine.log"; fail "no engine with an invented history"; }
+
+"$HELPER" "$REQUESTS" --virtual-display &
+wait_for $! test -f "$REQUESTS/ready" || fail "the capture helper is not ready"
+
+# The moment and the time zone of the engine, or a picture would say how long ago it was made.
+still=("${(@f)$("$ROOT/bin/fixed-clock.sh")}")
+env $still \
+    PACER_SCREENSHOT_MODE=1 \
+    PACER_SCREENSHOT_DIR="$OUT" \
+    PACER_SCREENSHOT_CAPTURE_DIR="$REQUESTS" \
+    PACER_SOCKET="$HISTORY/data/pacer.sock" \
+    PACER_ISOLATED_DEFAULTS=1 \
+    "$APP/Contents/MacOS/Pacer" & APP_PID=$!
+# With a clock that stands, whatever waits for a time of day waits for ever. Not the job's whole hour.
+( sleep 900; kill $APP_PID 2>/dev/null && echo "ERROR: the run hung, ended after 15 minutes" ) & pids+=($!)
+wait $APP_PID || fail "the run failed (exit $?): the lines above say which picture"
+
+"$ROOT/bin/widgetkit-sim-shots.sh" "$APP" "$REQUESTS" "$OUT" || fail "the widgets' pictures failed"
+echo "Wrote the pictures to $OUT"

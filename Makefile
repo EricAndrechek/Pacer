@@ -149,8 +149,8 @@ lint-hangs:  ## Flag the code shapes behind production hangs and the 0.9.0 crash
 verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — only run it with the machine owner's explicit go-ahead, for that run. See AGENTS.md "Never take over the machine".
 	@bin/verify-menubar-tooltip.sh
 
-screenshots: verify  ## README screenshots: real window, synthetic data. CI → docs/screenshots; locally APPROVED=1 → screenshots/preview (captures the screen invisibly — see bin/dev-screenshots.sh).
-	@bin/dev-screenshots.sh $(if $(APPROVED),--owner-approved,)
+screenshots:  ## The README's pictures, into docs/screenshots. Only on a runner of GitHub's: gh workflow run screenshots.yml --ref <branch> (docs/screenshots.md). Here: render-live STILL=1.
+	@bin/dev-screenshots.sh
 
 app: vendor  ## Debug build of Pacer.app with the whole engine, not signed (Build/Products/Debug/Pacer.app). `make install` is the one that runs.
 	@bin/dev-seed-packages.sh
@@ -251,7 +251,8 @@ record-relaunch:
 ##        make render-live PAGES=menu,label
 ##        make render-live PAGES=menu HOLD=60   (what the page costs while it is open)
 ##        make render-live PAGES=history SETTINGS=pacer.history.range=7d
+##        make render-live STILL=1       (at the moment of the README's pictures)
 ##        make render-live APP=<a Pacer.app> PACER_SOCKET=<a daemon's socket>
 ## bin/dev-invented.py starts a daemon with an invented history.
 render-live:
-	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_APP="$(APP)" PACER_RENDER_HOLD="$(HOLD)" PACER_RENDER_SETTINGS="$(SETTINGS)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"
+	@PACER_RENDER_PAGES="$(PAGES)" PACER_RENDER_APP="$(APP)" PACER_RENDER_HOLD="$(HOLD)" PACER_RENDER_SETTINGS="$(SETTINGS)" PACER_RENDER_STILL="$(STILL)" bin/dev-render-live.sh "$(or $(SCOPES),auto)" "$(or $(OUT),$(PWD)/screenshots/live)"

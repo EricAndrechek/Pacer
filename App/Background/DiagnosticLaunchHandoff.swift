@@ -29,7 +29,7 @@ final class DiagnosticLaunchHandoff: LaunchHandoffWorkspace {
     /// user's window onto another Space. `.accessory` for the tooltip self-test,
     /// which has a status item, and `.regular` for the README run on CI.
     static var launchPolicy: NSApplication.ActivationPolicy {
-        if ScreenshotMode.activatesForCapture { return .regular }
+        if ScreenshotMode.showsWindow { return .regular }
         return LaunchMode.isActive(.tooltipSelfTest) ? .accessory : .prohibited
     }
 

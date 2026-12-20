@@ -16,8 +16,8 @@ public enum PacerClock {
 
 /// The instant and time zone the README screenshots are drawn at (#154).
 ///
-/// Seeded data and every clock label are built from "now", so a run at a
-/// different hour drew different pictures: the Now tile read $14.0/hr at one
+/// The invented history ends here, and every clock label is built from "now",
+/// so a run at a different hour drew different pictures: the Now tile read $14.0/hr at one
 /// hour and $5.47/hr at another, reset times and chart axes moved, and every
 /// ready-for-review produced a commit of noise. Pinned, a PR with no UI
 /// change produces no screenshot commit.
@@ -25,8 +25,8 @@ public enum PacerClock {
 /// A Friday afternoon: a session running, cycles part-way through, a full
 /// morning of hourly history behind the Now tile.
 ///
-/// `bin/dev-screenshots.sh` reads both values from this file, so this is the
-/// only copy.
+/// `bin/fixed-clock.sh` reads both values from this file, so this is the only
+/// copy.
 public enum ScreenshotClock {
     /// 2026-09-18 14:30 in `timeZoneID`.
     public static let fixedNowUnix: TimeInterval = 1_789_767_000
@@ -41,7 +41,7 @@ public enum ScreenshotClock {
     public static func problem(now: Date = Date(), timeZone: TimeZone = .current) -> String? {
         if abs(now.timeIntervalSince(fixedNow)) > 3_600 {
             return "the clock is not pinned: it reads \(now), not \(fixedNow)"
-                + " (bin/dev-screenshots.sh pins it with bin/fixed-clock.c)"
+                + " (bin/fixed-clock.sh pins it)"
         }
         if timeZone.identifier != timeZoneID {
             return "the time zone is \(timeZone.identifier), not \(timeZoneID)"

@@ -26,6 +26,10 @@ case "${1:-native}" in
   *) echo "usage: build-pacerd.sh [native|both] [release]" >&2; exit 2 ;;
 esac
 
+# On a runner of GitHub's it comes out of the cache (.github/actions/prepare-build), without what
+# cargo would need to know that it is up to date.
+if [ -n "${CI:-}" ] && [ -x "$DEST/pacerd" ]; then exit 0; fi
+
 # As much of the Mac as Xcode gets (bin/build-env.sh): all cores, or half of them while the
 # Mac is busy.
 read -r _ jobs <<<"$("$REPO_ROOT/bin/build-env.sh" xcode-jobs)" || true

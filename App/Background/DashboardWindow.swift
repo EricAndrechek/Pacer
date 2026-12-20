@@ -249,14 +249,10 @@ final class DashboardWindow {
     }
 
     private static func suppress(_ window: NSWindow) {
-        // The README run photographs the window and its sheets: there it is kept, and on a
-        // person's Mac hidden unless it is beneath the desktop picture. A sheet can come up before
-        // it knows whose it is.
-        var root = window
-        while let parent = root.sheetParent { root = parent }
-        guard ScreenshotMode.capturesRealWindow, MainWindowPlacement.isDashboard(root) || window.isSheet else {
-            return window.close()
-        }
-        if !ScreenshotMode.activatesForCapture, !ScreenshotMode.isBeneathWallpaper(window) { window.orderOut(nil) }
+        // A menu is there because the run opened it.
+        if window.level == .popUpMenu { return }
+        // The README run photographs the window and its sheets.
+        if ScreenshotMode.showsWindow, MainWindowPlacement.isDashboard(window) || window.isSheet { return }
+        window.close()
     }
 }
