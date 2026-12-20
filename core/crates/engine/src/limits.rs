@@ -5,6 +5,7 @@
 //! All of it comes from what the store holds. Nobody can be asked for the level now, so
 //! what is here is what some session was told last, and an answer says how old that is.
 
+mod elsewhere;
 mod logins;
 mod owners;
 mod windows;
@@ -18,6 +19,7 @@ use pacer_domain::{
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
 use crate::sessions::accounts_since;
+pub use elsewhere::{Levels, levels_elsewhere};
 use logins::Whose;
 pub use owners::Owners;
 pub use windows::LimitNow;
