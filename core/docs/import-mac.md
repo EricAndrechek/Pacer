@@ -200,7 +200,8 @@ Each batch is stored together with how far it came, for that file (by the id Cor
 it). Killed at any point, the next run goes on there, a millisecond before the last moment
 that it stored: the app's times are finer than that. One that was finished begins from the
 beginning: the app may have written since, and everything is stored once however often it
-comes. So running it again heals whatever is missing, and it says so.
+comes. So running it again heals whatever is missing. The command says that too, where it
+ends with exit code 3.
 
 ## The check
 
