@@ -44,6 +44,8 @@ enum LiveRenderMode {
         case settings
         /// The window that sets Pacer up and the banner at the top of the dashboard, in each state.
         case setup
+        /// The pictures of the pace charts that can be shared.
+        case share
     }
 
     private struct Picture {
@@ -166,6 +168,8 @@ enum LiveRenderMode {
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         case .settings:
             Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4600)))
+        case .share:
+            Picture(name: "", width: 700, isAlsoLight: true, view: AnyView(await ShareRender.current()))
         }
     }
 
@@ -183,7 +187,7 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .frame, .models, .day, .session, .project: []
+        case .label, .menu, .frame, .models, .day, .session, .project, .share: []
         case .settings: SettingsRender.states.map {
             Picture(name: $0.name, width: 720, scheme: $0.scheme, view: AnyView($0.view))
         }

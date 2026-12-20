@@ -107,8 +107,6 @@ targets:
           # (docs/mac-app-design.md, "The order of work").
           - "Background/WidgetExtensionRelauncher.swift"    # widgets
           - "Background/WidgetRefreshCoordinator.swift"     # widgets
-          - "AppIntents/PacerAppIntents.swift"              # App Intents
-          - "Export/CSVExporter.swift"                      # export
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
       # The engine (docs/mac-app-design.md): the Rust program from core/, which

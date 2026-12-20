@@ -70,6 +70,10 @@ struct PacerApp: App {
         .defaultPosition(.center)
         .defaultSize(width: 1080, height: 720)
         .commands {
+            CommandGroup(after: .importExport) {
+                Divider()
+                ExportCommands()
+            }
             // Replace the macOS-standard "Settings…" item that SwiftUI
             // would otherwise create (because there's no `Settings`
             // scene). Instead of opening a separate window, jump to

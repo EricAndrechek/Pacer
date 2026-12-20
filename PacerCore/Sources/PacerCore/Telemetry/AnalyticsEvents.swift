@@ -243,8 +243,7 @@ public enum AnalyticsVocabulary {
     ]
     public static let intents: Set<String> = [
         "GetUsageIntent", "GetSevenDayUsageIntent", "GetTodayCostIntent", "GetWeekCostIntent",
-        "GetMonthCostIntent", "GetTodayTokensIntent", "GetProjectedTodayCostIntent",
-        "GetFiveHourResetIntent", "GetWillHitLimitIntent", "GetPaceStatusIntent",
+        "GetMonthCostIntent", "GetTodayTokensIntent", "GetFiveHourResetIntent",
         "GetPacerSnapshotIntent", "RefreshScanIntent",
     ]
     /// A window key as its kind: the fixed windows by name, any scoped
