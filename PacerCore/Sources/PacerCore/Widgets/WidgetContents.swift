@@ -24,7 +24,8 @@ public struct WidgetContents: Equatable, Sendable {
 
     private let limits: [Limit]
     private let session: WidgetFile.Session?
-    private let today: WidgetUsage.Today
+    private let isKnown: Bool
+    private let today: WidgetUsage.Today?
     private let days: WidgetUsage.Days
     private let projects: [WidgetUsage.Project]
 
@@ -32,6 +33,7 @@ public struct WidgetContents: Equatable, Sendable {
         let usage = WidgetUsage(file, account: account, at: moment)
         limits = WidgetLimits(file, account: account, at: moment).all.map(Limit.init)
         session = usage.session
+        isKnown = usage.isKnown
         today = usage.today
         // As far as a widget can be set to look.
         days = usage.days(90)
@@ -46,8 +48,8 @@ public struct WidgetContents: Equatable, Sendable {
             case WidgetKinds.paceChart, WidgetKinds.paceGauges: limits != before.limits
             case WidgetKinds.liveSession: session != before.session
             case WidgetKinds.todayCost: today != before.today
-            case WidgetKinds.dailyChart: days != before.days
-            case WidgetKinds.topProjects: projects != before.projects
+            case WidgetKinds.dailyChart: days != before.days || isKnown != before.isKnown
+            case WidgetKinds.topProjects: projects != before.projects || isKnown != before.isKnown
             default: true
             }
         }

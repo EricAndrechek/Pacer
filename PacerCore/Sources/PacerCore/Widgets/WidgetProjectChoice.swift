@@ -24,15 +24,16 @@ public enum WidgetProjectChoice: Equatable, Sendable {
         }
     }
 
-    /// What it is called where widgets are set up. Nil for one that is gone: the widget then shows
-    /// all projects. Not so without a file, which is there again in a moment: macOS forgets what
-    /// it gets no name for.
-    public static func name(of id: String, in file: WidgetFile?) -> String? {
-        guard file != nil else { return (id as NSString).lastPathComponent }
-        return switch WidgetProjectChoice(id, in: file) {
+    /// What it is called where widgets are set up. Also one that the file does not have: macOS
+    /// forgets for good what it gets no name for, and a file without it can have it in a moment, as
+    /// after an update, when the daemon reads everything anew. Until then the widget shows all
+    /// projects.
+    public static func name(of id: String, in file: WidgetFile?) -> String {
+        switch WidgetProjectChoice(id, in: file) {
         case .one(let project): project.name
         case .several(let name): name
-        case .gone: nil
+        // Every id ends with the project's folder or its repository.
+        case .gone: (id as NSString).lastPathComponent
         }
     }
 }

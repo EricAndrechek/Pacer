@@ -37,8 +37,10 @@ public struct WidgetUsage: Equatable, Sendable {
 
     /// The one that was used last.
     public let session: WidgetFile.Session?
-    /// Whether there was a file. Without one nothing is known, which is not "nothing was used".
-    public let isKnown: Bool
+    /// Whether the file knows of the account, or of anybody. Where it does not, or is not there,
+    /// nothing is known, which is not "nothing was used": the daemon writes it before it has read
+    /// anything, and the app's choice can be of an account that it does not know yet.
+    public var isKnown: Bool { !accounts.isEmpty }
 
     private let accounts: [WidgetFile.Account]
     private let names: [String: String]
@@ -50,12 +52,13 @@ public struct WidgetUsage: Equatable, Sendable {
         self.accounts = accounts
         self.moment = moment
         self.calendar = calendar
-        isKnown = file != nil
         names = Dictionary((file?.projects ?? []).map { ($0.id, $0.name) }) { one, _ in one }
         session = accounts.compactMap(\.session).max { $0.lastActiveAt < $1.lastActiveAt }
     }
 
-    public var today: Today {
+    /// Nil where nothing is known.
+    public var today: Today? {
+        guard isKnown else { return nil }
         let days = used(inLast: 1)
         return Today(
             costUSD: days.reduce(0) { $0 + $1.costUSD },
