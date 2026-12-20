@@ -17,6 +17,9 @@ Writes:
   the sample levels, the decay's exact quantiles) at LEVELS_OUT; and the
   Python's own Monte-Carlo output (informational).
 - ens-g2-05-layer.json: the layer on rounded deterministic inputs (exact).
+
+The Swift ports and their ArenaFixtures are in the tag v0.9.23; for a port to
+another language, give both options another directory.
 """
 from __future__ import annotations
 

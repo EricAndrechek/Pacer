@@ -1,5 +1,9 @@
 # Prediction-lab helper
 
+Archived: the app's side of it, with `bin/lab-helper.sh` and the `make` targets
+below, was only on a branch ([`../../ARCHIVE.md`](../../ARCHIVE.md#prediction-lab-researchlab),
+"Not on main"). The server itself still runs as described.
+
 Serves forecasters written in Python to a **dev build** of Pacer, so a model
 from the lab can compete in the app next to the built-in roster. In the app it
 gets a record, it can be selected, it gets a calibrated band, and it shows in
