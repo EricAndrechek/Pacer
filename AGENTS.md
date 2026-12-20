@@ -20,6 +20,7 @@ Linux has it too. It is never worked out in a view because that is quicker.
 - `docs/research/claude-code-data-sources.md` — what Claude Code's statusline, `stream-json`,
   OpenTelemetry and hooks really send. Read it before designing a way in for data.
 - `docs/research/macos-background-agent.md` — how the daemon runs as a login item of the app.
+  `bin/vm-check.sh` tries a built app and its daemon in a virtual Mac; run bare, it says how.
 - `docs/research/tcc-app-management.md` — the "would like to access data from other apps" prompt.
 - `docs/perf-tuning.md` — what drawing costs on this app's surfaces, how it was measured, and how to
   read a `[Hang]` line.

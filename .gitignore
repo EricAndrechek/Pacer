@@ -98,6 +98,7 @@ Vendor/
 # made of an invented history (docs/screenshots.md).
 screenshots/live*/
 screenshots/recordings/
+screenshots/vm*/
 
 # Private research data: real usage snapshots, the arena's salt, store copies,
 # agent transcripts (research/ARCHIVE.md). Lives only in the main checkout;
