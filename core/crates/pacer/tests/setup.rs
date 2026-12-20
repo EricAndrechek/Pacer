@@ -94,7 +94,7 @@ fn without_a_terminal_it_only_shows() {
 fn told(home: &Home, words: &str) -> (Value, i32) {
     let output = run(home, &format!("setup --json --no-service {words}"));
     let said = String::from_utf8(output.stdout).unwrap();
-    let said = serde_json::from_str(&said).unwrap_or_else(|_| panic!("{said:?}"));
+    let said = serde_json::from_str(&said).unwrap();
     (said, output.status.code().unwrap())
 }
 
