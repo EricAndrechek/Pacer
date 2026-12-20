@@ -12,6 +12,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
     private(set) static var isQuitting = false
 
     private let dashboard = DashboardWindow()
+    private let widgets = WidgetRefreshCoordinator()
     private lazy var statusItem = StatusItem(actions: .init(
         openPacer: { [dashboard] in dashboard.show(from: .menu) },
         openSettings: { [dashboard] in dashboard.show(.settings, from: .settings) }))
@@ -61,6 +62,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
 
         Task { await Engine.keepCounting() }
         CoreFeed.shared.start()
+        WidgetExtensionRelauncher.bounceIfBundleReplaced()
+        widgets.start()
 
         MainWindowPlacement.noteLaunch()
         // Else the window that sets Pacer up comes first, and opens the other.

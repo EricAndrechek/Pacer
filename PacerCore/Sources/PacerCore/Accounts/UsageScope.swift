@@ -20,12 +20,17 @@ public final class UsageScope {
     public private(set) var accountId: String?
 
     private init() {
-        accountId = PacerPreferences.store.string(forKey: Self.key)
+        accountId = Self.storedAccountId
     }
 
     public func select(_ accountId: String?) {
         self.accountId = accountId
         PacerPreferences.store.set(accountId, forKey: Self.key)
+    }
+
+    /// The chosen one as it is stored, for the widgets: they are drawn by another process.
+    public nonisolated static var storedAccountId: String? {
+        PacerPreferences.store.string(forKey: key)
     }
 
     /// For this process only: a render walks the accounts beside the owner's Pacer, which reads

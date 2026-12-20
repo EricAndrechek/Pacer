@@ -24,49 +24,6 @@ enum WidgetStyle {
 /// retunes both the dashboard cards and the widget container fills.
 var widgetCardBackground: Color { PacerDesign.cardBackground }
 
-/// When a widget's timeline asks to be rebuilt: `interval` from now, or the
-/// next local midnight when that comes first. A widget that shows today's
-/// numbers rolls over with the day rather than showing yesterday's for up to
-/// one more interval. Read through `PacerClock.now`, like every widget date
-/// (#154).
-enum WidgetRefresh {
-    static func after(_ interval: TimeInterval, now: Date = PacerClock.now) -> Date {
-        let next = now.addingTimeInterval(interval)
-        let cal = Calendar.current
-        guard let tomorrow = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: now)) else { return next }
-        return min(next, tomorrow)
-    }
-}
-
-/// One line per timeline and snapshot macOS asks the extension for, in the
-/// App Group's `widget-refreshes.log` (`WidgetRefreshLog`): the only record of
-/// which of the app's reload requests WidgetKit granted, and when. This
-/// process's stderr reaches no log anyone reads. Off while the clock is
-/// pinned for the README screenshots, whose timelines are not the user's.
-///
-/// Each line carries `ms`, how long the provider took to build its entry:
-/// call `begin()` first thing in a provider and pass the result as `since`.
-/// A monotonic clock, so a wall-clock change mid-build cannot give a negative.
-enum WidgetRefreshRecord {
-    static func begin() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
-
-    private static func elapsedMs(since: UInt64) -> Int {
-        Int((DispatchTime.now().uptimeNanoseconds &- since) / 1_000_000)
-    }
-
-    static func timeline(_ kind: String, _ context: TimelineProviderContext, next: Date, since: UInt64) {
-        guard PacerClock.pinned == nil else { return }
-        WidgetRefreshLog.record(.timeline, kind: kind, family: "\(context.family)", next: next,
-                                ms: elapsedMs(since: since))
-    }
-
-    static func snapshot(_ kind: String, _ context: TimelineProviderContext, since: UInt64) {
-        guard PacerClock.pinned == nil else { return }
-        WidgetRefreshLog.record(.snapshot, kind: kind, family: "\(context.family)", next: nil,
-                                ms: elapsedMs(since: since))
-    }
-}
-
 /// `0.6h` → `36m`, `6500s` → `1h 48m`. Used by elapsed/remaining
 /// captions in widgets where space rules out a long format. Stays
 /// widget-local because the dashboard doesn't have a parallel

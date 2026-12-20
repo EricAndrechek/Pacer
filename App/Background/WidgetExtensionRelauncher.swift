@@ -20,15 +20,15 @@ import PacerCore
 /// host to a new build, the extension stayed on its pre-update PID, and
 /// a full OAuth-poll → `reloadTimelines` cycle did **not** revive it.
 /// Only terminating the process made `chronod` relaunch it from the
-/// fresh bundle — at which point its `getTimeline` re-read the shared
-/// store and rendered current data. So `reloadTimelines` alone is not a
+/// fresh bundle — at which point its `getTimeline` read and rendered
+/// current data. So `reloadTimelines` alone is not a
 /// fix; the orphan must actually be killed.
 ///
 /// **What this does.** On launch, if the host's `CFBundleVersion`
 /// differs from the build recorded on the previous launch, the bundle
 /// was just replaced — terminate any running extension process so
 /// `chronod` relaunches it from the current bundle on the next render.
-/// The extension is stateless (reads only the shared App Group store),
+/// The extension is stateless (it only reads the widgets' file),
 /// so an unconditional kill is safe.
 ///
 /// Keyed on the build number, this fires exactly once per update and is

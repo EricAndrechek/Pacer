@@ -1,12 +1,10 @@
 import WidgetKit
 import SwiftUI
-import SwiftData
 import PacerCore
 import PacerUI
 
-/// "What am I burning right now" widget. Pulls the most-recent
-/// `SessionInfo` (sorted desc by lastSeenAt) and surfaces project name,
-/// cumulative tokens/cost, and top model. The other widgets are
+/// "What am I burning right now" widget. Takes the session that was used last
+/// and surfaces project name, cumulative tokens/cost, and top model. The other widgets are
 /// aggregate views; this one is the real-time pulse you'd want on a
 /// glanceable surface while actively coding.
 ///
@@ -17,85 +15,30 @@ import PacerUI
 
 struct LiveSessionEntry: TimelineEntry {
     let date: Date
-    let session: SessionView?
-
-    struct SessionView {
-        let projectDisplayName: String
-        let totalTokens: Int64
-        let costUSD: Double
-        let topModel: String
-        let firstSeenAt: Date
-        let lastSeenAt: Date
-        var elapsedSeconds: TimeInterval { lastSeenAt.timeIntervalSince(firstSeenAt) }
-    }
+    let session: WidgetFile.Session?
 }
 
 struct LiveSessionProvider: TimelineProvider {
     func placeholder(in context: Context) -> LiveSessionEntry {
-        LiveSessionEntry(
-            date: PacerClock.now,
-            session: .init(
-                projectDisplayName: "Pacer",
-                totalTokens: 142_300,
-                costUSD: 4.12,
-                topModel: "sonnet-4-6",
-                firstSeenAt: PacerClock.now.addingTimeInterval(-38 * 60),
-                lastSeenAt: PacerClock.now.addingTimeInterval(-30)
-            )
-        )
+        let now = PacerClock.now
+        return LiveSessionEntry(date: now, session: WidgetUsage(.invented(at: now), account: nil, at: now).session)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (LiveSessionEntry) -> Void) {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry()
-        WidgetRefreshRecord.snapshot(WidgetKinds.liveSession, context, since: began)
-        completion(entry)
+        let drawing = WidgetDrawing()
+        let session = drawing.usage(at: drawing.now).session
+        completion(drawing.snapshot(of: WidgetKinds.liveSession, context) {
+            LiveSessionEntry(date: $0, session: session)
+        })
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<LiveSessionEntry>) -> Void) {
-        let began = WidgetRefreshRecord.begin()
-        let entry = currentEntry()
-        let nextRefresh = PacerClock.now.addingTimeInterval(300)
-        WidgetRefreshRecord.timeline(WidgetKinds.liveSession, context, next: nextRefresh, since: began)
-        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
-    }
-
-    private func currentEntry() -> LiveSessionEntry {
-        do {
-            let container = try PacerStore.sharedModelContainer()
-            let context = ModelContext(container)
-            // Follows the window's account scope: the most recent session
-            // *in that scope*, not the most recent overall.
-            let rows: [SessionRow]
-            if let acct = UsageScope.storedAccountId {
-                var d = FetchDescriptor<AccountSessionInfo>(
-                    predicate: #Predicate<AccountSessionInfo> { $0.accountId == acct },
-                    sortBy: [SortDescriptor(\.lastSeenAt, order: .reverse)])
-                d.fetchLimit = 1
-                rows = try context.fetch(d).map(\.sessionRow)
-            } else {
-                var d = FetchDescriptor<SessionInfo>(
-                    sortBy: [SortDescriptor(\.lastSeenAt, order: .reverse)])
-                d.fetchLimit = 1
-                rows = try context.fetch(d).map(\.sessionRow)
-            }
-            guard let s = rows.first else {
-                return LiveSessionEntry(date: PacerClock.now, session: nil)
-            }
-            return LiveSessionEntry(
-                date: PacerClock.now,
-                session: .init(
-                    projectDisplayName: pacerShortPath(s.projectPath),
-                    totalTokens: s.tokens.all,
-                    costUSD: s.cumulativeCostUSD,
-                    topModel: s.topModel,
-                    firstSeenAt: s.firstSeenAt,
-                    lastSeenAt: s.lastSeenAt
-                )
-            )
-        } catch {
-            return LiveSessionEntry(date: PacerClock.now, session: nil)
-        }
+        let drawing = WidgetDrawing()
+        let usage = drawing.usage(at: drawing.now)
+        // It is recent and then idle some time later, without any news.
+        completion(drawing.timeline(of: WidgetKinds.liveSession, context, again: 300, changes: usage.sessionChanges) {
+            LiveSessionEntry(date: $0, session: usage.session)
+        })
     }
 }
 
@@ -103,10 +46,12 @@ struct LiveSessionProvider: TimelineProvider {
 
 struct LiveSessionWidgetView: View {
     let entry: LiveSessionEntry
+    /// For a render off-screen, where the environment has none.
+    var forcedFamily: WidgetFamily? = nil
     @Environment(\.widgetFamily) private var family
 
     var body: some View {
-        switch family {
+        switch forcedFamily ?? family {
         case .systemSmall: small
         default:           medium
         }
@@ -120,7 +65,7 @@ struct LiveSessionWidgetView: View {
                 Spacer(minLength: 6)
                 // Project name as the second-tier hero — distinctive
                 // info even when totals are quiet.
-                Text(s.projectDisplayName)
+                Text(s.project ?? "(unknown)")
                     .font(.system(size: 17, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -150,14 +95,14 @@ struct LiveSessionWidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             titleBar
             if let s = entry.session {
-                Text(s.projectDisplayName)
+                Text(s.project ?? "(unknown)")
                     .font(.system(size: 16, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(alignment: .firstTextBaseline, spacing: 14) {
                     statColumn(
                         value: pacerCost(s.costUSD),
-                        label: s.topModel.isEmpty ? "session" : pacerModelDisplayName(s.topModel)
+                        label: s.model.map(pacerModelDisplayName) ?? "session"
                     )
                     Divider().frame(height: 30)
                     statColumn(
@@ -193,7 +138,7 @@ struct LiveSessionWidgetView: View {
 
     @ViewBuilder
     private var titleBar: some View {
-        let activity = entry.session.map { LiveSessionActivity.from(lastSeen: $0.lastSeenAt) }
+        let activity = entry.session.map { LiveSessionActivity.from(lastSeen: $0.lastActiveAt, now: entry.date) }
         WidgetTitleBar(
             title: "SESSION",
             dotColor: activity?.color
@@ -207,17 +152,17 @@ struct LiveSessionWidgetView: View {
     }
 
     @ViewBuilder
-    private func smallFooter(for s: LiveSessionEntry.SessionView) -> some View {
-        let activity = LiveSessionActivity.from(lastSeen: s.lastSeenAt)
+    private func smallFooter(for s: WidgetFile.Session) -> some View {
+        let activity = LiveSessionActivity.from(lastSeen: s.lastActiveAt, now: entry.date)
         switch activity {
         case .active:
-            Text("\(formatDurationShort(s.elapsedSeconds)) elapsed")
+            Text("\(formatDurationShort(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
         case .recent, .idle:
             // Keeps itself current between timeline refreshes (#318).
-            Text("seen \(PacerReadAge.widgetText(s.lastSeenAt))")
+            Text("seen \(PacerReadAge.widgetText(s.lastActiveAt))")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -225,19 +170,19 @@ struct LiveSessionWidgetView: View {
     }
 
     @ViewBuilder
-    private func mediumFooter(for s: LiveSessionEntry.SessionView) -> some View {
-        let activity = LiveSessionActivity.from(lastSeen: s.lastSeenAt)
+    private func mediumFooter(for s: WidgetFile.Session) -> some View {
+        let activity = LiveSessionActivity.from(lastSeen: s.lastActiveAt, now: entry.date)
         HStack(spacing: 8) {
             switch activity {
             case .active:
-                Text("\(formatDurationShort(s.elapsedSeconds)) elapsed")
+                Text("\(formatDurationShort(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
             case .recent, .idle:
-                Text("last seen \(PacerReadAge.widgetText(s.lastSeenAt))")
+                Text("last seen \(PacerReadAge.widgetText(s.lastActiveAt))")
             }
             Spacer()
             // Show the started-at clock time on medium so the user
             // can place the session in their day.
-            Text(s.firstSeenAt, style: .time)
+            Text(s.firstActiveAt, style: .time)
                 .foregroundStyle(.tertiary)
         }
         .font(.caption2)

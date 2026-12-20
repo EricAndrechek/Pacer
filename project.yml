@@ -105,10 +105,15 @@ targets:
           # Still on the old store, and so not built: each stays where it is until the package
           # that rewrites it takes its line off this list, which then is gone
           # (docs/mac-app-design.md, "The order of work").
-          - "Background/WidgetExtensionRelauncher.swift"    # widgets
-          - "Background/WidgetRefreshCoordinator.swift"     # widgets
           - "Background/ScreenshotMode.swift"               # pictures
           - "Telemetry/DailyCheckIn.swift"                  # telemetry
+      # The widgets' views, for what draws them off-screen: `make render-live PAGES=widgets` and
+      # the README's pictures. Without the extension's own entry.
+      - path: Widgets
+        excludes:
+          - "Info.plist"
+          - "PacerWidgets.entitlements"
+          - "PacerWidgetsBundle.swift"
       # The engine (docs/mac-app-design.md): the Rust program from core/, which
       # `make vendor` builds (bin/build-pacerd.sh), and how macOS runs it at
       # login (BackgroundAgent). bin/sign-app.sh signs it by the app's own
@@ -241,7 +246,7 @@ targets:
         product: Sparkle
       - package: Sentry
         product: Sentry
-      # `- target: PacerWidgets` comes back with the package that rewrites the widgets.
+      - target: PacerWidgets
 
   PacerWidgets:
     type: app-extension

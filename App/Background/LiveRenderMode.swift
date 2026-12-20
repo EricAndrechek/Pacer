@@ -44,6 +44,8 @@ enum LiveRenderMode {
         case settings
         /// The window that sets Pacer up and the banner at the top of the dashboard, in each state.
         case setup
+        /// Every widget in every size.
+        case widgets
         /// The pictures of the pace charts that can be shared.
         case share
     }
@@ -168,6 +170,9 @@ enum LiveRenderMode {
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         case .settings:
             Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4600)))
+        case .widgets:
+            Picture(name: "", width: WidgetsRender.width, isAlsoLight: true,
+                    view: AnyView(WidgetsRender.sheet(account: UsageScope.shared.accountId)))
         case .share:
             Picture(name: "", width: 700, isAlsoLight: true, view: AnyView(await ShareRender.current()))
         }
@@ -204,6 +209,7 @@ enum LiveRenderMode {
         case .projectSheets: ProjectsRender.sheets.map {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
         }
+        case .widgets: WidgetsRender.states.map { Picture(name: $0.name, width: WidgetsRender.width, view: $0.view) }
         }
     }
 

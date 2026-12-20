@@ -14,6 +14,7 @@
 #                        what that cost. make: HOLD=
 #   PACER_RENDER_SETTINGS settings for this run only, which it does not keep:
 #                        `pacer.models.grouping=family pacer.history.range=7d`. make: SETTINGS=
+#   PACER_WIDGET_FILE    what the widgets are drawn from; the one that bin/dev-invented.py names
 #   PACER_SOCKET         another daemon than this Mac's own. Nothing is ever written to either.
 #
 # A build that nobody signed may not read Pacer's settings, and macOS would ask the person at the
