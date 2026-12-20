@@ -165,7 +165,7 @@ enum LiveRenderMode {
         case .project:
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
         case .settings:
-            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4200)))
+            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 4600)))
         }
     }
 

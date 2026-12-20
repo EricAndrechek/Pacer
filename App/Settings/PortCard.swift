@@ -19,7 +19,7 @@ struct PortCard: View {
     @State private var token = ""
     @State private var tokenTrouble: String?
 
-    private static let paths = ["/v1/snapshot", "/v1/accounts", "/v1/session", "/v1/limits/history", "/metrics", "/v1/changes"]
+    private static let paths = ["/v1/snapshot", "/v1/accounts", "/v1/session", "/v1/limits/history", "/metrics", "/v1/stream"]
 
     var body: some View {
         let now = read.value
@@ -103,7 +103,7 @@ struct PortCard: View {
         }, footer: {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Exposes the same data the dashboard shows over local HTTP, so third-party apps (Stream Deck, scripts) and observability scrapers can read it without parsing Claude's logs themselves. Off by default; bound to loopback unless you widen the address.")
-                Text("`GET /v1/snapshot` full JSON · `GET /metrics` Prometheus (point Grafana Alloy here) · `GET /v1/changes` Server-Sent Events · `GET /healthz` liveness")
+                Text("`GET /v1/snapshot` full JSON · `GET /metrics` Prometheus (point Grafana Alloy here) · `GET /v1/stream` Server-Sent Events · `GET /healthz` liveness")
                     .padding(.top, 2)
                 Text("`GET /v1/accounts` lists accounts. `/v1/usage/daily` and `/v1/usage/models` report every account unless you pass `?account=<id>`; the dashboard's scope switcher does not affect them.")
                 Text("`GET /v1/limits/history?hours=24&bucket=15m` is every window's utilization over time, with a cycle index so a reset is never read as a slope.")

@@ -79,7 +79,10 @@ struct ClaudeSkillCard: View {
 
 /// Puts `pacer` on the PATH, and takes it away.
 struct CommandLineCard: View {
-    @State private var state: CommandLink.State?
+    /// For a picture, where nothing of this Mac is looked at.
+    var sample: CommandLink.State?
+
+    @State private var found: CommandLink.State?
     @State private var failure: String?
     @State private var isBusy = false
     /// What waits on the heads-up before macOS's password dialog.
@@ -91,6 +94,8 @@ struct CommandLineCard: View {
     }
 
     private let link = CommandLink.ofTheApp()
+
+    private var state: CommandLink.State? { sample ?? found }
 
     var body: some View {
         PacerCard("Command line", content: {
@@ -122,7 +127,7 @@ struct CommandLineCard: View {
                     .textSelection(.enabled)
             }
         })
-        .onReturn { state = link.state() }
+        .onReturn { if !LaunchMode.isDiagnosticRun { found = link.state() } }
         // macOS's dialog for a privileged script says it cannot verify the script is free of
         // malware, for any app that runs one (VS Code's "Install 'code' command" included). Said
         // here first, so it is expected rather than alarming.
@@ -167,7 +172,7 @@ struct CommandLineCard: View {
                 failure = (error as? SetupTrouble)?.sentence ?? error.localizedDescription
             }
             isBusy = false
-            state = link.state()
+            found = link.state()
         }
     }
 }

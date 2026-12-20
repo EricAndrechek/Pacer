@@ -157,7 +157,9 @@ public struct SetupScreen: Equatable, Sendable {
             case 0: progress == nil ? "You can change all of this later in Settings." : "Nothing needs you."
             case 1: "One thing needs you."
             case 2: "Two things need you."
-            default: "\(open) things need you."
+            case 3: "Three things need you."
+            case 4: "Four things need you."
+            default: "Five things need you."
             }
         }
     }

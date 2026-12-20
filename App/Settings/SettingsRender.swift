@@ -21,6 +21,7 @@ struct SettingsRender: View {
             SourcesCard(sample: Self.sources)
             ClaudeSkillCard(sample: Self.skill)
             StorageCard(sample: Self.store)
+            CommandLineCard(sample: .on)
         }
         .padding(20)
         .background(Color(nsColor: .windowBackgroundColor))

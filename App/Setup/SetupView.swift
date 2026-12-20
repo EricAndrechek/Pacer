@@ -37,6 +37,14 @@ struct SetupView: View {
         .padding(.top, 10)
         .padding(.bottom, 20)
         .frame(width: Self.size.width, height: Self.size.height)
+        // Up to the window's edge, under its title bar.
+        .background(Self.surface)
+    }
+
+    /// Darker than the card on it. From macOS 26 on a window's own color is the card's.
+    static var surface: Color {
+        if #available(macOS 26, *) { return Color(nsColor: .underPageBackgroundColor) }
+        return Color(nsColor: .windowBackgroundColor)
     }
 
     private var heading: some View {

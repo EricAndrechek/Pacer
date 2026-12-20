@@ -35,7 +35,7 @@ struct StartupCard: View {
                 TroubleLine(text: trouble)
                 HStack {
                     Spacer(minLength: 8)
-                    Button("Set Up Pacer Again…") { openWindow(id: SetupWindow.id) }
+                    Button(SetupSession.shared.state == .done ? "Set Up Pacer Again…" : "Set Up Pacer…") { openWindow(id: SetupWindow.id) }
                         .pacerDenseControl()
                 }
             }

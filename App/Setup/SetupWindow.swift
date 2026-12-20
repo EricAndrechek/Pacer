@@ -58,8 +58,9 @@ final class SetupSession {
 
     /// Nil until the window was open.
     private(set) var run: SetupRun?
-    /// For whoever draws it. What is kept is read once, as only this changes it.
-    private(set) var state = SetupState.now()
+    /// For whoever draws it. What is kept is read once, as only this changes it. Pictures are of a
+    /// Pacer that is set up.
+    private(set) var state = LaunchMode.isDiagnosticRun ? .done : SetupState.now()
 
     /// The window was opened. Things can have changed since it was open last.
     func begin() {

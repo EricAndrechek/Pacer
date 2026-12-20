@@ -87,7 +87,7 @@ struct SetupScreenTests {
         let failed = [SetupPart.command: "It needs your password once."]
         let screen = SetupScreen(stage: .done, choices: .usual, found: found, failed: failed, progress: progress)
         #expect(screen.title == "Almost done")
-        #expect(screen.subtitle == "3 things need you.")
+        #expect(screen.subtitle == "Three things need you.")
         #expect(screen.rows.filter(\.needsYou).map(\.mark) ==
                 [.button(.openLoginItems), .button(.openNoticeSettings), .button(.tryAgain(.command))])
         #expect(screen.progress == progress)

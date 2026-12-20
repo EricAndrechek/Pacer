@@ -28,7 +28,7 @@ struct SetupRender: View {
             SetupView(screen: screen, isReady: true, changes: nil, actions: .init(
                 choose: { _, _ in }, press: { _ in }, setUp: {}, notNow: {}, openPacer: {}))
                 .padding(.top, 28)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(SetupView.surface)
         case .changes(let changes):
             SetupChangesView(changes: changes).background(Color(nsColor: .windowBackgroundColor))
         case .banner(let welcome):
