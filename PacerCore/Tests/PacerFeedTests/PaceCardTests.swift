@@ -236,6 +236,9 @@ import Testing
         let card = try await card([("Acme", [.week]), ("Globex", [old])], trouble: "refused").value
         #expect(card.accounts.map { $0.limits[0].isStale } == [false, true])
         #expect(card.accounts[1].limits[0].whyStale == "Anthropic is refusing to share this account's usage.")
+        // A quiet account is read every ten minutes, and that is nothing to point out.
+        let quiet = Window.week.with { $0.readAt = "15 19:44" }
+        #expect(try await self.card([("Acme", [.week]), ("Globex", [quiet])]).value.accounts[1].limits[0].isStale == false)
         // One alone can only be as old as it is.
         #expect(try await self.card([("Globex", [old])]).value.accounts[0].limits[0].isStale == false)
     }
