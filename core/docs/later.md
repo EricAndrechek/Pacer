@@ -143,4 +143,4 @@ from the facts, so it can change at any time and correct what came before.
 - **A daemon that a newer one should replace, from another place.** One that was installed
   twice, by the script and by Homebrew, has two programs. The older daemon then goes on and
   says that it stores nothing, and the newer one says that a daemon runs already.
-- **`pacer daemon` in a terminal** ends when it was replaced and is not started again.
+- **`pacer daemon` in a terminal** ends when it or its store was replaced and is not started again.

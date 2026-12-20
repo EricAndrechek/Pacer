@@ -26,6 +26,7 @@ struct World {
     clock: Arc<ManualClock>,
     folder: PathBuf,
     replaced: Arc<AtomicBool>,
+    store_is_gone: Arc<AtomicBool>,
     /// What it finds, in turn; the last one again and again.
     finds: Arc<Mutex<VecDeque<Looked>>>,
     looks: Arc<Mutex<Vec<i64>>>,
@@ -54,6 +55,7 @@ impl World {
             clock: Arc::new(ManualClock::at(UtcMs(NOW))),
             folder,
             replaced: Arc::default(),
+            store_is_gone: Arc::default(),
             finds: Arc::new(Mutex::new(finds.into_iter().collect())),
             looks: Arc::default(),
             said: Arc::default(),
@@ -86,10 +88,12 @@ impl World {
                 _ => finds.pop_front().unwrap(),
             }
         };
+        let store_is_gone = Arc::clone(&self.store_is_gone);
         let every = Duration::from_secs(6 * 60 * 60);
         let renew = Renew {
             is_replaced: Box::new(move || replaced.load(Relaxed)),
             look: Some(NowAndThen::new(every, self.file(), look)),
+            store: StoreIsGone::new(move || store_is_gone.load(Relaxed)),
         };
         Daemon { renew, hub }
     }
@@ -201,6 +205,27 @@ fn it_ends_when_it_was_replaced() {
     assert!(daemon.hub.bell.is_stopping());
     let said = world.said();
     assert!(said[0].starts_with("Another version of Pacer"), "{said:?}");
+    assert!(!daemon.goes_on());
+    assert_eq!(world.said(), [""; 0]);
+}
+
+#[test]
+fn it_ends_when_its_store_is_gone_for_good() {
+    let world = World::new([Looked::Answered(None)]);
+    let mut daemon = world.start();
+    // Moved and put back between two looks, again and again.
+    for is_gone in [false, true, false, true, false] {
+        world.store_is_gone.store(is_gone, Relaxed);
+        assert!(daemon.goes_on());
+    }
+    assert_eq!(world.said(), [""; 0]);
+    world.store_is_gone.store(true, Relaxed);
+    assert!(daemon.goes_on());
+    assert!(!daemon.hub.bell.is_stopping());
+    assert!(!daemon.goes_on());
+    assert!(daemon.hub.bell.is_stopping());
+    let said = world.said();
+    assert!(said[0].starts_with("The store was moved, "), "{said:?}");
     assert!(!daemon.goes_on());
     assert_eq!(world.said(), [""; 0]);
 }

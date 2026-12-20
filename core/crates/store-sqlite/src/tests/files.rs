@@ -131,6 +131,52 @@ fn a_store_in_the_place_of_one_that_was_moved_away_has_nothing_of_it() {
     drop((store, new, again));
 }
 
+/// What was open went on to be read, and what came was written into the other one under the
+/// name of this one.
+#[cfg(unix)]
+#[test]
+fn a_store_knows_when_another_lies_in_its_place() {
+    let folder = Folder::new();
+    let (store, _) = filled(&folder);
+    let path = file::path(folder.path());
+    let away = folder.path().join("moved");
+    assert!(!store.is_gone());
+    std::fs::rename(&path, &away).unwrap();
+    assert!(store.is_gone());
+    assert!(store.writer(WriterRole::Daemon).is_err());
+    assert!(!path.exists());
+    std::fs::rename(&away, &path).unwrap();
+    assert!(!store.is_gone());
+    assert!(store.writer(WriterRole::Daemon).is_ok());
+
+    // A copy that is put back is another file and the same store, so what comes is its own.
+    empty_the_log(&folder);
+    std::fs::copy(&path, &away).unwrap();
+    std::fs::rename(&away, &path).unwrap();
+    assert!(store.is_gone());
+    assert!(store.writer(WriterRole::Daemon).is_ok());
+
+    std::fs::rename(&path, &away).unwrap();
+    let new = SqliteStore::open(folder.path()).unwrap();
+    assert!(store.is_gone() && !new.is_gone());
+    let refused = store.writer(WriterRole::Daemon).err().unwrap().to_string();
+    assert!(refused.starts_with("writing to the store, as another one lies there now,"));
+    assert!(new.writer(WriterRole::Daemon).is_ok());
+
+    std::fs::remove_dir_all(folder.path()).unwrap();
+    assert!(store.is_gone() && new.is_gone());
+    assert!(new.writer(WriterRole::Daemon).is_err());
+    assert!(!folder.path().exists());
+}
+
+#[test]
+fn a_disk_with_room_is_not_full() {
+    let folder = Folder::new();
+    assert!(!file::has_no_room(folder.path()));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+    assert!(!file::has_no_room(&folder.path().join("none")));
+}
+
 #[cfg(unix)]
 #[test]
 fn only_its_owner_can_read_it() {
