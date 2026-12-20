@@ -90,6 +90,90 @@ fn without_a_terminal_it_only_shows() {
     assert_eq!(all(&home.path("")), before);
 }
 
+/// What it says to a program, and its exit code.
+fn told(home: &Home, words: &str) -> (Value, i32) {
+    let output = run(home, &format!("setup --json --no-service {words}"));
+    let said = String::from_utf8(output.stdout).unwrap();
+    let said = serde_json::from_str(&said).unwrap();
+    (said, output.status.code().unwrap())
+}
+
+#[test]
+fn a_program_hears_what_would_change_and_has_done_just_what_it_asks_for() {
+    let home = with_settings(SETTINGS);
+    let before = all(&home.path(""));
+    let (shown, code) = told(&home, "--limits --no-agents");
+    assert_eq!((code, all(&home.path(""))), (0, before));
+    let [change] = &shown["changes"].as_array().unwrap()[..] else {
+        panic!("{shown}");
+    };
+    assert_eq!(change["path"], "~/.claude/settings.json");
+    let adds = change["adds"].as_array().unwrap();
+    let plugin = "\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }";
+    assert!(adds.contains(&plugin.into()), "{change}");
+    assert_eq!(shown["limits"], serde_json::json!({ "on": false }));
+    assert!(shown["ownFiles"].is_string() && shown["done"].is_null());
+    assert_eq!(read(&settings(&home)), SETTINGS);
+
+    // The same words with `--yes` do that, and nothing else.
+    let (done, code) = told(&home, "--yes --limits --no-agents");
+    assert_eq!((code, &done["done"]["isAll"]), (0, &true.into()), "{done}");
+    assert_eq!(done["limits"]["on"], true);
+    assert_eq!(done["agents"]["on"], false);
+    assert_eq!(done["changes"], serde_json::json!([]));
+    assert!(!read(&settings(&home)).contains("pacer-agents"));
+    let changed = read(&settings(&home));
+    let (again, _) = told(&home, "--yes --limits --no-agents");
+    assert_eq!(again["done"]["isAll"], true);
+    assert_eq!(read(&settings(&home)), changed);
+}
+
+#[test]
+fn the_limits_can_be_left_out_and_had_again() {
+    let home = with_settings(SETTINGS);
+    let is_on = |home: &Home| {
+        let json: Value = serde_json::from_str(&read(&settings(home))).unwrap();
+        json["enabledPlugins"]["pacer-readings@pacer-local"].clone()
+    };
+    // Never there, and a setup that is not told otherwise goes on leaving it out.
+    text(&home, "setup --yes --no-service --no-limits");
+    assert_eq!(read(&settings(&home)), SETTINGS);
+    text(&home, YES);
+    assert_eq!(read(&settings(&home)), SETTINGS);
+
+    let (on, _) = told(&home, "--yes --limits");
+    assert_eq!(
+        (&on["limits"]["on"], is_on(&home)),
+        (&true.into(), true.into())
+    );
+    let (off, _) = told(&home, "--yes --no-limits");
+    assert_eq!(
+        (&off["limits"]["on"], is_on(&home)),
+        (&false.into(), false.into())
+    );
+    text(&home, YES);
+    assert_eq!(is_on(&home), false);
+    // Nor is it in the way that the file says `false` now.
+    told(&home, "--yes --limits");
+    assert_eq!(is_on(&home), true);
+
+    text(&home, REMOVE);
+    assert_eq!(read(&settings(&home)), SETTINGS);
+}
+
+#[test]
+fn a_program_hears_why_a_file_was_left_alone() {
+    let home = with_settings("{ // mine\n}\n");
+    let (said, code) = told(&home, "--yes --limits");
+    let [by_hand] = &said["byHand"].as_array().unwrap()[..] else {
+        panic!("{said}");
+    };
+    assert!(by_hand["why"].as_str().unwrap().contains("plain JSON"));
+    assert!(by_hand["adds"].as_str().unwrap().contains("pacer-readings"));
+    assert_eq!((code, &said["done"]["isAll"]), (2, &false.into()));
+    assert_eq!(said["limits"]["on"], false);
+}
+
 #[test]
 fn twice_is_once_and_removing_puts_every_byte_back() {
     let home = with_settings(SETTINGS);

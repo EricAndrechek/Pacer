@@ -253,6 +253,8 @@ impl Dice {
             resets: self.rarely(2, Self::at),
             at_end: self.pick(&[vec![], vec![AtEnd::Budget, AtEnd::Blocked]]),
             refusing: self.rarely(3, |dice| dice.throw(2) == 1),
+            binding: self.rarely(3, |dice| dice.throw(2) == 1),
+            severity: self.rarely(3, |_| "warning".to_owned()),
             extras: self.extras(&provider),
             provider,
         }
@@ -426,6 +428,7 @@ impl Dice {
             checkpoints: checkpoints.into_iter().collect(),
             gaps: gaps.into_iter().collect(),
             only_copy: false,
+            portion: None,
         }
     }
 

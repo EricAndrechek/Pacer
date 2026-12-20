@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pacer_domain::UtcMs;
 use serde::Serialize;
 
-use crate::{Moment, SCHEMA_VERSION, Understood, seconds_between};
+use crate::{Moment, SCHEMA_VERSION, Trouble, Understood, seconds_between};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,6 +45,16 @@ pub struct Window {
     pub identity: String,
     pub label: String,
     pub group: String,
+    /// From one reset to the next. Absent when nobody said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length_seconds: Option<i64>,
+    /// Whether the provider says that of all the account's limits this is the one that holds
+    /// it back now, and its own word for how full it is. Absent when only a session told of
+    /// the window, as that hears neither.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_active: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
     /// As it was last read. Everything that estimates is a field of its own.
     pub used_percent: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +139,9 @@ pub struct DataSource {
     pub last_sample_at: Option<Moment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub age_seconds: Option<i64>,
+    /// Why there may be no newer one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<Trouble>,
     /// Whether the forecasts in here are to be used. While it is false there are none,
     /// and their fields are absent.
     pub forecast_fresh: bool,

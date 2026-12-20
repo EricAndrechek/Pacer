@@ -29,6 +29,35 @@ and only what the person has just seen: a file that changed in between is not wr
 development also refuses to change anything outside the folder that `PACER_SETUP_ONLY_IN` names, so
 nobody's own Claude Code runs a build that is being tried out.
 
+## For a program that asks the person itself
+
+`pacer setup --json` says what there is and what it would change, and changes nothing. With `--yes` it
+does that and nothing else, and says how things are then. The Mac app's screen is made of this: it
+asks once for each switch, so it always says all of them (`--limits` or `--no-limits`, `--agents` or
+`--no-agents`). The exit codes are those without `--json`, but for 0 where it only looks. Where there
+is no answer at all, the reason is on stderr, as ever. Alerts are not part of it: whoever shows a screen
+asks the system itself and sets [`alerts.on`](settings.md#alerts).
+
+```json
+{"schemaVersion":1,"version":"0.1.0","claudeCode":"2.1.353",
+ "command":{"path":"/usr/local/bin/pacer","isThis":true},
+ "limits":{"on":false},"agents":{"on":false},
+ "changes":[{"path":"~/.claude/settings.json","adds":["\"enabledPlugins\": { \"pacer-readings@pacer-local\": true }"],"removes":[]}],
+ "byHand":[],"ownFiles":"~/Library/Application Support/pacer-core"}
+```
+
+| Field | |
+| --- | --- |
+| `claudeCode` | The version that was used here last. Absent where none ever was. |
+| `command` | The first `pacer` on the PATH, or else in the folders where the plugin for agents looks for one, and whether that is this program. Absent where there is none. |
+| `limits`, `agents` | Whether each plugin is `on`, and the `trouble` that keeps it from working or would, in a sentence. |
+| `changes[]` | What would be put into a settings file (`adds`, each entry as JSON, and `inFront` of the statusline's command) and taken out of it (`removes`). `linkTo` is where it really is, if `path` is a link. |
+| `byHand[]` | A file that is left alone, `why`, and all that is to be in it. |
+| `ownFiles` | The folder that Pacer's own files would be written to. Absent where they are there. |
+| `done` | Only with `--yes`. `isAll`: nothing is left to do for anybody. `failed[]` has what was not done: `about` (`settings`, `service` or `linger`), the `path` of a settings file, and `why`. |
+
+Paths below the home folder begin with `~`.
+
 ## Where setup works
 
 It refuses, in one line that says why and what to type, a data folder that is not the person's own,
@@ -93,6 +122,8 @@ How a settings file is changed:
   leaves the plugin as it is and says that there is one.
 - A plugin that the person turned off in their own settings (`"pacer-readings@pacer-local": false`)
   stays off, `--yes` or not; setup says so in a line, and `--remove` leaves the line as it was.
+  `--limits` is their word that they want it after all. `--no-limits` leaves the plugin out, or turns
+  it off where it is on, and so does every setup after that until `--limits`.
 - An older program does not put back what a newer one set up: setup stops and names `pacer update`.
   `--downgrade` does it on purpose.
 

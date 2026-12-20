@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
+use common::limits::{HOUR, World};
 use common::{Daemon, Home, OPUS, line, many};
 use serde_json::{Value, json};
 
@@ -63,6 +64,7 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
     let home = home();
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
+    daemon.wait_until_it_looked_for_logins();
     let before = daemon.json("/v1/settings")["revision"].as_u64().unwrap();
     let mut events = UnixStream::connect(&daemon.socket).unwrap();
     let request = format!("GET /v1/changes?since={before} HTTP/1.1\r\n\r\n");
@@ -72,14 +74,14 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
         let event = events.by_ref().find(|line| line.starts_with("data: "));
         serde_json::from_str(event.unwrap().strip_prefix("data: ").unwrap()).unwrap()
     };
-    assert_eq!(heard()["topics"], json!([]));
+    assert_eq!(heard()["topics"], json!(["limits"]));
 
     // Written as it is stored, whatever way it came.
     let set_to = set(&daemon, "alert.day_cost", &json!({ "usd": 30 }));
     assert_eq!(set_to["value"], json!({ "on": true, "usd": 30 }));
     assert!(set_to["saidAt"].is_string() && set_to["problem"].is_null());
     let news = heard();
-    assert_eq!(news["topics"], json!(["projects", "settings"]));
+    assert_eq!(news["topics"], json!(["accounts", "projects", "settings"]));
     assert!(news["revision"].as_u64().unwrap() <= set_to["revision"].as_u64().unwrap());
 
     // Taken back, what is the rule without it holds again.
@@ -128,6 +130,60 @@ fn what_makes_no_sense_changes_nothing_and_is_said() {
     let answer = daemon.ask(&asked("PUT", "/v1/snapshot", "true"));
     assert!(answer.contains("\r\nAllow: GET\r\n"), "{answer}");
     assert_eq!(daemon.json("/v1/settings")["settings"], before);
+}
+
+#[test]
+fn what_somebody_calls_an_account_goes_before_every_other_name() {
+    let mut world = World::new();
+    let resets = world.now + HOUR;
+    world.answer("s1", "acme-0001", 10, resets, &json!({}));
+    world.answer("s2", "acme-0002", 20, resets, &json!({}));
+    world.home.transcript("acme/s1.jsonl", &many(0..1));
+    let daemon = Daemon::start(&world.home);
+    daemon.wait_until_up_to_date();
+    let names = || {
+        let accounts = daemon.json("/v1/accounts");
+        let mut accounts = accounts["accounts"].as_array().unwrap().iter();
+        let account = accounts.find(|it| it["id"] == "acme-0001").unwrap();
+        let metrics = daemon.get("/metrics");
+        let its = "pacer_account_info{account=\"acme-0001\",name=\"";
+        let name = metrics.lines().find_map(|line| line.strip_prefix(its));
+        let name = name.unwrap().split('"').next().unwrap().to_owned();
+        [
+            account["label"].clone(),
+            account["displayName"].clone(),
+            name.into(),
+        ]
+    };
+    let usual = ["Account 0001"; 3].map(Value::from);
+    assert_eq!(names(), usual);
+
+    // As it is called in every answer, and so it comes back.
+    let given = set(
+        &daemon,
+        "account.name/acme-0001",
+        &json!({ "name": " Work " }),
+    );
+    assert_eq!(given["value"], json!({ "name": "Work" }));
+    assert_eq!(given["about"], json!(["acme-0001"]));
+    assert_eq!(names(), ["Work"; 3].map(Value::from));
+    // Numbers for servers of others have no address in them.
+    set(
+        &daemon,
+        "account.name/acme-0001",
+        &json!({ "name": "me@acme.test" }),
+    );
+    let [label, _, sent] = names();
+    assert_eq!(
+        (label, sent),
+        (json!("me@acme.test"), json!("Account 0001"))
+    );
+    let path = "/v1/settings/account.name/nobody";
+    let answer = daemon.ask(&asked("PUT", path, r#"{"name":"x"}"#));
+    assert_eq!(parts(&answer).0, 400, "{answer}");
+
+    daemon.ask(&asked("DELETE", "/v1/settings/account.name/acme-0001", ""));
+    assert_eq!(names(), usual);
 }
 
 #[test]

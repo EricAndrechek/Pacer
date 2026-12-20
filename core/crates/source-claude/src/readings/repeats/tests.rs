@@ -34,6 +34,8 @@ fn reading(at: i64, percent: u32, resets: Option<i64>) -> LimitReading {
         resets: resets.map(UtcMs),
         at_end: vec![],
         refusing: Some(false),
+        binding: None,
+        severity: None,
         extras: Extras::default(),
     }
 }
@@ -113,6 +115,8 @@ fn the_model_of_a_number_is_news_at_the_same_level() {
 fn a_refusal_at_the_same_level_is_news() {
     let refused = LimitReading {
         refusing: Some(true),
+        binding: None,
+        severity: None,
         ..reading(MINUTE, 100, None)
     };
     let taken = [reading(0, 100, None), refused];

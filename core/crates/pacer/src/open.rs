@@ -9,8 +9,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use pacer_api::{About, WindowName, WindowNames, source_name};
-use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::settings::SettingName;
 use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work};
 use pacer_platform_native::files::user;
@@ -127,6 +127,8 @@ pub struct Pacer {
     /// Where what Claude Code shows of the limits is left for Pacer. One of the sources
     /// above, unless there is no such folder yet and nobody waits for it.
     pub inbox: Arc<Inbox>,
+    /// The same as one of the sources above, for what only it can say.
+    pub transcripts: Arc<Transcripts>,
     rules: Rules,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
@@ -188,11 +190,9 @@ impl Pacer {
         if has_inbox {
             sources.push(inbox.clone());
         }
+        let transcripts = Arc::new(Transcripts::new(places(&here), store.id().clone()));
         if what != For::Limits {
-            sources.push(Arc::new(Transcripts::new(
-                places(&here),
-                store.id().clone(),
-            )));
+            sources.push(transcripts.clone());
         }
         let claude = Provider {
             id: pacer_source_claude::provider(),
@@ -206,6 +206,7 @@ impl Pacer {
             store: Arc::new(store),
             agents: vec![claude],
             inbox,
+            transcripts,
             rules,
             clock,
             folders: GitFolders::default(),
@@ -321,6 +322,7 @@ impl Pacer {
             zone: &zone(now),
             now,
             lag: None,
+            online: &LimitsOnline::default(),
             version: VERSION,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))

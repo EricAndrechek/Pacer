@@ -16,6 +16,7 @@ use pacer_ports::{
 
 use super::*;
 use crate::hub::Parts;
+use crate::online::LimitsOnline;
 use crate::testing::request;
 use crate::token::TokenFile;
 
@@ -78,6 +79,7 @@ impl UsageSource for Folder {
         }
         out(Batch {
             facts: self.facts.lock().unwrap().clone(),
+            portion: Some(Portion { files: 1, of: 1 }),
             ..Batch::default()
         })?;
         Ok(Pass {
@@ -251,6 +253,42 @@ fn what_changes_is_taken_in_and_told() {
         assert_eq!(world.folder.asked(), [None]);
     });
     assert_eq!(world.said(), [""; 0]);
+}
+
+/// It is in no store, so nothing else would tell of it.
+#[test]
+fn what_is_in_the_way_of_limits_is_told_once() {
+    let world = World::new();
+    let trouble = || world.hub.now().unwrap().snapshot.data_source.trouble;
+    assert_eq!(trouble(), None);
+    let news = world.hub.news();
+    for _ in 0..2 {
+        world.hub.limits_online(LimitsOnline::Off);
+        assert_eq!(trouble(), Some(pacer_api::Why::Off.into()));
+        assert_eq!(world.hub.news(), news + 1);
+    }
+    world
+        .hub
+        .limits_online(LimitsOnline::Of([(None, None)].into()));
+    assert_eq!(trouble(), None);
+}
+
+#[test]
+fn how_far_the_first_look_is_is_said_until_it_is_done() {
+    let world = World::new();
+    let now = || world.hub.store_now();
+    assert!(!now().is_read && now().reading.is_none());
+    let half = Reading { files: 3, of: 10 };
+    let hub = Arc::clone(&world.hub);
+    *world.folder.meanwhile.lock().unwrap() = Some(Box::new(move || hub.is_reading(half)));
+    world.hub.is_reading(Reading { files: 1, of: 10 });
+    assert_eq!(now().reading, Some(Reading { files: 1, of: 10 }));
+    world.follow(|following| following.look());
+    assert!(now().is_read);
+    assert_eq!(now().reading, None);
+    // What comes later is no history to wait for.
+    world.hub.is_reading(half);
+    assert_eq!(now().reading, None);
 }
 
 #[test]
@@ -631,8 +669,9 @@ fn what_somebody_sets_is_in_every_answer_once_they_hear_of_it() {
         told.try_recv().unwrap().unwrap();
         assert!(is_on(&world, &name) && !world.hub.bell.is_pausing());
         let topics = world.hub.changes_since(Some(revision)).topics;
-        // Two projects may have been made one.
-        assert_eq!(topics, [Changed::Projects, Changed::Settings]);
+        // Two projects may have been made one, and an account may have another name.
+        let changed = [Changed::Accounts, Changed::Projects, Changed::Settings];
+        assert_eq!(topics, changed);
         // Nothing of it is waiting to be taken in.
         assert_eq!(world.hub.bell.waiting_since(), None);
 

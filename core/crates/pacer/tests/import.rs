@@ -184,3 +184,49 @@ fn without_an_old_store_nothing_is_made() {
             .starts_with("pacer import mac-store")
     );
 }
+
+/// What a window shows of it, and what it waits for before it offers to delete the old store.
+#[test]
+fn the_daemon_says_how_an_import_went() {
+    let home = home("");
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let store = daemon.json("/v1/store");
+    assert_eq!(store["isRead"], true);
+    assert!(store["bytes"].as_u64().unwrap() > 4096, "{store}");
+    assert!(store["transcripts"]["files"].is_u64(), "{store}");
+    assert!(
+        store.get("import").is_none() && store.get("reading").is_none(),
+        "{store}"
+    );
+
+    home.text("import mac-store");
+    let import = &daemon.json("/v1/store")["import"];
+    assert_eq!(import["isWhole"], true, "{import}");
+    assert_eq!(import["version"], env!("CARGO_PKG_VERSION"));
+    assert!(import["endedAt"].as_str() >= import["beganAt"].as_str());
+    assert!(
+        import.get("doing").is_none() && import.get("trouble").is_none(),
+        "{import}"
+    );
+
+    // One that was killed: it neither ended nor runs.
+    let half = r#"{"version":"1.0.0","began":1772798400000,"doing":"Requests"}"#;
+    fs::write(home.data().join("import.json"), half).unwrap();
+    let import = &daemon.json("/v1/store")["import"];
+    assert_eq!(import["beganAt"], "2026-03-06T12:00:00Z");
+    assert!(
+        import.get("doing").is_none() && import.get("endedAt").is_none(),
+        "{import}"
+    );
+
+    fs::write(home.path(PLACE), "no store at all").unwrap();
+    assert_ne!(
+        home.run("import mac-store").status.code(),
+        Some(0),
+        "{import}"
+    );
+    let import = &daemon.json("/v1/store")["import"];
+    assert_eq!(import["isWhole"], false, "{import}");
+    assert!(import["trouble"].as_str().is_some(), "{import}");
+}

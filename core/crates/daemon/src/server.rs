@@ -9,7 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, TOKEN, frame, public_id, short_frame,
+    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame, public_id,
+    short_frame,
 };
 use pacer_ports::Revision;
 
@@ -49,7 +50,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, TOKEN]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN]);
     all
 }
 
@@ -229,6 +230,7 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             Ok(guest) if path == TOKEN && guest != Guest::Owner => Reply::text(403, ONLY_OWNER),
             Ok(Guest::Anybody) if is_private(path) => Reply::text(403, ONLY_PRIVATE),
             Ok(_) if path == TOKEN => token::answer(line, hub, &mut request),
+            Ok(_) if path == STORE => Reply::json(&hub.store_now()),
             Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
             Ok(_) if path == STREAM || path == CHANGES => {
                 // The door can be closed, or have another token, while somebody listens.
@@ -315,6 +317,9 @@ fn changes(
         }
         if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
             changes.topics.push(Changed::Settings);
+        }
+        if times.online != told.online && !changes.topics.contains(&Changed::Limits) {
+            changes.topics.push(Changed::Limits);
         }
         told = times;
         if is_first || !changes.topics.is_empty() {

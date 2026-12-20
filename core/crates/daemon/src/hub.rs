@@ -3,10 +3,13 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
-use pacer_api::{About, Changed, Changes, Port, Snapshot, Telemetry, WindowNames, seconds_between};
+use pacer_api::{
+    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, Snapshot, StoreNow,
+    Telemetry, Transcripts, WindowNames, seconds_between,
+};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
@@ -16,6 +19,7 @@ use serde_json::Value;
 use crate::answers::Answers;
 use crate::bell::Bell;
 use crate::keep::Keep;
+use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
 
@@ -49,6 +53,19 @@ pub struct Parts {
     pub say: Box<dyn Fn(&str) + Send + Sync>,
 }
 
+/// Looks at them, and at what takes longer only once everything is read: until then it is asked
+/// every second.
+pub type LookOnDisk = Box<dyn Fn(bool) -> OnDisk + Send + Sync>;
+
+/// What only files say, for `/v1/store`.
+#[derive(Debug, Default)]
+pub struct OnDisk {
+    /// The store with what belongs to it.
+    pub bytes: u64,
+    pub transcripts: Option<Transcripts>,
+    pub import: Option<Import>,
+}
+
 pub struct Hub {
     parts: Parts,
     pub bell: Bell,
@@ -56,6 +73,7 @@ pub struct Hub {
     state: Mutex<State>,
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
+    on_disk: OnceLock<LookOnDisk>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -68,6 +86,8 @@ pub(crate) struct Times {
     pub news: u64,
     /// The widgets' file was written. Never where nobody asked for one.
     pub widgets: u64,
+    /// Something else is in the way of asking for limits, or nothing is now.
+    pub online: u64,
     /// Another door, another token, or no door any more.
     pub port: u64,
 }
@@ -85,7 +105,10 @@ struct State {
     folders_left: usize,
     /// Everything that was there when this daemon began was looked at.
     read_all: bool,
+    /// Until then.
+    reading: Option<Reading>,
     telemetry: Option<Telemetry>,
+    online: Arc<LimitsOnline>,
     notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
     /// followed.
@@ -117,8 +140,8 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
         Topic::Accounts => &[Changed::Accounts],
         // A project of another machine can be called by that one's name.
         Topic::Machines => &[Changed::Projects],
-        // Somebody may have said that two projects are one.
-        Topic::Settings => &[Changed::Settings, Changed::Projects],
+        // Somebody may have said that two projects are one, or what they call an account.
+        Topic::Settings => &[Changed::Settings, Changed::Projects, Changed::Accounts],
         Topic::Gaps => &[Changed::Gaps],
         // Every request names its folder. It is news once that was looked at.
         Topic::Folders => &[],
@@ -138,6 +161,7 @@ impl Hub {
             state: Mutex::default(),
             told: Condvar::new(),
             snapshot: Mutex::new(None),
+            on_disk: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -217,6 +241,7 @@ impl Hub {
         let mut state = self.state();
         if !state.read_all {
             state.read_all = true;
+            state.reading = None;
             state.times.news += 1;
             self.told.notify_all();
         }
@@ -224,6 +249,35 @@ impl Hub {
 
     pub(crate) fn read_all(&self) -> bool {
         self.state().read_all
+    }
+
+    /// How far the first look is, which is no news to anybody but who asks.
+    pub(crate) fn is_reading(&self, reading: Reading) {
+        let mut state = self.state();
+        if !state.read_all {
+            state.reading = Some(reading);
+        }
+    }
+
+    /// Who knows what the store takes on the disk. Said once, before anybody asks.
+    pub fn on_disk(&self, look: LookOnDisk) {
+        let _ = self.on_disk.set(look);
+    }
+
+    pub(crate) fn store_now(&self) -> StoreNow {
+        let is_read = self.state().read_all;
+        let on_disk = self.on_disk.get().map(|look| look(is_read));
+        let on_disk = on_disk.unwrap_or_default();
+        let state = self.state();
+        StoreNow {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.clock().now()),
+            bytes: on_disk.bytes,
+            transcripts: on_disk.transcripts,
+            is_read: state.read_all,
+            reading: state.reading,
+            import: on_disk.import,
+        }
     }
 
     /// What answers of revision `since` can be wrong about by now: everything, when that is
@@ -275,6 +329,22 @@ impl Hub {
     /// The widgets' file was written again. No answer is different for that.
     pub(crate) fn widgets_changed(&self) {
         self.state().times.widgets += 1;
+        self.told.notify_all();
+    }
+
+    /// How it stands with asking for limits, from whoever does.
+    pub fn limits_online(&self, online: LimitsOnline) {
+        let mut state = self.state();
+        if *state.online == online {
+            return;
+        }
+        state.online = Arc::new(online);
+        state.times.online += 1;
+        state.times.news += 1;
+        drop(state);
+        // The store is the same, and this is in the snapshot. Whoever makes one now holds it
+        // until it is done, and has read what was there before.
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.told.notify_all();
     }
 
@@ -369,6 +439,7 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        let online = Arc::clone(&self.state().online);
         ask(&Answers {
             store: self.parts.store.as_ref(),
             names: &self.parts.names,
@@ -376,6 +447,7 @@ impl Hub {
             zone: &(self.parts.zone)(now),
             now,
             lag: self.lag(now),
+            online: &online,
             version: &self.parts.about.version,
         })
     }
