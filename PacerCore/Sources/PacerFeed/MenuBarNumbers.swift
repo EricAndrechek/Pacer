@@ -141,7 +141,7 @@ public extension Snapshot.Limits {
                 displayName: isScoped ? pacerModelDisplayName(window.label) : MenuBarWindows.name(of: window.identity),
                 usedPercentage: window.usedPercent, sampledAt: window.sampledAt, resetsAt: window.resetsAt,
                 duration: window.lengthSeconds.map(TimeInterval.init) ?? MenuBarWindows.duration(group: window.group),
-                group: window.group, isScoped: isScoped)
+                group: window.group, isScoped: isScoped, isActive: window.isActive == true)
         }
         // Every plan has a week, so one without it was not read yet. One with a week and no
         // session has no such limit, as Ultra.

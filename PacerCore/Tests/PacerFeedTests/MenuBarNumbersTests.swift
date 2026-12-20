@@ -31,10 +31,11 @@ import Testing
         """
     }
 
-    private static func window(_ identity: String, _ label: String, _ group: String, _ used: Double) -> String {
+    private static func window(_ identity: String, _ label: String, _ group: String, _ used: Double,
+                               isActive: Bool? = nil) -> String {
         """
         {"identity":"\(identity)","label":"\(label)","group":"\(group)","usedPercent":\(used),
-        "sampledAt":"2026-10-15T19:58:00Z"}
+        "sampledAt":"2026-10-15T19:58:00Z"\(isActive.map { #","isActive":\#($0)"# } ?? "")}
         """
     }
 
@@ -88,6 +89,18 @@ import Testing
         let told = Self.window("seven_day_overage_included|claude-fable-5|", "claude-fable-5", "weekly", 49)
         let byId = try await self.items(#""scoped":[\#(told)],"sevenDay":\#(week)"#)
         #expect(byId.last?.displayName == "Fable 5")
+    }
+
+    /// The dot beside the one of one model that binds now, as in 0.9: never beside the account's two,
+    /// whatever the server says of those, and not where only a session told of it.
+    @Test func ofThoseOfOneModelTheOneThatBindsIsMarked() async throws {
+        let fable = Self.window("weekly_scoped|Fable|", "Fable", "weekly", 49, isActive: true)
+        let opus = Self.window("weekly_scoped|Opus|", "Opus", "weekly", 20, isActive: false)
+        let told = Self.window("seven_day_overage_included|claude-sonnet-5|", "claude-sonnet-5", "weekly", 9)
+        let week = Self.window("seven_day", "7-day", "weekly", 12, isActive: true)
+        let items = try await items(#""scoped":[\#(fable),\#(opus),\#(told)],"sevenDay":\#(week)"#)
+        #expect(Dictionary(uniqueKeysWithValues: items.map { ($0.displayName, $0.isActive) })
+            == ["7-day": false, "Fable": true, "Opus": false, "Sonnet 5": false])
     }
 
     // MARK: - Today
