@@ -3,7 +3,7 @@ import Base from '../layouts/Base.astro';
 import { CCUSAGE_DIFFERENCES } from '../lib/compare';
 
 // Sourced from AGENTS.md ("Ground truth is the raw JSONL", the ccusage table,
-// correctness rules 1-7), README.md, docs/design.md (cost modes),
+// correctness rules 1-7), README.md,
 // PacerCore/Pricing/CuratedPriceHistory.swift and docs/release-notes.
 // The table is shared with /compare/ccusage/ (src/lib/compare.ts).
 const differences = CCUSAGE_DIFFERENCES;
@@ -31,8 +31,9 @@ const differences = CCUSAGE_DIFFERENCES;
           <code>CLAUDE_CONFIG_DIR</code> when you set it.
         </li>
         <li>
-          <strong>Rate limits</strong> come from Anthropic, asked with your Claude Code login every few minutes. Between
-          readings Pacer estimates from what you've spent since the last one, and marks the estimate with a decimal.
+          <strong>Rate limits</strong> are Anthropic's own numbers. Claude Code gets them with each answer, and a small
+          plugin passes them to Pacer. If you allow it, Pacer also asks Anthropic with your Claude Code login, every five to
+          ten minutes.
         </li>
         <li>
           <strong>Every request is kept.</strong> Totals can always be rebuilt from those raw records, so a fix to how
@@ -55,11 +56,6 @@ const differences = CCUSAGE_DIFFERENCES;
         <li>
           <strong>A broken line never stops a scan.</strong> The last line of a session that is still being written is
           often cut off. Pacer skips a line it can't read rather than stopping.
-        </li>
-        <li>
-          <strong>Pacer checks itself daily.</strong> Once a day it compares every request Claude Code answered with its
-          own records. Some calls never reach a transcript, such as "while you were away" recaps and conversation
-          compactions, and the check allows for those.
         </li>
       </ul>
     </section>
@@ -109,8 +105,7 @@ const differences = CCUSAGE_DIFFERENCES;
       <h2 id="pricing">Pricing</h2>
       <ul>
         <li>
-          <strong>Two ways to count cost.</strong> Use the cost Claude Code reports, or have Pacer price every request
-          from its tokens. Switch in Settings.
+          <strong>Every request is priced from its tokens,</strong> at the rate that was in effect when it was made.
         </li>
         <li>
           <strong>Rates</strong> come from public price catalogs, merged once and dated on our side so every Mac prices a
@@ -130,8 +125,8 @@ const differences = CCUSAGE_DIFFERENCES;
     </section>
 
     <p class="small muted">
-      The rules in full, with the tests that hold Pacer to them, are in the repo's
-      <a href="https://github.com/EricAndrechek/Pacer/blob/main/AGENTS.md" data-track="docs">AGENTS.md</a>.
+      The rules in full, and the code and tests that hold Pacer to them, are in the repo, from
+      <a href="https://github.com/EricAndrechek/Pacer/blob/main/core/README.md" data-track="docs">core/README.md</a> on.
     </p>
   </div>
 </Base>

@@ -1,16 +1,15 @@
-# Identity colors — design
+# Identity colors
 
-Status: **shipped.** How Pacer picks the color for a project or a model —
-the donut wedges, legend swatches, and membership dots. Lives in
-`PacerUI/CollectionColor.swift` (generation) and `PacerUI/PacerDonut.swift`
-(the shared chart + legend that consume it).
+How Pacer picks the color of a project or a model: the wedges of the donuts, the legends and the
+dots. It is in `PacerUI/CollectionColor.swift`, `PacerUI/ModelPalette.swift` and
+`PacerUI/PacerDonut.swift`.
 
 ## Goals, and the one we gave up
 
 A project/model color should be:
 
-1. **Stable** — survives a folder rename, a git-remote change, or a
-   leaderboard reshuffle. The same project is the same color tomorrow.
+1. **Stable** — survives a clone in another folder and a leaderboard
+   reshuffle. The same project is the same color tomorrow.
 2. **Pretty** — vivid and cohesive, not muddy; readable on light and dark.
 3. **Consistent** — one color per identity, *everywhere*: 7d or 90d,
    filtered by a collection or not, donut or dot.
@@ -22,19 +21,17 @@ visible, which breaks "same color everywhere." **We chose 1 + 2 + 3 and gave
 up a hard guarantee on 4.** See the decision below — it was deliberate;
 don't silently re-add de-collision.
 
-## Stability — the recorded seed
+## Stability: from what a project is
 
-Color is a pure function of a **frozen seed**, not the live path.
-`ProjectMeta.colorSeed` is recorded once by `ScanCoordinator` when a project
-is first seen: the **git origin's address** if the project has one (normalised,
-`GitRemoteAddress`: `git.example.com/acme/api`), else its canonical path. Seeds
-recorded by 0.9.22 and earlier hold the address as it was written and stay that
-way; only one that held a password, a token or an https username was rewritten,
-which changed that project's color once (#681). Hashing that (not the live path) is what makes the color
-survive a rename or a remote change. The same re-attribution pass that moves
-budgets on an alias merge moves `ProjectMeta` too, so a merged project keeps
-its color. Models need no DB record — their names are already stable; the
-seed is `pacerShortModel(name)`.
+A color is worked out from a piece of text and nothing else: for a project that text is its
+repository's address, else its folder, and for a model its short name. So it is the same on every
+screen and after every start, and nothing has to be stored. A project whose repository moves to
+another address gets another color. 0.9 wrote the text down when it first saw a project, so some
+projects have another color since 1.0.
+
+Anybody can have another one: `project.color/<project>` in the engine's settings, and for a collection
+the color somebody picked, goes before it. The app has no color picker for projects (the owner's
+decision: colors that nobody has to look after).
 
 ## Prettiness — the OKLCH "pretty ridge"
 
@@ -93,12 +90,3 @@ If distinctness ever becomes a hard requirement, the least-bad option is
 de-collision over the **full, stable project set** (view-independent), which
 keeps consistency — but it still can't beat the capacity wall, so it wasn't
 worth the complexity for the current app.
-
-## The shared donut
-
-`PacerDonut` (chart: ring + color pinning + hover highlight + a11y) and
-`PacerDonutLegendRow` (swatch + label + caller trailing) are the single home
-for every "share" card — Top projects, Token share, the dashboard per-model
-card, project detail, day detail. They used to be five copy-pasted blocks
-that drifted (three legends silently lost their color swatch). Callers own
-their hover state and legend trailing; the chart and the swatch live once.

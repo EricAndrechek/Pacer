@@ -1,5 +1,8 @@
 # Port spec: the round-1 winners in Pacer (Swift)
 
+Done in Pacer 0.9; the Swift it names is in the tag `v0.9.23`. Kept for the port
+to Rust.
+
 For the session that implements, inside Pacer, the forecasters the arena's
 first round picked. The app runs every top model for real, and each user's
 Pacer picks per meter from its own record (the engine's self-evaluation),

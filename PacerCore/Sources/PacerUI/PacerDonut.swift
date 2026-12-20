@@ -25,8 +25,6 @@ public struct PacerDonutSlice: Identifiable {
 ///
 /// Callers keep their own hover *state* and pass in the hovered slice `id`
 /// plus the angle-selection binding (``PacerShareDonut`` is one such caller).
-/// A legend, where a card has one, shares ``PacerDonutLegendRow`` so the
-/// color swatch is defined once.
 public struct PacerDonut: View {
     private let slices: [PacerDonutSlice]
     private let innerRatio: Double
@@ -80,43 +78,6 @@ public struct PacerDonut: View {
         .chartAngleSelection(value: $hoveredAngle)
         .accessibilityLabel(accessibilityLabelText)
         .accessibilityValue(accessibilityValueText)
-    }
-}
-
-/// A legend line for a ``PacerDonut``: color swatch + label on the left,
-/// caller-supplied trailing content (value, %, in/out…) on the right.
-/// Centralizing the swatch means a donut legend can't silently forget it —
-/// three of them had.
-public struct PacerDonutLegendRow<Trailing: View>: View {
-    private let color: Color
-    private let label: String
-    private let labelMaxWidth: CGFloat?
-    private let trailing: Trailing
-
-    public init(
-        color: Color,
-        label: String,
-        labelMaxWidth: CGFloat? = nil,
-        @ViewBuilder trailing: () -> Trailing
-    ) {
-        self.color = color
-        self.label = label
-        self.labelMaxWidth = labelMaxWidth
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .frame(maxWidth: labelMaxWidth, alignment: .leading)
-            Spacer(minLength: 8)
-            trailing
-        }
     }
 }
 

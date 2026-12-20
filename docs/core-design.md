@@ -1,8 +1,8 @@
 # Pacer core: one engine under every UI
 
-**Status: approved by the owner to build (2026-12-18).** Nothing here is built
-yet. Decisions marked **[decided]** are the owner's; change them only with
-him. Evidence: [`research/claude-code-data-sources.md`](research/claude-code-data-sources.md)
+**Status: approved by the owner to build (2026-12-18).** The Mac app has stood
+on it since 1.0 ([`mac-app-design.md`](mac-app-design.md)); what is next is in
+#682. Decisions marked **[decided]** are the owner's; change them only with him. Evidence: [`research/claude-code-data-sources.md`](research/claude-code-data-sources.md)
 (what Claude Code sends) and the macOS background-agent tests (results below).
 
 ## What changes, and why
@@ -282,8 +282,8 @@ are 132 KB; hourly, 551 KB.
 folder records, the machine id, the account link, the order rules. `domain` and
 the counting code have no operating system in them, and CI builds them for
 WebAssembly so it stays true. The hub, encryption and pairing are built later.
-[`ios-multidevice-sync.md`](ios-multidevice-sync.md) chose iCloud, which Linux
-cannot use. Credentials never sync. Stage 2 proves the shape: export from two
+iCloud was looked at first ([`research/iphone-and-icloud.md`](research/iphone-and-icloud.md)), but
+Linux cannot use it. Credentials never sync. Stage 2 proves the shape: export from two
 machines, import both in either order, twice, and get identical totals.
 
 Nothing is ever deleted from raw history unless the user asks.

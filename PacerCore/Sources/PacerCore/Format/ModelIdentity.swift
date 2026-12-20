@@ -137,13 +137,6 @@ public struct PacerModelIdentity: Equatable, Sendable {
         return "\(major)"
     }
 
-    /// Numeric rank for shading/sorting within a family (`major + minor/10`).
-    /// A bare flagship (no minor, e.g. `sonnet-5`) ranks as the `.0`.
-    public var versionRank: Double? {
-        guard let major else { return nil }
-        return Double(major) + Double(minor ?? 0) / 10.0
-    }
-
     /// Canonical `(family, major, minor)` for color placement — a bare major
     /// counts as minor `0` (so `Opus 4` and `Opus 4.0` place identically),
     /// even though `displayName` still renders "Opus 4". nil unless both the

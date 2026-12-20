@@ -1,10 +1,8 @@
 #!/bin/bash
 # Build, sign, notarize, and install Pacer for daily-driver dev use.
 #
-# This script builds + signs + notarizes the .app, replaces /Applications/
-# Pacer.app, and (idempotently) cleans up any leftover registration of the
-# Swift daemon that Pacer had long ago. Re-opens Pacer.app at the
-# end if it was running before the install.
+# This script builds + signs + notarizes the .app and replaces /Applications/
+# Pacer.app. Re-opens Pacer.app at the end if it was running before the install.
 #
 # Flags:
 #   --restore-app   Force re-opening Pacer.app at the end even if no
@@ -22,11 +20,6 @@ INSTALLED_APP="${INSTALL_DIR}/${APP_NAME}"
 # emits <ddp>/Build/Products/Debug). See the resolver below.
 BUILD_OUTPUT=""
 
-# Of the Swift daemon that Pacer had long ago, not of its engine
-# (com.ericandrechek.pacer.engine). Old installs may still have them.
-LEGACY_DEV_LABEL="com.ericandrechek.pacer.daemon.dev"
-LEGACY_SMAPP_LABEL="com.ericandrechek.pacer.daemon"
-LEGACY_DEV_PLIST="$HOME/Library/LaunchAgents/${LEGACY_DEV_LABEL}.plist"
 LOG_DIR="$HOME/Library/Logs/Pacer"
 
 RESTORE_APP=0
@@ -296,44 +289,11 @@ xcrun stapler staple "${BUILD_OUTPUT}" 2>&1 | tail -3
 xcrun stapler validate "${BUILD_OUTPUT}" 2>&1 | tail -1
 fi  # PACER_DEV_SKIP_NOTARIZE
 
-# 3a. Quit Pacer.app if running, capturing whether it was so we can
+# 3. Quit Pacer.app if running, capturing whether it was so we can
 #     re-open at the end.
 echo
 echo "==> Quitting any running Pacer.app GUI"
 APP_WAS_RUNNING="$("${REPO_ROOT}/bin/dev-quit-app.sh")"
-
-# 3b. Take away what is left of the old Swift daemon.
-echo
-echo "==> Cleaning up legacy daemon registration (if present)"
-bootout_label() {
-    local label="$1"
-    if launchctl print "gui/$(id -u)/${label}" >/dev/null 2>&1; then
-        launchctl bootout "gui/$(id -u)/${label}" 2>/dev/null || true
-        echo "    bootout: ${label}"
-    fi
-}
-bootout_label "${LEGACY_DEV_LABEL}"
-bootout_label "${LEGACY_SMAPP_LABEL}"
-
-if [ -f "${LEGACY_DEV_PLIST}" ]; then
-    rm -f "${LEGACY_DEV_PLIST}"
-    echo "    removed: ${LEGACY_DEV_PLIST}"
-fi
-
-# Kill any orphan daemon process that bootout couldn't reach (e.g. one
-# launched directly via the old `make daemon-fg` flow before this
-# refactor).
-DAEMON_PATH_REGEX='/Pacer\.app/Contents/Library/LaunchServices/PacerDaemon$'
-if pids="$(pgrep -f "${DAEMON_PATH_REGEX}" 2>/dev/null)" && [ -n "${pids}" ]; then
-    # shellcheck disable=SC2086 -- intentional word-split on PID list
-    kill -TERM ${pids} 2>/dev/null || true
-    sleep 2
-    if pids="$(pgrep -f "${DAEMON_PATH_REGEX}" 2>/dev/null)" && [ -n "${pids}" ]; then
-        # shellcheck disable=SC2086
-        kill -KILL ${pids} 2>/dev/null || true
-    fi
-    echo "    killed orphan daemon process(es)"
-fi
 
 # 4. Replace the installed app. /Applications is user-owned on macOS
 #    for non-system apps, and this script explicitly targets just the

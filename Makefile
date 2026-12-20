@@ -152,14 +152,13 @@ verify-tooltip:  ## THE ONE SCREEN-TOUCHING CHECK. Takes the cursor for ~4s — 
 screenshots:  ## The README's pictures, into docs/screenshots. Only on a runner of GitHub's: gh workflow run screenshots.yml --ref <branch> (docs/screenshots.md). Here: render-live STILL=1.
 	@bin/dev-screenshots.sh
 
-app: vendor  ## Signed Debug build of Pacer.app (output: Build/Build/Products/Debug/Pacer.app).
+app: vendor  ## Debug build of Pacer.app with the whole engine, not signed (Build/Products/Debug/Pacer.app). `make install` is the one that runs.
 	@bin/dev-seed-packages.sh
 	@bin/dev-generate.sh
 	@set -o pipefail; $(SLOT) $(BG) xcodebuild -project Pacer.xcodeproj -scheme Pacer -configuration Debug \
 		$$(bin/build-env.sh xcode-jobs) \
 		-destination 'platform=macOS' \
 		-derivedDataPath "$(REPO_ROOT)/Build" \
-		-allowProvisioningUpdates \
 		$$(bin/build-git-info.sh "$(REPO_ROOT)") \
 		build | (grep -E '(error:|warning:|FAILED|SUCCEEDED)' || true)
 	@bin/dev-generate.sh --sync
@@ -173,7 +172,7 @@ resolve-packages:  ## After editing a package pin in project.yml: regenerate, re
 # Install / uninstall
 # ------------------------------------------------------------------
 
-install: vendor  ## Build + sign + notarize + copy to /Applications. Cleans up legacy daemon registration. Quits and re-opens Pacer.app if it was running. Idempotent. CONFIGURATION=Release builds what users run.
+install: vendor  ## Build + sign + notarize + copy to /Applications. Quits and re-opens Pacer.app if it was running. Idempotent. CONFIGURATION=Release builds what users run.
 	@PACER_BUILD_CONFIGURATION="$(or $(CONFIGURATION),Debug)" $(REPO_ROOT)/bin/dev-install.sh
 
 uninstall:  ## Quit GUI + remove /Applications/Pacer.app + its engine's login agent. What Pacer stored and its logs stay.

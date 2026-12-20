@@ -84,10 +84,6 @@ public enum FeedRequestHeaders {
     /// to GitHub (a 302 to release-assets.githubusercontent.com): the ID and
     /// the rest must only ever reach our own site, so the delegate strips
     /// them from those requests.
-    public static func strippingPacerHeaders(_ headers: [String: String]) -> [String: String] {
-        headers.filter { !$0.key.lowercased().hasPrefix("x-pacer-") }
-    }
-
     public static func strip(_ request: NSMutableURLRequest) {
         for key in (request.allHTTPHeaderFields ?? [:]).keys where key.lowercased().hasPrefix("x-pacer-") {
             request.setValue(nil, forHTTPHeaderField: key)

@@ -266,7 +266,7 @@ export function aiCatalog(origin, { skillDescription, skillDigest }) {
         representativeQueries: [
           'how do I see my Claude Code rate limits in the menu bar',
           'track Claude Code token usage and cost on a Mac',
-          'will I hit my Claude Code limit before it resets',
+          'how much of my Claude Code weekly limit is left',
         ],
       },
       {

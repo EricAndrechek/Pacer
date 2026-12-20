@@ -4,9 +4,7 @@ import PacerCore
 // The sessions lists — Project detail's sessions and Day detail's sessions
 // on that day — in the shared usage table (#215 follow-up).
 //
-// They were the last hand-rolled table: a header row of `SortableColumnHeader`s
-// over `HoverRow`s, with its own sort, its own fonts and only two of the
-// numbers. Now a session is a row like a model or a project: the same header,
+// A session is a row like a model or a project: the same header,
 // sort, column menu and saved layout, and every token part and the Mix bar
 // one right-click away. A screen shows it as its own card
 // (`PacerTableCard`).

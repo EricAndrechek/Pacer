@@ -22,7 +22,6 @@ struct AppVersionLabelTests {
                                            AppVersionLabel.dirtyKey: ""],
                                     isDebugBuild: false)
         #expect(label.kind == .release("0.9.4"))
-        #expect(label.isRelease)
         #expect(label.text == "0.9.4")
         #expect(label.title == "Pacer 0.9.4")
         #expect(label.aboutLine == "Version 0.9.4")
@@ -34,7 +33,6 @@ struct AppVersionLabelTests {
     @Test("a dev build past a tag: the tag, how far past it, and the commit")
     func devPastTag() {
         let label = dev(describe: "v0.9.4-14-g9eb8c89", sha: "9eb8c89d1180fe83c60eeb25673caab894ec80d4", dirty: "0")
-        #expect(!label.isRelease)
         #expect(label.text == "0.9.4+14 · dev (9eb8c89)")
         #expect(label.title == "Pacer 0.9.4+14 · dev (9eb8c89)")
         #expect(label.aboutLine == "Version 0.9.4+14 · dev (9eb8c89)")

@@ -100,7 +100,7 @@ private struct DismissibleModalModifier<Item: Identifiable, ModalContent: View>:
                 // background fills. Wrapping in a ZStack with an
                 // explicit hit-positive `Rectangle()` underlay
                 // guarantees every point inside the modal's rounded
-                // rect absorbs taps; inner Buttons / HoverRows
+                // rect absorbs taps; inner Buttons
                 // continue to receive their clicks first because
                 // hit-testing picks the deepest hit-positive view.
                 ZStack {
