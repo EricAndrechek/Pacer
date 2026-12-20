@@ -68,6 +68,8 @@ struct Pages<'a> {
     to: UtcMs,
     /// Only these, unless there are none.
     wanted: BTreeSet<String>,
+    /// As in the question.
+    stretch: Option<i64>,
     first: Page,
     /// Of the readings so far.
     windows: RefCell<BTreeMap<String, WindowIs>>,
@@ -100,6 +102,7 @@ impl<'a> Pages<'a> {
                 from: from.unwrap_or(UtcMs(answers.now.0 - DAY_MS)),
                 to: to.unwrap_or(tomorrow).min(tomorrow),
                 wanted: question.windows.into_iter().collect(),
+                stretch: question.stretch,
                 first: Page::default(),
                 windows: RefCell::default(),
             };
@@ -112,8 +115,12 @@ impl<'a> Pages<'a> {
         let account = self.account.as_ref();
         let page = answers.store.readings(account, from..self.to, PAGE)?.value;
         let readings = page.readings.iter();
+        let mut readings: Vec<_> = readings.filter_map(|it| self.row(answers, it)).collect();
+        if let Some(seconds) = self.stretch {
+            drop_between(&mut readings, seconds * 1000);
+        }
         Ok(Page {
-            readings: readings.filter_map(|it| self.row(answers, it)).collect(),
+            readings,
             more_from: page.more_from,
         })
     }
@@ -169,6 +176,27 @@ impl<'a> Pages<'a> {
             windows: Windows(&self.windows),
         }
     }
+}
+
+/// Leaves out what is between two others of the same window, in height too, when all three are of
+/// one stretch of `length` ms. A line through the rest has every jump, fall and gap of all.
+fn drop_between(readings: &mut Vec<ReadingRow>, length: i64) {
+    let mut of_window: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (nth, reading) in readings.iter().enumerate() {
+        of_window.entry(&reading.window).or_default().push(nth);
+    }
+    let stretch = |nth: usize| readings[nth].at.0.0.div_euclid(length);
+    let level = |nth: usize| readings[nth].used_percent;
+    let mut is_between = vec![false; readings.len()];
+    for its in of_window.values() {
+        for three in its.windows(3) {
+            let [before, nth, after] = [three[0], three[1], three[2]];
+            is_between[nth] = stretch(before) == stretch(after)
+                && (level(before)..=level(after)).contains(&level(nth));
+        }
+    }
+    let mut is_between = is_between.into_iter();
+    readings.retain(|_| !is_between.next().unwrap_or_default());
 }
 
 /// Known once all readings are written.

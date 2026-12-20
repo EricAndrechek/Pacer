@@ -166,6 +166,13 @@ pub struct LimitReading {
     /// The provider said it is refusing requests over this limit right now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusing: Option<bool>,
+    /// Whether the provider says that of all the account's limits this is the one that holds
+    /// it back now. Only who lists them all says so, of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<bool>,
+    /// The provider's own word for how full it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub severity: Option<String>,
     #[serde(flatten)]
     pub extras: Extras,
 }
@@ -325,6 +332,7 @@ impl Kind for LimitReading {
             ("session", self.session.as_ref().map(SessionId::as_str)),
             ("login", self.login.as_ref().map(LoginId::as_str)),
             ("scope_of", self.scope_of.as_deref()),
+            ("severity", self.severity.as_deref()),
         ] {
             id.map_or(Ok(()), |id| named(field, id))?;
         }
@@ -406,6 +414,8 @@ pub(crate) mod tests {
             resets: None,
             at_end: vec![AtEnd::Budget, AtEnd::Blocked],
             refusing: None,
+            binding: None,
+            severity: None,
             extras: Extras::default(),
         }
     }

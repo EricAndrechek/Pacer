@@ -84,7 +84,8 @@ pub fn run(asked: &DaemonArgs) -> Result<(), Failure> {
         say(&cannot(what, &error).message);
     }
 
-    if let Some(file) = asked.widget_file.clone() {
+    if let Some(file) = &asked.widget_file {
+        let file = in_home(file, &places.home);
         let put = move |text: &[u8]| files::put_if_new(&file, text, 0o600);
         if let Err(error) = keep_widgets(Box::new(put), widgets_every(), &hub) {
             let what = "The widgets' file is not kept, as a thread cannot be started";
@@ -170,6 +171,12 @@ fn port_again() -> Duration {
 
 fn widgets_every() -> Duration {
     unless_tested(WIDGETS_EVERY, "PACER_TEST_WIDGETS_EVERY_MS")
+}
+
+/// A file of launchd's is the same one for everybody, and launchd knows no `~` as a shell does.
+fn in_home(file: &Path, home: &Path) -> PathBuf {
+    file.strip_prefix("~")
+        .map_or_else(|_| file.to_owned(), |rest| home.join(rest))
 }
 
 /// `usual`, but in a build for tests what `variable` says, so that none has to wait so long.

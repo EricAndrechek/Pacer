@@ -3,13 +3,12 @@
 
 use super::history::testdata;
 
-/// What the app says of a window and the core cannot: `docs/api.md` has the reasons. An
-/// account has an `isActive` too, and the core says that.
-const NOT_SERVED: [&str; 3] = ["isActive", "severity", "burnPercentPerHour"];
+/// What the app says of a window and the core cannot: `docs/api.md` has the reasons.
+const NOT_SERVED: [&str; 1] = ["burnPercentPerHour"];
 
 /// What the core says and the app does not, and what only who runs all the time can say: the
 /// app did not, when it answered these.
-const NEW_HERE: [&str; 2] = ["allUnderstood", "ingestLagSeconds"];
+const NEW_HERE: [&str; 3] = ["allUnderstood", "ingestLagSeconds", "lengthSeconds"];
 
 /// The metrics that tell of a forecast or of the app itself. The last one is served, but the
 /// app's has the number of its build too.

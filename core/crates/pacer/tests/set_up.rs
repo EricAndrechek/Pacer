@@ -63,6 +63,7 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
     let home = home();
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
+    daemon.wait_until_it_looked_for_logins();
     let before = daemon.json("/v1/settings")["revision"].as_u64().unwrap();
     let mut events = UnixStream::connect(&daemon.socket).unwrap();
     let request = format!("GET /v1/changes?since={before} HTTP/1.1\r\n\r\n");
@@ -72,7 +73,7 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
         let event = events.by_ref().find(|line| line.starts_with("data: "));
         serde_json::from_str(event.unwrap().strip_prefix("data: ").unwrap()).unwrap()
     };
-    assert_eq!(heard()["topics"], json!([]));
+    assert_eq!(heard()["topics"], json!(["limits"]));
 
     // Written as it is stored, whatever way it came.
     let set_to = set(&daemon, "alert.day_cost", &json!({ "usd": 30 }));

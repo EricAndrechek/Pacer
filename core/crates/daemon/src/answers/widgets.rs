@@ -208,6 +208,8 @@ impl Answers<'_> {
                 identity: reading.identity(),
                 label: self.names.label(reading),
                 group: self.names.group(reading),
+                scoped: place.is_none(),
+                is_active: reading.binding,
                 length_seconds: window.length_ms / 1000,
                 used_percent: window.percent,
                 resets_at: reading.resets.map(Moment),

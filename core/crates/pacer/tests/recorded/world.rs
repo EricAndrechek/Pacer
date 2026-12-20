@@ -396,6 +396,8 @@ impl World {
             resets: get("resets_in").map(|left| at(self.now + left)),
             at_end: vec![],
             refusing: None,
+            binding: None,
+            severity: None,
             extras: Extras::default(),
         };
         let mut all = vec![one(0.0, used)];

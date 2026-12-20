@@ -22,8 +22,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::history::{history, ms, names, stored, testdata};
 use common::{Daemon, Home, OPUS, PACER, line, wait_for};
 use pacer_api::{Moment, write};
-use pacer_daemon::Keep;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::{UtcMs, Zone};
 use serde_json::Value;
 
@@ -39,6 +39,7 @@ fn drawn_after(times: &[&str]) -> Value {
             names: &names(),
             keep: &keep,
             lag: None,
+            online: &LimitsOnline::default(),
             version: "0",
             zone: &Zone::utc(),
             now: ms(time),
@@ -241,7 +242,8 @@ fn two_projects_that_somebody_joins_are_one_in_it() {
         all.map(|it| it["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let daemon = start(&home, &file);
+    // As the app's service names it. No shell reads that.
+    let daemon = start(&home, Path::new("~/group/widgets.json"));
     let mut told = Told::by(&daemon);
     told.of_widgets();
     wait_for("both projects", || projects() == ["acme", "old-acme"]);

@@ -223,6 +223,13 @@ impl Daemon {
         });
     }
 
+    /// In a home where nobody signed in. That is news about limits, once.
+    pub fn wait_until_it_looked_for_logins(&self) {
+        wait_for("word of who is signed in", || {
+            self.json("/v1/snapshot")["dataSource"]["trouble"].is_object()
+        });
+    }
+
     pub fn signal(&self, signal: &str) {
         let process = self.process.id().to_string();
         let sent = Command::new("kill").args([signal, &process]).status();
