@@ -9,13 +9,9 @@ Swift package `PacerCore/`.
 and judges no limit. A number that no route of the daemon gives is a change to the daemon, and then
 Linux has it too. It is never worked out in a view because that is quicker.
 
-The app is being moved onto the daemon on the branch `mac/core`: `docs/mac-app-design.md`. Files
-that still stand on the old engine are left out of the build by a list in `project.yml`, each with
-the package that rewrites it.
-
 ## Where to look first
 
-- `docs/mac-app-design.md` — the parts of the Mac app, what is set up where, and the order of work.
+- `docs/mac-app-design.md` — the parts of the Mac app, what each of them does, and what was decided.
 - `docs/core-design.md` and `core/README.md` — the core: its crates, its rules, its commands.
 - `core/docs/api.md` — what can be asked of the daemon. The recorded answers are in
   `core/testdata/api`, checked by the Rust tests and read by the Swift ones.
@@ -25,8 +21,10 @@ the package that rewrites it.
   OpenTelemetry and hooks really send. Read it before designing a way in for data.
 - `docs/research/macos-background-agent.md` — how the daemon runs as a login item of the app.
 - `docs/research/tcc-app-management.md` — the "would like to access data from other apps" prompt.
-- `docs/perf-tuning.md` — what drawing costs on this app's surfaces, and how it was measured. Its
-  parts about the scan, the store and the forecasts are about the engine before the core.
+- `docs/perf-tuning.md` — what drawing costs on this app's surfaces, how it was measured, and how to
+  read a `[Hang]` line.
+- `docs/multi-account.md` — what Claude Code, claude-swap and Claude Desktop leave on disk about who
+  is signed in.
 - **Ground truth is the raw JSONL, not ccusage (#299).** `ccusage` is a reference
   (`docs/research/ccusage-reference.md`). Where Pacer differs, on purpose:
 
@@ -166,9 +164,8 @@ And what is left to the card:
   that shows it asks again. Nothing is changed on screen by hand. Where it fails, the view shows
   `whyNotSaved` of the error.
 
-**To take over a screen:** remove its lines from the list in `project.yml`, rewrite the files, give
-its tab its place in `ContentView.tab`, and add a page to `LiveRenderMode.Page`. Another part of the
-app opens a tab with `DashboardWindow.request.tab = .projects`.
+**A new tab** gets its place in `ContentView.tab`, and a page in `LiveRenderMode.Page` so that it can
+be looked at. Another part of the app opens a tab with `DashboardWindow.request.tab = .projects`.
 
 ## Never take over the machine — no cursor, no windows, no focus
 
@@ -251,7 +248,8 @@ captures the screen, invisibly, and needs the owner's go-ahead like any other
 capture. Behaviour that
 is not visual belongs in a unit test. If something genuinely can only be
 confirmed on a real session — an `NSMenu` tooltip is the standing example,
-because NSMenu tracking cannot be exercised off-screen at all — then build it,
+because NSMenu tracking cannot be exercised off-screen at all (it shows none:
+`docs/mac-app-design.md`, "Tooltips in the menu") — then build it,
 test your half headlessly, and **hand over a single prepared run**. Reporting
 "this needs you to check" is a complete, acceptable answer.
 
@@ -291,10 +289,9 @@ the app:
 
 - **Do not take over the cursor, the windows, or the focus.** Own section
   above; it is the one rule here with no exceptions.
-- **Do not auto-write to `~/.claude/settings.json`** without explicit
-  user confirmation per write. Coordination with `ccstatusline`,
-  `claude-hud`, etc. depends on a "watch + notify + offer" UX, not silent
-  re-injection.
+- **Do not write to `~/.claude/settings.json`.** Only `pacer setup` does, and only
+  the lines that the person has just seen (`core/docs/setup.md`). Never put
+  something back that somebody took out: other programs write there too.
 - **Do not work a number out in Swift,** and do not open the daemon's store, not even to
   read it: ask the daemon (the top of this file).
 - **Do not move the update feed, or edit it anywhere but `main`.** The
@@ -443,8 +440,8 @@ If it nearly exists, extend it. Only write a new one when nothing fits, and
 put that new one in PacerUI if a second screen could plausibly want it.
 
 This is not a tidiness preference. Two hand-rolled copies of the same thing do
-not merely look different, they *disagree*: the Tokens settings account row and
-the dashboard's Accounts card both showed 5h/7d utilisation, and the settings
+not merely look different, they *disagree*: an account's row in Settings and
+one on the dashboard both showed how full its limits were, and the settings
 copy carried its own colour thresholds (`>=85` red, `>=50` orange, else green)
 against `UsageBand`'s canonical mapping (`<50` green, `<75` yellow, `<90`
 orange). 60% rendered orange on one screen and yellow on the other — the same
@@ -457,9 +454,9 @@ Rules that follow from it:
   `PaceBand`, `PacerModelPalette`, the project colour hash — these are the
   definition, not a suggestion. A local `if pct >= 85` is a bug in waiting.
 - **A shared component takes a plain value, not a model type.** `PacerAccountRow`
-  takes its own `Model` struct rather than `Account` or `AccountStatusSummary`,
-  because the moment a third caller holds neither, a component typed on one of
-  them stops being shareable and gets copied instead.
+  takes its own `Model` struct rather than an answer of the daemon, because the
+  moment a third caller holds another one, the component stops being shareable
+  and gets copied instead.
 - **Give it a trailing slot rather than a mode flag.** Screens differ in what
   they put on the right (an Active badge, a Switch button, a turn count); a
   `@ViewBuilder` slot absorbs that without the component growing branches.
@@ -469,7 +466,7 @@ Rules that follow from it:
 
 ## Forecasts and estimates: a point, the range one step in
 
-There are none until the core makes them (`docs/mac-app-design.md`, "What is not there at first").
+There are none until the core makes them (`docs/mac-app-design.md`, "Forecasts").
 When they come: **glanceable views show one number** (owner, 2026-10-20 and 2026-10-24), not "52–61%"
 and not a band behind a chart. The calibrated range is one step in, on hover or in a detail sheet,
 and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
@@ -482,9 +479,8 @@ and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
 - Source paths in commit messages: `Component/File.swift:NN` style for
   navigation.
 - Comments: explain *why*, not *what*. Especially load-bearing for
-  decisions where Pacer deviates from ccusage (e.g. cache-tier split,
-  Anthropic OAuth fallback) — leave a comment so the next reader doesn't
-  "fix" it back.
+  decisions where Pacer deviates from ccusage (e.g. cache-tier split) — leave
+  a comment so the next reader doesn't "fix" it back.
 
 ## Opening and landing pull requests
 
@@ -563,7 +559,9 @@ App/
     MainWindowPlacement.swift, HotkeyManager.swift, MainThreadStallWatchdog.swift, …
   AppIntents/               the actions in Shortcuts; what they give is `ShortcutAnswers`
   Export/, Share/           the CSV files (`UsageExport`), and a chart as a picture
-  Settings/PacerSettings.swift   the enums behind this Mac's own preferences
+  Modal/                    the details that open over a page, and the way back
+  Settings/                 the cards of the settings; `PacerSettings` has this Mac's own preferences
+  Setup/                    the window with the five switches, and what "Set Up" does on a Mac
   Telemetry/                the only place that knows Sentry and PostHog
   Update/                   Sparkle, and when an update may install itself
   Views/                    the screens
@@ -625,7 +623,6 @@ Consequences worth knowing before you touch a build setting:
 - `project.yml` is the source of truth. `Pacer.xcodeproj` is generated by XcodeGen and gitignored.
 - Each target has its own `.entitlements` with the App Group `YZXWMJ5VBY.com.ericandrechek.pacer`,
   which the app and its widgets share.
-- Local dev runs through Xcode with the user's own team selected.
 
 ## The Rust core (`core/`)
 
@@ -652,19 +649,16 @@ the same Team ID prefixes the App Group identifier
 (`YZXWMJ5VBY.com.ericandrechek.pacer`) so the macOS Sequoia App
 Management prompt stays quiet (see `docs/research/tcc-app-management.md`).
 
-If you're building Pacer from source under a different Apple Developer
-account, you'll need to replace `YZXWMJ5VBY` in `project.yml`,
-`App/Pacer.entitlements`, `Widgets/PacerWidgets.entitlements`, and
-`bin/dev-install.sh`'s `SIGN_IDENTITY` with your own Team ID, and
-re-create the App Group + Developer ID Application cert in App Store
-Connect. `xcodebuild` resolves provisioning through Xcode's
-`-allowProvisioningUpdates` flag, which the install scripts pass.
+Under another Apple Developer account, `PACER_SIGN_IDENTITY="Developer ID
+Application: <Name> (<TEAMID>)" make install` is all it takes: the script puts
+that Team ID in front of the App Group (`CONTRIBUTING.md`, "Building and running
+it yourself").
 
 ## Build, test, and verification commands
 
 ```sh
 make test-changed                 # the suites your change reaches, plus a smoke set
-make test FILTER='CSVFieldTests'  # one suite you are iterating on
+make test FILTER='DateAxisTests'  # one suite you are iterating on
 make test                         # everything in PacerCore
 make verify                       # does every target compile: no signing, no install
 make install                      # signed, notarized, into /Applications: what the user runs
@@ -710,9 +704,8 @@ average to 132, #532). What the Makefile does about it (`bin/build-env.sh`):
   both off; `PACER_BUILD_QOS=background` brings back `-b`. CI (`CI` set) and
   `make install` are unaffected. A bare `swift build`/`swift test` is not
   wrapped: use `make test FILTER=…`, or prefix it with `taskpolicy -c utility`.
-- **A slot lock for heavy steps** (#532). Utility QoS did not stop two agents'
-  fresh-worktree builds and a DuckDB ingest of a 2.7 GB copy from starving his
-  running Pacer for 245 s, so `test`, `verify` and `app` also take one of `PACER_HEAVY_SLOTS`
+- **A slot lock for heavy steps** (#532). Utility QoS did not stop three heavy
+  steps of agents at once from starving his running Pacer for 245 s, so `test`, `verify` and `app` also take one of `PACER_HEAVY_SLOTS`
   slots (default 2) across every worktree (`bin/heavy-slot.py`, lock files in
   `~/Library/Caches/Pacer-dev-builds/slots`). A step that finds them taken says
   who holds them and waits (on the terminal, `/dev/tty`, so a grep or log redirect
@@ -793,9 +786,9 @@ item of the app: `SMAppService.agent` with `Contents/Library/LaunchAgents/com.er
 (`BackgroundAgent` in PacerCore). macOS starts it at login and again when it ends.
 
 - **Quitting the app ends only the app.** The engine goes on counting, posts notices and answers
-  agents. "Keep counting in the background" (`PacerPreferences.keepCounting`, on at first) turns that
-  off: then the app starts the engine itself and ends it when it quits. It does the same where the
-  person turned the login item off in System Settings.
+  agents. That is "Keep counting in the background" (`PacerPreferences.keepCounting`), which is off
+  until somebody presses Set Up. While it is off the app starts the engine itself and ends it when it
+  quits. It does the same where the person turned the login item off in System Settings.
 - **"Open Pacer at Login"** is another thing: the menu bar icon, through `SMAppService.mainApp`
   (`LoginItemController`). Pacer never turns it on by itself.
 - **Nothing restarts the app after a crash.** Nothing is lost while it is gone, as the engine is what
@@ -803,15 +796,13 @@ item of the app: `SMAppService.agent` with `Contents/Library/LaunchAgents/com.er
 - The engine's socket is in its data folder (`BackgroundAgent.usualSocket`); `PACER_SOCKET` names
   another one for a diagnostic run.
 
-### Why we do not use the Xcode project's signing flags from CLI directly
+### Why the scripts sign, and not Xcode
 
-`project.yml` sets `DEVELOPMENT_TEAM: YZXWMJ5VBY` (the Developer ID team
-that ships releases) but a developer's local Apple Development cert may
-live under a different cert team. `xcodebuild` resolves this through
-Xcode's `-allowProvisioningUpdates` flag, which the install scripts
-pass. Don't try to work around signing with `CODE_SIGN_IDENTITY=""` for
-the install flow — that produces an unsigned bundle that macOS refuses
-to launch and that can't access the App Group container.
+`project.yml` turns Xcode's signing off. `bin/sign-app.sh` signs the finished bundle with Developer
+ID, for `make install` and for `release.yml` alike. With Xcode's own development signature the
+"access data from other apps" prompt came back at every launch, and its Developer ID signing wants a
+provisioning profile for the App Group. A bundle that nobody signed has no App Group, so it is for
+compiling and for `make render-live`, never for `/Applications`.
 
 ### Real-run bugs the test suite cannot catch
 
@@ -884,7 +875,7 @@ with Claude Code quiet, and see whether every card follows.
 
 Anything computed from `Date()` in `body` is only as fresh as the last redraw: "3m ago", "resets in
 2 hr", the roll into "idle". On an idle machine that can be never. Read `PacerViewClock.minute.now`
-(or `.fifteenSeconds`) in `body`, or put `PacerMinuteTimeline { now in … }` around the text, and pass
+in `body`, or put `PacerMinuteTimeline { now in … }` around the text, and pass
 the date into a child rather than having it ask. These wait while nobody can see, move once on wake,
 and are always `PacerClock.now` as read at the tick, so that the pictures' pinned clock (#154) holds.
 Not a bare `TimelineView`: it runs on SwiftUI's clock and cannot be held.
@@ -942,8 +933,7 @@ tracked by SwiftUI: read the observable.
 ### Reference types, sheets, and mutation
 
 - A plain (non-`@Observable`) class held in `@State` and mutated in place
-  **never** updates the view. The only acceptable use is a render-time memo
-  that nothing displays. `FirstRenderMemo` is one, and says so.
+  **never** updates the view.
 - Don't mutate state while `body` runs. Defer it to an action, `.task` or
   `.onChange`.
 - **Sheets:** `.sheet(item:)` with one `Identifiable` request that carries

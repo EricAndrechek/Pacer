@@ -22,7 +22,7 @@ settings:
     #   - Apple Development (auto-provisioned) signing produces a
     #     csreq-less TCC.db row for kTCCServiceSystemPolicyAppData,
     #     so the "Pacer would like to access data from other apps"
-    #     prompt re-fires on every launch (AGENTS.md bug #6).
+    #     prompt re-fires on every launch (docs/research/tcc-app-management.md).
     #   - Switching to Manual + Developer ID Application inside
     #     project.yml runs into Xcode demanding a Developer ID
     #     provisioning profile for the App Groups capability,
@@ -60,7 +60,7 @@ packages:
     path: PacerCore
   Sparkle:
     # Sparkle 2.x auto-update framework. Released DMGs ship a signed
-    # appcast (EdDSA / Ed25519) hosted on GitHub Pages; the app polls
+    # appcast (EdDSA / Ed25519) that the site serves; the app polls
     # it on launch and every 6h via SPUStandardUpdaterController.
     # See docs/releasing.md for the keypair + secrets setup.
     #
