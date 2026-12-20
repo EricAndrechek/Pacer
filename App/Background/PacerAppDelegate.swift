@@ -9,9 +9,6 @@ import UserNotifications
 /// it does for that is see to it that an engine runs (`Engine`).
 @MainActor
 final class PacerAppDelegate: NSObject, NSApplicationDelegate {
-    /// From the moment that somebody quit it.
-    private(set) static var isQuitting = false
-
     private let dashboard = DashboardWindow()
     private let widgets = WidgetRefreshCoordinator()
     private lazy var statusItem = StatusItem(actions: .init(
@@ -43,7 +40,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = false
-        AppLaunch.captureOrigin()
+        Log.write("Lifecycle", "opened by \(AppLaunch.opener ?? "no app"): \(AppLaunch.origin.rawValue)")
+        if AppLaunch.origin == .person { DashboardWindow.waitForWindow() }
         // A tapped widget opens a `pacer://` address. Taken here, SwiftUI's scenes do not get it,
         // and it is in place for the one that started the app.
         NSAppleEventManager.shared().setEventHandler(
@@ -71,8 +69,6 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         widgets.start()
 
         MainWindowPlacement.noteLaunch()
-        // Else the window that sets Pacer up comes first, and opens the other.
-        if !SetupWindow.isAtLaunch { MainWindowPlacement.reopenIfPreviouslyOpen() }
         dashboard.follow()
         statusItem.follow()
         HotkeyManager.shared.register { [dashboard] in dashboard.toggle() }
@@ -84,7 +80,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         EngineSwitches.shared.bring()
         CheckInSender.shared.start()
         AppLaunch.record()
-        Task { AnalyticsUsage.shared.appLaunched(loginOrigin: await AppLaunch.origin) }
+        AnalyticsUsage.shared.appLaunched(AppLaunch.origin)
         // Not on this thread: it asks another process, which has taken seconds (PACER-N).
         Task.detached(priority: .utility) { LoginItemController.reconcileAtLaunch() }
         // The app can have been moved, or be another one now.
@@ -122,18 +118,13 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         if let handoff { handoff.handle(.open([url])) } else { dashboard.open([url]) }
     }
 
-    /// The Dock, Raycast, the Finder, or Pacer itself (`DashboardWindow.show`).
+    /// The Dock, Raycast, the Finder, or a script.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if let handoff {
             handoff.handle(.reopen)
             return false
         }
-        dashboard.noteDockOpen(hasVisibleWindows: hasVisibleWindows)
-        if SetupWindow.isAtLaunch, !hasVisibleWindows {
-            dashboard.show()
-            return false
-        }
-        return true
+        return dashboard.reopen(hasVisibleWindows: hasVisibleWindows)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -143,7 +134,6 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
     /// Ends the app and what it runs itself. The engine that macOS runs goes on counting.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Log.write("Lifecycle", "terminating")
-        Self.isQuitting = true
         FeedbackWindow.shared.flushDraft()
         CoreFeed.shared.stop()
         Task {

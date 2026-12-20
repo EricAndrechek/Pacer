@@ -35,7 +35,9 @@ What it does:
    2  the widgets' file is written and macOS asks nothing
       a limit fills: "Open Pacer" on the notice brings the closed window to the front, and with "Mute
       until reset" nothing more is said of that limit
-   3  after a restart the engine runs before anybody opens Pacer
+   3  quit with its window closed and with it open, Pacer opened by its icon is in front with it, and
+      one opened by a script takes the front from nobody and opens no window that was closed
+      after a restart the engine runs before anybody opens Pacer
    4  with "Keep counting in the background" off the app runs the engine itself, which ends within a
       second when the app quits and when it is killed
    5  NEWER in its place: the new engine answers, with the options of its own plist, without a new
@@ -81,13 +83,23 @@ launchctl setenv PACER_TELEMETRY off
 start() {
     taskpolicy -c utility tart run --no-graphics --no-audio --no-clipboard --dir "pacer:$SHARE" "$VM" >"$WORK/run.log" 2>&1 &
     RUN=$!
+    at_desktop
+}
+at_desktop() { # at_desktop [start before]: somebody is logged in, as the Dock is there
     for _ in $(seq 1 120); do
         kill -0 "$RUN" 2>/dev/null || { cat "$WORK/run.log"; exit 1; }
-        # The Dock: somebody is logged in.
-        if inside 'pgrep -xq Dock' 2>/dev/null; then inside "$settle"; return; fi
+        if inside "pgrep -xq Dock && [ \"\$(sysctl -n kern.bootsessionuuid)\" != '${1:-}' ]" 2>/dev/null; then inside "$settle"; return; fi
         sleep 2
     done
     echo "the machine does not get to its desktop"; exit 1
+}
+# As a person restarts it. Where it is only switched off, and never was restarted properly before, macOS
+# opens again whatever it noted last, also what was quit since.
+restart() {
+    local before; before=$(inside 'sysctl -n kern.bootsessionuuid')
+    inside '(osascript -e "tell application \"loginwindow\" to «event aevtrrst»" &) >/dev/null 2>&1
+        sleep 3; /tmp/vm/press UserNotificationCenter Allow; sleep 3; /tmp/vm/press loginwindow Restart' || true
+    at_desktop "$before"
 }
 # macOS asks about the first one, so it comes after what looks for questions.
 picture() {
@@ -121,9 +133,9 @@ pack() { tar -C "$(dirname "$1")" --no-mac-metadata -cf "$SHARE/$2.tar" "$(basen
 pack "$APP" first
 [ -z "$NEWER" ] || pack "$NEWER" newer
 cat >"$SHARE/vm/press.swift" <<'EOF'
-// press <process> <label> [on|off]: the button or menu item that is called so, through Accessibility,
-// also one that a notice has or a window's AXCloseButton, or the switch, which ends with 0 once it is
-// as wanted. For the virtual Mac only.
+// press <process> <label> [on|off|twice]: the button or menu item that is called so, through
+// Accessibility, also one that a notice has or a window's AXCloseButton, or the switch, which ends with
+// 0 once it is as wanted; or a double click on what has that label. For the virtual Mac only.
 import AppKit
 func value(_ e: AXUIElement, _ name: String) -> AnyObject? {
     var v: AnyObject?
@@ -136,16 +148,32 @@ func action(of e: AXUIElement, _ label: String) -> String? {
     return (names as? [String])?.first { $0.hasPrefix("Name:\(label)\n") }
 }
 func found(in e: AXUIElement, _ label: String, _ depth: Int = 0) -> (AXUIElement, String)? {
-    let roles = ["AXButton", "AXMenuItem", "AXCheckBox", "AXSwitch"]
+    let roles = twice ? ["AXImage", "AXTextField"] : ["AXButton", "AXMenuItem", "AXCheckBox", "AXSwitch"]
+    let labels = [kAXTitleAttribute, kAXDescriptionAttribute, kAXSubroleAttribute, kAXValueAttribute, "AXFilename"]
     if let role = value(e, kAXRoleAttribute) as? String, roles.contains(role),
-       [kAXTitleAttribute, kAXDescriptionAttribute, kAXSubroleAttribute].contains(where: { value(e, $0) as? String == label }) { return (e, kAXPressAction) }
+       labels.contains(where: { value(e, $0) as? String == label }) { return (e, kAXPressAction) }
     if let action = action(of: e, label) { return (e, action) }
     guard depth < 60 else { return nil }
     return (value(e, kAXChildrenAttribute) as? [AXUIElement] ?? []).lazy.compactMap { found(in: $0, label, depth + 1) }.first
 }
 let said = CommandLine.arguments
+let twice = said.last == "twice"
 let there = NSWorkspace.shared.runningApplications.filter { $0.executableURL?.lastPathComponent == said[1] }
 guard let (it, action) = there.lazy.compactMap({ found(in: AXUIElementCreateApplication($0.processIdentifier), said[2]) }).first else { exit(1) }
+if twice {
+    var corner = CGPoint(), size = CGSize()
+    guard let at = value(it, kAXPositionAttribute), let its = value(it, kAXSizeAttribute) else { exit(1) }
+    AXValueGetValue(at as! AXValue, .cgPoint, &corner)
+    AXValueGetValue(its as! AXValue, .cgSize, &size)
+    let middle = CGPoint(x: corner.x + size.width / 2, y: corner.y + size.height / 2)
+    for (times, kind) in [(0, CGEventType.mouseMoved), (1, .leftMouseDown), (1, .leftMouseUp), (2, .leftMouseDown), (2, .leftMouseUp)] {
+        let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: middle, mouseButton: .left)
+        event?.setIntegerValueField(.mouseEventClickState, value: Int64(times))
+        event?.post(tap: .cghidEventTap)
+        usleep(50000)
+    }
+    exit(0)
+}
 guard said.count > 3 else { exit(AXUIElementPerformAction(it, action as CFString) == .success ? 0 : 1) }
 let wanted = said[3] == "on" ? 1 : 0
 func isAsWanted() -> Bool { value(it, kAXValueAttribute) as? Int == wanted }
@@ -154,16 +182,19 @@ AXUIElementPerformAction(it, action as CFString)
 for _ in 0 ..< 20 where !isAsWanted() { usleep(100_000) }
 exit(isAsWanted() ? 0 : 1)
 EOF
-cat >"$SHARE/vm/asked.swift" <<'EOF'
-// Says which questions of macOS are on the screen, by the programs that ask them.
+cat >"$SHARE/vm/shown.swift" <<'EOF'
+// shown [program]: which programs have something on the screen, of those by which macOS asks questions,
+// or whether this one has a window. Ends with 0 if there is nothing.
 import CoreGraphics
+let one = CommandLine.arguments.dropFirst().first
 let asking = ["UserNotificationCenter", "universalAccessAuthWarn", "SecurityAgent", "CoreServicesUIAgent"]
 let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-let open = windows.compactMap { $0[kCGWindowOwnerName as String] as? String }.filter(asking.contains)
-print(Set(open).sorted().joined(separator: ", "))
-exit(open.isEmpty ? 0 : 1)
+let shown = windows.filter { one == nil || $0[kCGWindowLayer as String] as? Int == 0 }  // else in the menu bar
+    .compactMap { $0[kCGWindowOwnerName as String] as? String }.filter((one.map { [$0] } ?? asking).contains)
+print(Set(shown).sorted().joined(separator: ", "))
+exit(shown.isEmpty ? 0 : 1)
 EOF
-for tool in press asked; do
+for tool in press shown; do
     xcrun swiftc -O -target arm64-apple-macos15.0 "$SHARE/vm/$tool.swift" -o "$SHARE/vm/$tool"
 done
 cat >"$SHARE/vm/history.py" <<'EOF'
@@ -210,6 +241,7 @@ often() { # a notice at each of three percentages, of which the checks need one 
     curl -s -m 5 --unix-socket "$SOCKET" -X PUT -d '{"at":[75,85,95],"on":true}' \
         http://localhost/v1/settings/alert.limit/claude-code/five_hour | grep -q '"on"'; }
 in_front() { lsappinfo info "$(lsappinfo front)" | head -1 | grep -q "^\"$1\""; }
+quit() { osascript -e 'quit app id "com.ericandrechek.pacer"'; while pgrep -xq Pacer; do sleep 0.2; done; }
 gone_within() { # gone_within <hundredths of a second> <pid>
     for _ in $(seq 1 "$1"); do kill -0 "$2" 2>/dev/null || return 0; sleep 0.01; done; return 1
 }
@@ -242,7 +274,7 @@ say 1 "$((rows == 1 ? 0 : 1))" "Login Items has it once ($rows)"
 
 if until_true 90 "$L [ -s \"\$SHARED/widgets.json\" ]"; then say 2 0 "the widgets' file is there"
 else say 2 1 "the widgets' file is there"; fi
-check 2 "macOS asks nothing" /tmp/vm/asked
+check 2 "macOS asks nothing" /tmp/vm/shown
 picture 2-set-up
 
 # The dashboard closed and the Finder's window in front, then a limit that fills.
@@ -255,25 +287,27 @@ inside 'sleep 5; python3 /tmp/vm/history.py 80'
 if until_true 30 '/tmp/vm/press NotificationCenter "Open Pacer"' && until_true 10 "$L in_front Pacer"; then
     say 2 0 "a notice near the limit, and what it opens is in front"
 else say 2 1 "a notice near the limit, and what it opens is in front"; fi
+inside 'sleep 2'
 picture 2-opened-by-a-notice
 inside 'python3 /tmp/vm/history.py 90'
 until_true 30 '/tmp/vm/press NotificationCenter "Mute until reset"' || true
 if until_true 5 "$L muted"; then say 2 0 "\"Mute until reset\" mutes the limit"; else say 2 1 "\"Mute until reset\" mutes the limit"; fi
-inside 'python3 /tmp/vm/history.py 97'
+# The notice that was pressed takes half a second to go.
+inside 'sleep 2; python3 /tmp/vm/history.py 97'
 if until_true 10 '/tmp/vm/press NotificationCenter "Mute until reset"'; then say 2 1 "and nothing more is said of it"
 else say 2 0 "and nothing more is said of it"; fi
 
-# macOS is not to open again what was open, and takes a moment to notice that it is closed. Of a Pacer
-# that is quit without a window, and so without its place in the Dock, it does not notice.
-inside 'open -a /Applications/Pacer.app; sleep 3
-    osascript -e "quit app id \"com.ericandrechek.pacer\""
-    defaults write com.apple.loginwindow TALLogoutSavesState -bool false
-    sleep 5' || true
-until_true 10 '! pgrep -xq Pacer' || true
-inside sync
-tart stop "$VM" --timeout 60 >/dev/null 2>&1 || true
-wait "$RUN" 2>/dev/null || true
-start
+for was in open closed; do
+    inside "$L open pacer://notice; sleep 3; [ $was = open ] || /tmp/vm/press Pacer AXCloseButton; sleep 1; quit
+        open /System/Applications/Utilities; open -g /Applications/Pacer.app; sleep 5" || true
+    check 3 "opened by a script it takes no front, and its window is $was as before" \
+        "$L ! in_front Pacer && [ \"\$(/tmp/vm/shown Pacer >/dev/null && echo closed || echo open)\" = $was ]"
+    inside "$L quit; open -R /Applications/Pacer.app; sleep 2; /tmp/vm/press Finder Pacer twice; sleep 5" || true
+    check 3 "opened by its icon it is in front with its window, which was $was" "$L in_front Pacer && ! /tmp/vm/shown Pacer"
+    picture "3-opened-by-its-icon-$was"
+done
+inside "$L /tmp/vm/press Pacer AXCloseButton; sleep 1; quit" || true
+restart
 until_true 60 "$L healthz | grep -q ^ok" || true
 check 3 "after a restart the engine runs, and Pacer is closed" "$L healthz | grep ^ok && ! pgrep -xl Pacer"
 
@@ -305,7 +339,7 @@ if [ -n "$NEWER" ]; then
     sleep 5
     check 5 "with the options that its plist has" "$L for o in \$(plutil -extract ProgramArguments json -o - /Applications/Pacer.app/Contents/Library/LaunchAgents/\$ENGINE.plist | grep -oE '\"--[a-z-]+\"' | tr -d '\"' | grep -v -e --in-background); do ps -o args= -p \"\$(launchd pid)\" | grep -qe \"\$o\" || exit 1; done"
     check 5 "without another notice or row" "$L [ \"\$(notice)\" = '$noticed' ] && [ \"\$(rows)\" = '$rows' ]"
-    check 5 "macOS asks nothing" /tmp/vm/asked
+    check 5 "macOS asks nothing" /tmp/vm/shown
     picture 5-updated
 fi
 

@@ -95,6 +95,8 @@ public enum LaunchHandoff {
         if !request.activate { command.append("-g") }
         command += ["-a", app.path]
         command += request.urls.map(\.absoluteString)
+        // Pacer cannot see who opened it when `open` did.
+        if request.activate { command += ["--args", LaunchOrigin.windowArgument] }
         return command
     }
 }

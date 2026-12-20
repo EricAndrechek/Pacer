@@ -6,9 +6,6 @@ import SwiftUI
 struct PacerApp: App {
     @NSApplicationDelegateAdaptor(PacerAppDelegate.self) private var appDelegate
 
-    /// A diagnostic run shows no window, except the one for the README, which photographs it.
-    private static let hasNoWindow = LaunchMode.isDiagnosticRun && !ScreenshotMode.showsWindow
-
     /// Sparkle 2.x updater. `init()` starts the on-launch check + 6h
     /// recurrence using the SUFeedURL declared in Info.plist. Owned
     /// here so its lifetime matches the app's, and so the "Check for
@@ -53,14 +50,14 @@ struct PacerApp: App {
             ContentView()
                 // Hands the placement code this scene's real NSWindow, so
                 // it stops having to guess which window is the dashboard.
-                .background(DashboardWindowRegistrar())
+                .background(WindowRegistrar(wasMade: MainWindowPlacement.register))
         }
         // A diagnostic run is a second process beside the owner's Pacer, and SwiftUI opens this
         // window at launch, exactly over the owner's. Closing it then is a flash on his screen at
         // every render, so it is not opened.
         // The launch that begins with setting up has the other window (below) in its place.
-        .defaultLaunchBehavior(Self.hasNoWindow || SetupWindow.isAtLaunch ? .suppressed : .automatic)
-        .restorationBehavior(Self.hasNoWindow ? .disabled : .automatic)
+        .defaultLaunchBehavior(MainWindowPlacement.isWantedAtLaunch ? .presented : .suppressed)
+        .restorationBehavior(MainWindowPlacement.isWantedAtLaunch ? .automatic : .disabled)
         // First-launch placement. These apply only when AppKit has no
         // autosaved frame to restore (genuinely first ever open or a
         // wiped UserDefaults). Once the user moves or resizes the
@@ -198,7 +195,9 @@ struct PacerApp: App {
             .commandsRemoved()
 
         // At the first launch, and from Settings. Never left open from the last time.
-        Window("Set Up Pacer", id: SetupWindow.id) { SetupWindow() }
+        Window("Set Up Pacer", id: SetupWindow.id) {
+            SetupWindow().background(WindowRegistrar(wasMade: DashboardWindow.wasMade))
+        }
             .windowStyle(.hiddenTitleBar)
             .windowResizability(.contentSize)
             .defaultPosition(.center)

@@ -31,7 +31,7 @@ final class AnalyticsUsage {
     // MARK: - Launch and quit
 
     /// Once per launch, after `AnalyticsController` started.
-    func appLaunched(loginOrigin: LaunchOrigin) {
+    func appLaunched(_ launch: LaunchOrigin) {
         guard AnalyticsController.shared.isRunning else { return }
         let store = PacerPreferences.store
         let version = AnalyticsController.appVersion
@@ -42,7 +42,7 @@ final class AnalyticsUsage {
             Analytics.capture(.updateInstalled(from: previous, to: version))
         }
         let origin: AnalyticsEvent.LaunchOrigin = updated ? .afterUpdate
-            : (loginOrigin == .login ? .loginItem : .manual)
+            : (launch == .login ? .loginItem : .manual)
         Analytics.capture(.appLaunched(origin: origin, set: Self.personProperties()))
         startSettingsWatch()
     }

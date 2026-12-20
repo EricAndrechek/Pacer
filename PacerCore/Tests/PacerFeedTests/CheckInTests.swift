@@ -190,8 +190,8 @@ struct CheckInTests {
     @Test func launchesAreCountedOnce() {
         let store = Self.defaults()
         LaunchOrigin.login.record(store: store)
-        LaunchOrigin.manual.record(store: store)
-        LaunchOrigin.manual.record(store: store)
+        LaunchOrigin.person.record(store: store)
+        LaunchOrigin.person.record(store: store)
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         func life() -> Telemetry.Attributes {
             CheckIn.life(store, launches: 3, uncleanExits: 1, launchedAt: now.addingTimeInterval(-9_000),

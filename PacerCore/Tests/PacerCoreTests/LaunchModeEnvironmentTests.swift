@@ -109,13 +109,13 @@ struct LaunchModeEnvironmentTests {
                 == ["/usr/bin/open", "-n", "-g", "-a", "/Applications/Pacer.app"])
     }
 
-    @Test("an open that asked for the front leaves -g out, and URLs follow the app")
+    @Test("an open that asked for the front leaves -g out and says so, and URLs follow the app")
     func activatingCommandWithURLs() {
         let app = URL(fileURLWithPath: "/Applications/Pacer.app", isDirectory: true)
         let urls = [URL(string: "pacer://dashboard")!, URL(string: "pacer://projects?x=1")!]
         #expect(LaunchHandoff.openCommand(app: app, LaunchHandoff.Request(urls: urls, activate: true))
                 == ["/usr/bin/open", "-n", "-a", "/Applications/Pacer.app",
-                    "pacer://dashboard", "pacer://projects?x=1"])
+                    "pacer://dashboard", "pacer://projects?x=1", "--args", LaunchOrigin.windowArgument])
     }
 
     // MARK: -

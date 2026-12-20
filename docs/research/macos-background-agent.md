@@ -84,7 +84,7 @@ It was given a plist and a place when the agent was registered, and goes on with
 - **Who is told of a press depends on the version.** macOS 27 tells the program that posted the
   notice, also while the app runs. macOS 15 tells the app while that runs, and the engine only when
   it does not. So both answer: the engine puts what its "Mute until reset" sets into the notice, and
-  the app sets that. Not tried on 26.
+  the app sets that. On 26 both buttons work; which of the two is told was not looked at.
 - Whoever is told gets it on the main queue, and has to serve that. `pacerd` in an app has a run loop
   on its main thread for it.
 - A press that opens Pacer is `pacer://notice` from the engine, so that the app knows that somebody
@@ -92,25 +92,45 @@ It was given a plist and a place when the agent was registered, and goes on with
 - The permission question stays until it is answered, and its small x counts as a refusal.
   Afterwards only System Settings can allow it.
 
-## Coming to the front on macOS 27
+## Coming to the front
 
 For an `LSUIElement` app that was opened by a double click in the Finder: `NSApp.activate()`, the same
 a moment later, and `NSRunningApplication.current.activate()` are all refused, and its window stays
 behind what is open. `orderFrontRegardless()` puts the window on top, but the app is not active.
 What works is `.regular`, `makeKeyAndOrderFront(nil)` and then `NSApp.activate(ignoringOtherApps: true)`.
-
 `DashboardWindow` does that when somebody asked for the window: the menu, the shortcut, a widget, a
-notice. Pressed with Pacer in front, behind, without a window and quit, a notice brought the dashboard
-in front of the Finder's window on 15.7 and 27.3. Three things are left:
+notice, or opening Pacer.
 
-- Opened anew by its icon after it was quit, its dashboard stays behind what is open, on 15 and 27: the
-  app cannot tell that from a launch that nobody asked for.
-- On 15, after a press that has to start Pacer, its window is in front but the menu bar keeps the menus
-  of the app before it. A window that is made in a running Pacer has Pacer's, as
-  it goes into the Dock when it is asked for, and not when the window is there.
-- Quit while its window is closed, the app is opened by macOS at the next login (27.3), also with
-  "Reopen windows" off. Without its place in the Dock macOS does not notice that it was quit. Quit with
-  its window open, it stays closed.
+**Who opened it** is all that macOS tells a launch, and only as the app that asked for it, its parent
+(`ParentPSN` of `ProcessInformationCopyDictionary`). It is there from the start of the process.
+Measured on 15.7.7 and 27.3, and by the Finder, `open -g` and a notice on 26.6.2 too:
+
+| Opened by | Its parent | `LaunchOrigin` |
+| --- | --- | --- |
+| A double click in the Finder, also of a download in quarantine after "Open" (27) | the Finder | a person |
+| The Dock, Launchpad | the Dock | a person |
+| Spotlight (27; on 15 the machine has no index) | `com.apple.campo` | a person |
+| An app, through `NSWorkspace` (one made for this; Raycast itself was not tried) | that app; none if it has ended by then | a person; not if it has ended |
+| `open`, `open -g`, a script | none | nobody |
+| An update | none, or Sparkle's Updater | nobody |
+| The login item, and macOS opening again what was open | `com.apple.loginwindow` | macOS at login |
+
+`open` and `open -g` look the same, and so does a press on a notice until its `pacer://notice`
+arrives, after the launch, and asks for the window itself.
+
+- **A person** gets the dashboard, also if it was closed when Pacer was quit, in front of what is open
+  and with Pacer's menus. Otherwise nothing takes the front, and a window that was closed stays closed.
+- **An update** comes back as Pacer was. It writes a note of it only if somebody pressed its button
+  and has the dashboard in front of them as Pacer ends.
+- Whether there is a window is said to SwiftUI's scene as it is made (`defaultLaunchBehavior`). To
+  close it again after the launch does not work on 27: there the window comes after
+  `applicationDidFinishLaunching`.
+- **The menus of the app before stay on 15** if Pacer is active already when it becomes `.regular`, as a
+  press on a notice makes it. Activating it again, or later, does not help. Giving the front back to
+  the app that has the menu bar, and then taking it, does (`DashboardWindow.goIntoDock`).
+- **macOS opened a Pacer again that had been quit** (27.3) only in a machine whose power was cut and
+  which had never been restarted properly. After one proper restart it did not, nor when the power was
+  cut later. `NSApp.disableRelaunchOnLogin()` at quit changes nothing about it.
 
 ## The administrator's password on macOS 27
 
@@ -127,7 +147,7 @@ appearance. From 26 on `windowBackgroundColor` is the white of a card.
 
 ## Not tested
 
-- A download that macOS has put into quarantine, opened for the first time: the builds that were
-  tried were signed, but not notarized.
+- The engine of a download that macOS has put into quarantine and that is opened where it lies: only
+  who its parent is was looked at, with Pacer 0.9.23.
 - Widgets in Notification Centre. Those on the desktop were.
 - A real sleep of the Mac: a virtual one does not sleep.

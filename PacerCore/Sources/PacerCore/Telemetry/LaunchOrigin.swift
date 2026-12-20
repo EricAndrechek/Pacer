@@ -1,47 +1,59 @@
 import Foundation
 
-/// Whether a launch came from the login item or from someone opening the app.
-/// Answers "does 'Open at Login' actually start Pacer for the people who turned
-/// it on", which the login-item toggle alone cannot: it says what was asked
-/// for, not what happened at the last boot.
+/// Who opened Pacer. It decides whether its window comes to the front at launch, and the daily
+/// check-in counts how often "Open at Login" did it.
 ///
-/// The app reads the launch Apple event (`keyAELaunchedAsLogInItem`) and
-/// passes plain values in; the decision and the tallies are here so they can
-/// be tested.
+/// macOS puts no launch of Pacer in front, as it is no app of the Dock then (`LSUIElement`), and tells
+/// it nothing about whether one should be. But it does tell which app asked for the launch, and that
+/// is enough: people open apps by an app (docs/research/macos-background-agent.md).
 public enum LaunchOrigin: String, Sendable {
-    case login, manual
+    /// macOS, at login: as a login item, or as one that was open before.
+    case login
+    /// Somebody, who wants to see it.
+    case person
+    /// A script, an installer, an update, or what cannot be told. Nobody asked for a window.
+    case other
+
+    /// - opener: the app that asked for the launch, by its bundle identifier. Nil of a program that is
+    ///   not an app, as `open` is, and of one that has ended.
+    /// - isForWindow: the launch says itself that somebody wants the window.
+    public static func of(opener: String?, isForWindow: Bool) -> LaunchOrigin {
+        switch opener {
+        case "com.apple.loginwindow": .login
+        case _ where isForWindow: .person
+        // Sparkle's, which has an update opened.
+        case nil, "org.sparkle-project.Sparkle.Updater": .other
+        default: .person
+        }
+    }
+
+    /// Says `isForWindow` in the arguments, for an open that somebody else passes on (`LaunchHandoff`).
+    public static let windowArgument = "--opened-by-a-person"
+
+    // MARK: - After an update
+
+    private static let updateKey = "PacerUpdateComesBackToFrontSince"
+
+    /// Pacer ends now and is opened again by an update that somebody asked for with its window in
+    /// front of them. So it comes back there.
+    public static func comesBackToFront(now: Date = .now, store: UserDefaults = PacerPreferences.privateStore) {
+        store.set(now, forKey: updateKey)
+    }
+
+    /// Whether this launch is that one. Asked once, as it holds for one launch, and not for one that
+    /// comes when the person has gone on to something else.
+    public static func takeComesBackToFront(
+        now: Date = .now, store: UserDefaults = PacerPreferences.privateStore
+    ) -> Bool {
+        guard let since = store.object(forKey: updateKey) as? Date else { return false }
+        store.removeObject(forKey: updateKey)
+        return (0..<60).contains(now.timeIntervalSince(since))
+    }
+
+    // MARK: - Counted
 
     public static let loginKey = "pacer.telemetry.lifecycle.launches_login"
     public static let manualKey = "pacer.telemetry.lifecycle.launches_manual"
-
-    /// A boot this recent, with the login item registered, counts as the
-    /// login item's doing even when macOS sent no marker. `SMAppService`
-    /// launches do not always carry the legacy Apple-event flag, so without
-    /// this a modern login item would read as manual. The cost is that someone
-    /// who opens Pacer by hand within five minutes of a boot, with the login
-    /// item on, is counted as a login launch; for a yes/no question across
-    /// Macs that blur is acceptable.
-    public static let loginGrace: TimeInterval = 300
-
-    public static func classify(appleEventSaysLogin: Bool, loginItemEnabled: Bool,
-                                secondsSinceBoot: TimeInterval) -> LaunchOrigin {
-        if appleEventSaysLogin { return .login }
-        if loginItemEnabled, secondsSinceBoot >= 0, secondsSinceBoot < loginGrace { return .login }
-        return .manual
-    }
-
-    /// `classify`, reading the login-item status only when the answer depends
-    /// on it: no marker in the launch event and a boot recent enough for the
-    /// grace rule. That status is an XPC call to `smd` that can take seconds
-    /// (and is slowest right after a boot), so `loginItemEnabled` must read it
-    /// off the main thread; most launches never call it at all.
-    public static func resolve(appleEventSaysLogin: Bool, secondsSinceBoot: TimeInterval,
-                               loginItemEnabled: @Sendable () async -> Bool) async -> LaunchOrigin {
-        if appleEventSaysLogin { return .login }
-        guard secondsSinceBoot >= 0, secondsSinceBoot < loginGrace else { return .manual }
-        return classify(appleEventSaysLogin: false, loginItemEnabled: await loginItemEnabled(),
-                        secondsSinceBoot: secondsSinceBoot)
-    }
 
     /// The tally for one launch.
     public func record(store: UserDefaults = PacerPreferences.store) {
