@@ -22,6 +22,9 @@ final class DashboardWindow {
 
     private var window: NSWindow? { NSApp.windows.first { MainWindowPlacement.isDashboard($0) } }
 
+    /// When somebody asked for the window and it had to be made first.
+    private static var askedAt: ContinuousClock.Instant?
+
     // MARK: - Opening
 
     /// In front of the person, who did something to ask for it.
@@ -29,12 +32,11 @@ final class DashboardWindow {
         if let tab { Self.request.tab = tab }
         if let trigger { AnalyticsUsage.shared.nextDashboardTrigger = trigger }
         TelemetryCounters.add("ui.window.open")
-        NSApp.activate()
         if let window {
             // It stays on the display and the Space where it was left, and takes the person there.
             MainWindowPlacement.apply(to: window, reason: "menu-bar open")
             window.deminiaturize(nil)
-            window.makeKeyAndOrderFront(nil)
+            Self.bringToFront(window)
             // AppKit can move a window a little as it comes to the front.
             MainWindowPlacement.apply(to: window, reason: "menu-bar open")
             revealAcrossSpaces(window)
@@ -46,9 +48,28 @@ final class DashboardWindow {
             Log.write("Placement", "not reopening the dashboard: quitting")
             return
         }
+        Self.askedAt = .now
         // Where the launch began with another window, macOS has none to open again.
         if SetupWindow.isAtLaunch, let make = Self.make { return make() }
         NSWorkspace.shared.open(Bundle.main.bundleURL)
+    }
+
+    /// The order is what macOS 27 wants of an app that had no window. Before it is one of those in
+    /// the Dock it may not come to the front, and its window stays behind what is open
+    /// (docs/research/macos-background-agent.md).
+    private static func bringToFront(_ window: NSWindow) {
+        NSApp.setActivationPolicy(.regular)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    /// `window` was made, which is not yet on the screen. Only one that somebody waits for comes to
+    /// the front: macOS makes it also at launch, and after an update.
+    static func wasMade(_ window: NSWindow) {
+        guard let askedAt, .now - askedAt < .seconds(10) else { return }
+        self.askedAt = nil
+        // SwiftUI orders it in first.
+        DispatchQueue.main.async { bringToFront(window) }
     }
 
     /// The shortcut: away when it is in front, else to the front.
@@ -82,11 +103,15 @@ final class DashboardWindow {
 
     // MARK: - Asked from outside
 
-    /// A widget that was tapped (`WidgetTapURL`).
+    /// A widget that was tapped (`WidgetTapURL`), or a notice (`NoticeURL`).
     func open(_ urls: [URL]) {
-        for tap in urls.compactMap(WidgetTapURL.parse) {
-            Analytics.capture(.widgetTapped(kind: tap.kind, family: tap.family))
-            show(from: .widget)
+        for url in urls {
+            if let tap = WidgetTapURL.parse(url) {
+                Analytics.capture(.widgetTapped(kind: tap.kind, family: tap.family))
+                show(from: .widget)
+            } else if NoticeURL.isIt(url) {
+                show(from: .notification)
+            }
         }
     }
 
@@ -130,10 +155,12 @@ final class DashboardWindow {
         Log.write("Handoff", "an open that reached a diagnostic run, passed on" + (activate ? "" : " (background)"))
         let taps = urls.compactMap(WidgetTapURL.parse)
         for tap in taps { Analytics.capture(.widgetTapped(kind: tap.kind, family: tap.family)) }
-        if taps.isEmpty {
-            noteDockOpen(hasVisibleWindows: window?.isVisible == true)
-        } else {
+        if !taps.isEmpty {
             AnalyticsUsage.shared.nextDashboardTrigger = .widget
+        } else if urls.contains(where: NoticeURL.isIt) {
+            AnalyticsUsage.shared.nextDashboardTrigger = .notification
+        } else {
+            noteDockOpen(hasVisibleWindows: window?.isVisible == true)
         }
         if let window {
             if activate {
@@ -144,7 +171,7 @@ final class DashboardWindow {
             return
         }
         // The diagnostic run has yielded to this one.
-        if activate { NSApp.activate() }
+        if activate { Self.askedAt = .now }
         // Not by opening the bundle, which can reach that run again.
         MainWindowPlacement.reopenThroughOwnEvent()
     }

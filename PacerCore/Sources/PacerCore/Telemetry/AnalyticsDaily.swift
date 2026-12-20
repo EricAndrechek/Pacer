@@ -103,6 +103,17 @@ public enum CounterRouting {
     }
 }
 
+/// What the engine opens when a notice was pressed (`open_app` in
+/// `core/crates/platform-native/src/notices/mac.rs`). Opening the app and nothing more could also
+/// be a script's doing, which is not to have the front.
+public enum NoticeURL {
+    public static let address = "pacer://notice"
+
+    public static func isIt(_ url: URL) -> Bool {
+        url.scheme == WidgetTapURL.scheme && url.host == "notice"
+    }
+}
+
 /// The URL a widget opens when tapped: `pacer://widget?kind=<kind>&family=<family>`.
 /// The app opens the dashboard and records `widget_tapped` (kind and family
 /// only). Without a URL a tap only activated the app, and the app could not
