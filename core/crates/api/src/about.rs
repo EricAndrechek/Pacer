@@ -44,6 +44,10 @@ pub struct About {
     /// Pacer's makers nothing for, whatever the switches say. Another shell cannot see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reports_off_by: Option<Cow<'static, str>>,
+    /// Where alerts are on: whether the system shows them, `shown`, `refused`, `not_asked` or
+    /// `nowhere`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notices: Option<Cow<'static, str>>,
 }
 
 /// For whoever wants to know whether telemetry arrives.
@@ -103,6 +107,7 @@ impl About {
             telemetry: None,
             port: None,
             reports_off_by: None,
+            notices: None,
         }
     }
 }

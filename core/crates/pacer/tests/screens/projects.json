@@ -1,5 +1,6 @@
 {
   "generatedAt": "2026-10-15T20:00:00Z",
+  "others": [],
   "pairs": [
     {
       "one": false,
@@ -20,12 +21,14 @@
       "hex": "#2f80ed",
       "id": "folder:w1:/work/acme/site",
       "name": "site",
-      "path": "/work/acme/site"
+      "path": "/work/acme/site",
+      "state": "repository"
     },
     {
       "id": "folder:w1:/work/globex/api",
       "name": "api",
-      "path": "/work/globex/api"
+      "path": "/work/globex/api",
+      "state": "gone"
     }
   ],
   "revision": 1,

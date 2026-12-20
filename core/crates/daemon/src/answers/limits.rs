@@ -72,7 +72,9 @@ impl Answers<'_> {
     }
 
     fn window(&self, limit: &LimitNow) -> Window {
-        let LimitNow { reading, window } = limit;
+        let LimitNow {
+            reading, window, ..
+        } = limit;
         let window = Window {
             identity: reading.identity(),
             label: self.names.label(reading),

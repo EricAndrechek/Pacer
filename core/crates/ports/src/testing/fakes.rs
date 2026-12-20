@@ -11,8 +11,8 @@ use pacer_domain::{
 use super::lock;
 use crate::{
     Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Keychain, KeychainItem,
-    Notice, Notifier, OnChange, Pass, Permission, PlatformError, Secret, SourceError, Stop,
-    UsageSource, Wake, WatchGuard, Watcher,
+    Notice, Notifier, OnChange, OnPressed, Pass, Permission, PlatformError, Pressed, Secret,
+    SourceError, Stop, UsageSource, Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -259,27 +259,65 @@ impl Keychain for MemoryKeychain {
 
 /// Keeps what is on screen, by id.
 #[derive(Default)]
-pub struct RecordingNotifier(Mutex<BTreeMap<String, Notice>>);
+pub struct RecordingNotifier {
+    showing: Mutex<BTreeMap<String, Notice>>,
+    posted: Mutex<Vec<Notice>>,
+    refuses: Mutex<Option<PlatformError>>,
+    listening: Mutex<Option<OnPressed>>,
+}
 
 impl RecordingNotifier {
     pub fn showing(&self) -> Vec<Notice> {
-        lock(&self.0).values().cloned().collect()
+        lock(&self.showing).values().cloned().collect()
+    }
+
+    /// All that was posted since this was last asked.
+    pub fn take_posted(&self) -> Vec<Notice> {
+        std::mem::take(&mut *lock(&self.posted))
+    }
+
+    /// Says this from now on instead of showing anything.
+    pub fn refuse(&self, why: Option<PlatformError>) {
+        *lock(&self.refuses) = why;
+    }
+
+    /// Does what a person would.
+    pub fn press(&self, what: Pressed, id: &str) {
+        if let Some(pressed) = &*lock(&self.listening) {
+            pressed(what, id);
+        }
     }
 }
 
 impl Notifier for RecordingNotifier {
-    fn permission(&self) -> Permission {
-        Permission::Granted
+    fn permission(&self) -> Result<Permission, PlatformError> {
+        match lock(&self.refuses).clone() {
+            None => Ok(Permission::Granted),
+            Some(PlatformError::Denied) => Ok(Permission::Denied),
+            Some(why) => Err(why),
+        }
+    }
+
+    fn ask(&self) -> Result<Permission, PlatformError> {
+        self.permission()
     }
 
     fn post(&self, notice: &Notice) -> Result<(), PlatformError> {
-        lock(&self.0).insert(notice.id.clone(), notice.clone());
+        if let Some(why) = lock(&self.refuses).clone() {
+            return Err(why);
+        }
+        lock(&self.posted).push(notice.clone());
+        lock(&self.showing).insert(notice.id.clone(), notice.clone());
         Ok(())
     }
 
     fn withdraw(&self, id: &str) -> Result<(), PlatformError> {
-        lock(&self.0).remove(id);
+        lock(&self.showing).remove(id);
         Ok(())
+    }
+
+    fn listen(&self, pressed: OnPressed) {
+        *lock(&self.listening) = Some(pressed);
     }
 }
 
