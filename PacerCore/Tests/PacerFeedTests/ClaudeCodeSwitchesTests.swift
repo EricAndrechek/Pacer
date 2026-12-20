@@ -124,7 +124,7 @@ struct ClaudeCodeSwitchesTests {
 
         await switches.turn(.agents, true)
         #expect(switches.question?.yes == "Turn On")
-        #expect(switches.question?.changes.parts.first?.title == "Written to ~/.claude/settings.json")
+        #expect(switches.question?.changes.parts.first?.title == "Adds to Claude Code's settings:")
         #expect(row(.agents, switches.lines(inBackground: true)).isOn)
         #expect(claude.written.withLock { $0 }.isEmpty)
 

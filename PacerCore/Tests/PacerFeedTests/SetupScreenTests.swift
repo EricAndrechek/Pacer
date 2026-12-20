@@ -191,9 +191,15 @@ struct SetupScreenTests {
     func changes() throws {
         let change = #"{"path":"~/.claude/settings.json","linkTo":"~/dotfiles/claude.json","adds":["\"a\": 1"],"removes":["\"b\": 2"],"inFront":"~/data/step"}"#
         let parts = SetupChanges(try setupAnswer(changes: change)).parts
-        #expect(parts.map(\.title) == ["Written to ~/.claude/settings.json (~/dotfiles/claude.json)",
-                                       "Taken out of ~/.claude/settings.json (~/dotfiles/claude.json)"])
+        #expect(parts.map(\.title) == ["Adds to Claude Code's settings (~/dotfiles/claude.json):",
+                                       "Takes out of Claude Code's settings (~/dotfiles/claude.json):"])
         #expect(parts[0].lines == ["\"a\": 1", "statusLine: ~/data/step…"])
         #expect(SetupChanges(try setupAnswer()).parts.map(\.title) == ["Nothing. All of it is there."])
+        // Before the press, nothing reads as done.
+        let left = #"{"path":"~/.claude/settings.json","why":"it is read-only","adds":"\"a\": 1"}"#
+        #expect(SetupChanges(try setupAnswer(byHand: left)).parts.map(\.title)
+                == ["Pacer leaves Claude Code's settings alone: it is read-only. To add yourself:"])
+        let elsewhere = #"{"path":"~/work/.claude/settings.json","adds":["\"a\": 1"],"removes":[]}"#
+        #expect(SetupChanges(try setupAnswer(changes: elsewhere)).parts.map(\.title) == ["Adds to ~/work/.claude/settings.json:"])
     }
 }

@@ -138,7 +138,7 @@ struct ClaudeCodeQuestion: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isNew {
-                Text("The file has changed meanwhile. This is what would be written now.")
+                Text("Claude Code's settings have changed meanwhile, so this is what it takes now.")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.needsYou)
                     .padding([.horizontal, .top], 16)
