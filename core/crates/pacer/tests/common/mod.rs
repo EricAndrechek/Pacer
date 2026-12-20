@@ -16,6 +16,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -227,6 +228,25 @@ impl Daemon {
         let process = self.process.id().to_string();
         let sent = Command::new("kill").args([signal, &process]).status();
         assert!(sent.unwrap().success());
+    }
+
+    /// What it wrote to its log up to the line with `what` in it, which has to come within a
+    /// minute.
+    pub fn log_until(&mut self, what: &str) -> String {
+        let (mut log, what) = (self.log.take().unwrap(), what.to_owned());
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || {
+            let mut lines = String::new();
+            while log.read_line(&mut lines).is_ok_and(|length| length > 0) {
+                if lines.contains(&what) {
+                    let _ = tell.send((log, lines));
+                    return;
+                }
+            }
+        });
+        let (log, lines) = told.recv_timeout(Duration::from_secs(60)).unwrap();
+        self.log = Some(log);
+        lines
     }
 
     /// Everything it wrote to its log since it answers, but what each says in a home where

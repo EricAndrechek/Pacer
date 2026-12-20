@@ -128,25 +128,55 @@ pub trait Keychain: Send + Sync {
     fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError>;
 }
 
+/// Whether the system shows what Pacer has to tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
     Granted,
     Denied,
+    /// The system wants to ask the person first, and nobody had it do that.
     NotAsked,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Notice {
     /// A notice with the same id replaces this one.
     pub id: String,
     pub title: String,
     pub body: String,
+    /// Good to know, and nothing to look up for: it makes no sound.
+    pub is_quiet: bool,
+    /// It has a button that keeps its limit quiet until that is reset.
+    pub can_mute: bool,
 }
 
+/// What a person did with a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    /// The notice itself, or the button for it: they want to see more.
+    Open,
+    Mute,
+}
+
+/// Told what was done with the notice of this id.
+pub type OnPressed = Box<dyn Fn(Pressed, &str) + Send + Sync>;
+
+/// [`PlatformError::Unavailable`] where no notice can be shown at all, such as without a
+/// screen, or for a program that the system does not know as part of an app.
 pub trait Notifier: Send + Sync {
-    fn permission(&self) -> Permission;
+    fn permission(&self) -> Result<Permission, PlatformError>;
+
+    /// Has the system ask the person, unless it did already, and waits for what they say.
+    /// Only somebody who is setting Pacer up expects that.
+    fn ask(&self) -> Result<Permission, PlatformError>;
+
     fn post(&self, notice: &Notice) -> Result<(), PlatformError>;
+
+    /// Nothing happens where it is not there any more.
     fn withdraw(&self, id: &str) -> Result<(), PlatformError>;
+
+    /// Calls `pressed` from now on, also for notices from before this program began where the
+    /// system tells of those. On a thread of the system's, which must not be kept waiting.
+    fn listen(&self, pressed: OnPressed);
 }
 
 /// An error is the last thing it is told: nothing is watched from then on.

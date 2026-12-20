@@ -4,15 +4,14 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, SourceId, UtcMs};
-use pacer_engine::News;
-use pacer_ports::{Clock, Missed, PlatformError, StoreResult};
-use serde_json::Value;
+use pacer_engine::Engine;
+use pacer_ports::{Clock, Missed, PlatformError};
+
+use crate::hub::Hub;
 
 /// More paths than this are looked at as the folders that were watched.
 const MOST: usize = 10_000;
@@ -32,12 +31,8 @@ struct Inner {
     pausing: AtomicBool,
 }
 
-/// What somebody wants to have set, and where they wait for what became of it.
-pub struct Wanted {
-    pub name: SettingName,
-    pub value: Option<Value>,
-    pub answer: SyncSender<StoreResult<News>>,
-}
+/// What only the thread that writes can do, which takes a moment and somebody waits for.
+pub type Wanted = Box<dyn FnOnce(&Engine, &Hub) + Send>;
 
 #[derive(Default)]
 pub struct Heard {
@@ -114,23 +109,17 @@ impl Bell {
         drop(heard);
     }
 
-    /// Has something set. What became of it comes here, or nothing when it is over.
-    pub fn want(&self, name: SettingName, value: Option<Value>) -> Receiver<StoreResult<News>> {
-        let (answer, told) = sync_channel(1);
+    /// Has something done. It is dropped when it is over.
+    pub fn want(&self, wanted: Wanted) {
         let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
         if !self.is_stopping() {
-            heard.wanted.push(Wanted {
-                name,
-                value,
-                answer,
-            });
+            heard.wanted.push(wanted);
             self.0.pausing.store(true, Ordering::Relaxed);
             self.0.rung.notify_all();
         }
-        told
     }
 
-    /// All that somebody wants to have set, the first one first.
+    /// All that somebody wants to have done, the first one first.
     pub fn take_wanted(&self) -> Vec<Wanted> {
         let mut heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
         self.0.pausing.store(self.is_stopping(), Ordering::Relaxed);

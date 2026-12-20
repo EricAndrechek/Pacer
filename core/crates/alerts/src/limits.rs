@@ -1,0 +1,216 @@
+//! That a limit fills, and that it was reset. There is one notice for each limit and
+//! account, and it is gone once the limit is reset.
+
+use std::collections::BTreeMap;
+
+use pacer_domain::{UtcMs, same_cycle};
+use pacer_ports::Notice;
+
+use crate::memory::{GRACE_MS, OfLimit, Showing};
+use crate::{Facts, Limit, MINUTE_MS, Memory, Say, Wants, early, words};
+
+/// Between two readings that are further apart nobody looked, as while the computer was
+/// asleep.
+const UNWATCHED_MS: i64 = 30 * MINUTE_MS;
+
+/// A limit that was fuller than this and is emptier than that after its reset is one that
+/// somebody waited for.
+const WAS_FULL: f64 = 50.0;
+const IS_EMPTY: f64 = 10.0;
+
+pub fn judge(facts: &Facts, wants: &Wants, memory: &mut Memory, say: &mut Say) {
+    memory.forget_old(facts.now);
+    for limit in facts.limits {
+        let Some(shown) = limit.names.first() else {
+            continue;
+        };
+        let known = match memory.take(limit) {
+            Some(mut known) => {
+                let mut of = Judged {
+                    limit,
+                    facts,
+                    wants,
+                    known: &mut known,
+                    say,
+                };
+                of.look();
+                early::judge(&mut of);
+                known
+            }
+            // Seen for the first time, it only says where it stands.
+            None => OfLimit {
+                agent: limit.agent.clone(),
+                account: limit.account.clone(),
+                limit: shown.clone(),
+                length_ms: limit.length_ms,
+                since: facts.now,
+                level: limit.level,
+                ends: limit.level.resets,
+                said: BTreeMap::new(),
+                showing: None,
+                fell: None,
+            },
+        };
+        memory.limits.push(known);
+    }
+    // Also of a limit that is not there any more.
+    for known in &mut memory.limits {
+        let until = known.showing.as_ref().and_then(|it| it.until);
+        if until.is_some_and(|until| until.0.saturating_add(GRACE_MS) <= facts.now.0) {
+            let gone = known.showing.take();
+            say.withdraw.extend(gone.map(|it| it.id));
+        }
+    }
+}
+
+/// One limit while it is judged.
+pub struct Judged<'a> {
+    pub limit: &'a Limit,
+    pub facts: &'a Facts<'a>,
+    pub wants: &'a Wants,
+    pub known: &'a mut OfLimit,
+    pub say: &'a mut Say,
+}
+
+impl Judged<'_> {
+    fn look(&mut self) {
+        let (level, before) = (self.limit.level, self.known.level);
+        if level.at <= before.at {
+            return;
+        }
+        if level.at < self.known.since {
+            (self.known.level, self.known.ends) = (level, level.resets);
+            return;
+        }
+        let length = self.limit.length_ms;
+        let ended = self.known.ends.filter(|ends| match level.resets {
+            Some(_) => !same_cycle(level.resets, *ends, length),
+            None => level.at >= *ends,
+        });
+        let is_unwatched = |since: UtcMs| level.at.0 - since.0 > UNWATCHED_MS;
+        let is_late = is_unwatched(before.at);
+        self.known.level = level;
+        if let Some(ended) = ended {
+            self.known.ends = level.resets;
+            self.is_reset();
+            self.known.fell = None;
+            // Of one that was reset while nobody looked, all of that is over.
+            if is_late && is_unwatched(ended) {
+                return;
+            }
+        } else {
+            self.known.ends = level.resets.or(self.known.ends);
+            // Whose of several accounts it is decides whether anybody is told.
+            if self.limit.is_in_front && early::follow(&mut self.known.fell, before, level, length)
+            {
+                self.is_reset();
+            }
+        }
+        if level.resets.is_some_and(|resets| resets <= self.facts.now) {
+            return; // it is of a window that has ended since
+        }
+        // Without a moment of its reset it may still be what was said of the window before.
+        let is_new = ended.is_some() && level.resets.is_some();
+        let from = if is_new { 0.0 } else { before.percent };
+        let is_quiet = ended.is_none() && self.wants.is_muted(self.limit, self.facts.now);
+        let since = (ended.is_none() && is_late).then_some(before.at);
+        let is_told = self.fills(from, since, is_quiet);
+        let is_free = before.percent >= WAS_FULL && level.percent <= IS_EMPTY;
+        if ended.is_some() && is_free && !is_told && self.wants.reset {
+            let next = level.resets.map_or(String::new(), |resets| {
+                let when = words::until(resets, self.facts.now);
+                format!(" Next reset {when}.")
+            });
+            let percent = words::whole(level.percent);
+            self.tell(Notice {
+                title: format!("Pacer {} limit reset", self.label()),
+                body: format!("You're back to {percent}%.{next}"),
+                is_quiet: true,
+                ..Notice::default()
+            });
+        }
+    }
+
+    /// Whether it says that the level came to one of the percentages that somebody wants to
+    /// be told at. Of several it is about the highest. `since` is when somebody looked last,
+    /// if that is long ago.
+    fn fills(&mut self, from: f64, since: Option<UtcMs>, is_quiet: bool) -> bool {
+        let percent = self.limit.level.percent;
+        let length = self.limit.length_ms;
+        let now = self.facts.now;
+        if self.known.ends.is_none() {
+            // Nothing says when it is reset, so it counts as that after its length.
+            let is_open = |at: UtcMs| at.0.saturating_add(length) > now.0;
+            self.known.said.retain(|_, at| is_open(*at));
+        }
+        let alert = self.wants.limit(self.limit);
+        let is_reached = |at: u8| from < f64::from(at) && f64::from(at) <= percent;
+        let reached = alert
+            .at
+            .into_iter()
+            .filter(|at| alert.on && is_reached(*at));
+        let is_new = |at: &u8| !self.known.said.contains_key(at);
+        let reached: Vec<u8> = reached.filter(is_new).collect();
+        let Some(highest) = reached.iter().max() else {
+            return false;
+        };
+        self.known.said.extend(reached.iter().map(|at| (*at, now)));
+        if is_quiet {
+            return false;
+        }
+        let (label, percent) = (self.label(), words::whole(percent));
+        let body = match since {
+            Some(since) => format!(
+                "{label} usage reached {percent}% while Pacer wasn't reading ({}%, {}).",
+                words::whole(from),
+                words::ago(self.limit.level.at.0 - since.0)
+            ),
+            None => format!("{label} usage hit {percent}% (threshold {highest}%)."),
+        };
+        self.tell(Notice {
+            title: "Pacer rate-limit warning".to_owned(),
+            body,
+            can_mute: true,
+            ..Notice::default()
+        });
+        true
+    }
+
+    /// What was said of the window that is over is not true any more, and what comes is told
+    /// of again.
+    pub fn is_reset(&mut self) {
+        self.known.said.clear();
+        let gone = self.known.showing.take();
+        self.say.withdraw.extend(gone.map(|it| it.id));
+        let muted = self.wants.mutes(self.limit, self.facts.now);
+        self.say.unmute.extend(muted);
+    }
+
+    /// Takes the place of what was told of the limit before.
+    pub fn tell(&mut self, notice: Notice) {
+        let Limit { agent, account, .. } = self.limit;
+        let account = account.as_ref().map_or("", |account| account.as_str());
+        let id = match &self.known.showing {
+            Some(showing) => showing.id.clone(),
+            None => format!("limit/{agent}/{account}/{}", self.known.limit),
+        };
+        self.known.showing = Some(Showing {
+            id: id.clone(),
+            until: self.known.ends,
+        });
+        self.say.withdraw.retain(|gone| *gone != id);
+        self.say.post.retain(|other| other.id != id);
+        self.say.post.push(Notice { id, ..notice });
+    }
+
+    /// The limit, and whose it is where there are several accounts.
+    pub fn label(&self) -> String {
+        match &self.limit.account_label {
+            Some(account) => format!("{} · {account}", self.limit.label),
+            None => self.limit.label.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
