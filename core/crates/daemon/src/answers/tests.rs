@@ -172,7 +172,16 @@ fn a_cycle_counts_once_it_is_over_with_its_highest_level() {
     ];
     assert_eq!(of(Some("maker/globex")), json!([globex]));
     assert_eq!(of(Some("maker/acme")), json!(acme));
-    let all = [&acme[..], &[globex]].concat();
+    // As in `/v1/accounts`.
+    let accounts = ask(facts.clone(), &Switcher::default(), |answers| {
+        json(&answers.accounts().unwrap())
+    });
+    let listed = accounts["accounts"].as_array().unwrap().iter();
+    assert_eq!(
+        listed.map(|it| &it["id"]).collect::<Vec<_>>(),
+        ["globex", "acme"]
+    );
+    let all = [&[globex][..], &acme[..]].concat();
     assert_eq!(of(None), json!(all));
 }
 

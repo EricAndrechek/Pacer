@@ -31,7 +31,8 @@ pub fn telemetry(home: &Path, zdotdir: Option<&Path>) -> Option<(String, PathBuf
 /// The one that a line gives a value, be it for one command alone (`alias claude='OTEL_…=… claude'`).
 /// Not one that it reads or takes away, nor one for a container (`docker run -e OTEL_…=…`).
 fn given(line: &str) -> Option<&str> {
-    let is_between = |letter: char| letter.is_whitespace() || ";&|({".contains(letter);
+    // A quote begins what an alias runs, and words in it.
+    let is_between = |letter: char| letter.is_whitespace() || ";&|({'\"".contains(letter);
     let words = line.split(is_between).filter(|word| !word.is_empty());
     let words: Vec<_> = words.take_while(|word| !word.starts_with('#')).collect();
     let is_export = |word: &&str| {
@@ -41,7 +42,6 @@ fn given(line: &str) -> Option<&str> {
     // Fish: `set -gx NAME value`.
     let is_fish = words.first() == Some(&"set") && words.iter().any(is_export);
     words.iter().enumerate().find_map(|(place, word)| {
-        let word = word.trim_start_matches(['"', '\'']);
         let is_of_a_name = |letter: char| letter.is_ascii_alphanumeric() || letter == '_';
         let end = word.find(|letter| !is_of_a_name(letter));
         let (name, rest) = word.split_at(end.unwrap_or(word.len()));

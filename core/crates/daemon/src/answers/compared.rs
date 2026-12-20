@@ -226,7 +226,7 @@ mod tests {
         few.push((8, vec![(0, 6.0)]));
         // 2, 3, 4, 5, 6, 400 and 500.
         assert_eq!(usual(&at(&few), 12, 10.0), Some((5.0, 2.0, 7)));
-        // The app asked for five of a kind and then for seven days: with six, for nothing more.
+        // The app asked for five of a kind, and then for 7 days of any kind: six are too few.
         let six = all.iter().filter(|(ago, _)| *ago <= 10 && *ago > 2);
         let six: Vec<_> = six.cloned().collect();
         assert_eq!(usual(&at(&six), 12, 9.0), None);
