@@ -46,6 +46,8 @@ pub enum Note {
     ForSwitch,
     /// For the switcher's next room.
     ForNextRoom(UtcMs),
+    /// For the switcher to answer a limit that it has not seen yet.
+    ForAnswer,
     /// Another full window resets first.
     ForSooner {
         stop: Stop,
@@ -98,6 +100,12 @@ pub enum Say {
         stop: Stop,
         left: Option<i64>,
         at: UtcMs,
+        within: i64,
+    },
+    /// For the switcher to answer, for at most `within` seconds.
+    WaitingForAnswer {
+        stop: Stop,
+        left: Option<i64>,
         within: i64,
     },
     /// `stop` is too far off, and `sooner` is full as well.
@@ -179,4 +187,6 @@ pub enum RoomGone {
     NotUsed(UtcMs),
     NotHolding,
     NotExpected,
+    /// It stayed on this login and did not answer its limit in time.
+    NotAnswered,
 }

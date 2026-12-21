@@ -34,6 +34,10 @@ impl Told<'_> {
                 self.room(*at),
                 self.clock.after(*left)
             ),
+            Say::WaitingForAnswer { within, .. } => format!(
+                "paused — waiting up to {} for the account switcher to answer this limit…",
+                human(*within)
+            ),
             Say::WaitingForSooner { left, sooner, .. } => format!(
                 "paused — the limit resets {}, beyond --max-wait; another window at its limit \
                  resets {}. Holding until then…",
@@ -110,6 +114,13 @@ impl Told<'_> {
                 "{} — {}; waiting up to {} for the switch (the window itself resets {})…",
                 self.reason(stop),
                 self.room(*at),
+                human(*within),
+                self.clock.after(*left)
+            ),
+            Say::WaitingForAnswer { stop, left, within } => format!(
+                "{} — the account switcher has not answered this limit yet; waiting up to {} for \
+                 a switch or its next room (the window itself resets {})…",
+                self.reason(stop),
                 human(*within),
                 self.clock.after(*left)
             ),

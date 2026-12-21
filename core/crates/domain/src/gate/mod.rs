@@ -23,7 +23,7 @@ pub use burn::{Burn, Reading, burn, reach_ms};
 pub use hold::{Anchor, Release};
 pub use logins::{Headroom, Level, Login, State, headroom, judge_logins};
 pub use recorded::{Cap, Mismatch, Recorded, Stale, Status, Wanted};
-pub use switcher::{Heartbeat, NextRoom, Outlook, ROOM_HOLD_DAYS, same_login};
+pub use switcher::{Heartbeat, NextRoom, Outlook, ROOM_GRACE_MS, ROOM_HOLD_DAYS, same_login};
 pub use told::{Told, believe};
 pub use verdict::{GoEnd, Stop, Why, full, go_end, go_life, named, pause};
 pub use wait::{

@@ -141,6 +141,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | R1 | A switcher says it runs by a heartbeat, `~/.claude/pace/rotation.json` (`PACE_ROTATION`). If it has a target, a switch is `expected`, and a wait holds `--switch-grace` for it whatever the reset. | now |
 | R2 | If it is holding, with a `nextRoomAt` before this login's reset and within 7 days: `later`. A wait holds until 10 minutes past it. | now |
 | R3 | A heartbeat over 180 s old, 180 s or more ahead, or unreadable is no switcher. A wait tolerates that for 3 minutes. | now |
+| R4 | If it is still on the login that paused, neither holding nor with a target, it has not answered that limit yet: Pacer can read a limit minutes before a switcher looks again. `pending`, and the gate says to wait. A wait holds 10 minutes from its first such look for a switch, or for R2, whatever the reset; then T5, saying that it did not answer. A sleep or a switcher that answers and goes back starts no new 10 minutes. On a login with room, or on another login than the one that paused, it changes nothing. | now |
 
 ### No signal, and the rest
 

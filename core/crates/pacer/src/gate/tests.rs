@@ -10,6 +10,21 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
+/// Where this program does otherwise than the Mac app on purpose, and the case of its own
+/// that says what it does instead. The recorded ones stay as they were: the Mac app's
+/// tests read them too.
+const OURS_INSTEAD: [(&str, &str); 2] = [
+    // A switcher that is still on the full login has not answered it yet (R4).
+    (
+        "a-switcher-that-is-not-holding-names-no-room",
+        "plain::a_switcher_that_has_not_answered_yet_is_waited_for_a_while",
+    ),
+    (
+        "a-target-that-is-this-login-is-no-switch",
+        "plain::a_switcher_that_has_not_answered_yet_is_waited_for_a_while",
+    ),
+];
+
 /// Where the cases are: in this repository, or in a folder named by someone who works
 /// on them.
 fn cases() -> PathBuf {
@@ -29,6 +44,10 @@ fn every_recorded_case_comes_out_the_same() {
         for case in file["vectors"].as_array().unwrap() {
             // The forecast and the live estimate are the Mac app's alone for now.
             if case.get("needs").is_some() {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap_or_default();
+            if OURS_INSTEAD.iter().any(|(ours, _)| *ours == name) {
                 continue;
             }
             run += 1;

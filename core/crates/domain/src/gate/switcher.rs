@@ -1,5 +1,5 @@
 //! A program that moves the login of this machine from one account to another, as far
-//! as its heartbeat tells (R1 to R3).
+//! as its heartbeat tells (R1 to R4).
 
 use super::{MINUTE_MS, SECOND_MS};
 use crate::UtcMs;
@@ -27,13 +27,17 @@ pub enum Outlook {
     Later,
     /// Another login has room, and nothing moves there by itself.
     Possible,
+    /// A running switcher is still on this login and has not answered its limit yet:
+    /// Pacer can read a limit minutes before the switcher looks again (R4).
+    Pending,
     None,
 }
 
 /// A switcher whose heartbeat is older has stopped.
 pub(super) const FRESH_MS: i64 = 3 * MINUTE_MS;
-/// For how long a switch is waited for once the room it waited for is there.
-pub(super) const ROOM_GRACE_MS: i64 = 10 * MINUTE_MS;
+/// For how long a switch is waited for once the room it waited for is there, and for
+/// how long a switcher that has not answered a limit yet is waited for (R4).
+pub const ROOM_GRACE_MS: i64 = 10 * MINUTE_MS;
 /// The furthest room that is waited for.
 pub const ROOM_HOLD_DAYS: i64 = 7;
 
@@ -84,6 +88,13 @@ impl Heartbeat {
     pub fn expects_switch(&self, accounts: &[impl AsRef<str>]) -> bool {
         let other = |target: &String| !self.is_on(target) && !is_one_of(accounts, target);
         !self.holding && self.targets.iter().any(other)
+    }
+
+    /// It is still on one of `accounts` and neither holds nor has a login to move to. Under
+    /// a pause of that login, it has not answered the limit yet: its own readings are
+    /// older than Pacer's. On a login with room it is simply content.
+    pub fn has_not_answered(&self, accounts: &[impl AsRef<str>]) -> bool {
+        !self.holding && is_one_of(accounts, &self.active) && !self.expects_switch(accounts)
     }
 
     /// It says it has left `accounts`, which the readings may not show yet.
