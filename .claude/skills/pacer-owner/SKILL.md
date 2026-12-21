@@ -58,7 +58,12 @@ anywhere but its vendor.
    - **PostHog** (`pacer-posthog` MCP, `build.config='release'` only): each Mac's version
      and update state (`lifecycle.*`), stall and hang counters, archive integrity, the
      data canary, OAuth outcomes, crash relaunches; new and silent Macs. No ids, emails
-     or names in the report.
+     or names in the report. Count Macs (the recap's Users block) only as
+     `docs/telemetry-plan.md` "Reading it" says: per day, `price_history` requests with
+     `first_today`; with Usage data on, distinct `distinct_id` where `pacer_id_present`.
+     Never count `distinct_id` of `feed_request` without that: a Mac that sends no id gets
+     a new random one on every request (one such Mac read as 22 Macs, 2026-12-21). In
+     HogQL pass `'UTC'` to `toDateTime`/`toDate`; the project's time zone is Eastern.
 3. Yourself, cheaply: GitHub (`gh issue list`/`gh pr list` updated since the last
    sweep, comments from anyone else, Dependabot, CI on `main`); this Mac (Pacer running,
    `~/Library/Logs/DiagnosticReports/Pacer-*.ips`, `[Hang]` and stall rates by display
