@@ -26,7 +26,7 @@ use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
-use crate::{Failure, imported, online, parts, usage};
+use crate::{Failure, imported, memory, online, parts, usage};
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -125,7 +125,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say(&failure.message);
     }
 
-    if let Err(error) = run_errands(online::errands(&pacer, &places), &hub) {
+    let mut errands = online::errands(&pacer, &places);
+    errands.push(memory::errand());
+    if let Err(error) = run_errands(errands, &hub) {
         let what = "No server is asked for limits or prices, as a thread cannot be started";
         say(&cannot(what, &error).message);
     }
