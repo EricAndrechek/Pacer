@@ -208,6 +208,51 @@ fn a_command_answers_the_same_with_a_daemon_and_without() {
     assert!(with[0].contains("\"requests\": 50") || with[0].contains("\"requests\":50"));
 }
 
+/// What the daemon could not open is not something it answers for: it does not say that it
+/// has everything, so a command reads for itself and says what it comes upon, as without one.
+#[test]
+fn a_command_beside_a_daemon_says_what_could_not_be_opened() {
+    let home = Home::new();
+    for file in ["acme/s1.jsonl", "acme/s2.jsonl"] {
+        home.transcript(file, &[line(FIRST, file, OPUS, "/work/acme")]);
+    }
+    let closed = home.path(".claude/projects/acme/s2.jsonl");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&closed).is_ok() {
+        return; // root may read anything
+    }
+    let daemon = Daemon::start(&home);
+    wait_for("the request", || cost(&daemon) > 0.0);
+    let json = home.json("usage all");
+    assert_eq!(json["total"]["requests"], 1);
+    assert_eq!(json["notes"][0]["code"], "not_opened");
+    assert!(
+        json["notes"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("could not be opened"),
+        "{json}"
+    );
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+    drop(daemon);
+}
+
+/// For somebody who reads the log over days. Where the system does not say, it is not there.
+#[test]
+fn the_log_has_the_memory_from_the_start() {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+        return;
+    }
+    let home = Home::new();
+    let mut daemon = Daemon::start(&home);
+    let log = daemon.log_until(" MB at the most.");
+    let line = log
+        .lines()
+        .find(|line| line.starts_with("Memory: "))
+        .unwrap();
+    assert!(line.contains(" MB in use, "), "{line}");
+}
+
 #[test]
 fn a_command_that_reads_another_folder_looks_for_itself() {
     let home = Home::new();

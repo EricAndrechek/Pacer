@@ -24,12 +24,46 @@ pub fn keep_memory_private() {
     }
 }
 
-/// How much memory this process has now and the most it ever had, in megabytes. Only Linux
-/// says it in a file.
+/// How much memory this process has now and the most it ever had, in megabytes. On a Mac
+/// that is the footprint Activity Monitor shows as Memory; on Linux the resident set and
+/// its peak. Elsewhere nothing says it.
 pub fn memory() -> Option<(u64, u64)> {
-    memory_in(&fs::read_to_string("/proc/self/status").ok()?)
+    #[cfg(target_os = "macos")]
+    {
+        footprint()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        memory_in(&fs::read_to_string("/proc/self/status").ok()?)
+    }
 }
 
+#[cfg(target_os = "macos")]
+fn footprint() -> Option<(u64, u64)> {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: the buffer is a whole `rusage_info_v4`, which is what flavor 4 fills in, and
+    // it is only read when the call says that it did.
+    let said = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            info.as_mut_ptr().cast::<libc::rusage_info_t>(),
+        )
+    };
+    if said != 0 {
+        return None;
+    }
+    // SAFETY: the call succeeded, so the struct is filled in.
+    let info = unsafe { info.assume_init() };
+    let megabytes = |bytes: u64| bytes.div_ceil(1024 * 1024);
+    Some((
+        megabytes(info.ri_phys_footprint),
+        megabytes(info.ri_lifetime_max_phys_footprint),
+    ))
+}
+
+// On a Mac the system says it without a file; the reading stays for its test.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn memory_in(status: &str) -> Option<(u64, u64)> {
     let of = |name: &str| {
         let line = status.lines().find_map(|line| line.strip_prefix(name))?;
@@ -97,7 +131,10 @@ mod tests {
     fn a_process_with_private_memory_can_still_look_at_itself() {
         keep_memory_private();
         assert!(std::env::current_exe().unwrap().canonicalize().is_ok());
-        assert_eq!(memory().is_some(), cfg!(target_os = "linux"));
+        assert_eq!(
+            memory().is_some(),
+            cfg!(any(target_os = "linux", target_os = "macos"))
+        );
     }
 
     #[test]
@@ -106,7 +143,10 @@ mod tests {
             "Name:\tpacer\nVmPeak:\t  90000 kB\nVmHWM:\t   20481 kB\nVmRSS:\t   10240 kB\n";
         assert_eq!(memory_in(status), Some((10, 21)));
         assert_eq!(memory_in("Name:\tpacer\n"), None);
-        assert_eq!(memory().is_some(), cfg!(target_os = "linux"));
+        assert_eq!(
+            memory().is_some(),
+            cfg!(any(target_os = "linux", target_os = "macos"))
+        );
     }
 
     #[test]
