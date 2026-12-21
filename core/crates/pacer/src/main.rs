@@ -13,6 +13,7 @@ mod doctor;
 mod gate;
 mod import;
 mod imported;
+mod memory;
 mod missing;
 mod online;
 mod open;
