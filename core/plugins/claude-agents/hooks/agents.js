@@ -199,7 +199,8 @@ async function watchPause($, pause) {
   pause.isWatched = true
   const began = await $.clock.now()
   // `pacer wait` ends at once for a reset that is too far off, unless a nearer limit is full
-  // too. Only then is there a wait to tell of.
+  // too, or an account switcher has not answered the limit yet. Only then is there a wait to
+  // tell of.
   const isFar = pause.until > began + RUN_WAITS_MS
   let tell
   if (!attended && isFar) tell = $.clock.after(ENDING_MS, () => void (pause.state === 'on' && say($, words.runWaitsAtMost(pause))))
