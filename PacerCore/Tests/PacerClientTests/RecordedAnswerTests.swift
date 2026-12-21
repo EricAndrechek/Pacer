@@ -123,7 +123,23 @@ import Testing
         #expect(answer.accounts.map(\.limits.windows.count) == [3, 2])
         #expect(answer.accounts.first?.account?.hasPrefix("aaaa") == true)
         #expect(answer.accounts.first?.limits.sevenDay?.lengthSeconds == 604_800)
-        #expect(answer.accounts.allSatisfy { $0.limits.windows.allSatisfy { $0.resetEarlyAt == nil } })
+        // The second account's week fell to zero mid-cycle; nothing else did.
+        #expect(answer.accounts.last?.limits.sevenDay?.resetEarlyAt == date("2026-10-15T19:00:00Z"))
+        #expect(answer.accounts.first?.limits.windows.allSatisfy { $0.resetEarlyAt == nil } == true)
+    }
+
+    /// What an account has beside its limits: what it spent over the plan, and the programs on it.
+    @Test func overThePlanAndTheProgramsOnAnAccount() async throws {
+        let (client, daemon) = try client(of: Self.screens.appending(path: "accounts.json"))
+        defer { daemon.stop() }
+        let answer = try await client.accounts()
+        #expect(daemon.questions == ["/v1/accounts"])
+        let first = try #require(answer.accounts.first)
+        #expect(first.overageUsd == 12.5)
+        #expect(first.overageAt == date("2026-10-15T19:55:00Z"))
+        #expect(first.clients?.map(\.app) == ["claude-code"])
+        #expect(first.clients?.first?.lastAt == date("2026-10-15T19:58:00Z"))
+        #expect(answer.accounts.dropFirst().allSatisfy { $0.overageUsd == nil && $0.clients == [] })
     }
 
     @Test func theReadings() async throws {
@@ -132,7 +148,8 @@ import Testing
         let answer = try await client.readings(
             ReadingsQuestion(from: .day("2026-10-15"), account: "bbbb", windows: ["seven_day"]))
         #expect(daemon.questions == ["/v1/limits/readings?from=2026-10-15&account=bbbb&window=seven_day"])
-        #expect(answer.readings.first?.usedPercent == 5.5)
+        // Read at 30%, fallen to zero mid-cycle, and climbing again.
+        #expect(answer.readings.map(\.usedPercent) == [30, 2, 1, 5.5])
         #expect(answer.windows.first?.lengthSeconds == 604_800)
     }
 

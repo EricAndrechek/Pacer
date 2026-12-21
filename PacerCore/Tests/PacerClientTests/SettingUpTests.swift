@@ -69,7 +69,7 @@ import Testing
         let answer = try await client.usage(UsageQuestion(by: [.subfolder, .project]))
         #expect(daemon.questions == ["/v1/usage?grain=all&by=subfolder,project"])
         let site = answer.rows.filter { $0.project == "folder:w1:/work/acme/site" }
-        #expect(site.map(\.subfolder) == [""])
+        #expect(site.map(\.subfolder) == ["", "docs"])
         #expect(answer.subfolders?.first { $0.id == "" }?.path != nil)
     }
 
@@ -78,9 +78,10 @@ import Testing
         defer { daemon.stop() }
         let answer = try await client.collections()
         #expect(daemon.questions == ["/v1/collections"])
-        #expect(answer.collections.map(\.name) == ["Work", "Acme"])
-        #expect(answer.collections.first?.holds == ["folder:w1:/work/globex/api"])
-        #expect(answer.collections.first?.folders == ["/work/*/api"])
+        // The highest `order` first, as the app and `pacer config` list them.
+        #expect(answer.collections.map(\.name) == ["Acme", "Work"])
+        #expect(answer.collections.last?.holds == ["folder:w1:/work/globex/api"])
+        #expect(answer.collections.last?.folders == ["/work/*/api"])
     }
 
     /// As the Rust tests ask for it: `questions.json`.
