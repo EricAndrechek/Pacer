@@ -259,7 +259,7 @@ impl Daemon {
     }
 
     /// Everything it wrote to its log since it answers, but what each says in a home where
-    /// nobody signed in. It must have ended.
+    /// nobody signed in, and its memory. It must have ended.
     pub fn log(&mut self) -> String {
         let mut log = String::new();
         let mut rest = self.log.take().unwrap();
@@ -267,6 +267,8 @@ impl Daemon {
         let lines = log.split_inclusive('\n');
         lines
             .filter(|line| !line.starts_with("No login of Claude Code's is in a file here"))
+            // Said at the start and then every hour, whatever else there is to say.
+            .filter(|line| !line.starts_with("Memory: "))
             .collect()
     }
 }
