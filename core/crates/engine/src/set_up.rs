@@ -2,6 +2,7 @@
 //! comes to: which colour a project has, which projects are in a collection, how much of a
 //! budget was spent.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::settings::{
@@ -258,7 +259,15 @@ impl SetUp {
         }
         let mut all: Vec<_> = all.into_values().collect();
         all.sort_by(|a, b| {
-            let place = |it: &Held| (it.is.order, it.is.name.to_lowercase(), it.id.clone());
+            // The largest `order` first: the app gives a new one the largest, and lists the
+            // newest first, as the app before this core did.
+            let place = |it: &Held| {
+                (
+                    Reverse(it.is.order),
+                    it.is.name.to_lowercase(),
+                    it.id.clone(),
+                )
+            };
             place(a).cmp(&place(b))
         });
         all

@@ -1,6 +1,6 @@
 //! What people set up, and what it comes to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{
     AllProjects, Budget, Collection, Collections, MaybeOne, Moment, OneSetting, Pair, Project,
@@ -12,7 +12,7 @@ use pacer_engine::{BudgetUse, SetUp, choices, settings_here};
 use pacer_ports::StoreResult;
 use serde_json::Value;
 
-use super::{Answers, Whose};
+use super::{Answers, Whose, subfolders};
 
 /// The one kind of setting that names an account in its value.
 const ACCOUNT: &str = "account";
@@ -29,6 +29,7 @@ impl Answers<'_> {
             let said = said.extract_if(.., |(it, _)| *it == name).next();
             settings.push(self.setting(&name, said.map(|(_, change)| change).as_ref())?);
         }
+        self.as_listed(&mut said)?;
         for (name, change) in said {
             settings.push(self.setting(&name, Some(&change))?);
         }
@@ -142,6 +143,7 @@ impl Answers<'_> {
             inside.map(|folder| known.inside(&[folder.to_owned()]).collect());
         let set_up = SetUp::read(self.store)?;
         let mut budgets = set_up.budgets(self.store, &known, self.zone, self.today())?;
+        let worktrees = subfolders::worktrees(self.store, &known)?;
         let mut projects = Vec::new();
         for (id, project) in known.projects.all() {
             if inside.as_ref().is_some_and(|inside| !inside.contains(id)) {
@@ -161,6 +163,7 @@ impl Answers<'_> {
                 hex: set_up.color(&known, id).map(str::to_owned),
                 color_seed: set_up.color_seed(&known, id).map(str::to_owned),
                 budget: budget.map(|it| budget_of(&it)),
+                worktrees: worktrees.get(id).copied().unwrap_or(0) as u64,
             });
         }
         let pairs = choices(self.store)?.into_iter().map(|choice| Pair {
@@ -210,6 +213,36 @@ impl Answers<'_> {
     }
 
     /// `/v1/collections`
+    /// Puts the collections where the first of them is, in the order that every list has them
+    /// in, each with its folders after it. The rest stay as they are.
+    fn as_listed(&self, said: &mut Vec<(SettingName, SettingChange)>) -> StoreResult<()> {
+        let of = |name: &SettingName| match name {
+            SettingName::Collection(id) => Some((id.clone(), false)),
+            SettingName::CollectionFolders(id) => Some((id.clone(), true)),
+            _ => None,
+        };
+        let Some(first) = said.iter().position(|(name, _)| of(name).is_some()) else {
+            return Ok(());
+        };
+        let known = self.keep.projects(self.store, None)?;
+        let listed = SetUp::read(self.store)?.collections(&known).into_iter();
+        let place: BTreeMap<_, _> = listed.enumerate().map(|(nth, it)| (it.id, nth)).collect();
+        let mut theirs: Vec<_> = said
+            .extract_if(.., |(name, _)| of(name).is_some())
+            .collect();
+        // Folders of a collection that is not there come last.
+        theirs.sort_by_cached_key(|(name, _)| {
+            let (id, is_folders) = of(name).unwrap_or_default();
+            (
+                place.get(&id).copied().unwrap_or(usize::MAX),
+                id,
+                is_folders,
+            )
+        });
+        said.splice(first..first, theirs);
+        Ok(())
+    }
+
     pub fn collections(&self) -> StoreResult<Collections> {
         let revision = self.store.revision()?.0;
         let known = self.keep.projects(self.store, None)?;

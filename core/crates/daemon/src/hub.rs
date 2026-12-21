@@ -16,7 +16,7 @@ use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{Clock, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
 use serde_json::Value;
 
-use crate::answers::Answers;
+use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::Keep;
 use crate::online::LimitsOnline;
@@ -95,6 +95,9 @@ pub(crate) struct Times {
     pub online: u64,
     /// Another door, another token, or no door any more.
     pub port: u64,
+    /// Another program uses an account, or one stopped: what `clients` of `/v1/accounts`
+    /// says. A program stops by the clock, and so of no revision.
+    pub programs: u64,
 }
 
 #[derive(Default)]
@@ -120,6 +123,8 @@ struct State {
     /// followed.
     port: Port,
     port_of: Revision,
+    /// As they were last told, and when they are to be looked at again by the clock.
+    programs: Option<Programs>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -229,8 +234,18 @@ impl Hub {
         let zone = (self.parts.zone)(now);
         let midnight = zone.slots_of(zone.day_of(now)).from.start();
         let by_others = self.keep.hear(news, midnight);
+        let programs = self.programs_if_due(news, now);
         let mut state = self.state();
         also(&mut state);
+        let have_moved = programs.is_some_and(|programs| {
+            let before = state.programs.replace(programs.clone());
+            // Of none, the app learnt at its first question as well as from this.
+            let before = before.map_or_else(BTreeMap::new, |(before, _)| before);
+            before != programs.0
+        });
+        if have_moved {
+            state.times.programs += 1;
+        }
         if state.revision != news.from {
             state.known_from = news.from;
         }
@@ -240,7 +255,22 @@ impl Hub {
         if by_others || !news.topics.is_empty() || news.looked > 0 {
             state.times.news += 1;
             self.told.notify_all();
+        } else if have_moved {
+            self.told.notify_all();
         }
+    }
+
+    /// Which programs use each account, when that may have changed: a session was used or
+    /// learnt whose it is, or the clock went past the last use of one. That is looked at
+    /// whenever something was looked at, which is often.
+    fn programs_if_due(&self, news: &News, now: UtcMs) -> Option<Programs> {
+        let lapse = self.state().programs.as_ref().and_then(|(_, lapse)| *lapse);
+        let is_used = |topic: &Topic| matches!(topic, Topic::Sessions | Topic::Accounts);
+        if !news.topics.iter().any(is_used) && lapse.is_none_or(|lapse| lapse > now) {
+            return None;
+        }
+        // What cannot be read now is read with the next news.
+        self.with(now, |answers| answers.programs()).ok()
     }
 
     /// Everything was looked at once, so that what comes from now on is news.
@@ -594,3 +624,7 @@ impl Hub {
         Ok(made)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

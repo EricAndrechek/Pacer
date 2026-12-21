@@ -1,0 +1,96 @@
+{
+  "accounts": [
+    {
+      "activeSessions": 1,
+      "clients": [
+        {
+          "app": "claude-code",
+          "lastAt": "2026-10-15T19:58:00Z"
+        }
+      ],
+      "configRoots": [],
+      "displayName": "Account 00a1",
+      "firstSeenAt": "2026-10-02T15:00:00Z",
+      "id": "aaaaaaaa-1111-4111-8111-0000000000a1",
+      "isActive": true,
+      "label": "Account 00a1",
+      "lastSeenAt": "2026-10-15T19:58:00Z",
+      "limits": {
+        "fiveHourPercent": 37,
+        "fiveHourResetsAt": "2026-10-15T21:00:00Z",
+        "polledAt": "2026-10-15T19:55:00Z",
+        "sevenDayPercent": 44,
+        "sevenDayResetsAt": "2026-10-19T15:00:00Z"
+      },
+      "overageAt": "2026-10-15T19:55:00Z",
+      "overageUsd": 12.5,
+      "recentSessions": 1,
+      "unattributed": false,
+      "usage": {
+        "cacheCreation1h": 105000,
+        "cacheCreation5m": 6100,
+        "cacheRead": 2378300,
+        "costUSD": 1.740537,
+        "firstDate": "2026-10-05",
+        "input": 218,
+        "lastDate": "2026-10-15",
+        "output": 16960
+      }
+    },
+    {
+      "activeSessions": 0,
+      "clients": [],
+      "configRoots": [],
+      "displayName": "Account 00b2",
+      "firstSeenAt": "2026-10-09T15:00:00Z",
+      "id": "bbbbbbbb-2222-4222-8222-0000000000b2",
+      "isActive": false,
+      "label": "Account 00b2",
+      "lastSeenAt": "2026-10-15T19:20:00Z",
+      "limits": {
+        "fiveHourPercent": 2,
+        "fiveHourResetsAt": "2026-10-15T23:00:00Z",
+        "polledAt": "2026-10-15T19:20:00Z",
+        "sevenDayPercent": 5.5,
+        "sevenDayResetsAt": "2026-10-20T10:00:00Z"
+      },
+      "recentSessions": 1,
+      "unattributed": false,
+      "usage": {
+        "cacheCreation1h": 3500,
+        "cacheCreation5m": 4000,
+        "cacheRead": 167000,
+        "costUSD": 0.072344,
+        "firstDate": "2026-10-09",
+        "input": 822,
+        "lastDate": "2026-10-15",
+        "output": 3000
+      }
+    },
+    {
+      "activeSessions": 0,
+      "clients": [],
+      "configRoots": [],
+      "displayName": "Unattributed",
+      "id": "unattributed",
+      "isActive": false,
+      "label": "Unattributed",
+      "recentSessions": 0,
+      "unattributed": true,
+      "usage": {
+        "cacheCreation1h": 20000,
+        "cacheCreation5m": 1000,
+        "cacheRead": 90000,
+        "costUSD": 0.25685,
+        "firstDate": "2026-09-28",
+        "input": 1500,
+        "lastDate": "2026-10-01",
+        "output": 3550
+      }
+    }
+  ],
+  "activeAccountId": "aaaaaaaa-1111-4111-8111-0000000000a1",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "parallelism": "sequential",
+  "schemaVersion": 1
+}

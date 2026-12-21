@@ -124,11 +124,11 @@
       "date": "2026-10-14",
       "firstAt": "2026-10-14T14:20:00Z",
       "input": 7,
-      "lastAt": "2026-10-14T14:20:00Z",
+      "lastAt": "2026-10-14T15:00:00Z",
       "model": "claude-opus-5-5",
       "output": 900,
-      "requests": 1,
-      "sessions": 1,
+      "requests": 4,
+      "sessions": 2,
       "unpriced": 0
     },
     {

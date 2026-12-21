@@ -80,7 +80,7 @@ random and for good; the others refer to it.
 {"name":"collection/c1","scope":"everywhere","value":{"except":["git:github.com/acme/legacy"],"hex":"#eb5757","inside":["c2"],"name":"Acme","order":1,"projects":["git:github.com/acme/app"]},"at":1766000000000,"writer":"w1"}
 ```
 
-`name` is what it is called. They are listed by `order`, the smallest first and 0 where it is
+`name` is what it is called. They are listed by `order`, the largest first and 0 where it is
 missing, and then by name. It holds `projects`, what the collections `inside` hold, and what its
 folders say, less `except`, which is taken out last. One that contains itself, around however many
 corners, gets nothing more by that, and an id that belongs to no collection holds nothing.

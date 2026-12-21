@@ -12,7 +12,7 @@ pub struct Collection {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hex: Option<String>,
-    /// The smallest is listed first.
+    /// The largest is listed first: the app gives a new one the next number.
     pub order: i64,
     /// Put in by hand.
     #[serde(skip_serializing_if = "Vec::is_empty")]

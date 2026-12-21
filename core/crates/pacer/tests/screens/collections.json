@@ -1,6 +1,20 @@
 {
   "collections": [
     {
+      "except": [],
+      "folders": [],
+      "holds": [
+        "folder:w1:/work/acme/site"
+      ],
+      "id": "c2",
+      "inside": [],
+      "name": "Acme",
+      "order": 2,
+      "projects": [
+        "folder:w1:/work/acme/site"
+      ]
+    },
+    {
       "except": [
         "folder:w1:/work/acme/site"
       ],
@@ -18,20 +32,6 @@
       "name": "Work",
       "order": 1,
       "projects": []
-    },
-    {
-      "except": [],
-      "folders": [],
-      "holds": [
-        "folder:w1:/work/acme/site"
-      ],
-      "id": "c2",
-      "inside": [],
-      "name": "Acme",
-      "order": 2,
-      "projects": [
-        "folder:w1:/work/acme/site"
-      ]
     }
   ],
   "generatedAt": "2026-10-15T20:00:00Z",

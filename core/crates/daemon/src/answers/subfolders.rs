@@ -4,7 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use pacer_api::SubfolderIs;
-use pacer_domain::Inside;
+use pacer_domain::{Inside, ProjectId};
+use pacer_engine::KnownProjects;
 use pacer_ports::{Bucket, Dim, Store, StoreResult, UsageQuery, UsageRow};
 
 type By = Vec<Option<String>>;
@@ -72,6 +73,38 @@ pub(super) fn by_subfolder(
         worktrees: found.worktrees.len() as u64,
     });
     Ok((rows.collect(), found.collect()))
+}
+
+/// In how many worktrees each project was used, besides its repository: all the worktrees
+/// that [`by_subfolder`] counts for its subfolders, of all time, each once.
+pub(super) fn worktrees(
+    store: &dyn Store,
+    known: &KnownProjects,
+) -> StoreResult<BTreeMap<ProjectId, usize>> {
+    let places = places(store)?;
+    let query = UsageQuery {
+        by: vec![Dim::Project, Dim::Folder],
+        ..UsageQuery::default()
+    };
+    let mut found: BTreeMap<ProjectId, BTreeSet<String>> = BTreeMap::new();
+    for row in store.usage(&query)?.value {
+        let [Some(project), Some(folder)] = &row.by[..] else {
+            continue;
+        };
+        let inside = places.get(folder).map(|(inside, _)| inside.clone());
+        let inside = inside.unwrap_or_else(|| Inside::of(folder, &[]));
+        if let Some(worktree) = inside.worktree {
+            let shown = known.shown(&ProjectId::new(project));
+            found
+                .entry(ProjectId::new(shown))
+                .or_default()
+                .insert(worktree);
+        }
+    }
+    let found = found
+        .into_iter()
+        .map(|(id, worktrees)| (id, worktrees.len()));
+    Ok(found.collect())
 }
 
 /// Every folder somebody looked at, and whether it is one of this computer. Of two

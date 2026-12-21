@@ -176,6 +176,7 @@ mod tests {
                 will_hit_limit: false,
                 sampled_at: Moment(UtcMs(now.0 - seconds_ago * 1000)),
                 sample_age_seconds: 0,
+                reset_early_at: None,
             };
             window.at(now)
         };

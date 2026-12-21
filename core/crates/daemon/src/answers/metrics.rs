@@ -1,6 +1,8 @@
 //! `/metrics`: the names, labels and units of the app, and its words for what they mean.
 //! Without those that tell of a forecast, or of the app itself.
 
+use std::collections::BTreeMap;
+
 use pacer_api::{Account, Limits, Metrics, UNATTRIBUTED, Window};
 use pacer_domain::AccountId;
 use pacer_ports::{Dim, StoreResult};
@@ -61,11 +63,13 @@ impl Answers<'_> {
         };
         let mut asked: Vec<_> = asked.into_iter().map(|id| (place(id), id)).collect();
         asked.sort();
+        // No metric tells of a reset that came early.
+        let early = BTreeMap::new();
         for (_, id) in &asked {
-            let (its, _) = self.limits_of(&limits, Some(id));
+            let (its, _) = self.limits_of(&limits, Some(id), &early);
             add_limits(&mut metrics, &its, Some(pacer_api::public_id(id)));
         }
-        let (own, source) = self.limits_of(&limits, current);
+        let (own, source) = self.limits_of(&limits, current, &early);
         if asked.is_empty() {
             add_limits(&mut metrics, &own, None);
         }
@@ -86,7 +90,8 @@ impl Answers<'_> {
         ] {
             metrics.add("pacer_tokens", TOKENS, &[("kind", kind)], number(count));
         }
-        metrics.add("pacer_overage_usd", OVERAGE, &[], 0.0);
+        let overage = self.overage_usd(current)?;
+        metrics.add("pacer_overage_usd", OVERAGE, &[], overage);
         if let Some(age) = source.age_seconds {
             metrics.add("pacer_data_age_seconds", AGE, &[], seconds(age));
         }

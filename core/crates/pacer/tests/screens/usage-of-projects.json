@@ -43,6 +43,72 @@
       "unpriced": 1
     },
     {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "costUSD": 0,
+      "firstAt": "2026-10-14T15:00:00Z",
+      "folder": "/work/acme/site/.worktrees/fix",
+      "input": 0,
+      "lastAt": "2026-10-14T15:00:00Z",
+      "output": 0,
+      "project": "folder:w1:/work/acme/site",
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "costUSD": 0,
+      "firstAt": "2026-10-14T15:00:00Z",
+      "folder": "/work/acme/site/.worktrees/fix/docs",
+      "input": 0,
+      "lastAt": "2026-10-14T15:00:00Z",
+      "output": 0,
+      "project": "folder:w1:/work/acme/site",
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "costUSD": 0,
+      "firstAt": "2026-10-14T15:00:00Z",
+      "folder": "/work/acme/site/.worktrees/try",
+      "input": 0,
+      "lastAt": "2026-10-14T15:00:00Z",
+      "output": 0,
+      "project": "folder:w1:/work/acme/site",
+      "requests": 1,
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
       "cacheCreation1h": 3500,
       "cacheCreation5m": 4000,
       "cacheRead": 167000,

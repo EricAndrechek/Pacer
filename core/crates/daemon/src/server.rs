@@ -323,6 +323,9 @@ fn changes(
         if times.online != told.online && !changes.topics.contains(&Changed::Limits) {
             changes.topics.push(Changed::Limits);
         }
+        if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {
+            changes.topics.push(Changed::Accounts);
+        }
         told = times;
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;

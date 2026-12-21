@@ -94,7 +94,7 @@ that is logged in.
 | `tokens.todayInput`, `todayOutput`, `todayCacheRead`, `todayTotal` | Served. The total is input and output without the cache. |
 | `pace.percentile`, `pace.status` | Later: `forecastFresh` is false. `pace` is there and empty, as the app has it then. |
 | `session` with `project`, `projectPath`, `costUSD`, `tokens`, `lastActiveAt` | Served. |
-| `overageUSD` | Always 0: nothing that this core reads says it yet. |
+| `overageUSD` | Served: what the account whose limits these are spent beyond its plan this month, as `accounts[].overageUsd` of `/v1/accounts` says it. 0 where nothing says it. |
 | `dataSource.source`, `lastSampleAt`, `ageSeconds` | Served: the newest reading of a limit, where it came from (`plugin` and `statusline` are new here, beside `oauth`) and its age. |
 | `dataSource.trouble` | New: why the provider's server says nothing newer. Below. Absent when nothing is in the way, and where no daemon asks. |
 | `dataSource.forecastFresh` | Always false: there are no forecasts. |
@@ -131,6 +131,7 @@ Each window in `limits`:
 | `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
 | `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
 | `isActive`, `severity` | Served, as the usage endpoint last said it of this window since its last reset: whether it is the one of all of them that binds, and the server's own word for how full it is. Absent where only the plugin or a statusline told of the window, as they are told neither. The app has them of the windows in `scoped` alone. |
+| `resetEarlyAt` | New: the window was reset before its time, and this is when it was first read low. It fell to almost nothing in the middle of the window and stayed there for some minutes, while `resetsAt` stayed where it was. The rule is the one of the `early_reset` alert (`pacer_domain::early`), of the levels that `usedPercent` goes by. There until `resetsAt`, and absent for every other window. |
 
 They are the windows that `pacer report` judges, from one function (`windows::read` in
 `crates/engine/src/limits`), so the two cannot disagree. The app shows its last answer from the usage
@@ -158,10 +159,11 @@ endpoint. Here several sessions tell, at different times, so:
 | `accounts[].label`, `displayName` | Served: what the person calls it ([`account.name`](settings.md#accounts)). Without that, `displayName` is `Account ` and the end of the id, and `label` the organization's name where that is known. One that only says whose it is, `<address>'s Organization`, is the address. |
 | `accounts[].usage` (all eight) | Served. |
 | `accounts[].limits` with the two windows' `…Percent` and `…ResetsAt`, and `polledAt` | Served. |
-| `accounts[].limits.overageUSD` | Absent, as `overageUSD` above. |
+| `accounts[].limits.overageUSD` | Absent: it is `overageUsd`, beside `limits`. |
+| `accounts[].overageUsd`, `overageAt` | New: what was spent this month beyond the plan, in dollars, and when the provider said it. From the newest answer of its usage endpoint about the account (its `extra_usage`, which counts in cents), or what the app before this core kept of it. Absent where nobody asked, where extra usage is off, and where the newest answer is of a month before this one. |
 | `accounts[].activeSessions`, `recentSessions` | Served. A session counts for the account of its last request. One that was used in the last five minutes counts for the login that its next one would be on, so it moves as soon as the login changes. |
 | `accounts[].configRoots` | Empty: which account a folder has now is known, and not whether another used it before. |
-| `accounts[].clients` | The app's. Empty. |
+| `accounts[].clients` with `app`, `lastAt` | New here: the programs that used the account in the last 30 minutes, and when each did last, the last first. `app` is `claude-code`, or `claude-desktop` for a session of Claude Desktop, which signs in by itself. The app also had a CLI that is signed in as one, which is `isActive`, and the profiles of an account switcher, whose sessions are not read here. `accounts` at `/v1/changes` says when these change, the clock included. |
 | `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Served where a login or an account switcher on this computer says it, and absent for an account that only a session told of. |
 
 ### `/v1/sessions?within=<seconds>&account=` and `/v1/session?id=`
@@ -409,7 +411,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
 | `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
-| `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it |
+| `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
@@ -539,6 +541,7 @@ that. The other lists are whole.
 | `state` | What was at `path` when Pacer looked last, which is once a day and when a session begins there: `repository` for one of git's, `plain` for a folder in none, `gone`. Absent where nobody could look. |
 | `also` | Other ids that count for it: other addresses and folders of it, and what somebody joined with it. Absent without any. |
 | `hex` | Its colour, if somebody chose one. |
+| `worktrees` | In how many worktrees of its repository an agent ran, besides the repository itself, of all time: those of all its subfolders in `/v1/usage?by=subfolder`, each once. Absent without any. |
 | `colorSeed` | What the Mac app before this core made its colour of, as 16 hexadecimal digits, where [that was brought along](import-mac.md): whoever makes up colours in the same way gives it the one that people know. `hex` goes before it. |
 | `budget` with `on`, `dayUSD`, `weekUSD`, `usedTodayUSD`, `usedInWeekUSD` | There once one was set. A week is today and the six days before it. It is used up when as much as it was used. |
 | `others[]` with `id`, `name`, `path`, `repository` | What to show for the ids in `also`, `pairs` and `suggestions` that are no project of their own: those that count for another one, and those that nobody used. |
@@ -547,7 +550,8 @@ that. The other lists are whole.
 
 ### `/v1/collections`
 
-As they are listed: by their `order`, then by name.
+As they are listed: by their `order`, the largest first, then by name, as the app lists them (a new
+one gets the next number, so it comes first). `pacer config` and `/v1/settings` list them so too.
 
 | Field | |
 | --- | --- |
