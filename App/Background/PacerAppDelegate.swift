@@ -11,6 +11,7 @@ import UserNotifications
 final class PacerAppDelegate: NSObject, NSApplicationDelegate {
     private let dashboard = DashboardWindow()
     private let widgets = WidgetRefreshCoordinator()
+    private var memoryLog: Task<Void, Never>?
     private lazy var statusItem = StatusItem(actions: .init(
         openPacer: { [dashboard] in dashboard.show(from: .menu) },
         openSettings: { [dashboard] in dashboard.show(.settings, from: .settings) }))
@@ -74,6 +75,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         HotkeyManager.shared.register { [dashboard] in dashboard.toggle() }
 
         AppPresenceTracker.shared.start()
+        if LaunchMode.isNormalLaunch { memoryLog = MemoryLog.start() }
         MainThreadStallWatchdog.shared.start()
         ClickLatencyProbe.shared.start()
         CrashReportForwardingService.shared.start()
@@ -136,6 +138,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Log.write("Lifecycle", "terminating")
         FeedbackWindow.shared.flushDraft()
         CoreFeed.shared.stop()
+        memoryLog?.cancel()
         Task {
             await Engine.agent.endChild()
             AnalyticsUsage.shared.appQuit()
