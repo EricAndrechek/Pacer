@@ -217,6 +217,9 @@ impl Gate<'_> {
             "expected" => "checkpoint and wait — the account switcher is moving to a login with \
                            room"
                 .to_owned(),
+            "pending" => "checkpoint and wait — the account switcher has not answered this limit \
+                          yet"
+            .to_owned(),
             "later" => "checkpoint and wait — the account switcher expects another login in the \
                         rotation to have room before this one resets"
                 .to_owned(),

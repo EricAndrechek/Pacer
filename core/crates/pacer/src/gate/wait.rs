@@ -13,7 +13,7 @@ mod told;
 use super::file::Entry;
 use super::known::{Trouble, unread_word};
 use super::pacing::Pacing;
-use super::say::Prospect;
+use super::say::{Prospect, answer_wait};
 use super::sight::Sight;
 use super::words::{human, number, percent, short, stamp};
 use super::{Exit, GO, Gate, PAUSE, TOO_FAR, exit_of};
@@ -249,6 +249,9 @@ impl Gate<'_> {
             Note::ForRoom => format!("waiting for room: {reason}; resets in ~{left}"),
             Note::ForSwitch => {
                 format!("waiting for a login switch: {reason}; resets in ~{left}")
+            }
+            Note::ForAnswer => {
+                format!("waiting for the account switcher to answer: {reason}; resets in ~{left}")
             }
             Note::ForNextRoom(at) => format!(
                 "waiting for the account switcher's next room ({}): {reason}; resets in ~{left}",
@@ -516,6 +519,10 @@ impl Gate<'_> {
             RoomGone::NotExpected => {
                 " The account switcher no longer expects room before this login's reset.".to_owned()
             }
+            RoomGone::NotAnswered => format!(
+                " The account switcher did not answer this limit within {}.",
+                answer_wait()
+            ),
         };
         format!("{}{why}", sooner.unwrap_or_default())
     }

@@ -3,7 +3,7 @@
 
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{
-    Counts, Model, NextRoom, Outlook, Stop, Why, Window, full, go_end, watches,
+    Counts, Model, NextRoom, Outlook, ROOM_GRACE_MS, Stop, Why, Window, full, go_end, watches,
 };
 
 use super::options::CapText;
@@ -348,6 +348,18 @@ impl Told<'_> {
                 let room = room.unwrap_or_default();
                 format!("{full} until {clock}{room}. {wait} on the switch{or}.")
             }
+            // Never "longer than a wait sleeps through": the switcher may yet move.
+            (Outlook::Pending, _) => {
+                let then = if beyond {
+                    format!(", or says within {} that none is coming", answer_wait())
+                } else {
+                    " or at the reset".to_owned()
+                };
+                format!(
+                    "{full} until {clock}, and the account switcher has not answered it yet. \
+                     {wait} on a switch{then}."
+                )
+            }
             (Outlook::Possible, _) if beyond => format!(
                 "{full} until {clock}; another login has room, and a switch to it ends the pause. \
                  Checkpoint, stop, and tell the user both."
@@ -394,6 +406,11 @@ impl Told<'_> {
                 )
             }
             (Outlook::Possible, _) => " — a switch to one ends this pause".to_owned(),
+            (Outlook::Pending, _) => format!(
+                " — the account switcher has not answered this limit yet; `pacer wait` holds up \
+                 to {} for its answer",
+                answer_wait()
+            ),
             (Outlook::None, Some(room)) if name_room && !room.holds => {
                 format!(" — {}, later than a wait holds for", self.room(room.at))
             }
@@ -401,6 +418,11 @@ impl Told<'_> {
         };
         Some(format!("{}{more}", others.line(self.clock)))
     }
+}
+
+/// For how long a wait holds for a switcher that has not answered a limit (R4).
+pub fn answer_wait() -> String {
+    human(ROOM_GRACE_MS / 1000)
 }
 
 pub fn aside(text: &str) -> String {

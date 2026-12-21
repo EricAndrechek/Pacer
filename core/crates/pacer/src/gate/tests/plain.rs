@@ -157,9 +157,116 @@ fn a_go_and_a_pause_doubt_in_the_same_words() {
     let steps =
         json!([{"args": ["gate", "--pacing", "gate"], "expect": {"exit": 10, "out": [only]}}]);
     let mut world = glob(98);
+    // One that holds: one that did not would not have answered the limit yet (R4).
     world["switcher"] =
-        json!({"active": "acme0001", "holding": false, "running": false, "targets": []});
+        json!({"active": "acme0001", "holding": true, "running": false, "targets": []});
     is_as_told("pause-doubt-gate-only", world, steps);
+}
+
+/// The week of the active login is full by Pacer's readings, and the switcher, which looks
+/// less often, is still on it: neither holding nor with a login to move to (R4).
+fn unanswered(switcher: Value) -> Value {
+    json!({"logins": logins(), "switcher": switcher, "readings": [
+        reading("acme0001-main", &short_limit(), 40, 6000, json!({})),
+        reading("acme0001-main", &long_limit(), 99, 320000, json!({})),
+        reading("glob0002-side", &short_limit(), 40, 12000, json!({})),
+        reading("glob0002-side", &long_limit(), 99, 40000, json!({})),
+    ]})
+}
+
+/// The verdict on file of a pause of that week.
+fn week_paused(switch: &str, resets_in: i64) -> Value {
+    json!({"status": "paused", "account": "acme0001-main", "window": long_limit(),
+        "used": "99", "limit": "98", "resets_in": resets_in.to_string(), "switch": switch})
+}
+
+#[test]
+fn a_switcher_that_has_not_answered_yet_is_waited_for_a_while() {
+    let switchers = [
+        json!({"active": "acme0001", "holding": false, "running": true, "targets": []}),
+        // A target that is the login it is on is none.
+        json!({"active": "acme0001", "holding": false, "running": true, "targets": ["acme0001"]}),
+    ];
+    let gate_only = format!(
+        "pace: PAUSE — this login is at its limit until Sun 1:53 AM, and the account switcher \
+         has not answered it yet. Checkpoint, then run `pacer wait` in the background: it \
+         resumes on a switch, or says within 10m that none is coming. {WHOSE}"
+    );
+    for switcher in switchers {
+        let steps = json!([
+            {"args": ["gate", "--pacing", "gate"], "expect": {"exit": 10, "out": [gate_only],
+                "verdict": week_paused("pending", 320000)}},
+            {"args": ["status", "--pacing", "gate"], "expect": {"exit": 10, "out": [
+                "paused: checkpoint and wait — the account switcher has not answered this limit yet",
+            ]}},
+            {"args": ["gate"], "expect": {"exit": 10, "out": [
+                format!("pace: PAUSE — 7d at 99% >= safe limit 98%, resets in 3d 16h (Sun 1:53 AM). {WHOSE}"),
+                "other logins: 1 full until 8:06 PM — the account switcher has not answered this \
+                 limit yet; `pacer wait` holds up to 10m for its answer",
+            ]}},
+            // It never says "too far" before the switcher had its while.
+            {"args": ["wait"], "expect": {"exit": 20, "took": 600, "out": [
+                "pace: 7d at 99% >= safe limit 98% — the account switcher has not answered this \
+                 limit yet; waiting up to 10m for a switch or its next room (the window itself \
+                 resets Sun 1:53 AM)…",
+                "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. \
+                 Checkpoint and stop; resume after Sun 1:53 AM. Another login's limit resets \
+                 sooner, Wed 8:06 PM. The account switcher did not answer this limit within 10m.",
+                "other logins: 1 full until 8:06 PM",
+            ], "verdict": week_paused("none", 319400)}},
+            // A wait begun again gives it the while again, in a session's words.
+            {"args": ["wait", "--pacing", "gate"], "expect": {"exit": 20, "took": 600, "out": [
+                "pace: paused — waiting up to 10m for the account switcher to answer this limit…",
+                "pace: the limit resets Sun 1:53 AM, beyond --max-wait. Checkpoint and stop; tell \
+                 the user when it resets. Another login's limit resets sooner, Wed 8:06 PM. The \
+                 account switcher did not answer this limit within 10m.",
+            ]}},
+        ]);
+        is_as_told("unanswered", unanswered(switcher), steps);
+    }
+}
+
+#[test]
+fn a_switcher_that_answers_is_followed() {
+    let pending = json!({"active": "acme0001", "holding": false, "running": true, "targets": []});
+    // Two minutes on, it holds for the other login's week.
+    let holding = json!({"active": "acme0001", "holding": true, "running": true,
+        "targets": [], "next_room_in": 3000});
+    let case = json!({"name": "answered", "world": unanswered(pending),
+    "changes": [{"at": 120, "world": {"switcher": holding}}],
+    "steps": [{"args": ["wait", "--interval", "60"], "expect": {"exit": 20, "took": 3720, "out": [
+        "pace: 7d at 99% >= safe limit 98% — the account switcher has not answered this limit \
+         yet; waiting up to 10m for a switch or its next room (the window itself resets Sun \
+         1:53 AM)…",
+        // From then on, as for any next room (R2).
+        "pace: 7d at 99% >= safe limit 98% — another login in the rotation should have room \
+         Wed 9:52 AM (switcher); waiting up to 1h 0m for the switch (the window itself resets \
+         Sun 1:53 AM)…",
+        "pace: 7d at 99% >= safe limit 98% and resets in 3d 15h — beyond max-wait. Checkpoint \
+         and stop; resume after Sun 1:53 AM. Another login's limit resets sooner, Wed 8:06 \
+         PM. The account switcher expected room by Wed 9:52 AM and did not switch.",
+        "other logins: 1 full until 8:06 PM",
+    ]}}]});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_near_reset_is_waited_for_whatever_the_switcher_says() {
+    let world = json!({"logins": logins(), "readings": [
+        reading("acme0001-main", &short_limit(), 99, 3000, json!({})),
+        reading("acme0001-main", &long_limit(), 30, 320000, json!({})),
+        reading("glob0002-side", &short_limit(), 99, 6000, json!({})),
+        reading("glob0002-side", &long_limit(), 30, 320000, json!({})),
+    ], "switcher": {"active": "acme0001", "holding": false, "running": true, "targets": []}});
+    let near = format!(
+        "pace: PAUSE — this login is at its limit until Wed 9:50 AM, and the account switcher \
+         has not answered it yet. Checkpoint, then run `pacer wait` in the background: it \
+         resumes on a switch or at the reset. {WHOSE}"
+    );
+    let steps =
+        json!([{"args": ["gate", "--pacing", "gate"], "expect": {"exit": 10, "out": [near]}}]);
+    is_as_told("unanswered-near", world, steps);
 }
 
 #[test]

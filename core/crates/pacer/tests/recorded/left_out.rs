@@ -1,5 +1,6 @@
 //! Cases that tell of something only the Mac app has. They run with the arithmetic and
-//! the words alone, in `src/gate/tests.rs`.
+//! the words alone, in `src/gate/tests.rs`. And those that this program answers otherwise
+//! on purpose, which its own cases there hold.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -9,10 +10,21 @@ use serde_json::{Value, json};
 use super::list;
 
 const ITS_WORDS: &str = "words about the app, its API or its other commands";
-const BY_NAME: [(&str, &str); 7] = [
+const THIS_PROGRAMS_OWN: &str = "what this program does otherwise on purpose";
+const BY_NAME: [(&str, &str); 9] = [
     (
         "accounts-lists-every-login",
         "plans, and sessions with no limits",
+    ),
+    // Here a switcher that is still on the full login has not answered it yet (R4): see
+    // `OURS_INSTEAD` in `src/gate/tests.rs`.
+    (
+        "a-switcher-that-is-not-holding-names-no-room",
+        THIS_PROGRAMS_OWN,
+    ),
+    (
+        "a-target-that-is-this-login-is-no-switch",
+        THIS_PROGRAMS_OWN,
     ),
     ("an-unknown-account-is-misconfigured", ITS_WORDS),
     ("bad-arguments", ITS_WORDS),
