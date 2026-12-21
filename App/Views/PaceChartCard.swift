@@ -59,7 +59,8 @@ struct PaceChartCard: View {
             if let hasScoped { RememberedHeight.storeHadScoped(hasScoped, scope: scope) }
         }
         // Where several programs ask, readings come every few seconds. No later than the title and
-        // the menu bar shows them, or the card looks behind.
+        // the menu bar shows them, or the card looks behind. Not on `usage`, which comes with each
+        // request: which other programs use an account follows the next reading.
         .reads($card, on: [.limits, .accounts], for: scope, atMostEvery: .seconds(5)) {
             try await PaceCard($0, scope: $1, lines: lines)
         }
@@ -93,12 +94,15 @@ private struct PaceAccountHeader: View {
     let used: String?
 
     var body: some View {
+        // A program counts for 30 minutes after it was used, also where nothing new is asked.
+        let now = PacerViewClock.minute.now
         HStack(spacing: 8) {
             Text(account.name)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
             if let plan = account.plan { Chip(text: plan, tint: .secondary, size: .compact) }
             if account.isSignedIn { SignedInChip() }
+            PacerClientChips(account.clients.chips(at: now))
             if let used {
                 Text(used)
                     .font(.system(size: 10))

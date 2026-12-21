@@ -81,6 +81,9 @@ public struct Snapshot: Decodable, Sendable, Equatable {
         public let recentBurnPercentPerHour: Double?
         public let shortBurnPercentPerHour: Double?
         public let readingCoverageSeconds: Int?
+        /// This cycle's meter fell to about zero while its reset stayed where it was, and this is
+        /// when it was first read back low. Only until the reset; nil otherwise. Of `/v1/limits`.
+        public let resetEarlyAt: Date?
 
         public var id: String { identity }
     }

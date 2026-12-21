@@ -48,7 +48,19 @@ public extension PaceChartView.Data {
         let gap = ReadingCoverage.isGap(from: last.time, to: end)
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct)
+            points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct,
+            earlyResets: earlyResets)
+    }
+
+    /// The same line with a ring at each of `falls` inside its cycle: where the meter fell from
+    /// when it was reset early (#594). Only the dashboard's chart has them, so that the picture to
+    /// share and the widgets draw the line as it was.
+    func withEarlyResets(_ falls: [Point]) -> PaceChartView.Data {
+        let marks = falls.filter { $0.time >= cycleStart && $0.time <= resetsAt }
+        guard marks != earlyResets else { return self }
+        return PaceChartView.Data(
+            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
+            points: points, usedPct: usedPct, earlyResets: marks)
     }
 
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line

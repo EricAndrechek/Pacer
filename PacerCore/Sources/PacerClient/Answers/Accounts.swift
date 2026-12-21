@@ -26,6 +26,22 @@ public struct Accounts: Decodable, Sendable, Equatable {
         public let subscriptionType: String?
         public let rateLimitTier: String?
         public let plan: String?
+        /// Extra usage spent in the account's current month, in US dollars, as the provider last
+        /// said it. Nil when it never did, when extra usage is off, and once that was in another
+        /// month.
+        public let overageUsd: Double?
+        /// When that was read.
+        public let overageAt: Date?
+        /// The programs that used it in the last 30 minutes, the newest first. Nil from an engine
+        /// that does not say.
+        public let clients: [Client]?
+    }
+
+    /// A program that used an account.
+    public struct Client: Decodable, Sendable, Equatable {
+        /// `claude-code`, `claude-desktop`, or a word of a newer engine.
+        public let app: String
+        public let lastAt: Date?
     }
 
     /// All it ever used.

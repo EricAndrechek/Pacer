@@ -266,4 +266,41 @@ import Testing
         #expect(try await budget(#"{"on":false,"usd":80}"#) == nil)
         #expect(try await budget(#"{"on":true,"usd":0}"#) == nil)
     }
+
+    // MARK: - Over the plan
+
+    private func over(_ more: [String: String], account: String?) async throws -> Asked<Overage> {
+        try await Asked({ $0.answer(body: Say.accounts(["Acme", "Globex"], more: more)) }) {
+            try await Overage($0, account: account)
+        }
+    }
+
+    /// Of all accounts, the one signed in, as 0.9 had it: two accounts' extra use is not one quota.
+    @Test func whatWasSpentOverThePlanIsOfTheAccountWhoseLimitsAreShown() async throws {
+        let more = ["Acme": #","overageUsd":12.5,"overageAt":"2026-10-15T19:00:00Z""#, "Globex": #","overageUsd":3"#]
+        let all = try await over(more, account: nil)
+        #expect(all.value.usd == 12.5)
+        #expect(all.questions == ["/v1/accounts"])
+        #expect(try await over(more, account: "globex").value.usd == 3)
+        // Nothing over it, or an engine that does not say, is no chip.
+        #expect(try await over(["Acme": #","overageUsd":0"#], account: nil).value.usd == nil)
+        #expect(try await over([:], account: nil).value.usd == nil)
+        #expect(try await over(more, account: "initech").value.usd == nil)
+    }
+
+    // MARK: - The accounts in Settings
+
+    @Test func settingsSaysWhichOtherProgramsUseEachOfSeveral() async throws {
+        let desktop = #","clients":[{"app":"claude-desktop","lastAt":"2026-10-15T19:50:00Z"}]"#
+        func accounts(_ names: [String]) async throws -> [AccountSettings.Account] {
+            try await Asked({ request in
+                request.answer(body: request.path.hasPrefix("/v1/settings") ? #"{"revision":1,"settings":[]}"#
+                    : Say.accounts(names, more: ["Globex": desktop, "Acme": desktop]))
+            }) { try await AccountSettings($0) }.value.accounts
+        }
+        let two = try await accounts(["Acme", "Globex"])
+        #expect(two.map { $0.clients.labels(at: Self.now) } == [["Desktop"], ["Desktop"]])
+        // With one there is nothing to tell apart.
+        #expect(try await accounts(["Acme"]).map { $0.clients.labels(at: Self.now) } == [[]])
+    }
 }

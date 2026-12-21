@@ -134,10 +134,13 @@ private struct TodayTile: View {
     @State private var today = Answer<TodaysSum>()
     /// Asked apart: the sum is needed each second, and this compares it with weeks of days.
     @State private var pace = Answer<TodaysPace>()
+    /// Asked apart too: it changes with a reading of the limits, and not with each request.
+    @State private var over = Answer<Overage>()
 
     var body: some View {
         let shown = today.value
         let remark = pace.isOfAnother ? nil : pace.value?.remark
+        let overUSD = over.isOfAnother ? nil : over.value?.usd
         StripTile(label: "Today", onTap: onToday, tapHelp: "Open today's breakdown") {
             if let shown {
                 VStack(alignment: .leading, spacing: 8) {
@@ -157,6 +160,12 @@ private struct TodayTile: View {
                             .accessibilityHidden(true)
                         HStack(spacing: 6) {
                             if let remark { RemarkChip(remark: remark, size: .compact).fixedSize() }
+                            if let overUSD {
+                                Chip(text: "+\(pacerCost(overUSD)) over", systemImage: "plus.forwardslash.minus",
+                                     tint: .orange, size: .compact)
+                                    .fixedSize()
+                                    .help("Over the included quota by \(pacerCostExact(overUSD))")
+                            }
                             Text("\(pacerTokens(Int64(shown.used.tokens))) tokens")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
@@ -174,6 +183,10 @@ private struct TodayTile: View {
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
         .reads($pace, on: [.usage], for: account, atMostEvery: .seconds(30)) { try await TodaysPace($0, account: $1) }
+        // Of the one signed in where all are shown: a switch of the login is `accounts`.
+        .reads($over, on: [.limits, .accounts], for: account, atMostEvery: .seconds(10)) {
+            try await Overage($0, account: $1)
+        }
     }
 }
 

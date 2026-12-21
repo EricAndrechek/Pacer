@@ -28,6 +28,12 @@ public struct PaceChartView: View {
         public let durationSeconds: TimeInterval
         public let points: [Point]
         public let usedPct: Double
+        /// Where the meter fell to about zero mid-cycle while its reset stayed where it was: each
+        /// the top of its fall, marked with a small ring (#594). Empty (the default) draws nothing,
+        /// so the widgets and the picture to share are as they were; the dashboard's chart has
+        /// them (`withEarlyResets`).
+        public let earlyResets: [Point]
+
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
             public let value: Double
@@ -56,13 +62,15 @@ public struct PaceChartView: View {
             resetsAt: Date,
             durationSeconds: TimeInterval,
             points: [Point],
-            usedPct: Double
+            usedPct: Double,
+            earlyResets: [Point] = []
         ) {
             self.cycleStart = cycleStart
             self.resetsAt = resetsAt
             self.durationSeconds = durationSeconds
             self.points = points
             self.usedPct = usedPct
+            self.earlyResets = earlyResets
         }
     }
 
@@ -215,6 +223,20 @@ public struct PaceChartView: View {
                 }
             }
 
+            // Where the meter was reset mid-cycle (#594), by a limit reset or by Anthropic for
+            // everyone (neither the ring nor the chip says which; the chip reads "reset early" for
+            // any): a ring on the top of the fall, hollow so the line's corner shows through, in
+            // the text colour so it belongs to no pace band.
+            ForEach(data.earlyResets) { fall in
+                PointMark(x: .value("time", fall.time), y: .value("pct", fall.value))
+                    .symbol {
+                        Circle()
+                            .fill(PacerDesign.cardBackground)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.5))
+                            .frame(width: style.resetRingDiameter, height: style.resetRingDiameter)
+                    }
+            }
+
             if let tail {
                 PointMark(
                     x: .value("time", tail.time),
@@ -252,6 +274,13 @@ private extension PaceChartView.Style {
         switch self {
         case .detailed: return 44
         case .compact:  return 22
+        }
+    }
+    /// A little larger than the tail dot (about 7.5 pt across at 44).
+    var resetRingDiameter: CGFloat {
+        switch self {
+        case .detailed: return 8
+        case .compact:  return 6
         }
     }
 }

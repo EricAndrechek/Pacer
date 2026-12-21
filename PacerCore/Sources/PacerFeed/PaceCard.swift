@@ -19,6 +19,8 @@ public struct PaceCard: Equatable, Sendable {
         public let name: String
         public let plan: String?
         public let isSignedIn: Bool
+        /// The other programs that used it lately, beside its name.
+        public let clients: AccountClients
         public internal(set) var limits: [Limit]
 
         let loginEnded: Bool
@@ -55,10 +57,16 @@ public struct PaceCard: Equatable, Sendable {
         public internal(set) var isStale = false
         /// Why, where that is known.
         public internal(set) var whyStale: String?
+        /// When the meter was first read back low after it fell to about zero in the middle of
+        /// this cycle. Nil where another limit of the account says it of the same fall.
+        public internal(set) var resetEarlyAt: Date?
 
         let burnPerHour: Double?
         /// As far as it was read.
         let line: PaceChartView.Data?
+        /// Where the meter fell from, ringed on the chart: the line's last point before it was
+        /// read back low. Each limit that fell has one, also where another one says it in words.
+        let earlyReset: PaceChartView.Data.Point?
 
         static func id(account: String?, window: String) -> String { "\(account ?? "")|\(window)" }
 
@@ -69,6 +77,18 @@ public struct PaceCard: Equatable, Sendable {
         /// The line up to `now`. A limit that ran out has none.
         public func line(at now: Date) -> PaceChartView.Data? {
             cycle(at: now)?.isAwaiting == false ? line?.reaching(now) : nil
+        }
+
+        /// The line as the card draws it: with a ring where the meter fell when it was reset
+        /// early. The picture to share has none, as 0.9's had none.
+        public func chart(at now: Date) -> PaceChartView.Data? {
+            line(at: now).map { line in earlyReset.map { line.withEarlyResets([$0]) } ?? line }
+        }
+
+        /// "reset early Tue 11 AM", while this cycle runs: also of a limit that is not read any
+        /// more, as it is a reading, of the moment the meter fell.
+        public func resetEarly(at now: Date) -> Date? {
+            cycle(at: now)?.isAwaiting == false ? resetEarlyAt : nil
         }
 
         /// "+16%/hr", while it goes up and is still read.
@@ -137,17 +157,44 @@ public struct PaceCard: Equatable, Sendable {
         let windows = Dictionary((its?.limits.windows ?? []).map { ($0.identity, $0) }) { first, _ in first }
         let limits = items.map { item in
             let window = windows[item.key]
+            let line = lines[item.key]
+            let fell = window?.resetEarlyAt
             return Limit(
                 id: Limit.id(account: account?.id, window: item.key), name: item.displayName, duration: item.duration,
                 isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
-                whyStale: its?.trouble?.sentence, burnPerHour: window?.recentBurnPercentPerHour, line: lines[item.key])
+                whyStale: its?.trouble?.sentence, resetEarlyAt: fell, burnPerHour: window?.recentBurnPercentPerHour,
+                line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } })
         }
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
-            isSignedIn: account?.isActive ?? false, limits: limits,
+            isSignedIn: account?.isActive ?? false, clients: account.map(AccountClients.init) ?? .none,
+            limits: Self.sayingEachResetOnce(limits),
             loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+    }
+
+    /// One reset can empty several limits at once: a weekly one takes the week and a model's week
+    /// down together. Each chart has its ring, and one limit says it in words, so that the time is
+    /// not written twice: the one that fell furthest, the earlier column of two. Falls within an
+    /// hour of each other are one, as a reading that is behind can put the old level back for a
+    /// while. As 0.9 did.
+    static func sayingEachResetOnce(_ limits: [Limit]) -> [Limit] {
+        let fell = limits.indices
+            .compactMap { index in limits[index].resetEarlyAt.map { (index: index, at: $0) } }
+            .sorted { ($0.at, $0.index) < ($1.at, $1.index) }
+        func height(_ index: Int) -> Double { limits[index].earlyReset?.value ?? 0 }
+        var out = limits
+        var start = 0
+        while start < fell.count {
+            var end = start
+            while end + 1 < fell.count, fell[end + 1].at.timeIntervalSince(fell[start].at) < 3600 { end += 1 }
+            let one = fell[start...end].map(\.index)
+            let says = one.max { (height($0), -$0) < (height($1), -$1) }
+            for index in one where index != says { out[index].resetEarlyAt = nil }
+            start = end + 1
+        }
+        return out
     }
 
     private mutating func markStale() {

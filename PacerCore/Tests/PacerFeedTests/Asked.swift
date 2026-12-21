@@ -45,13 +45,14 @@ enum Say {
         """
     }
 
-    /// An account. The first of a list is logged in.
-    static func accounts(_ names: [String], lastUsed: String = "15 19:00") -> String {
+    /// An account. The first of a list is logged in. `more` has fields of some, by name:
+    /// `["Acme": #","overageUsd":12"#]`.
+    static func accounts(_ names: [String], lastUsed: String = "15 19:00", more: [String: String] = [:]) -> String {
         let accounts = names.enumerated().map { number, name in
             """
             {"id":"\(name.lowercased())","label":"\(name)","displayName":"\(name)","isActive":\(number == 0),
             "unattributed":\(name == "Unattributed"),"lastSeenAt":"\(iso(lastUsed))","plan":"Max 5x",
-            "usage":{"costUSD":1,"input":1,"output":1,"cacheRead":1,"cacheCreation5m":1,"cacheCreation1h":1}}
+            "usage":{"costUSD":1,"input":1,"output":1,"cacheRead":1,"cacheCreation5m":1,"cacheCreation1h":1}\(more[name] ?? "")}
             """
         }
         let active = names.first.map { #""activeAccountId":"\#($0.lowercased())","# } ?? ""

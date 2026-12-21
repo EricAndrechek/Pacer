@@ -41,6 +41,7 @@ struct MenuDropdown: View {
         // The minute's tick can be from before this opening.
         let now = max(PacerViewClock.minute.now, PacerClock.now)
         let blocks = accounts.value ?? [.unread]
+        let labels = BarLabel.all(of: blocks)
         let used = today.isOfAnother ? nil : today.value
         let layout = blocks.map { block in
             MenuDropdownDrawing.Block(
@@ -50,7 +51,7 @@ struct MenuDropdown: View {
         return Drawn(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: menu.count, layout: layout)) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                    BlockRows(block: block, now: now).padding(.top, index == 0 ? 0 : 12)
+                    BlockRows(block: block, labels: labels, now: now).padding(.top, index == 0 ? 0 : 12)
                 }
                 Divider().padding(.vertical, 8)
                 TodayRow(used: used)
@@ -73,6 +74,8 @@ struct MenuDropdown: View {
 /// One account.
 private struct BlockRows: View {
     let block: MenuBlock
+    /// Of every block, for the column of the labels.
+    let labels: [BarLabel]
     let now: Date
 
     var body: some View {
@@ -80,7 +83,7 @@ private struct BlockRows: View {
         VStack(alignment: .leading, spacing: 5) {
             if let name = block.name { header(name) }
             ForEach(block.windows) { window in
-                LimitRow(window: window, fuel: window.fuelRow(now: now), now: now)
+                LimitRow(window: window, fuel: window.fuelRow(now: now), labels: labels, now: now)
             }
             if !caption.isEmpty {
                 Text(caption)
@@ -93,16 +96,25 @@ private struct BlockRows: View {
         }
     }
 
+    /// "work • signed in", "work • Desktop", "work · not signed in", or just the name, as 0.9. The
+    /// green dot is for an account in use, also by Claude Desktop alone.
     private func header(_ name: String) -> some View {
-        HStack(spacing: 5) {
-            if block.signedIn == true {
+        let inUse = block.inUse
+        return HStack(spacing: 5) {
+            if !inUse.isEmpty {
                 Circle().fill(.green).frame(width: 6, height: 6)
             }
             Text(name).font(.system(size: 12, weight: .semibold))
-            if let signedIn = block.signedIn {
-                Text(signedIn ? "signed in" : "not signed in")
+            if !inUse.isEmpty {
+                Text(inUse.joined(separator: " · "))
                     .font(.system(size: 12))
-                    .foregroundStyle(signedIn ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            if block.signedIn == false {
+                Text("not signed in")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
             }
             Spacer(minLength: 0)
         }
@@ -121,29 +133,64 @@ private struct BlockRows: View {
     }
 }
 
+/// A label in the column before the bars, as it is drawn: the dot of the limit that binds takes
+/// room too.
+private struct BarLabel: Hashable {
+    let text: String
+    let binds: Bool
+
+    init(_ window: MenuBarWindowItem) {
+        text = window.barLabel
+        binds = window.isActive
+    }
+
+    /// Each that the menu draws, once, in an order that stays.
+    static func all(of blocks: [MenuBlock]) -> [BarLabel] {
+        Set(blocks.flatMap { $0.windows.map(BarLabel.init) })
+            .sorted { ($0.text, $0.binds ? 0 : 1) < ($1.text, $1.binds ? 0 : 1) }
+    }
+}
+
+private struct BarLabelText: View {
+    let label: BarLabel
+    /// Only one that is seen has its tooltip, which is a view of AppKit's.
+    var isSeen = true
+
+    var body: some View {
+        HStack(spacing: 3) {
+            // Of the limits of single models, the one that stops somebody now.
+            if label.binds {
+                Circle()
+                    .fill(Color.accentColor)
+                    .frame(width: 5, height: 5)
+                    .pacerToolTip(isSeen ? "Currently in effect" : "")
+            }
+            Text(label.text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .tracking(0.4)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+    }
+}
+
 private struct LimitRow: View {
     let window: MenuBarWindowItem
     let fuel: MenuBarFuelRow
+    let labels: [BarLabel]
     let now: Date
 
     var body: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 3) {
-                // Of the limits of single models, the one that stops somebody now.
-                if window.isActive {
-                    Circle()
-                        .fill(Color.accentColor)
-                        .frame(width: 5, height: 5)
-                        .pacerToolTip("Currently in effect")
-                }
-                Text(window.barLabel)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .tracking(0.4)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+            // As wide as the widest label of the menu, so that each bar begins where the others do
+            // and a model's name, "SONNET 5.5", is not cut. 0.9's 38 pt is the least. A name that
+            // would leave the bar too little shrinks, as there all did.
+            ZStack(alignment: .leading) {
+                ForEach(labels, id: \.self) { BarLabelText(label: $0, isSeen: false).hidden() }
+                BarLabelText(label: BarLabel(window))
             }
-            .frame(width: 38, alignment: .leading)
+            .frame(minWidth: 38, alignment: .leading)
             PacerFuelBar(reading: fuel.filled, pace: fuel.pace)
             value.frame(minWidth: 44, alignment: .trailing)
         }

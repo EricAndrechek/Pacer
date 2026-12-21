@@ -23,7 +23,7 @@ struct PaceColumn: View {
         let _ = sharing
         let now = PacerViewClock.minute.now
         let cycle = limit.cycle(at: now)
-        let line = limit.line(at: now)
+        let line = limit.chart(at: now)
         VStack(alignment: .leading, spacing: 8) {
             header(cycle, now)
             VStack(alignment: .leading, spacing: 0) {
@@ -166,6 +166,9 @@ struct PaceColumn: View {
                         .fixedSize()
                         .help("You're at the top of this window — usage can't climb further until it resets.")
                 }
+                // Not a claim about now, as the others are: a reading, of when the meter fell. It
+                // stays beside its ring also where the limit is not read any more.
+                if let at = limit.resetEarly(at: now) { PacerLimitResetEarlyChip(at: at) }
             }
         }
     }
