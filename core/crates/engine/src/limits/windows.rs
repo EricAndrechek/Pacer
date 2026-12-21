@@ -291,6 +291,12 @@ fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -
 
 /// Of one limit, the oldest reading first: the levels to go by.
 pub fn levels(history: &[&LimitReading]) -> Vec<Reading> {
+    levels_after(None, history)
+}
+
+/// [`levels`] of the readings that came after `before`, the level that was gone by last: what
+/// is believed of each depends on the one before it. Without it.
+pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<Reading> {
     let Some(newest) = history.last() else {
         return vec![];
     };
@@ -310,7 +316,18 @@ pub fn levels(history: &[&LimitReading]) -> Vec<Reading> {
         return told.map(|told| told.reading).collect();
     }
     let by_at_most = points(newest.step) + points(newest.low_by);
-    believe(told, length(newest), by_at_most)
+    let carried = before.map(|reading| Told {
+        who: teller(newest),
+        reading,
+        undated: false,
+    });
+    let is_carried = carried.is_some();
+    // The first is always taken: there is nothing yet that it could be lower than.
+    let mut believed = believe(carried.into_iter().chain(told), length(newest), by_at_most);
+    if is_carried && !believed.is_empty() {
+        believed.remove(0);
+    }
+    believed
 }
 
 fn points(fraction: Option<f64>) -> f64 {

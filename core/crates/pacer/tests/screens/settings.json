@@ -112,6 +112,21 @@
     },
     {
       "about": [
+        "c2"
+      ],
+      "here": false,
+      "name": "collection",
+      "saidAt": "2026-10-15T19:59:55Z",
+      "value": {
+        "name": "Acme",
+        "order": 2,
+        "projects": [
+          "folder:w1:/work/acme/site"
+        ]
+      }
+    },
+    {
+      "about": [
         "c1"
       ],
       "here": false,
@@ -127,21 +142,6 @@
         ],
         "name": "Work",
         "order": 1
-      }
-    },
-    {
-      "about": [
-        "c2"
-      ],
-      "here": false,
-      "name": "collection",
-      "saidAt": "2026-10-15T19:59:55Z",
-      "value": {
-        "name": "Acme",
-        "order": 2,
-        "projects": [
-          "folder:w1:/work/acme/site"
-        ]
       }
     },
     {

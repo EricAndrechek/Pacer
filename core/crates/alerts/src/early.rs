@@ -4,26 +4,13 @@
 
 use std::ops::Range;
 
+use pacer_domain::early::{Fell, Is, JITTER_MS, LEAD_MS, is_of_days};
+use pacer_domain::gate::Reading;
 use pacer_domain::{UtcMs, same_cycle};
 use pacer_ports::Notice;
-use serde::{Deserialize, Serialize};
 
 use crate::limits::Judged;
-use crate::{DAY_MS, Elsewhere, HOUR_MS, Level, Limit, MINUTE_MS, words};
-
-/// As good as empty. Work goes on after a reset, and the first answer counts already.
-const LOW: f64 = 5.0;
-/// From where a fall says something. A short limit is filled and emptied so often that it
-/// takes more.
-const HIGH_OF_DAYS: f64 = 15.0;
-const HIGH_OF_HOURS: f64 = 25.0;
-/// It stays low for this long, or it was one wrong answer.
-const SURE_MS: i64 = 4 * MINUTE_MS;
-/// And before that it had this long to go, or it was reset when it was due. Limits are read
-/// every few minutes, so the last level before a reset that was due is closer to it than this.
-const LEAD_MS: i64 = 30 * MINUTE_MS;
-/// Servers give one moment a little differently each time.
-const JITTER_MS: i64 = 5 * MINUTE_MS;
+use crate::{Elsewhere, HOUR_MS, Level, Limit, MINUTE_MS, words};
 
 /// Falls of two accounts that are this close together are one thing.
 const TOGETHER_MS: i64 = HOUR_MS;
@@ -31,29 +18,6 @@ const TOGETHER_MS: i64 = HOUR_MS;
 const IS_USED: f64 = 10.0;
 /// For another account to be asked, before it is told without.
 const AWAITED_MS: i64 = 20 * MINUTE_MS;
-
-/// A limit that fell in the middle of its window.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Fell {
-    from: f64,
-    to: f64,
-    at: UtcMs,
-    /// When it was to be reset, as was said before it fell.
-    resets: UtcMs,
-    /// Since then somebody said that there is no such moment.
-    is_cleared: bool,
-    is: Is,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Is {
-    /// Once. It may be a wrong answer.
-    Seen,
-    Sure,
-    /// All that there is to say of it was said. Once in a window is enough.
-    Told,
-}
 
 /// Whose doing it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,49 +30,15 @@ enum Cause {
     Undecided,
 }
 
-impl Fell {
-    fn between(before: Level, level: Level, length_ms: i64) -> Option<Self> {
-        let resets = before.resets?;
-        let high = match is_of_days(length_ms) {
-            true => HIGH_OF_DAYS,
-            false => HIGH_OF_HOURS,
-        };
-        let is_early = resets.0 - before.at.0 >= LEAD_MS;
-        let fell = Self {
-            from: before.percent,
-            to: level.percent,
-            at: level.at,
-            resets,
-            is_cleared: level.resets.is_none(),
-            is: Is::Seen,
-        };
-        (before.percent >= high && is_early && fell.holds_at(level)).then_some(fell)
-    }
-
-    /// Whether `level` is as low, and of the same window.
-    fn holds_at(&self, level: Level) -> bool {
-        let stays = |resets: UtcMs| resets.0.abs_diff(self.resets.0) <= JITTER_MS.unsigned_abs();
-        level.percent <= LOW && level.resets.is_none_or(stays)
-    }
-}
-
-/// What the level of a window says that was read after `before`, in the same window. Says
-/// whether it is sure from now on that it fell.
+/// What the level of a window says that was read after `before`, in the same window, by the
+/// rule that the API goes by too. Says whether it is sure from now on that it fell.
 pub(crate) fn follow(fell: &mut Option<Fell>, before: Level, level: Level, length: i64) -> bool {
-    match fell {
-        None => *fell = Fell::between(before, level, length),
-        Some(known) if known.is != Is::Seen => {}
-        Some(known) if known.holds_at(level) => {
-            known.to = level.percent;
-            known.is_cleared |= level.resets.is_none();
-            if level.at.0 - known.at.0 >= SURE_MS {
-                known.is = Is::Sure;
-                return true;
-            }
-        }
-        Some(_) => *fell = None,
-    }
-    false
+    let reading = |level: Level| Reading {
+        at: level.at,
+        percent: level.percent,
+        resets: level.resets,
+    };
+    pacer_domain::early::follow(fell, reading(before), reading(level), length)
 }
 
 /// Says that the limit was reset early, once it is sure and clear enough whose doing it was.
@@ -206,10 +136,6 @@ fn falls(of: &Elsewhere) -> Vec<UtcMs> {
         (fell && is_open && next.percent < before.percent / 2.0).then_some(low.at)
     });
     of_three.collect()
-}
-
-fn is_of_days(length_ms: i64) -> bool {
-    length_ms >= DAY_MS
 }
 
 /// Only where it is sure that the provider did it, it says so.

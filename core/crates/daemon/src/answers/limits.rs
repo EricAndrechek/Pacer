@@ -37,14 +37,17 @@ impl Answers<'_> {
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {
         let account = self.limited(whose)?;
         let now = self.keep.limits(self.store, self.now)?;
-        Ok(self.limits_of(&now, account.as_ref()))
+        let early = self.resets_early(&now)?;
+        Ok(self.limits_of(&now, account.as_ref(), &early))
     }
 
-    /// Those of one account among `all`.
+    /// Those of one account among `all`. `early` has when those that were reset early were
+    /// read low.
     pub(super) fn limits_of(
         &self,
         all: &[LimitNow],
         account: Option<&AccountId>,
+        early: &BTreeMap<LimitId, UtcMs>,
     ) -> (Limits, DataSource) {
         let mut limits = Limits::default();
         let mut source = DataSource::default();
@@ -60,7 +63,9 @@ impl Answers<'_> {
         }
         source.trouble = self.online.trouble(account);
         for limit in now() {
-            let window = self.window(limit);
+            let mut window = self.window(limit);
+            let fell = early.get(&limit.reading.limit()).copied();
+            window.reset_early_at = fell.map(Moment);
             match self.names.own(&limit.reading) {
                 Some(own) => {
                     limits.own.insert(own.field, window);
@@ -92,6 +97,7 @@ impl Answers<'_> {
             will_hit_limit: false,
             sampled_at: Moment(self.last_said(limit).at),
             sample_age_seconds: 0,
+            reset_early_at: None,
         };
         window.at(self.now)
     }
@@ -133,10 +139,11 @@ impl Answers<'_> {
     pub fn all_limits(&self) -> StoreResult<AllLimits> {
         let revision = self.store.revision()?.0;
         let now = self.keep.limits(self.store, self.now)?;
+        let early = self.resets_early(&now)?;
         let known = self.keep.accounts(self.store, self.now)?;
         let accounts = in_order(&known, &(self.switcher)());
         let of = |account: Option<&AccountId>| {
-            let (limits, source) = self.limits_of(&now, account);
+            let (limits, source) = self.limits_of(&now, account, &early);
             LimitsOfOne {
                 account: account.map(|id| public_id(id).to_owned()),
                 limits,

@@ -4,6 +4,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::asked::is_none;
 use crate::{Moment, Port, ProjectIs};
 
 /// What the path of each setting begins with.
@@ -141,6 +142,10 @@ pub struct Project {
     pub color_seed: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<Budget>,
+    /// In how many worktrees of its repository an agent ran, besides the repository itself:
+    /// those of every subfolder of `/v1/usage?by=subfolder` together, of all time.
+    #[serde(skip_serializing_if = "is_none")]
+    pub worktrees: u64,
 }
 
 /// In dollars, and what was used of it.

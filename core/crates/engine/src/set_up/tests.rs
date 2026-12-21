@@ -257,26 +257,52 @@ fn a_collection_has_its_own_projects_and_those_of_its_folders_and_of_others() {
         let projects = projects.iter().map(|it| (*it).to_owned()).collect();
         (name.to_owned(), projects)
     };
+    // The largest order first.
     assert_eq!(
         world.collections(),
-        [held("Acme", &[ACME]), held("All", &[ACME, GLOBEX])]
+        [held("All", &[ACME, GLOBEX]), held("Acme", &[ACME])]
     );
     // Any copy of it will do, and a pattern.
     world.say(folders.clone(), json!({ "folders": ["/old", "/w/*/app"] }));
     let acme = held("Acme", &[ACME, GLOBEX]);
-    assert_eq!(world.collections(), [acme, held("All", &[ACME, GLOBEX])]);
+    assert_eq!(world.collections(), [held("All", &[ACME, GLOBEX]), acme]);
 
     world.take_back(folders);
     assert_eq!(
         world.collections(),
-        [held("Acme", &[]), held("All", &[GLOBEX])]
+        [held("All", &[GLOBEX]), held("Acme", &[])]
     );
     // One that is joined is there as what it is shown as.
     world.pair(GLOBEX, SITE, true);
     assert_eq!(
         world.collections(),
-        [held("Acme", &[]), held("All", &[SITE])]
+        [held("All", &[SITE]), held("Acme", &[])]
     );
+}
+
+#[test]
+fn collections_are_listed_the_newest_first() {
+    let world = World::new();
+    // The app gives a new one an order larger than any; one without is 0.
+    for (id, name, order) in [
+        ("a", "beta", Some(1)),
+        ("b", "Alpha", Some(1)),
+        ("c", "Old", None),
+    ] {
+        let value = match order {
+            Some(order) => json!({ "name": name, "order": order }),
+            None => json!({ "name": name }),
+        };
+        world.say(collection(id), value);
+    }
+    world.say(collection("d"), json!({ "name": "New", "order": 2 }));
+    let names: Vec<_> = world
+        .collections()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    // Of one order, by name whatever its case.
+    assert_eq!(names, ["New", "Alpha", "beta", "Old"]);
 }
 
 #[test]

@@ -22,7 +22,8 @@
       "id": "folder:w1:/work/acme/site",
       "name": "site",
       "path": "/work/acme/site",
-      "state": "repository"
+      "state": "repository",
+      "worktrees": 2
     }
   ],
   "revision": 1,

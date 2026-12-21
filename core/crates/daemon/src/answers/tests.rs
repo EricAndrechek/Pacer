@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pacer_domain::{Fact, LimitReading, LimitScope, Request, SessionId, WriterId};
+use pacer_domain::{Fact, LimitReading, LimitScope, Request, SessionId, SourceId, WriterId};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, WriterRole};
 use serde_json::{Value, json};
@@ -230,4 +230,145 @@ fn today_and_yesterday_are_beside_ones_own_days() {
     assert_eq!(of(None), (today, yesterday(65.0, 1)));
     // One day is no history.
     assert_eq!(of(Some("maker/globex")), (Value::Null, Value::Null));
+}
+
+/// What one usage answer of the provider's own endpoint says, `beside` its first reading.
+fn asked(account: &str, at: i64, beside: Value) -> Fact {
+    let Fact::Limit(reading) = reading(account, at, 30, NOW + DAY) else {
+        unreachable!()
+    };
+    Fact::from(LimitReading {
+        source: SourceId::new("usage-endpoint"),
+        extras: serde_json::from_value(beside).unwrap(),
+        ..reading
+    })
+}
+
+/// The accounts' fields `names`, by the account.
+fn of_accounts(facts: Vec<Fact>, names: &[&str]) -> BTreeMap<String, Vec<Value>> {
+    let accounts = ask(facts, &Switcher::default(), |answers| {
+        json(&answers.accounts().unwrap())
+    });
+    let accounts = accounts["accounts"].as_array().unwrap().iter();
+    let fields = |it: &Value| names.iter().map(|name| it[name].clone()).collect();
+    let by = accounts.map(|it| (it["id"].as_str().unwrap().to_owned(), fields(it)));
+    by.collect()
+}
+
+#[test]
+fn what_was_spent_beyond_the_plan_is_what_the_newest_answer_of_this_month_says() {
+    let on = |credits: f64| {
+        json!({ "agent-a.extra_usage": { "is_enabled": true, "monthly_limit": 5000,
+            "used_credits": credits, "utilization": credits / 50.0 } })
+    };
+    let all = ["acme", "globex", "initech", "umbrella", "hooli"];
+    let mut facts: Vec<_> = all.iter().map(|it| link(it, it, NOW - DAY)).collect();
+    facts.extend([
+        // Of credits worth a cent: $50 a month, of which $1.20 and then $3.45 were spent.
+        asked("acme", NOW - 2 * HOUR, on(120.0)),
+        asked("acme", NOW - HOUR, on(345.0)),
+        // Turned off since.
+        asked("globex", NOW - 2 * HOUR, on(120.0)),
+        asked(
+            "globex",
+            NOW - HOUR,
+            json!({ "agent-a.extra_usage": { "is_enabled": false, "used_credits": 120.0 } }),
+        ),
+        // As the app before this core kept it.
+        asked(
+            "initech",
+            NOW - HOUR,
+            json!({ "mac-store.extra_usage_cents": 250 }),
+        ),
+        // On the 28th of February, which is paid for.
+        asked("umbrella", NOW - 7 * DAY, on(900.0)),
+        // The newest says nothing of it.
+        asked("hooli", NOW - 2 * HOUR, on(100.0)),
+        asked("hooli", NOW - HOUR, json!({})),
+    ]);
+    let told = of_accounts(facts, &["overageUsd", "overageAt"]);
+    let at = json!("2026-03-07T11:00:00Z");
+    let none = vec![Value::Null, Value::Null];
+    assert_eq!(told["acme"], [json!(3.45), at.clone()]);
+    assert_eq!(told["initech"], [json!(2.5), at]);
+    for account in ["globex", "umbrella", "hooli"] {
+        assert_eq!(told[account], none, "{account}");
+    }
+}
+
+#[test]
+fn the_programs_on_an_account_are_those_of_the_last_half_hour() {
+    let minutes = |n: i64| NOW - n * 60 * 1000;
+    let used = |id: &str, session: &str, at: i64| -> Fact {
+        let request = testing::request(&WriterId::new("w1"), id, at, None);
+        let session = Some(SessionId::new(session));
+        Request { session, ..request }.into()
+    };
+    // Desktop signs in by itself, and says so in the record of each session.
+    let desktop = json!({ "provider": "agent-a", "writer": "w1", "at": NOW - DAY,
+        "account": "maker/acme", "session": "d1", "evidence": "session_record" });
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        Fact::Account(serde_json::from_value(desktop).unwrap()),
+        link("s2", "globex", NOW - DAY),
+        link("s3", "initech", NOW - DAY),
+        used("r1", "s1", minutes(20)),
+        used("r2", "s1", minutes(12)),
+        used("r3", "d1", minutes(3)),
+        used("r4", "s2", minutes(31)),
+        used("r5", "s3", minutes(30)),
+    ];
+    let told = of_accounts(facts, &["clients"]);
+    let client = |app: &str, at: &str| json!({ "app": app, "lastAt": at });
+    let acme = [
+        client("claude-desktop", "2026-03-07T11:57:00Z"),
+        client("claude-code", "2026-03-07T11:48:00Z"),
+    ];
+    assert_eq!(told["acme"], [json!(acme)]);
+    assert_eq!(told["globex"], [json!([])]);
+    assert_eq!(
+        told["initech"],
+        [json!([client("claude-code", "2026-03-07T11:30:00Z")])]
+    );
+}
+
+/// The rule itself is tried in [`pacer_domain::early`].
+#[test]
+fn a_window_reset_early_says_when_it_was_first_read_low() {
+    let minutes = |n: i64| NOW - n * 60 * 1000;
+    let week = |account, at, percent| reading(account, at, percent, NOW + DAY);
+    let facts = vec![
+        link("s1", "acme", NOW - 90 * DAY),
+        link("s2", "globex", NOW - 90 * DAY),
+        week("acme", minutes(60), 40),
+        week("acme", minutes(20), 2),
+        week("acme", minutes(15), 3),
+        // Once is no reset: it may have been one wrong answer.
+        week("globex", minutes(60), 40),
+        week("globex", minutes(2), 1),
+    ];
+    let early = |now: i64| {
+        let facts = facts.clone();
+        let question = |answers: &Answers| {
+            let answers = Answers {
+                now: UtcMs(now),
+                ..*answers
+            };
+            let all = json(&answers.all_limits().unwrap());
+            let all = all["accounts"].as_array().unwrap().iter();
+            let early = all.map(|it| {
+                let window = &it["limits"]["week"];
+                (it["account"].clone(), window["resetEarlyAt"].clone())
+            });
+            early
+                .map(|(account, at)| (account.to_string(), at))
+                .collect::<BTreeMap<_, _>>()
+        };
+        ask(facts, &Switcher::default(), question)
+    };
+    let told = early(NOW);
+    assert_eq!(told["\"acme\""], json!("2026-03-07T11:40:00Z"));
+    assert_eq!(told["\"globex\""], Value::Null);
+    // Before it stayed low long enough.
+    assert_eq!(early(minutes(17))["\"acme\""], Value::Null);
 }

@@ -41,6 +41,13 @@
     {
       "at": "2026-10-15T19:55:00Z",
       "resetsAt": "2026-10-19T15:00:00Z",
+      "source": "usage-endpoint",
+      "usedPercent": 44,
+      "window": "seven_day"
+    },
+    {
+      "at": "2026-10-15T19:55:00Z",
+      "resetsAt": "2026-10-19T15:00:00Z",
       "source": "oauth",
       "usedPercent": 16,
       "window": "weekly_scoped|Fable|"

@@ -237,7 +237,7 @@ pub struct SubfolderIs {
     pub worktrees: u64,
 }
 
-fn is_none(number: &u64) -> bool {
+pub(crate) fn is_none(number: &u64) -> bool {
     *number == 0
 }
 

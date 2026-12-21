@@ -10,6 +10,7 @@
 mod account;
 mod batch_file;
 mod clock;
+pub mod early;
 mod error;
 mod fact;
 mod folder;

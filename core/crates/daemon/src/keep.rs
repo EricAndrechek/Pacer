@@ -9,7 +9,7 @@ use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
 use pacer_ports::{Revision, Store, StoreResult, Topic};
 
-use crate::answers::{Filled, Past};
+use crate::answers::{Filled, Past, Watched, forget_since};
 
 /// What was used before today.
 #[derive(Debug, Clone)]
@@ -94,6 +94,8 @@ struct Kept {
     /// Only where somebody asked for the widgets' file.
     past: Option<Arc<Past>>,
     filled: Filled,
+    /// What the readings of each window said so far of a fall in it.
+    watched: Watched,
 }
 
 impl Keep {
@@ -129,10 +131,15 @@ impl Keep {
         if let Some(end) = news.ends {
             Arc::make_mut(&mut kept.cycles).forget_since(end.nearest_minute());
         }
+        // And another computer what it read hours ago.
+        if let Some(read) = news.read {
+            forget_since(&mut kept.watched, read);
+        }
         if news.topics.contains(&Topic::Accounts) {
             kept.before = None;
             kept.hours = None;
             kept.cycles = Arc::default();
+            kept.watched.clear();
         }
         // Before today another account did it, or it was in another project.
         if kept.projects.is_none() || news.topics.contains(&Topic::Accounts) {
@@ -270,6 +277,19 @@ impl Keep {
         let mut kept = self.lock();
         if kept.revision == of {
             kept.filled = filled;
+        }
+    }
+
+    /// What was heard of falls in each window, to go on from, as with [`Self::take_filled`].
+    pub fn take_watched(&self, store: &dyn Store) -> StoreResult<(Revision, Watched)> {
+        let mut kept = self.current(store)?;
+        Ok((kept.revision, std::mem::take(&mut kept.watched)))
+    }
+
+    pub fn leave_watched(&self, of: Revision, watched: Watched) {
+        let mut kept = self.lock();
+        if kept.revision == of {
+            kept.watched = watched;
         }
     }
 }

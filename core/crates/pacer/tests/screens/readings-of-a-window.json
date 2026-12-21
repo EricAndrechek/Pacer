@@ -4,6 +4,27 @@
   "generatedAt": "2026-10-15T20:00:00Z",
   "readings": [
     {
+      "at": "2026-10-15T18:00:00Z",
+      "resetsAt": "2026-10-20T10:00:00Z",
+      "source": "usage-endpoint",
+      "usedPercent": 30,
+      "window": "seven_day"
+    },
+    {
+      "at": "2026-10-15T19:00:00Z",
+      "resetsAt": "2026-10-20T10:00:00Z",
+      "source": "usage-endpoint",
+      "usedPercent": 2,
+      "window": "seven_day"
+    },
+    {
+      "at": "2026-10-15T19:10:00Z",
+      "resetsAt": "2026-10-20T10:00:00Z",
+      "source": "usage-endpoint",
+      "usedPercent": 1,
+      "window": "seven_day"
+    },
+    {
       "at": "2026-10-15T19:20:00Z",
       "resetsAt": "2026-10-20T10:00:00Z",
       "source": "oauth",

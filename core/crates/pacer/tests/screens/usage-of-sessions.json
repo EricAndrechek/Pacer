@@ -43,6 +43,27 @@
     },
     {
       "cacheCreation1h": 0,
+      "cacheCreation5m": 0,
+      "cacheRead": 0,
+      "cost": {
+        "cacheCreation1h": 0,
+        "cacheCreation5m": 0,
+        "cacheRead": 0,
+        "input": 0,
+        "output": 0
+      },
+      "costUSD": 0,
+      "firstAt": "2026-10-14T15:00:00Z",
+      "input": 0,
+      "lastAt": "2026-10-14T15:00:00Z",
+      "output": 0,
+      "requests": 3,
+      "session": "s-fix",
+      "sessions": 1,
+      "unpriced": 0
+    },
+    {
+      "cacheCreation1h": 0,
       "cacheCreation5m": 4000,
       "cacheRead": 64000,
       "cost": {
@@ -116,6 +137,11 @@
       "id": "s-other",
       "model": "claude-sonnet-5-5",
       "project": "folder:w1:/work/globex/api"
+    },
+    {
+      "id": "s-fix",
+      "model": "claude-opus-5-5",
+      "project": "folder:w1:/work/acme/site"
     },
     {
       "id": "s-tuesday",
