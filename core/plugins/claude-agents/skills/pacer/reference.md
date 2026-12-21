@@ -132,6 +132,9 @@ What ends a pause is in the line, and in the file as `switch`:
 - **expected**: a switcher runs and has a login with room. `wait` ends with the switch.
 - **later**: a switcher runs and has none now, but knows when it will, before this
   limit resets. `wait` waits for that, at most a week.
+- **pending**: a switcher runs and is still on this login, but has not answered the
+  limit yet: Pacer read it first. `wait` gives it ten minutes to switch or to name its
+  next room.
 - **possible**: no switcher runs, and another login has room. Tell the user, who decides.
 - **none**: wait for the reset.
 

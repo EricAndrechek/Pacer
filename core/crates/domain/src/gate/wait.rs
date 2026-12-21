@@ -369,6 +369,8 @@ impl Wait {
             Outlook::Expected
         } else if room.is_some() {
             Outlook::Later
+        } else if self.switching.awaits_answer(&far, now) {
+            Outlook::Pending
         } else {
             Outlook::None
         };
@@ -427,21 +429,33 @@ fn resumed(stop: Stop, release: Option<Release>, windows: &[Window]) -> Resumed 
     }
 }
 
-/// What a switch would do for a pause that ends in `left` seconds (A5), and the room
-/// its switcher names, if any.
-pub fn outlook(look: &Look, left: Option<i64>, max_wait: i64) -> (Outlook, Option<NextRoom>) {
+/// What a switch would do for a pause of `account` that ends in `left` seconds (A5), and
+/// the room its switcher names, if any.
+pub fn outlook(
+    look: &Look,
+    account: &str,
+    left: Option<i64>,
+    max_wait: i64,
+) -> (Outlook, Option<NextRoom>) {
     if !look.follows_login {
         return (Outlook::None, None);
     }
     let now = look.now;
     if let Some(heartbeat) = look.heartbeat.filter(|heartbeat| heartbeat.is_fresh(now)) {
-        if heartbeat.expects_switch(&look.accounts()) {
+        let accounts = look.accounts();
+        if heartbeat.expects_switch(&accounts) {
             return (Outlook::Expected, None);
         }
         let reset = left.map(|left| super::hold::after(now, left));
         let room = reset.and_then(|reset| heartbeat.room_before(reset, now, max_wait, None));
-        let later = room.is_some_and(|room| room.holds);
-        return (if later { Outlook::Later } else { Outlook::None }, room);
+        let outlook = if room.is_some_and(|room| room.holds) {
+            Outlook::Later
+        } else if has_not_answered(heartbeat, account, &accounts) {
+            Outlook::Pending
+        } else {
+            Outlook::None
+        };
+        return (outlook, room);
     }
     let room = look.others.iter().any(|login| login.state == State::Room);
     (
@@ -452,6 +466,16 @@ pub fn outlook(look: &Look, left: Option<i64>, max_wait: i64) -> (Outlook, Optio
         },
         None,
     )
+}
+
+/// Whether the switcher is still on the login a pause is of, `account`, and has not
+/// answered it (R4). A pause that names no login is of every one that is judged.
+fn has_not_answered(heartbeat: &Heartbeat, account: &str, all: &[String]) -> bool {
+    if account.is_empty() {
+        heartbeat.has_not_answered(all)
+    } else {
+        heartbeat.has_not_answered(&[account])
+    }
 }
 
 #[cfg(test)]

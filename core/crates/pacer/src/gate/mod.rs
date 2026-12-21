@@ -226,7 +226,9 @@ impl Gate<'_> {
 
     /// Records a pause and tells it. Returns what a switch of login would do for it.
     fn say_pause(&mut self, sight: &Sight, stop: &Stop) -> Prospect {
-        let (outlook, room) = outlook(&sight.look(None), stop.resets_in, self.asked.max_wait);
+        let max_wait = self.asked.max_wait;
+        let look = sight.look(None);
+        let (outlook, room) = outlook(&look, &stop.account, stop.resets_in, max_wait);
         let prospect = Prospect { outlook, room };
         let reason = self.told(sight).reason(stop);
         let note = format!("{reason}; resets in {}", human(stop.resets_in));

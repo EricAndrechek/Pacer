@@ -1,4 +1,4 @@
-//! A pause that is longer than a wait sleeps: what it still holds for (T5, R1, R2).
+//! A pause that is longer than a wait sleeps: what it still holds for (T5, R1, R2, R4).
 
 use std::cmp::Reverse;
 
@@ -6,7 +6,9 @@ use super::super::hold::Anchor;
 use super::super::switcher::{FRESH_MS, ROOM_GRACE_MS};
 use super::super::{Heartbeat, MINUTE_MS, NextRoom, Outlook, SECOND_MS, State, Stop};
 use super::say::RoomGone;
-use super::{End, Look, Note, Paused, RoomEnded, Say, Step, TooFar, Wait, outlook};
+use super::{
+    End, Look, Note, Paused, RoomEnded, Say, Step, TooFar, Wait, has_not_answered, outlook,
+};
 use crate::UtcMs;
 
 /// What this wait knows of a switcher, from look to look.
@@ -28,6 +30,12 @@ pub(super) struct Switching {
     /// Since when the room it holds for is gone from the heartbeat. A switcher leaves
     /// out a login it could not read for one round.
     lapse_since: Option<UtcMs>,
+    /// When it was first found on this login without an answer to its limit. Kept
+    /// through a sleep and whatever it says later: one that never answers would get a
+    /// fresh while after each, and hold the wait for ever (R4).
+    unanswered_since: Option<UtcMs>,
+    /// The wait said that it holds for that answer.
+    answer_said: bool,
     last_fresh: Option<Heartbeat>,
     /// Since when no heartbeat was fresh. After the computer slept, a wait looks before
     /// the switcher has written again.
@@ -74,6 +82,16 @@ impl Switching {
     pub(super) fn next_room(&self, far: &Far, now: UtcMs, max_wait: i64) -> Option<NextRoom> {
         let since = self.room_due.map(|(_, since)| since);
         far.next_room(now, max_wait, since.or(far.due_since(now)))
+    }
+
+    /// Whether the switcher has still not answered this pause, and may yet (R4). One that
+    /// held for a room in it has answered: what it says after that is for R2.
+    pub(super) fn awaits_answer(&mut self, far: &Far, now: UtcMs) -> bool {
+        if self.room_held.is_some() || !far.has_not_answered() {
+            return false;
+        }
+        let since = *self.unanswered_since.get_or_insert(now);
+        now.0 - since.0 < ROOM_GRACE_MS
     }
 
     /// Whether the last look held for a next room.
@@ -123,6 +141,13 @@ impl Far<'_> {
         })
     }
 
+    fn has_not_answered(&self) -> bool {
+        let heartbeat = self.heartbeat.as_ref();
+        heartbeat.is_some_and(|heartbeat| {
+            has_not_answered(heartbeat, &self.held.stop.account, &self.accounts)
+        })
+    }
+
     fn has_left(&self) -> bool {
         let heartbeat = self.heartbeat.as_ref();
         heartbeat.is_some_and(|heartbeat| heartbeat.has_left(&self.accounts))
@@ -162,6 +187,9 @@ impl Wait {
             step.record = Some(far.paused(Outlook::Later, Note::ForNextRoom(at)));
             return;
         }
+        if self.hold_for_answer(far, look.now, step) {
+            return;
+        }
         if far.left.is_none() || !self.hold_for_sooner(far, look, step) {
             step.end = Some(End::TooFar(Box::new(self.too_far(far, room, look))));
         }
@@ -171,8 +199,11 @@ impl Wait {
     fn hold_for_switch(&mut self, far: &Far, now: UtcMs, step: &mut Step) -> bool {
         let switching = &mut self.switching;
         // One that it says it made, and that the readings do not show yet, is still to
-        // come: its target is the login it is on, so it no longer counts as one.
-        let waited = switching.grace_since.is_some() || switching.room_held.is_some();
+        // come: its target is the login it is on, so it no longer counts as one. Moving
+        // is also how it may answer a limit it had not seen.
+        let waited = switching.grace_since.is_some()
+            || switching.room_held.is_some()
+            || switching.unanswered_since.is_some();
         if !far.expects_switch() && !(waited && far.has_left()) {
             switching.grace_since = None;
             return false;
@@ -263,6 +294,29 @@ impl Wait {
         }
     }
 
+    /// The switcher is still on this login and neither holds nor has a login to move to:
+    /// it has not seen this limit yet, which Pacer read first. It has a while to switch,
+    /// or to hold for its next room (R4).
+    fn hold_for_answer(&mut self, far: &Far, now: UtcMs, step: &mut Step) -> bool {
+        let switching = &mut self.switching;
+        if !switching.awaits_answer(far, now) {
+            return false;
+        }
+        // Its heartbeat may lapse for a round, as for a switch.
+        switching.for_switch = true;
+        step.record = Some(far.paused(Outlook::Pending, Note::ForAnswer));
+        if !std::mem::replace(&mut switching.answer_said, true) {
+            let since = switching.unanswered_since.unwrap_or(now);
+            let within = since.0 + ROOM_GRACE_MS - now.0;
+            step.says.push(Say::WaitingForAnswer {
+                stop: far.shown.clone(),
+                left: far.left,
+                within: (within as f64 / SECOND_MS as f64).round() as i64,
+            });
+        }
+        true
+    }
+
     /// Another full window resets soon enough to sleep to. That does not end this
     /// pause, but the login may be switched by then, or turn out to be the other of two
     /// (W2).
@@ -303,10 +357,11 @@ impl Wait {
     fn too_far(&self, far: &Far, room: Option<NextRoom>, look: &Look) -> TooFar {
         let switching = &self.switching;
         let no_switch = switching.grace_since.is_some();
-        let (found, next_room) = outlook(look, far.left, self.rules.max_wait);
+        let account = &far.held.stop.account;
+        let (found, next_room) = outlook(look, account, far.left, self.rules.max_wait);
         let outlook = match found {
             // It did not hold for it above, so it must not say that it does.
-            Outlook::Later => Outlook::None,
+            Outlook::Later | Outlook::Pending => Outlook::None,
             // The switcher still lists the login it did not move to. A person can.
             Outlook::Expected if no_switch => {
                 if look.others.iter().any(|login| login.state == State::Room) {
@@ -324,7 +379,14 @@ impl Wait {
             .iter()
             .filter(|login| login.state == State::Spent);
         let free = free.filter_map(|login| login.free_in).min();
-        let room_ended = switching.room_held.map(|_| RoomEnded {
+        // Still on this login with no answer, or gone without one.
+        let unanswered = switching.unanswered_since.is_some()
+            && far
+                .heartbeat
+                .as_ref()
+                .is_none_or(|_| far.has_not_answered());
+        let ended = switching.room_held.is_some() || unanswered;
+        let room_ended = ended.then(|| RoomEnded {
             other_free_in: free.filter(|free| far.left.is_none_or(|left| *free < left)),
             why: self.why_no_room(far, look.now),
         });
@@ -348,6 +410,8 @@ impl Wait {
         }
         match switching.room_due {
             Some((at, since)) if now.0 >= since.0 + ROOM_GRACE_MS => RoomGone::NotUsed(at),
+            // It never held for a room: what ended was the wait for its answer.
+            _ if switching.room_held.is_none() => RoomGone::NotAnswered,
             _ if !heartbeat.holding => RoomGone::NotHolding,
             _ => RoomGone::NotExpected,
         }

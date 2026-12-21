@@ -119,6 +119,7 @@ pub fn outlook_word(outlook: Outlook) -> &'static str {
         Outlook::Expected => "expected",
         Outlook::Later => "later",
         Outlook::Possible => "possible",
+        Outlook::Pending => "pending",
         Outlook::None => "none",
     }
 }

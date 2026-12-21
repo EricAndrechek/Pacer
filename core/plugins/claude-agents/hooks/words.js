@@ -78,7 +78,10 @@ export const runWaits = pause => `this run waits at ${its(pause)} until ${room(p
 export const runBegins = pause =>
   `Pacer: waiting for ${its(pause)}${pause.when ? `, until ${pause.when}` : ''}. This run goes on by itself.${ofBefore(pause)}`
 
-/** The same when the reset is further off than a run waits, and a nearer limit is full too. */
+/**
+ * The same when the reset is further off than a run waits, and a nearer limit is full too, or
+ * an account switcher has not answered yet.
+ */
 export const runWaitsAtMost = pause =>
   `Pacer: waiting, as ${nearlyFull(pause)}. After six hours at the most this run goes on, with room or without.${ofBefore(pause)}`
 
