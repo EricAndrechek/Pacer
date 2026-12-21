@@ -95,9 +95,9 @@ enum LiveRenderMode {
     private static func measure(_ pages: [Page], _ seconds: Double) async {
         func report(_ name: String, _ hold: () async -> Void) async {
             await OffscreenRenderer.settle(seconds: 2)
-            let before = ProcessCost.now()
+            let before = ProcessUsage.now()
             await hold()
-            let after = ProcessCost.now()
+            let after = ProcessUsage.now()
             let share = (after.processorSeconds - before.processorSeconds) / seconds * 100
             log(String(format: "%@: %.2f%% of one core over %.0f s, %.0f MB",
                        name, share, seconds, Double(after.footprint) / 1_048_576))
@@ -291,22 +291,5 @@ private struct SidebarRender: View {
             .background(Color(nsColor: .windowBackgroundColor))
             // As it appears: they are drawn one after another.
             .onAppear { UpdateStatus.shared.forced = state }
-    }
-}
-
-/// Of this process, as the system counts it.
-private struct ProcessCost {
-    var processorSeconds: Double
-    var footprint: UInt64
-
-    static func now() -> ProcessCost {
-        var usage = rusage_info_v4()
-        _ = withUnsafeMutablePointer(to: &usage) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0) }
-        }
-        var ticks = mach_timebase_info_data_t()
-        mach_timebase_info(&ticks)
-        let spent = Double(usage.ri_user_time + usage.ri_system_time) * Double(ticks.numer) / Double(ticks.denom)
-        return ProcessCost(processorSeconds: spent / 1e9, footprint: usage.ri_phys_footprint)
     }
 }
