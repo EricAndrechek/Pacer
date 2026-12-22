@@ -145,6 +145,22 @@
       "regionalMultiplier": 1.1
     },
     {
+      "model": "claude-sonnet-5-6",
+      "effectiveFrom": "2026-12-21",
+      "effectiveTo": null,
+      "perMTok": {
+        "input": 2,
+        "output": 10,
+        "cacheWrite5m": 2.5,
+        "cacheWrite1h": 4,
+        "cacheRead": 0.1
+      },
+      "sourceURL": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "note": "Listed 2026-12-21 at Sonnet 5.5's prices; cache reads 0.05x input ($0.10). No fast mode and no long-context tier. Reviewed after the catalog record it beats (opened 2026-12-22T00:49:28Z).",
+      "reviewedAt": "2026-12-22T11:00:00Z",
+      "regionalMultiplier": 1.1
+    },
+    {
       "model": "claude-sonnet-5-5",
       "effectiveFrom": "2026-09-28",
       "effectiveTo": "2026-10-07",
