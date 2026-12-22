@@ -132,3 +132,20 @@ fn the_copy_in_this_build_is_whole() {
         assert!(total(&prices, &ask) > Some(NanoUsd(0)), "{model}");
     }
 }
+
+/// The catalogs carry no fast-mode multiplier, so a model with fast mode gets
+/// it from a curated record, or a fast request of it has no price at all.
+/// Opus 5.6's record is reviewed after the catalog row it beats.
+#[test]
+fn a_fast_opus_5_6_request_costs_twice_a_standard_one() {
+    let prices = Prices::from(&PriceFile::bundled());
+    for at in ["2026-12-21T20:00:00Z", "2026-12-23"] {
+        let standard = total(&prices, &request("claude-opus-5-6", at, input(1_000_000)));
+        let quick = total(
+            &prices,
+            &fast(request("claude-opus-5-6", at, input(1_000_000))),
+        );
+        assert_eq!(standard, Some(NanoUsd(4_000_000_000)), "{at}");
+        assert_eq!(quick, Some(NanoUsd(8_000_000_000)), "{at}");
+    }
+}
