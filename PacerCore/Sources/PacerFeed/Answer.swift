@@ -50,14 +50,60 @@ extension View {
     ///   minutes takes `PacerViewClock.minute.now` into it.
     /// - `least` is for what need not follow every change: while an agent works there is one each
     ///   second.
+    /// - A view built again, as a page is when its tab comes back, draws the last answer this call
+    ///   had to the same question at once, and then asks (`LastAnswers`).
     ///
     /// AGENTS.md, "How a view gets its numbers", has a whole card.
     public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
         _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
         atMostEvery least: Duration = .seconds(1), feed: CoreFeed = .shared,
+        file: StaticString = #fileID, line: UInt = #line,
         _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
     ) -> some View {
-        modifier(Reads(answer: answer, topics: topics, question: question, least: least, feed: feed, read: read))
+        modifier(Reads(answer: answer, topics: topics, question: question, least: least, feed: feed,
+                       place: .init(file: "\(file)", line: line), read: read))
+    }
+}
+
+/// The last answer to each question, while the app runs.
+///
+/// A page that is built again (the Dashboard, each time its tab comes back, or when its window
+/// opens) starts with empty `@State`. Without this its cards drew without numbers, and grew by up to
+/// 160 points when the daemon answered a moment later, at every return (the log, 2026-12-22).
+/// Pacer 0.9 kept its reads outside the views for the same reason.
+///
+/// An answer is kept under the place of its `.reads` call and the whole question, the day and the
+/// colors in it, so two cards that ask alike never draw each other's. It is what a card draws, so
+/// small, and only the newest `most` are kept.
+@MainActor
+final class LastAnswers {
+    static let shared = LastAnswers()
+
+    /// A `.reads` call in the code.
+    struct Place: Equatable {
+        let file: String
+        let line: UInt
+    }
+
+    private struct Entry {
+        let place: Place
+        let question: Any
+        let value: Any
+    }
+
+    private var entries: [Entry] = []
+    let most: Int
+
+    init(most: Int = 64) { self.most = most }
+
+    func value<Question: Equatable, Value>(at place: Place, for question: Question) -> Value? {
+        entries.first { $0.place == place && ($0.question as? Question) == question }?.value as? Value
+    }
+
+    func keep<Question: Equatable, Value>(_ value: Value, at place: Place, for question: Question) {
+        entries.removeAll { $0.place == place && ($0.question as? Question) == question }
+        entries.insert(Entry(place: place, question: question, value: value), at: 0)
+        if entries.count > most { entries.removeLast(entries.count - most) }
     }
 }
 
@@ -67,6 +113,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
     let question: Question
     let least: Duration
     let feed: CoreFeed
+    let place: LastAnswers.Place
     let read: @Sendable (PacerClient, Question) async throws -> Value
 
     /// What `answer` was last asked for.
@@ -82,8 +129,22 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
     func body(content: Content) -> some View {
         let key = Key(question: question, topics: topics, day: PacerToday.shared.key,
                       colors: PacerModelPaletteSignal.shared.generation)
-        content.task(id: key) {
-            if answer.value != nil, asked != question { answer.isOfAnother = true }
+        content
+        // Before the first frame (`onAppear` is done by then), so that a card built again is never
+        // drawn empty first. `.task` would be too late for that.
+        .onAppear {
+            if answer.value == nil, let last: Value = LastAnswers.shared.value(at: place, for: key) {
+                answer.value = last
+            }
+        }
+        .task(id: key) {
+            if let last: Value = LastAnswers.shared.value(at: place, for: key) {
+                // This very question was answered before, here or in a view before this one.
+                if answer.value != last { answer.value = last }
+                if answer.isOfAnother { answer.isOfAnother = false }
+            } else if answer.value != nil, asked != question {
+                answer.isOfAnother = true
+            }
             // Why the question before had none is nothing about this one. A silent daemon is.
             if asked != question, answer.trouble?.isSilence == false { answer.trouble = nil }
             asked = question
@@ -93,6 +154,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
                 switch result {
                 case .success(let value):
                     if answer.value != value { answer.value = value }
+                    LastAnswers.shared.keep(value, at: place, for: key)
                     if answer.isOfAnother { answer.isOfAnother = false }
                     if answer.trouble != nil { answer.trouble = nil }
                 case .failure(let trouble):

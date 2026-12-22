@@ -143,7 +143,9 @@ What `.reads` does, so that no card does it again:
 - **The last answer stays** while the next one is asked for and when the daemon is away. A view
   shows `isOfAnother` by dimming it, or by leaving the number out where a wrong one would be read as
   the right one (the menu bar does). `trouble` is for a view that has nothing to show at all; that
-  the engine is away is said once for the whole window (`EngineLine`).
+  the engine is away is said once for the whole window (`EngineLine`). A view built again for a
+  question its call had, as a page is when its tab comes back, starts with that answer and is never
+  drawn empty first (`LastAnswers`).
 - **It runs off the main thread,** and an answer equal to the last one redraws nothing. So the value
   holds just what is drawn, already sorted, summed and named.
 

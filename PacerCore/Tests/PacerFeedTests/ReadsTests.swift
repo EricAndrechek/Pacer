@@ -163,6 +163,11 @@ struct ReadsTests {
     final class Stage {
         var account: String? = "acme"
         @ObservationIgnored var drawn: [Answer<String>] = []
+        /// The card's `.reads` call, as if it were on this line: one for each test, as the last
+        /// answers are kept for the whole process (`LastAnswers`). The same line is the same card.
+        let line: UInt
+
+        init(line: UInt) { self.line = line }
     }
 
     private struct Card: View {
@@ -173,7 +178,7 @@ struct ReadsTests {
         var body: some View {
             stage.drawn.append(name)
             return Text(name.value ?? "—")
-                .reads($name, on: [.accounts], for: stage.account, feed: feed) { daemon, account in
+                .reads($name, on: [.accounts], for: stage.account, feed: feed, line: stage.line) { daemon, account in
                     _ = try await daemon.about()
                     if account == "gone" { throw PacerClientError.unknownAccount }
                     return account ?? "all"
@@ -184,7 +189,7 @@ struct ReadsTests {
     @Test func aCardIsDrawnWithItsAnswerAndWithTheNextQuestions() async {
         let rig = Rig()
         await rig.start()
-        let stage = Stage()
+        let stage = Stage(line: #line)
         let window = NSWindow(contentRect: NSRect(x: -60_000, y: -60_000, width: 200, height: 100),
                               styleMask: [.borderless], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
@@ -225,12 +230,45 @@ struct ReadsTests {
         window.contentView = nil
         rig.feed.stop()
     }
+    /// A card built again, as the Dashboard's are each time its tab comes back, is drawn with its
+    /// last answer before anything was asked, and so is never drawn empty first: six cards grew by
+    /// up to 160 points at every return before (the log, 2026-12-22).
+    @Test func aCardBuiltAgainHasItsLastAnswerBeforeItAsks() async {
+        let rig = Rig()
+        await rig.start()
+        let first = Stage(line: #line)
+        let window = NSWindow(contentRect: NSRect(x: -60_000, y: -60_000, width: 200, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Card(stage: first, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(await until { first.drawn.last?.value == "acme" })
+
+        // With no daemon to ask, what it draws can only be what was kept.
+        window.contentView = nil
+        rig.daemon.stop()
+        rig.changes.hangUp()
+        let again = Stage(line: first.line)
+        window.contentView = NSHostingView(rootView: Card(stage: again, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(again.drawn.last?.value == "acme")
+        #expect(again.drawn.last?.isOfAnother == false)
+
+        // Another card that asks alike has its own.
+        let other = Stage(line: #line)
+        window.contentView = NSHostingView(rootView: Card(stage: other, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(other.drawn.last?.value == nil)
+        window.contentView = nil
+        rig.feed.stop()
+    }
+
     /// As the menu's content is while the menu is closed: it has to be right, and of the right
     /// size, at the moment it opens.
     @Test func whatIsInNoWindowIsReadToo() async {
         let rig = Rig()
         await rig.start()
-        let stage = Stage()
+        let stage = Stage(line: #line)
         let host = NSHostingView(rootView: Card(stage: stage, feed: rig.feed))
         host.layoutSubtreeIfNeeded()
         #expect(await until { stage.drawn.last?.value == "acme" })
