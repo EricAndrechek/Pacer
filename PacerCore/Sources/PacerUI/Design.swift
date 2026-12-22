@@ -67,6 +67,8 @@ public struct PacerCard<Content: View, Trailing: View, Footer: View>: View {
     let trailing: () -> Trailing
     let content: () -> Content
     let footer: () -> Footer
+    /// Set by `holdsHeight` while the card waits for its first answer.
+    @Environment(\.pacerCardHeldHeight) private var heldHeight
 
     public init(
         _ title: String? = nil,
@@ -102,8 +104,11 @@ public struct PacerCard<Content: View, Trailing: View, Footer: View>: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+        .environment(\.pacerCardHeldHeight, nil)
         .padding(PacerDesign.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // The held height is the whole card's, as it was measured; without one this is the card's
+        // own height, so the top alignment changes nothing.
+        .frame(maxWidth: .infinity, minHeight: heldHeight, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: PacerDesign.cardCornerRadius, style: .continuous)
                 .fill(PacerDesign.cardBackground)

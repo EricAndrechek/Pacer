@@ -104,10 +104,15 @@ private struct TodayCards: View {
 
     var body: some View {
         let parts = today.value
+        // As tall as they last were, until the first answer of a run is there.
+        let waiting = parts == nil
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
-            TodayDetailsCard(today: parts).layoutShiftProbe("today-details")
-            TodayTimelineCard(today: parts, onToday: onToday).layoutShiftProbe("today-timeline")
-            PerModelTodayCard(today: parts).layoutShiftProbe("per-model")
+            TodayDetailsCard(today: parts).holdsHeight("today-details", while: waiting)
+                .layoutShiftProbe("today-details")
+            TodayTimelineCard(today: parts, onToday: onToday).holdsHeight("today-timeline", while: waiting)
+                .layoutShiftProbe("today-timeline")
+            PerModelTodayCard(today: parts).holdsHeight("per-model", while: waiting)
+                .layoutShiftProbe("per-model")
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
@@ -126,10 +131,11 @@ private struct LastDaysCards: View {
 
     var body: some View {
         let days = last.value
+        let waiting = days == nil
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
-            WeeklyComparisonCard(days: days).layoutShiftProbe("weekly")
+            WeeklyComparisonCard(days: days).holdsHeight("weekly", while: waiting).layoutShiftProbe("weekly")
             DailyCostChartCard(last: days, onDay: onDay).layoutShiftProbe("daily-cost")
-            PacerMonthSummary(days?.month).layoutShiftProbe("month")
+            PacerMonthSummary(days?.month).holdsHeight("month", while: waiting).layoutShiftProbe("month")
         }
         .opacity(last.isOfAnother ? 0.5 : 1)
         .unlessRefused(last.refusal)

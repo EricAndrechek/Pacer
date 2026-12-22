@@ -145,7 +145,8 @@ What `.reads` does, so that no card does it again:
   the right one (the menu bar does). `trouble` is for a view that has nothing to show at all; that
   the engine is away is said once for the whole window (`EngineLine`). A view built again for a
   question its call had, as a page is when its tab comes back, starts with that answer and is never
-  drawn empty first (`LastAnswers`).
+  drawn empty first (`LastAnswers`). The first page of a run has no answers yet: a Dashboard card
+  waits at the height it last had at that width (`holdsHeight`, kept in the app's private defaults).
 - **It runs off the main thread,** and an answer equal to the last one redraws nothing. So the value
   holds just what is drawn, already sorted, summed and named.
 
