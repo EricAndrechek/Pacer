@@ -526,7 +526,9 @@ def render(f: Finding, today: str, first: bool) -> str:
         out += ["",
                 "**To resolve:** confirm the effective date against the pricing page and the "
                 f"[release notes]({RELEASE_NOTES_URL}), add the record to "
-                "`research/price-history/build_curated.py`, regenerate `price-history.json`, and close "
+                "`research/price-history/build_curated.py` (with `reviewed=` if a catalog record "
+                "opened after `AS_OF`), run it, copy the record to `site/public/price-history.json`, "
+                "check both with `build_curated.py --check`, and close "
                 "this issue. To dismiss a known difference, close it as *not planned*: the job does not "
                 "raise the same rates again.",
                 "",

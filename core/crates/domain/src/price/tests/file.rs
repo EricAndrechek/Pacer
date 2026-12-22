@@ -149,3 +149,20 @@ fn a_fast_opus_5_6_request_costs_twice_a_standard_one() {
         assert_eq!(quick, Some(NanoUsd(8_000_000_000)), "{at}");
     }
 }
+
+/// Sonnet 5.6 is priced at Sonnet 5.5's rates from its launch day, hours
+/// before the catalogs listed it. It has no fast mode, so a fast request of
+/// it has no price rather than one borrowed from another model.
+#[test]
+fn a_sonnet_5_6_request_is_priced_from_its_launch_day() {
+    let prices = Prices::from(&PriceFile::bundled());
+    for at in ["2026-12-21T08:00:00Z", "2026-12-23"] {
+        let standard = total(&prices, &request("claude-sonnet-5-6", at, input(1_000_000)));
+        let quick = total(
+            &prices,
+            &fast(request("claude-sonnet-5-6", at, input(1_000_000))),
+        );
+        assert_eq!(standard, Some(NanoUsd(2_000_000_000)), "{at}");
+        assert_eq!(quick, None, "{at}");
+    }
+}

@@ -16,7 +16,16 @@ falls on or after it. `effectiveTo` is exclusive.
 
     uv run research/price-history/build_curated.py
 
-writes research/price-history/curated.json.
+writes research/price-history/curated.json. The site's
+copy (site/public/price-history.json) carries the same records beside the
+catalog section the sync job writes: copy a changed record there by hand.
+
+    uv run research/price-history/build_curated.py --check
+
+writes nothing and fails if either file's records differ from these. A hand
+edit to a file and not here was undone by the next regeneration (0.9.14's
+Opus 4.8 rows waited a month for one); the price-catalog-sync workflow runs
+the check on every pull request that touches one of the three.
 """
 from __future__ import annotations
 
@@ -26,7 +35,9 @@ import sys
 
 AS_OF = "2026-11-11"
 PAGE = "https://platform.claude.com/docs/en/about-claude/pricing"
-OUT = pathlib.Path(__file__).resolve().parents[2] / "research/price-history/curated.json"
+REPO = pathlib.Path(__file__).resolve().parents[2]
+OUT = REPO / "research/price-history/curated.json"
+SITE = REPO / "site/public/price-history.json"
 
 
 def rates(i, o, w5, w1h, r):
@@ -48,9 +59,15 @@ CLAUDE_4 = "https://www.anthropic.com/news/claude-4"
 
 
 def add(model, start, perMTok, note, end=None, tier=0, fast=None, regional=None,
-        speed=None, source=PAGE):
+        speed=None, source=PAGE, reviewed=None):
     row = {"model": model, "effectiveFrom": start, "effectiveTo": end, "perMTok": perMTok,
            "sourceURL": source, "note": note}
+    # A row reviewed after AS_OF says so, or a catalog record opened between
+    # AS_OF and its review would beat it (PriceLedger.precedence): that is how
+    # a model launched since AS_OF keeps what only this file knows, such as a
+    # fast-mode multiplier the catalogs do not carry.
+    if reviewed:
+        row["reviewedAt"] = reviewed
     if speed:
         row["speed"] = speed
     if tier:
@@ -85,10 +102,20 @@ add("claude-fable-5", "2026-06-09", std(10, 50), regional=R,
     note="Launched with Mythos 5 on 2026-06-09.")
 add("claude-mythos-5", "2026-06-09", std(10, 50), regional=R,
     note="Limited availability, launched with Fable 5. LiteLLM first listed it 2026-08-10.")
+add("claude-opus-5-6", "2026-12-21", std(4, 20, 0.05), fast=2.0, regional=R,
+    reviewed="2026-12-22T06:00:00Z",
+    note="Listed 2026-12-21 at Opus 5.5's prices; cache reads 0.05x input ($0.20). "
+         "Fast mode $8/$40 (2x), which the catalogs do not carry. Reviewed after the "
+         "catalog record it beats (opened 2026-12-22T00:49:28Z).")
 add("claude-opus-5-5", "2026-09-22", std(4, 20, 0.05), fast=2.0, regional=R,
     note="Cache reads 0.05x input ($0.20) from launch. Fast mode $8/$40 (2x).")
 add("claude-opus-5", "2026-07-24", std(5, 25), fast=2.0, regional=R,
     note="Fast mode (research preview) $10/$50 (2x).")
+add("claude-sonnet-5-6", "2026-12-21", std(2, 10, 0.05), regional=R,
+    reviewed="2026-12-22T11:00:00Z",
+    note="Listed 2026-12-21 at Sonnet 5.5's prices; cache reads 0.05x input ($0.10). "
+         "No fast mode and no long-context tier. Reviewed after the catalog record "
+         "it beats (opened 2026-12-22T00:49:28Z).")
 # Sonnet 5.5's cache read was $0.20 (0.1x) at launch and was lowered to $0.10
 # (0.05x) on 2026-10-07 (release notes, Oct 7; Wayback snapshots of the pricing
 # page from 2026-09-28 through 2026-10-06 show $0.20, 2026-10-08 shows $0.10).
@@ -112,8 +139,13 @@ add("claude-haiku-5-5", "2026-10-07", std(0.50, 2.50), tier=100_000, regional=R,
          "100,000 tokens pays these on the whole request, cache hits included.")
 
 # --- Claude 4 generation ------------------------------------------------------
-add("claude-opus-4-8", "2026-05-28", std(5, 25), fast=2.0, regional=R,
-    note="Fast mode (research preview) $10/$50 (2x).")
+add("claude-opus-4-8", "2026-05-28", std(5, 25), end="2026-11-30", fast=2.0, regional=R,
+    source=RELEASE_NOTES,
+    note="Fast mode (research preview) $10/$50 (2x), until it was removed 2026-11-30 "
+         "(release notes).")
+add("claude-opus-4-8", "2026-11-30", std(5, 25), regional=R,
+    note="Fast mode removed 2026-11-30 (release notes); requests with speed fast now "
+         "error, so only standard rates apply.")
 # Fast mode for Opus 4.7: 2026-05-12 (release notes, "Fast mode now supports
 # Claude Opus 4.7") to 2026-07-24 (deprecated Jun 25, removed Jul 24). The
 # catalogs listed it from 2026-04-16 to 2026-08-26; the release notes win.
@@ -165,10 +197,12 @@ add("claude-sonnet-4-6", "2026-02-17", rates(6, 22.5, 7.5, 12, 0.6), end="2026-0
     tier=200_000, regional=R,
     note="1M-context premium over 200k at launch, until 4.6 moved to standard "
          "pricing (models.dev 2026-03-13, LiteLLM 2026-03-27). 1h write derived.")
-add("claude-opus-4-5", "2025-11-24", std(5, 25), regional=R, note="Standard rates.")
+add("claude-opus-4-5", "2025-11-24", std(5, 25), regional=R,
+    note="Standard rates. Retires from the Claude API 2027-01-22 (release notes).")
 add("claude-haiku-4-5", "2025-10-15", std(1, 5), regional=R, note="Standard rates.")
 add("claude-sonnet-4-5", "2025-09-29", std(3, 15), regional=R,
-    note="Standard rates. The 1h write (2x) predates its appearance in LiteLLM (2026-06-17).")
+    note="Standard rates. The 1h write (2x) predates its appearance in LiteLLM (2026-06-17). "
+         "Retired from the Claude API 2026-11-30 (release notes).")
 add("claude-sonnet-4-5", "2025-09-29", rates(6, 22.5, 7.5, 12, 0.6), end="2026-04-30",
     tier=200_000, regional=R, source=RELEASE_NOTES,
     note="1M-context (beta) premium over 200k, until the beta was retired 2026-04-30 "
@@ -221,8 +255,45 @@ def main() -> int:
     if len(keys) != len(set(keys)):
         print("duplicate record", file=sys.stderr)
         return 1
+    if "--check" in sys.argv[1:]:
+        return check(doc)
     OUT.write_text(json.dumps(doc, indent=2) + "\n")
-    print(f"wrote {len(RECORDS)} records to {OUT.relative_to(OUT.parents[4])}")
+    print(f"wrote {len(RECORDS)} records to {OUT.relative_to(REPO)}")
+    return 0
+
+
+def check(doc) -> int:
+    """Whether both price files carry exactly the records this script writes."""
+    def key(r):
+        return (r["model"], r.get("speed", "standard"), r.get("tierAbovePromptTokens", 0),
+                r["effectiveFrom"])
+    failed = False
+    for path in (OUT, SITE):
+        have = json.loads(path.read_text())
+        name = path.relative_to(REPO)
+        for field in ("schema", "asOf", "source"):
+            if have.get(field) != doc[field]:
+                print(f"{name}: {field} is {have.get(field)!r}, here {doc[field]!r}")
+                failed = True
+        theirs = {key(r): r for r in have.get("records", [])}
+        ours = {key(r): r for r in doc["records"]}
+        for k in sorted(set(theirs) | set(ours), key=str):
+            if k not in ours:
+                print(f"{name}: has {k}, which this script does not write")
+            elif k not in theirs:
+                print(f"{name}: lacks {k}")
+            elif theirs[k] != ours[k]:
+                print(f"{name}: {k} differs")
+            else:
+                continue
+            failed = True
+        if not failed and have.get("records") != doc["records"]:
+            print(f"{name}: the records are in another order")
+            failed = True
+    if failed:
+        print("Edit build_curated.py, run it, and copy changed records to the site's file.")
+        return 1
+    print(f"both price files carry these {len(doc['records'])} records")
     return 0
 
 

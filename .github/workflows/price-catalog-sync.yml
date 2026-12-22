@@ -49,6 +49,9 @@ on:
       - bin/price-catalog-sync-test.py
       - bin/price-sync-fixtures/**
       - .github/workflows/price-catalog-sync.yml
+      - research/price-history/build_curated.py
+      - research/price-history/curated.json
+      - site/public/price-history.json
 
 permissions:
   contents: read
@@ -72,6 +75,10 @@ jobs:
           persist-credentials: false
       - name: Test the job
         run: python3 -I bin/price-catalog-sync-test.py
+      # A record edited in one price file and not in its generator is undone
+      # by the next regeneration, so both must match it.
+      - name: The reviewed prices match their generator
+        run: python3 -I research/price-history/build_curated.py --check
       - name: Dry run against the live catalogs
         run: python3 -I bin/price-catalog-sync.py sync --dry-run --summary "$GITHUB_STEP_SUMMARY"
 
