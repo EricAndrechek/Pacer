@@ -96,6 +96,23 @@
       "regionalMultiplier": 1.1
     },
     {
+      "model": "claude-opus-5-6",
+      "effectiveFrom": "2026-12-21",
+      "effectiveTo": null,
+      "perMTok": {
+        "input": 4,
+        "output": 20,
+        "cacheWrite5m": 5.0,
+        "cacheWrite1h": 8,
+        "cacheRead": 0.2
+      },
+      "sourceURL": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "note": "Listed 2026-12-21 at Opus 5.5's prices; cache reads 0.05x input ($0.20). Fast mode $8/$40 (2x), which the catalogs do not carry. Reviewed after the catalog record it beats (opened 2026-12-22T00:49:28Z).",
+      "reviewedAt": "2026-12-22T06:00:00Z",
+      "fastMultiplier": 2.0,
+      "regionalMultiplier": 1.1
+    },
+    {
       "model": "claude-opus-5-5",
       "effectiveFrom": "2026-09-22",
       "effectiveTo": null,
