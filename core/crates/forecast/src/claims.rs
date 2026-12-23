@@ -35,15 +35,21 @@
 //! Six claims' worth: with three, the claims made on the windows before 2026-11-20 were right 4
 //! times in 10; with six, none was made there, and 5 in 7 were right after.
 //!
-//! **The time to it**, of a limit shorter than a day, is when the pace of the last tenth of the
-//! window reaches the limit. It is said only where, of the claims that were right, [`TIMED`]
-//! crossed within [`WITHIN`] of the time said, or [`WITHIN_MS`]. On the owner's history 42% did:
-//! half were off by more than 15 minutes, of a median 42 to go.
+//! **The time to it**, of a limit of any length, is when the pace of the last tenth of the
+//! window reaches the limit. It is said only where, of the claims of this limit near this
+//! share that were right, [`TIMED`] crossed within [`WITHIN`] of the time said, or
+//! [`WITHIN_MS`]. On the owner's history 42% of the 5-hour ones did: half were off by more than
+//! 15 minutes, of a median 42 to go.
+//!
+//! A share of the time said, as "in 3 days" claims less than "in 40 minutes" does: a quarter of
+//! it is 18 hours either way of a crossing 3 days off, and 10 minutes of one 40 minutes off.
+//! Shown in whole days, "in 3 days" already says 2½ to 3½, a sixth either way: a quarter is a
+//! little looser than that.
 
 use crate::rules::{Answer, Now, Rule};
 use crate::table::Table;
 use crate::windows::FULL;
-use crate::{CHOOSER_BAND, DAY_MS, HALF_LIFE, KEPT, RECENT, RECORD};
+use crate::{CHOOSER_BAND, HALF_LIFE, KEPT, RECENT, RECORD};
 
 /// Near this share of the window: as near as the chooser looks.
 const NEAR: f64 = CHOOSER_BAND;
@@ -59,7 +65,7 @@ const RIGHT: f64 = 2.0 / 3.0;
 const ENOUGH_CLAIMS: f64 = 6.0;
 /// Of the claims that were right, so many crossed near the time said.
 const TIMED: f64 = 2.0 / 3.0;
-/// How near: a share of the time said, and at least so long.
+/// How near: a share of the time said, of a limit of any length, and at least so long.
 const WITHIN: f64 = 0.25;
 const WITHIN_MS: i64 = 10 * 60_000;
 
@@ -208,7 +214,7 @@ pub struct Said {
     /// That the limit will be reached before it resets: what it says is shown as 100, and it
     /// is not reached yet.
     pub claims: bool,
-    /// How long after the moment, of a limit shorter than a day that it claims is reached.
+    /// How long after the moment, of a limit that it claims is reached.
     pub hits_in: Option<i64>,
 }
 
@@ -221,9 +227,7 @@ impl Said {
 
     pub(crate) fn of(values: &[f64; Rule::ALL.len()], now: &Now, length_ms: i64) -> Self {
         let claims = values[KEPT.index()] >= CLAIM && now.level < FULL;
-        let hits_in = (claims && length_ms < DAY_MS)
-            .then(|| hits_in(now, length_ms))
-            .flatten();
+        let hits_in = claims.then(|| hits_in(now, length_ms)).flatten();
         Self { claims, hits_in }
     }
 }

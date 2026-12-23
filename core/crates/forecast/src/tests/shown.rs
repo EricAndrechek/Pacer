@@ -197,3 +197,55 @@ fn where_it_missed_less_than_the_pace_and_warns_of_nothing_the_point_is_shown() 
     assert!(first.answer.day_one && first.answer.said.claims && !first.may_hit);
     assert_eq!(first.withheld, Some(Withheld::NoBetterThanPace));
 }
+
+const WEEK: i64 = 7 * DAY;
+
+/// `count` weeks back to back, read 40 times a week: a tenth of a week is four readings, so
+/// what it rose in the last tenth is as even as the level.
+fn weeks(count: i64, level: impl Fn(f64) -> f64) -> Vec<LimitReading> {
+    let mut readings = vec![];
+    for nth in 0..count {
+        let start = T0 + nth * WEEK;
+        for step in 0..40 {
+            let at = start + step * WEEK / 40;
+            let share = step as f64 / 40.0;
+            readings.push(reading("acme", at, level(share), Some(start + WEEK), WEEK));
+        }
+    }
+    readings
+}
+
+/// Every week used up evenly by six tenths of it: each claim that it would be was right, and
+/// came when the pace of the last tenth said, within a quarter of the time said, so a weekly
+/// limit is told in how long too.
+#[test]
+fn a_week_used_up_evenly_may_hit_it_in_so_long() {
+    let readings = weeks(9, used_up);
+    let start = T0 + 8 * WEEK;
+    let now = start + 3 * WEEK / 10;
+    let said = forecast(&series(&readings), &[], &Zone::utc(), UtcMs(now)).unwrap();
+    let score = said.answer.score;
+    assert!(said.may_hit, "{score:?}");
+    assert!(score.backs_times(), "{score:?}");
+    // At 50, up 16.7 in the last tenth of the week: the 50 left in three tenths more, at six
+    // tenths, as every week before. Two days and a little over a half.
+    let hits_at = said.hits_at.unwrap().0;
+    assert!(
+        (hits_at - (start + 6 * WEEK / 10)).abs() < 1000,
+        "{}",
+        hits_at - now
+    );
+}
+
+/// Every week used up, faster and faster: each claim was right, but the pace of the last tenth
+/// said it a third to twice as late again as it came, so "may hit" has no time.
+#[test]
+fn a_week_used_up_faster_and_faster_may_hit_it_with_no_time() {
+    let readings = weeks(9, speeding_up(100.0));
+    let now = T0 + 8 * WEEK + 3 * WEEK / 10;
+    let said = forecast(&series(&readings), &[], &Zone::utc(), UtcMs(now)).unwrap();
+    let score = said.answer.score;
+    assert!(said.may_hit, "{score:?}");
+    assert!(score.right >= 6.0 && score.timed < 1e-9, "{score:?}");
+    assert!(!score.backs_times() && said.hits_at.is_none());
+}

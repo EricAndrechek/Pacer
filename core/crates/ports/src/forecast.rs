@@ -70,7 +70,7 @@ pub struct AtReset {
     /// a window was right often enough on record to be made.
     pub may_hit: bool,
     /// When, where [`Self::may_hit`] and the times said of such claims were near enough on
-    /// record. Only of limits shorter than a day.
+    /// record.
     pub hits_at: Option<UtcMs>,
     /// What each of the implementation's rules says, for whoever compares them.
     pub compared: Compared,

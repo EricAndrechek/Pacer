@@ -7,6 +7,8 @@ use pacer_forecast::{KEPT, MARGIN, Moment, Rule, Withheld};
 
 use super::{DAY_MS, bins};
 
+const HOUR_MS: f64 = 60.0 * MINUTE_MS;
+
 const MINUTE_MS: f64 = 60_000.0;
 
 /// Shares of the window, for the claims.
@@ -30,9 +32,7 @@ pub(super) fn write(out: &mut String, title: &str, length_ms: i64, moments: &[&M
     write_shown(out, length_ms, &moments);
     write_margins(out, &moments);
     write_claims(out, &moments);
-    if length_ms < DAY_MS {
-        write_times(out, &moments);
-    }
+    write_times(out, length_ms, &moments);
 }
 
 #[derive(Default)]
@@ -184,7 +184,13 @@ fn write_claims(out: &mut String, moments: &[&Moment]) {
 }
 
 /// Of the claims that were right, how near the crossing was to the time said.
-fn write_times(out: &mut String, moments: &[&Moment]) {
+fn write_times(out: &mut String, length_ms: i64, moments: &[&Moment]) {
+    // In minutes of a 5-hour limit, in hours of a week.
+    let (unit, of) = if length_ms < DAY_MS {
+        (MINUTE_MS, "minutes")
+    } else {
+        (HOUR_MS, "hours")
+    };
     for (name, gated) in [("as said", false), ("2 in 3", true)] {
         let mut errors = vec![];
         let (mut held, mut to_go) = (0, vec![]);
@@ -200,8 +206,8 @@ fn write_times(out: &mut String, moments: &[&Moment]) {
                 continue;
             };
             let reached_in = reached.0 - moment.at.0;
-            errors.push((hits_in - reached_in).abs() as f64 / MINUTE_MS);
-            to_go.push(reached_in as f64 / MINUTE_MS);
+            errors.push((hits_in - reached_in).abs() as f64 / unit);
+            to_go.push(reached_in as f64 / unit);
             held += usize::from(said.time_held(Some(reached_in)));
         }
         let given = moments
@@ -211,8 +217,8 @@ fn write_times(out: &mut String, moments: &[&Moment]) {
         let _ = writeln!(
             out,
             "time to it, {name}: of {} claims that were right and had a time, {} within a \
-             quarter or 10 minutes; off by a median {} minutes, of {} to go. Moments it is \
-             given at: {}",
+             quarter or 10 minutes; off by a median {} {of}, of {} to go. Moments it is given \
+             at: {}",
             errors.len(),
             share(held, errors.len()),
             median(&mut errors),

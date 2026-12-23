@@ -133,7 +133,7 @@ pub struct Forecast {
     /// It may reach the limit before `resets`: it says so, and such claims near this share of
     /// the window were right often enough so far.
     pub may_hit: bool,
-    /// When, of a limit shorter than a day, where the times said were near enough so far.
+    /// When, where the times said were near enough so far.
     pub hits_at: Option<UtcMs>,
 }
 

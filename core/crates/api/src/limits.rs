@@ -110,7 +110,7 @@ pub struct ForecastOfOne {
     /// It may reach the limit before `resetsAt`: said only where such a claim was right at
     /// least two times in three so far. False says nothing either way.
     pub may_hit: bool,
-    /// In how long, of a limit shorter than a day, where such times were near enough so far.
+    /// In how long, where such times were near enough so far.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub may_hit_in_seconds: Option<i64>,
 }
