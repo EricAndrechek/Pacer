@@ -70,9 +70,8 @@ const WITHIN_MS: i64 = 10 * 60_000;
 pub struct Score {
     /// How many moments' worth.
     pub moments: f64,
-    /// What was said missed by, and what the average pace said, added up, in points.
-    pub missed: f64,
-    pub pace_missed: f64,
+    /// What each rule said missed by, added up, in points. By [`Rule::index`].
+    pub missed: [f64; Rule::ALL.len()],
     /// How many said that the limit would be reached before its reset, of those where it was
     /// not yet; how many of those were right, and how many of these crossed near the time
     /// said.
@@ -82,14 +81,37 @@ pub struct Score {
 }
 
 impl Score {
-    /// What is said missed less than the average pace, by [`MARGIN`], with enough to go by.
+    /// What [`KEPT`] says missed less than the average pace, by [`MARGIN`], with enough to go
+    /// by.
     pub fn beats_pace(&self) -> bool {
         self.beats_pace_by(MARGIN)
     }
 
     /// By another margin: for a study.
     pub fn beats_pace_by(&self, margin: f64) -> bool {
-        self.enough() && self.missed < (1.0 - margin) * self.pace_missed
+        self.rule_beats_pace_by(KEPT, margin)
+    }
+
+    /// What `rule` says missed less than the average pace, by [`MARGIN`], with enough to go by.
+    /// Never the average pace itself.
+    pub fn rule_beats_pace(&self, rule: Rule) -> bool {
+        self.rule_beats_pace_by(rule, MARGIN)
+    }
+
+    fn rule_beats_pace_by(&self, rule: Rule, margin: f64) -> bool {
+        let pace = self.missed(Rule::Pace);
+        self.enough() && self.missed(rule) < (1.0 - margin) * pace
+    }
+
+    /// What `rule` missed by, added up.
+    pub fn missed(&self, rule: Rule) -> f64 {
+        self.missed[rule.index()]
+    }
+
+    /// How far, on average, what `rule` said was from where the window ended, in points:
+    /// nothing before any moment is on record.
+    pub fn typical_miss(&self, rule: Rule) -> Option<f64> {
+        (self.moments > 0.0).then(|| self.missed(rule) / self.moments)
     }
 
     /// Enough moments near this share to tell.
@@ -221,8 +243,9 @@ pub(crate) fn score(table: &Table, series: usize, now: &Now) -> Score {
     let mut score = Score::default();
     for nth in Table::moments_near(now.share, NEAR) {
         let misses = table.misses_at(series, nth).as_of(count);
-        score.missed += misses[KEPT.index()];
-        score.pace_missed += misses[Rule::Pace.index()];
+        for (sum, missed) in score.missed.iter_mut().zip(misses) {
+            *sum += missed;
+        }
         let [moments, claims, right, timed] = table.tally_at(series, nth).as_of(count);
         score.moments += moments;
         score.claims += claims;

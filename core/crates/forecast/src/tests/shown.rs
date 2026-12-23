@@ -4,7 +4,7 @@
 use pacer_domain::{LimitReading, UtcMs, Zone};
 
 use super::{DAY, HOUR, MINUTE, T0, reading, series};
-use crate::{Score, Withheld, forecast};
+use crate::{KEPT, Rule, Score, Withheld, forecast};
 
 const LENGTH: i64 = 5 * HOUR;
 /// Each window is read every 10 minutes: 30 readings.
@@ -47,8 +47,11 @@ fn speeding_up(top: f64) -> impl Fn(f64) -> f64 {
 fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three() {
     let score = |moments, missed, pace_missed, claims, right| Score {
         moments,
-        missed,
-        pace_missed,
+        missed: Rule::ALL.map(|rule| match rule {
+            Rule::Pace => pace_missed,
+            KEPT => missed,
+            _ => 0.0,
+        }),
         claims,
         right,
         timed: 0.0,
@@ -72,6 +75,22 @@ fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three(
     assert!(times(6.0, 4.0).backs_times());
     assert!(!times(6.0, 3.9).backs_times());
     assert!(!times(5.9, 5.9).backs_times());
+    // Of each rule: 72 points over 12 moments is 6 a moment; 64 is under nine tenths of 72,
+    // 64.8, and the pace is never better than itself.
+    let rules = Score {
+        moments: 12.0,
+        missed: Rule::ALL.map(|rule| match rule {
+            Rule::Pace => 72.0,
+            Rule::Last => 64.0,
+            _ => 70.0,
+        }),
+        ..Score::default()
+    };
+    assert_eq!(rules.typical_miss(Rule::Pace), Some(6.0));
+    assert!(rules.rule_beats_pace(Rule::Last));
+    assert!(!rules.rule_beats_pace(Rule::Stays));
+    assert!(!rules.rule_beats_pace(Rule::Pace));
+    assert_eq!(Score::default().typical_miss(Rule::Pace), None);
 }
 
 #[test]
@@ -131,7 +150,7 @@ fn one_who_uses_up_every_window_may_hit_it_in_so_long_and_the_pace_says_as_much(
     // misses less than that.
     let score = said.answer.score;
     assert!(
-        score.moments >= 12.0 && score.pace_missed < 1e-9,
+        score.moments >= 12.0 && score.missed(Rule::Pace) < 1e-9,
         "{score:?}"
     );
     assert_eq!(said.withheld, Some(Withheld::NoBetterThanPace));

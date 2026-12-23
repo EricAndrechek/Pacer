@@ -379,6 +379,41 @@ the one from before is answered where it still holds: of the window that is open
 `usedPercent`. Where it does not, it is `building`, and whoever heard that hears a change of
 `limits` once it is there. Nobody else does: a forecast that is merely newer is no change.
 
+### `/v1/limits/forecast/compare?window=&account=`
+
+Of one limit of `/v1/limits`, what every rule of the forecast says of where it ends, how each
+did so far, and which of them `/v1/limits/forecast` gives. `window` is its identity there;
+`account` is needed where more than one account has it (400 without it), and no such limit is
+404. `core/testdata/api/limits-forecast-compare.json` is a whole answer, recorded by the
+daemon's tests (the app has no such route). Of it, in short:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-03-07T12:00:00Z", "revision": 4,
+  "account": "acme", "window": "week", "usedPercent": 41, "resetsAt": "2026-03-08T12:00:00Z",
+  "chosen": "past-recent-pace", "ownWindows": 6, "otherWindows": 12,
+  "rules": [
+    { "rule": "chosen-by-record", "atResetPercent": 87.3, "lowPercent": 80, "highPercent": 96,
+      "typicalMissPercent": 4, "beatsPace": true, "shown": true },
+    { "rule": "past-recent-pace", "atResetPercent": 87.3, "lowPercent": 80, "highPercent": 96,
+      "typicalMissPercent": 4.1, "beatsPace": true, "shown": false },
+    { "rule": "average-pace", "atResetPercent": 70, "lowPercent": 60, "highPercent": 85,
+      "typicalMissPercent": 12, "beatsPace": false, "shown": false },
+    { "rule": "stays", "atResetPercent": 41, "typicalMissPercent": 30.2, "beatsPace": false,
+      "shown": false } ] }
+```
+
+| Field | |
+| --- | --- |
+| `account`, `window`, `usedPercent`, `resetsAt`, `why` | As of this limit in `/v1/limits/forecast`. |
+| `chosen` | Which rule `chosen-by-record` took now, of `past-recent-pace`, `past-moments`, `last-eight`, `stays` and `average-pace`: the `rule` of `/v1/limits/forecast`. Absent, with `ownWindows`, `otherWindows` and every rule, where nothing is worked out: `why` is `building`, `notRead`, `early`, `noReset`, `firstWindow` or `failed`. |
+| `ownWindows`, `otherWindows` | How many windows of this limit were over, and of the same limit of the person's other accounts: what the rules go by. |
+| `rules[]` | Every rule there is, those with a record first, the least `typicalMissPercent` first; those with none after them. `chosen-by-record` is the one `/v1/limits/forecast` gives: what `picked-by-likeness` says where that did better than `past-recent-pace` at this share of a window, and `past-recent-pace` elsewhere. There can be new ones. |
+| `rules[].rule` | As `rule` of `/v1/limits/forecast`. |
+| `rules[].atResetPercent`, `lowPercent`, `highPercent` | What it says, rounded as `/v1/limits/forecast` rounds them, also where that withholds it; its range where it has one. |
+| `rules[].typicalMissPercent` | How far what it said was from where the window ended, in points of the limit, on average: over the moments of this limit's own windows that are over, at the shares of a window within a quarter of a window of now's (twelve moments to a window), each counting half as much for every 24 windows of the limit that ended after it. Moments before the limit was given back early are not counted. To a tenth; absent until one of those moments is over. |
+| `rules[].beatsPace` | Over those same moments, it missed less than `average-pace` by a tenth of what that missed, with at least two windows' worth of them: what `/v1/limits/forecast` asks of `chosen-by-record` before it gives a point. Never `average-pace`. |
+| `rules[].shown` | It is what `/v1/limits/forecast` gives of this limit: `chosen-by-record`, and its numbers are those. `false` of every rule where that gives none, with its `why`. |
+
 ### `/v1/usage/compared?account=`
 
 Today and yesterday beside one's own days, in dollars. Each part is left out where too little is known
@@ -451,7 +486,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |

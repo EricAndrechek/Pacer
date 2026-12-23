@@ -72,6 +72,36 @@ pub struct AtReset {
     /// When, where [`Self::may_hit`] and the times said of such claims were near enough on
     /// record. Only of limits shorter than a day.
     pub hits_at: Option<UtcMs>,
+    /// What each of the implementation's rules says, for whoever compares them.
+    pub compared: Compared,
+}
+
+/// Every rule of an implementation, as it says one limit ends, and how each did so far.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Compared {
+    /// How many windows of this limit were over, and of the same limit of the kind's other
+    /// accounts.
+    pub own_windows: u32,
+    pub other_windows: u32,
+    /// In the implementation's order.
+    pub rules: Vec<RuleSaid>,
+}
+
+/// What one rule says of where a limit ends, and how it did so far.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleSaid {
+    /// In a word, as [`AtReset::rule`].
+    pub rule: String,
+    /// As [`AtReset::percent`] and [`AtReset::range`].
+    pub percent: f64,
+    pub range: Option<(f64, f64)>,
+    /// How far, on average, what it said at this share of a window was from where windows of
+    /// this limit ended, in points of the limit. Nothing before any of them did.
+    pub typical_miss: Option<f64>,
+    /// It missed less than the average pace, by as much as [`Unsaid::NoBetterThanPace`] asks.
+    pub beats_pace: bool,
+    /// [`AtReset::percent`] is what it says, and [`AtReset::range`] its range.
+    pub kept: bool,
 }
 
 /// Why nothing is said.

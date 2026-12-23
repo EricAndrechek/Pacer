@@ -2361,3 +2361,44 @@ fn a_forecast_kept_is_one_made_at_once_with_the_clock_set_back_and_asks_at_windo
     }
     assert!(differ.is_empty(), "{} of {compared} differ", differ.len());
 }
+
+/// The rules of a limit compared, from the same forecasts as `/v1/limits/forecast`: the one
+/// that gives a point is shown, with its numbers, and none is where it gives none.
+#[test]
+fn the_rules_compared_are_of_the_same_forecasts() {
+    let daemon = Daemon::new();
+    assert_eq!(daemon.whys(), [json!("building"), json!("building")]);
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let answer = daemon.ask("/v1/limits/forecast");
+    for (row, windows) in answer["forecasts"].as_array().unwrap().iter().zip([6, 8]) {
+        let account = row["account"].as_str().unwrap();
+        let target = format!("/v1/limits/forecast/compare?account={account}&window=hours");
+        let compared = daemon.ask(&target);
+        assert_eq!(compared["ownWindows"], windows, "{compared}");
+        assert_eq!(compared["otherWindows"], 14 - windows, "{compared}");
+        let rules = compared["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 8, "{compared}");
+        let missed: Vec<f64> = rules
+            .iter()
+            .map(|it| it["typicalMissPercent"].as_f64().unwrap())
+            .collect();
+        assert!(missed.windows(2).all(|it| it[0] <= it[1]), "{compared}");
+        let of = |name: &str| rules.iter().find(|it| it["rule"] == name).unwrap();
+        assert_eq!(of("average-pace")["beatsPace"], false);
+        let kept = of("chosen-by-record");
+        let shown: Vec<&Value> = rules.iter().filter(|it| it["shown"] == true).collect();
+        if row["atResetPercent"].is_number() {
+            assert_eq!(shown, [kept], "{compared}");
+            for field in ["atResetPercent", "lowPercent", "highPercent"] {
+                assert_eq!(kept[field], row[field], "{field}: {compared}");
+            }
+            assert_eq!(compared["chosen"], row["rule"]);
+            assert_eq!(kept["beatsPace"], true);
+            assert!(compared.get("why").is_none());
+        } else {
+            assert!(shown.is_empty(), "{compared}");
+            assert_eq!(compared["why"], "noBetterThanPace");
+            assert_eq!(kept["beatsPace"], false);
+        }
+    }
+}

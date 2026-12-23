@@ -48,11 +48,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
-use pacer_forecast::{Forecast, History, Series, Withheld};
+use pacer_forecast::{Forecast, History, KEPT, Rule, Series, Withheld};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
-    Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Readings, Revision, StoreError,
-    StoreResult, Unsaid,
+    Ask, AtReset, Clock, Compared, Forecasts, Holder, Kind, Outlook, Readings, Revision, RuleSaid,
+    StoreError, StoreResult, Unsaid,
 };
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
@@ -612,13 +612,17 @@ fn fixed(ask: &Ask, now: UtcMs) -> Option<Outlook> {
     is_early.then_some(Outlook::Unsaid(Unsaid::Early))
 }
 
-/// Never under the level now.
-fn at_least(said: AtReset, level: f64) -> AtReset {
+/// Never under the level now, nor what any rule says.
+fn at_least(mut said: AtReset, level: f64) -> AtReset {
+    let raised =
+        |range: Option<(f64, f64)>| range.map(|(low, high)| (low.max(level), high.max(level)));
+    for rule in &mut said.compared.rules {
+        rule.percent = rule.percent.max(level);
+        rule.range = raised(rule.range);
+    }
     AtReset {
         percent: said.percent.max(level),
-        range: said
-            .range
-            .map(|(low, high)| (low.max(level), high.max(level))),
+        range: raised(said.range),
         ..said
     }
 }
@@ -638,7 +642,27 @@ fn outlook(said: Forecast) -> Outlook {
         }),
         may_hit: said.may_hit,
         hits_at: said.hits_at,
+        compared: compared(&said),
     })
+}
+
+/// Every rule, and its record at this share of the window: the kept one's are those of the
+/// forecast, as a day one is never said.
+fn compared(said: &Forecast) -> Compared {
+    let (answer, score) = (&said.answer, &said.answer.score);
+    let rules = Rule::ALL.map(|rule| RuleSaid {
+        rule: word(rule.name()),
+        percent: answer.of(rule),
+        range: answer.range(rule),
+        typical_miss: score.typical_miss(rule),
+        beats_pace: score.rule_beats_pace(rule),
+        kept: rule == KEPT,
+    });
+    Compared {
+        own_windows: answer.own_windows,
+        other_windows: answer.other_windows,
+        rules: rules.into(),
+    }
 }
 
 /// `past + recent pace` as `past-recent-pace`.
