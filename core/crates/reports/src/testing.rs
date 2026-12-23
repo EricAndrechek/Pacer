@@ -126,6 +126,7 @@ pub fn a_daily() -> Daily {
         accounts: 1,
         sessions: 14,
         projects: 3,
+        unpriced_models: 1,
         store_mb: 100,
         models: vec![
             OfModel {

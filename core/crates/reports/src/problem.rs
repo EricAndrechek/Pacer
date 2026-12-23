@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::bands;
 use crate::crash::Place;
-use crate::words::{Doing, Field, File, Version};
+use crate::words::{ClaudeModel, Doing, Field, File, Version};
 
 /// Of names in one message.
 const MOST_NAMES: usize = 10;
@@ -65,6 +65,10 @@ pub enum Problem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         line: Option<u32>,
     },
+    /// A model was used that the price list, fetched after it was used, still does not have:
+    /// what it cost is not counted. Told once for each model, not once a day for the kind,
+    /// and as the Mac app's 0.9 tells it, so that both are one issue for each model.
+    UnpricedModel { model: ClaudeModel },
 }
 
 /// Where a forecast went wrong.
@@ -177,6 +181,7 @@ impl Problem {
             Self::Fields { .. } => "fields",
             Self::Unreadable { .. } => "unreadable",
             Self::Forecast { .. } => "forecast",
+            Self::UnpricedModel { .. } => "unpriced-model",
         }
     }
 
@@ -190,6 +195,8 @@ impl Problem {
             Self::Fields { .. } => "Claude Code writes fields this version does not know",
             Self::Unreadable { .. } => "Some lines of Claude Code's could not be read",
             Self::Forecast { .. } => "A forecast went wrong",
+            // The sentence of Pacer 0.9, which sends it too.
+            Self::UnpricedModel { .. } => "Model has no price",
         }
     }
 
@@ -203,6 +210,10 @@ impl Problem {
 
     /// Which of them are the same problem.
     pub fn fingerprint(&self) -> Vec<String> {
+        // Not ours alone: Pacer 0.9 prints the same, so a model is one issue in both.
+        if let Self::UnpricedModel { model } = self {
+            return vec![self.key().to_owned(), model.text().to_owned()];
+        }
         let mut print = vec!["pacer-core".to_owned(), self.key().to_owned()];
         // Of a forecast the file, and not the line, which moves with every change above it.
         let parts = ["why", "step", "doing", "code", "names", "file"];
@@ -275,6 +286,16 @@ mod tests {
     }
 
     #[test]
+    fn an_unpriced_model_is_the_issue_that_pacer_0_9_makes() {
+        let model = ClaudeModel::read("claude-opus-5-6").unwrap();
+        let problem = Problem::UnpricedModel { model };
+        assert_eq!(problem.sentence(), "Model has no price");
+        assert_eq!(problem.fingerprint(), ["unpriced-model", "claude-opus-5-6"]);
+        let expected = json!({ "model": "claude-opus-5-6" });
+        assert_eq!(Value::Object(problem.details()), expected);
+    }
+
+    #[test]
     fn names_are_those_of_fields_or_are_left_out() {
         let all = names(&[
             "limits.novel_window",
@@ -313,6 +334,9 @@ mod tests {
             Problem::Fields { names: vec![] },
             Problem::unreadable(2_345, 0, None).unwrap(),
             Problem::forecast(ForecastStep::Ask, None),
+            Problem::UnpricedModel {
+                model: ClaudeModel::read("claude-opus-5-6").unwrap(),
+            },
         ] {
             let noticed = Noticed {
                 at: UtcMs(1),

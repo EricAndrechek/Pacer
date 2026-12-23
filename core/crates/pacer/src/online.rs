@@ -6,8 +6,11 @@ mod asked;
 mod keychain;
 mod limits;
 mod unanswered;
+mod unpriced;
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
@@ -132,12 +135,21 @@ pub fn errands(pacer: &Pacer, here: &Locations) -> Vec<Errand> {
 
 fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
     let (store, data) = (pacer.store.clone(), pacer.data.clone());
+    let told = Mutex::new(BTreeSet::new());
     let (found, finds) = std::sync::mpsc::channel();
     let look = move || {
         if !Thing::Prices.is_on(store.as_ref()) {
             return Looked::Off;
         }
-        let (looked, trouble) = match prices::fetch(web.as_ref(), &data, SystemClock.now()) {
+        let fetched = unpriced::fetch_and_tell(
+            web.as_ref(),
+            store.as_ref(),
+            &data,
+            &SystemClock,
+            &told,
+            reports::unpriced_model,
+        );
+        let (looked, trouble) = match fetched {
             Fetched::Same => (Looked::Answered(None), None),
             Fetched::New(says) => {
                 let _ = found.send(());
@@ -174,10 +186,9 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
 /// Whether something was used of late that has no price, as on the day that a model comes
 /// out. Who looks at the costs of that day waits for it.
 fn misses_a_price(store: &dyn Store, now: UtcMs) -> bool {
-    const LATE: i64 = 2 * 24 * 60 * 60 * 1000;
     let used = store.usage(&UsageQuery {
         span: Some(SlotSpan {
-            from: UtcMs(now.0 - LATE).slot(),
+            from: UtcMs(now.0 - unpriced::LATE_MS).slot(),
             to: Slot(now.slot().0 + 1),
         }),
         ..UsageQuery::default()

@@ -9,8 +9,9 @@ use serde_json::Value;
 
 use super::*;
 use crate::notes::{Ran, note};
+use crate::problem::Problem;
 use crate::testing::{Folder, a_crash, a_daily, a_feedback, a_machine, a_problem, a_version};
-use crate::words::{PauseEnd, Plan};
+use crate::words::{ClaudeModel, PauseEnd, Plan};
 
 const MINUTE: i64 = 60 * 1000;
 const HOUR: i64 = 60 * MINUTE;
@@ -435,6 +436,70 @@ fn a_kind_of_problem_is_told_once_a_day() {
     place.note(&problem);
     place.reporter().look().unwrap();
     assert_eq!(problems(&place), 1);
+}
+
+fn unpriced(model: &str) -> Note {
+    let mut noticed = a_problem();
+    noticed.problem = Problem::UnpricedModel {
+        model: ClaudeModel::read(model).unwrap(),
+    };
+    Note::Problem(noticed)
+}
+
+#[test]
+fn a_model_without_a_price_is_told_once_ever_and_each_model_has_its_own() {
+    let place = Place::new();
+    let told = |place: &Place| {
+        let got = place.servers.got();
+        let sentry = got.iter().filter(|(url, _)| url.contains("sentry"));
+        sentry.map(|(_, body)| body.clone()).collect::<Vec<_>>()
+    };
+    for _ in 0..3 {
+        place.note(&unpriced("claude-opus-5-6"));
+        place.reporter().look().unwrap();
+    }
+    let first = told(&place);
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains(r#""fingerprint":["unpriced-model","claude-opus-5-6"]"#));
+    assert!(first[0].contains("Model has no price"));
+    // Another model on the same day is another issue; the first, days later, is none.
+    place.note(&unpriced("claude-sonnet-5-6"));
+    place.reporter().look().unwrap();
+    place.later(10 * 24 * HOUR);
+    place.note(&unpriced("claude-opus-5-6"));
+    place.reporter().look().unwrap();
+    let more = told(&place);
+    assert_eq!(more.len(), 1);
+    assert!(more[0].contains(r#""unpriced-model","claude-sonnet-5-6""#));
+}
+
+#[test]
+fn a_model_without_a_price_is_not_told_with_crash_reports_off_and_is_later() {
+    let place = Place::new();
+    place.turn(false, true);
+    place.note(&unpriced("claude-opus-5-6"));
+    place.reporter().look().unwrap();
+    assert_eq!(
+        place
+            .servers
+            .got()
+            .iter()
+            .filter(|(url, _)| url.contains("sentry"))
+            .count(),
+        0
+    );
+    place.turn(true, true);
+    place.note(&unpriced("claude-opus-5-6"));
+    place.reporter().look().unwrap();
+    assert_eq!(
+        place
+            .servers
+            .got()
+            .iter()
+            .filter(|(url, _)| url.contains("sentry"))
+            .count(),
+        1
+    );
 }
 
 #[test]

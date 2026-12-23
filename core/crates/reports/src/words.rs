@@ -212,6 +212,32 @@ checked!(
     }
 );
 checked!(
+    /// One of Anthropic's models by its versioned id: `claude-`, lowercase words, then a
+    /// version number (`claude-sonnet-5-6`, `claude-3-5-sonnet`). An alias without one
+    /// (`claude-sonnet-acme-prod`) can be a company's own name for a deployment, so it is
+    /// never a tag or a fingerprint. The same rule as the Mac app's
+    /// `UnpricedModelReport.isVersionedClaudeID`.
+    ClaudeModel: |text| {
+        let mut parts = text.split('-');
+        let is_ours = text.len() <= 60
+            && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+            && parts.next() == Some("claude");
+        let mut has_version = false;
+        for part in parts {
+            match part.bytes().next() {
+                None => return false,
+                Some(first) if first.is_ascii_digit() => {
+                    has_version = true;
+                    break;
+                }
+                Some(_) if part.bytes().all(|byte| byte.is_ascii_lowercase()) => {}
+                Some(_) => return false,
+            }
+        }
+        is_ours && has_version
+    }
+);
+checked!(
     /// A file that this program was made from: `crates/daemon/src/follow.rs`.
     File: |text| {
         let is_one = |byte: u8| byte.is_ascii_alphanumeric() || b"_-.+/".contains(&byte);
@@ -339,6 +365,36 @@ mod tests {
                 None => payload.downcast_ref::<&str>().expect("a text"),
             };
             assert_eq!(Wrong::read(message).word(), expected, "{message}");
+        }
+    }
+
+    #[test]
+    fn only_a_versioned_claude_id_is_a_model_that_may_be_named() {
+        for fine in [
+            "claude-sonnet-5-6",
+            "claude-3-5-sonnet",
+            "claude-opus-5-6",
+            "claude-haiku-4-5",
+            // Nothing after the version is looked at, as with the Mac app's rule.
+            "claude-sonnet-5-6-acme-prod",
+        ] {
+            assert!(ClaudeModel::read(fine).is_some(), "{fine}");
+        }
+        for odd in [
+            "",
+            "claude",
+            "claude-",
+            "claude-sonnet",
+            "claude-sonnet-acme-prod",
+            "claude-sonnet-5-6[1m]",
+            "Claude-Sonnet-5-6",
+            "<synthetic>",
+            "gpt-5",
+            "acme/claude-sonnet-5-6",
+            "claude-sonnet--5",
+            "claude-sonnet-5-6/home/alice",
+        ] {
+            assert!(ClaudeModel::read(odd).is_none(), "{odd}");
         }
     }
 
