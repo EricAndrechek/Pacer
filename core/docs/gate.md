@@ -271,7 +271,9 @@ suite fails on any difference.
   its hash. It does not: it looks only whether there is one. So `claude -p --resume` with another
   token waits for the login of before, at most six hours, and says so.
 - **W5** A window is looked for at the first look of a wait only. Later it can be gone, because it
-  ended and nothing was asked since.
+  ended and nothing was asked since. Not even then when the wait holds the gate's pause of that
+  window (T2): the gate found it, and it can have ended before the wait first looks, as when the
+  computer slept between the two.
 - **T1** A wait inherits nothing from a gate that was refused (E2), as by a typo in `--account`,
   but the settings of the one before.
 - **Times** are told to the minute after two seconds more: 4:59:59 is 5:00.

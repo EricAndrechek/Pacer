@@ -43,7 +43,13 @@ impl Gate<'_> {
             return self.until_pause(&rules);
         }
         let held = before.and_then(|entry| self.pause_on_file(&entry));
-        self.until_over(Wait::new(rules, held), rules.interval)
+        // The gate found the window that it paused for, so that is no typo (W5). It can
+        // have ended before this looks, and with nothing read since it is not among the
+        // limits: the computer slept between the two.
+        let window = &self.settings.window;
+        let found = held.as_ref();
+        let found = found.is_some_and(|held| watches(window, &held.stop.label, &held.stop.id));
+        self.until_over(Wait::new(rules, held), rules.interval, found)
     }
 
     /// What the gate before this was asked. One that named an account nobody knows was
@@ -61,7 +67,7 @@ impl Gate<'_> {
             .min_by_key(|entry| entry.recorded().age(now).unwrap_or(i64::MAX))
     }
 
-    fn until_over(&mut self, mut wait: Wait, interval: i64) -> Result<Exit, Exit> {
+    fn until_over(&mut self, mut wait: Wait, interval: i64, found: bool) -> Result<Exit, Exit> {
         let mut last: Option<Sight> = None;
         loop {
             if self.is_orphaned() {
@@ -101,7 +107,7 @@ impl Gate<'_> {
                     }
                 }
                 Ok(sight) => {
-                    if last.is_none() {
+                    if last.is_none() && !found {
                         self.check_window(&sight, true)?;
                     }
                     wait.saw(&sight.windows);

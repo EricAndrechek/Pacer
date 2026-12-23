@@ -98,6 +98,25 @@ fn a_wait_for_one_window_ends_also_when_that_is_gone() {
     );
 }
 
+/// The same when the computer slept before the wait looked at all (#821): the gate found
+/// the window, so its name is no typo for having ended since.
+#[test]
+fn a_wait_that_first_looks_after_its_window_ended_resumes() {
+    let mut world = World::new();
+    world.answer("s1", "acme", 100, NINE + 2 * HOUR, &json!({}));
+    assert_eq!(world.run("gate --window 5h", "").0, Some(10));
+    world.pass(8 * HOUR);
+    let (exit, out) = world.run("wait", "");
+    assert_eq!(exit, Some(0), "{out}");
+    assert!(out.ends_with("Resume.\n"), "{out}");
+    // A word that the gate did not find is still one.
+    let (exit, out) = world.run("wait --window 6h", "");
+    assert!(
+        exit == Some(1) && out.contains("matches no window"),
+        "{out}"
+    );
+}
+
 /// The computer sleeps after the wait looked and before it rested, over the reset (#821).
 /// The reset it rested for has come, so it looks again at once: on a clock that nobody
 /// moves any more, a rest of its own would never end.
