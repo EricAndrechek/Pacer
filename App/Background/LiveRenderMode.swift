@@ -50,6 +50,9 @@ enum LiveRenderMode {
         case share
         /// The About window, as a build made from source has it.
         case about
+        /// The daemon's estimate between two readings, made up: the label, the menu, the pace card's
+        /// columns and the widgets, each with one, also before an engine on this Mac gives any.
+        case live
     }
 
     private struct Picture {
@@ -153,7 +156,7 @@ enum LiveRenderMode {
                 .background(Color(nsColor: .windowBackgroundColor))))
         case .dashboard:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
-        case .sidebar, .feedback, .projectSheets, .setup, .about:
+        case .sidebar, .feedback, .projectSheets, .setup, .about, .live:
             nil
         case .history:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(
@@ -225,7 +228,39 @@ enum LiveRenderMode {
             Picture(name: $0.name, width: $0.width, scheme: $0.scheme, view: AnyView($0.view))
         }
         case .widgets: WidgetsRender.states.map { Picture(name: $0.name, width: WidgetsRender.width, view: $0.view) }
+        case .live: liveEstimates
         }
+    }
+
+    /// Of `LiveSamples`: an estimate, one on a whole number, a reading alone, one that started anew
+    /// after a reset, one at the limit and one whose hour is over. The hovers are AppKit's and are
+    /// in no picture: `LiveReadoutTests` has their words.
+    private static var liveEstimates: [Picture] {
+        let now = PacerClock.now
+        let chips = MenuBarLabelSettings.Values(
+            chips: "icon,five_hour_pct,seven_day_pct,scoped_pct:weekly_scoped|Fable|", iconStyle: "gauge_needle",
+            iconDriver: MenuBarWindows.defaultDriverKey, ringWindows: MenuBarWindows.defaultRingWindowKeys.joined(separator: ","))
+        let menu = [ColorScheme.dark, .light].map { scheme in
+            Picture(name: scheme == .light ? "menu-light" : "menu", width: MenuDropdown.width, scheme: scheme, view: AnyView(
+                MenuDropdown(sample: LiveSamples.menu(at: now))
+                    .background(Color(nsColor: .windowBackgroundColor))))
+        }
+        return [
+            Picture(name: "label", width: 420, view: AnyView(
+                MenuBarLabel(sample: LiveSamples.label(at: now), sampleSettings: chips)
+                    .frame(width: 400, height: 24, alignment: .leading)
+                    .background(Color(nsColor: .windowBackgroundColor)))),
+        ] + menu + [
+            Picture(name: "pace", width: 1200, view: AnyView(
+                PacerCard("Rate-limit pace") {
+                    HStack(alignment: .top, spacing: 20) {
+                        ForEach(LiveSamples.columns(at: now)) { PaceColumn(limit: $0, owner: nil, past: nil) }
+                    }
+                }
+                .padding(20)
+                .background(Color(nsColor: .windowBackgroundColor)))),
+            Picture(name: "widgets", width: WidgetsRender.width, view: AnyView(WidgetsRender.estimates)),
+        ]
     }
 
     private static var sidebars: [Picture] {

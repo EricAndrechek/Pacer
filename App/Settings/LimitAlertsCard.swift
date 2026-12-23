@@ -4,7 +4,8 @@ import PacerFeed
 import PacerUI
 import SwiftUI
 
-/// Combined rate-limit alerts card: the switch for every alert of this Mac, and for each limit the
+/// Combined rate-limit alerts card: the switch for every alert of this Mac, whether the thresholds
+/// are judged on the daemon's estimates between two readings too, and for each limit the
 /// percentages at which it is told of.
 struct LimitAlertsCard: View {
     let alerts: AlertSettings?
@@ -31,7 +32,15 @@ struct LimitAlertsCard: View {
                     case .allowed, nil: EmptyView()
                     }
                 }
-                TroubleLine(text: edits.trouble(of: "alerts.on", "alert.limit"))
+                // 0.9's choice, in its words. Off where nothing was said: an estimate can be wrong.
+                Picker("Alert from", selection: Binding(
+                    get: { edits.isOn(.alertEstimates, in: alerts?.settings) },
+                    set: { edits.turnField(.alertEstimates, $0, in: alerts?.settings) })) {
+                    Text("Anthropic's readings").tag(false)
+                    Text("Readings and live estimates").tag(true)
+                }
+                .disabled(!isOn)
+                TroubleLine(text: edits.trouble(of: "alerts.on", "alert.estimates", "alert.limit"))
                 ForEach(alerts?.limits ?? []) { limit in
                     Divider().opacity(0.4)
                     let said = edits.value(limit.name, said: limit.said, revision: alerts?.settings.revision)
@@ -43,6 +52,7 @@ struct LimitAlertsCard: View {
         }, footer: {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Pacer fires a banner each time usage crosses a threshold upward (e.g. 50%, 75%, 90% in one cycle). Each banner fires at most once per cycle. The switch is for every alert on this Mac.")
+                Text("With live estimates, a banner can come up to one reading earlier and says it is an estimate. Reset banners always wait for a reading.")
                 Text("Per-model windows (e.g. a weekly Fable cap) appear automatically when your account reports them, and start with no alert. A window that stops being reported keeps its alerts but pauses until it returns.")
                 // Only with more than one account. These thresholds are watched on every account,
                 // including the one you are not signed into, and there is nothing on screen that
