@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::fs;
 use std::thread;
 use std::time::Duration;
 
@@ -93,6 +94,34 @@ fn a_wait_for_one_window_ends_also_when_that_is_gone() {
     let (exit, out) = world.run("wait --window 6h", "");
     assert!(
         exit == Some(1) && out.contains("matches no window"),
+        "{out}"
+    );
+}
+
+/// The computer sleeps after the wait looked and before it rested, over the reset (#821).
+/// The reset it rested for has come, so it looks again at once: on a clock that nobody
+/// moves any more, a rest of its own would never end.
+#[test]
+fn a_reset_that_came_between_a_look_and_the_rest_is_not_rested_for() {
+    let mut world = World::new();
+    world.answer("s1", "acme", 100, NINE + 2 * HOUR, &json!({}));
+    assert_eq!(world.run("gate", "").0, Some(10));
+    // Somebody else writes the verdict on file just then, so that the wait waits for them
+    // to write its own, after its look: the first sleep it asks for.
+    let lock = fs::File::create(world.home.path(".claude/pace/state.json.lock")).unwrap();
+    lock.lock().unwrap();
+    let mut wait = world.start("wait", "");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
+    drop(lock);
+    world.pass(8 * HOUR);
+    if world.asleep(&mut wait) {
+        wait.kill().unwrap();
+        panic!("it rested past a reset that had come: {:?}", said(wait));
+    }
+    let (exit, out) = said(wait);
+    assert_eq!(exit, Some(0), "{out}");
+    assert!(
+        out.contains("waiting") && out.ends_with("Resume.\n"),
         "{out}"
     );
 }

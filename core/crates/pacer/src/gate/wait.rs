@@ -123,8 +123,13 @@ impl Gate<'_> {
             if step.at_once {
                 continue;
             }
-            let reset = step.record.and_then(|paused| paused.left);
-            let reset = reset.map(|left| UtcMs(self.io.now().0 + left * 1000));
+            // From the moment that was looked at: the time since can have taken it past the
+            // reset, and then there is no resting before the next look.
+            let left = step.record.and_then(|paused| paused.left);
+            let looked = last.as_ref().map(|sight| sight.now);
+            let reset = left.zip(looked).map(|(left, UtcMs(looked))| {
+                UtcMs(looked.saturating_add(left.saturating_mul(1000)))
+            });
             self.rest(interval, reset);
         }
     }
