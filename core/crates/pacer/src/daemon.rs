@@ -80,14 +80,11 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
-    let readings = Arc::clone(&pacer.store);
+    let pages = Arc::clone(&pacer.store);
     hub.forecast_with(|told| {
-        let pages = Arc::clone(&readings);
-        let read = move |limit: &LimitId, since| Ok(readings.limit_history(limit, since)?.value);
         let page =
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
-        let (read, page) = (Box::new(read), Box::new(page));
-        Box::new(Foresight::new(read, page, clock, told, Box::new(say)))
+        Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));

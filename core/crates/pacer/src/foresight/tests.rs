@@ -135,8 +135,8 @@ impl World {
         let (them, shut) = (Arc::clone(&readings), Arc::clone(&gate));
         let (counted, wrong, no_room) =
             (Arc::clone(&reads), Arc::clone(&broken), Arc::clone(&full));
-        // Read since a moment, or a page at a time.
-        let read = move |limit: &LimitId, time: Range<UtcMs>, most: usize| {
+        // A page at a time.
+        let page = move |limit: &LimitId, time: Range<UtcMs>, most: usize| {
             if let Some(gate) = lock(&shut).as_ref() {
                 gate.recv().unwrap();
             }
@@ -156,16 +156,9 @@ impl World {
             });
             Ok(page)
         };
-        let read = Arc::new(read);
-        let page = Arc::clone(&read);
-        let since = move |limit: &LimitId, since: UtcMs| {
-            Ok(read(limit, since..UtcMs(i64::MAX), usize::MAX)?.readings)
-        };
-        let page = move |limit: &LimitId, time, most| page(limit, time, most);
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let says = Arc::clone(&said);
         let foresight = Foresight::new(
-            Box::new(since),
             Box::new(page),
             Arc::clone(&clock) as Arc<dyn Clock>,
             Box::new(move || _ = tell.try_send(())),
@@ -444,14 +437,16 @@ fn of_months_only_what_is_new_is_read_again() {
     assert_eq!(reads.iter().map(|it| it.gave).sum::<usize>(), every);
 }
 
-/// What the model of `kind` says of each holder at `now`, to the bit, and what one made at
-/// once of every reading there is says.
+/// What the model of `kind` says of each holder at `now`, to the bit, as an ask has it, and
+/// what one made at once of every reading there is says.
 fn kept_and_made(world: &World, kind: &Kind, now: i64) -> (Vec<String>, Vec<String>) {
     let zone = Zone::utc();
     let kinds = lock(&world.foresight.shared.kinds);
     let model = kinds[&kind.name].model.as_deref().unwrap();
     let series = model.series();
-    let history = model.history.as_ref().unwrap();
+    let mut ahead = None;
+    let kept = model.history.as_ref().unwrap();
+    let history = as_of(kept, &mut ahead, &series, &zone, UtcMs(now)).unwrap();
     let kept = (0..series.len())
         .map(|asked| format!("{:?}", history.forecast(&series, asked, &zone, UtcMs(now))))
         .collect();
@@ -706,16 +701,29 @@ fn an_ask_after_a_long_while_hears_at_once_what_was_said_before() {
     assert!(took < Duration::from_millis(20), "{took:?}");
     // Nothing was read since: what was said is said again.
     assert_eq!(meanwhile, before);
-    world.until(&both, |model| model.walked == UtcMs(later));
-    // A window open then is building until the thread walked to it.
+    world.until(&both, |model| model.settled == settled_at(UtcMs(later)));
+    // From then on nothing ends, as nothing is open: what was kept says at once, however long
+    // after, what one made then would say of a window that nobody read.
+    world.reads();
     let then = OPEN + 14 * DAY;
     world.clock.set(UtcMs(then));
     let mut asks = world.asks(&both, NOW);
     for ask in &mut asks {
         ask.resets = Some(UtcMs(then + HOUR));
     }
-    assert_eq!(world.ask_of(&both, &asks, 1, then), [BUILDING, BUILDING]);
-    world.told.recv_timeout(WAIT).unwrap();
+    let start = Instant::now();
+    let not_read = Outlook::Unsaid(Unsaid::NotRead);
+    assert_eq!(
+        world.ask_of(&both, &asks, 1, then),
+        [not_read.clone(), not_read]
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(20),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(world.told.recv_timeout(Duration::from_millis(100)).is_err());
+    assert!(world.reads().is_empty());
     assert_eq!(world.built(), 1);
 }
 
@@ -854,19 +862,13 @@ impl Daemon {
         let store = Arc::new(store);
         let (keep, (tell, told)) = (Keep::default(), sync_channel(10));
         let broken = Arc::new(AtomicBool::new(false));
-        let (from, wrong) = (Arc::clone(&store), Arc::clone(&broken));
-        let (pages, also_wrong) = (Arc::clone(&store), Arc::clone(&broken));
-        let read = move |limit: &LimitId, since| {
-            assert!(!wrong.load(Atomic::Relaxed), "as the test has it");
-            Ok(from.limit_history(limit, since)?.value)
-        };
+        let (pages, wrong) = (Arc::clone(&store), Arc::clone(&broken));
         // Pages of a few, as a daemon reads years.
         let page = move |limit: &LimitId, time, _| {
-            assert!(!also_wrong.load(Atomic::Relaxed), "as the test has it");
+            assert!(!wrong.load(Atomic::Relaxed), "as the test has it");
             Ok(pages.limit_page(limit, time, 7)?.value)
         };
         keep.forecast_with(Box::new(Foresight::new(
-            Box::new(read),
             Box::new(page),
             Arc::new(ManualClock::at(UtcMs(NOW))),
             Box::new(move || _ = tell.try_send(())),
@@ -1228,10 +1230,10 @@ fn six_ways(world: &World, until: i64) -> Kind {
     kind
 }
 
-/// What a kind was worked out as before it was read a page at a time: every reading of each
-/// holder read at once, and a history made of all of them, or `old`'s taken on.
-fn one_read(world: &World, kind: &Kind, old: Option<&Model>, zone: &Zone, now: UtcMs) -> Whole {
-    let settled = settled_at(now);
+/// What a kind is, worked out at once: every reading of each holder read in one go, and a
+/// history made of all of them to the moment before what can still come late.
+fn one_read(world: &World, kind: &Kind, zone: &Zone, now: UtcMs) -> Whole {
+    let last = settled_at(now) - 1;
     let readings = lock(&world.readings);
     let mut series: Vec<Option<Series>> = kind
         .accounts
@@ -1242,63 +1244,53 @@ fn one_read(world: &World, kind: &Kind, old: Option<&Model>, zone: &Zone, now: U
                 .iter()
                 .filter_map(|it| readings.get(it))
                 .flatten();
-            Series::of_keeping(all, UtcMs(settled))
+            Series::of_keeping(all, UtcMs(last))
         })
         .collect();
     drop(readings);
-    let shape =
-        |series: &[Option<Series>]| -> Vec<bool> { series.iter().map(Option::is_some).collect() };
-    let holds = old.is_some_and(|it| shape(&it.series) == shape(&series));
-    let walked = match old {
-        Some(model) if holds => UtcMs(now.0.max(model.walked.0)),
-        _ => now,
-    };
-    let mut history = old.and_then(|it| it.history.clone()).filter(|_| holds);
     let refs: Vec<&Series> = series.iter().flatten().collect();
-    let goes_on = history
-        .as_mut()
-        .is_some_and(|history| history.update(&refs, zone, walked));
-    let mut built = false;
-    if !goes_on {
-        let longest = refs.iter().max_by_key(|one| one.last_heard());
-        history = longest.map(|one| History::new(&refs, one.length_ms(), zone, walked));
-        built = history.is_some();
-    }
+    let longest = refs.iter().max_by_key(|one| one.last_heard());
+    let history = longest.map(|one| History::new(&refs, one.length_ms(), zone, UtcMs(last)));
     drop(refs);
-    forget(&mut series, history.as_ref(), settled);
-    Whole {
-        series,
-        history,
-        walked,
-        built,
+    if history.is_some() {
+        for one in series.iter_mut().flatten() {
+            one.forget(UtcMs(last));
+        }
     }
+    Whole { series, history }
 }
 
 /// `kind` read a page of `most` at a time, as the forecasts thread reads it.
-fn read_paged(world: &World, kind: &Kind, old: Option<&Model>, zone: &Zone, now: UtcMs) -> Whole {
-    let job = Job {
+fn read_paged(world: &World, kind: &Kind, zone: &Zone, now: UtcMs) -> Whole {
+    paged(&world.foresight.shared, &job(kind, zone), settled_at(now)).unwrap()
+}
+
+fn job(kind: &Kind, zone: &Zone) -> Job {
+    Job {
         kind: kind.clone(),
         of: Revision(1),
         zone: zone.clone(),
         again: false,
-    };
-    paged(&world.foresight.shared, &job, old, settled_at(now), now).unwrap()
+    }
+}
+
+/// What `history` says of each of `series` at `at`, a copy of it taken on to then.
+fn said_of(history: &History, series: &[&Series], zone: &Zone, at: UtcMs) -> Vec<String> {
+    let mut history = history.clone();
+    assert!(history.update(series, zone, at));
+    let said = (0..series.len()).map(|asked| history.forecast(series, asked, zone, at));
+    said.map(|it| format!("{it:?}")).collect()
 }
 
 /// That two are the same to the bit: the series and the history, and what each answers of each
 /// limit at `now` and a little later.
-fn same_to_the_bit(paged: &Whole, once: &Whole, zone: &Zone, what: &str) {
+fn same_to_the_bit(paged: &Whole, once: &Whole, zone: &Zone, now: UtcMs, what: &str) {
     assert_eq!(
         format!("{:?}", paged.series),
         format!("{:?}", once.series),
         "{what}"
     );
     assert!(paged.history == once.history, "{what}");
-    assert_eq!(
-        (paged.walked, paged.built),
-        (once.walked, once.built),
-        "{what}"
-    );
     let (Some(history), Some(again)) = (&paged.history, &once.history) else {
         assert!(paged.history.is_none() && once.history.is_none(), "{what}");
         return;
@@ -1306,13 +1298,10 @@ fn same_to_the_bit(paged: &Whole, once: &Whole, zone: &Zone, what: &str) {
     let refs: Vec<&Series> = paged.series.iter().flatten().collect();
     let mut said = 0;
     for later in [0, MINUTE, 40 * MINUTE] {
-        let at = UtcMs(paged.walked.0 + later);
-        for asked in 0..refs.len() {
-            let one = history.forecast(&refs, asked, zone, at);
-            let other = again.forecast(&refs, asked, zone, at);
-            assert_eq!(format!("{one:?}"), format!("{other:?}"), "{what}");
-            said += usize::from(one.is_some());
-        }
+        let at = UtcMs(now.0 + later);
+        let one = said_of(history, &refs, zone, at);
+        assert_eq!(one, said_of(again, &refs, zone, at), "{what}");
+        said += one.iter().filter(|it| it.starts_with("Some")).count();
     }
     assert!(said > 0, "{what}: nothing said");
 }
@@ -1327,7 +1316,7 @@ fn read_a_page_at_a_time_it_is_what_one_read_of_everything_is() {
     let once = {
         let world = World::new();
         let kind = six_ways(&world, NOW);
-        let once = one_read(&world, &kind, None, &zone, UtcMs(NOW));
+        let once = one_read(&world, &kind, &zone, UtcMs(NOW));
         let shape: Vec<bool> = once.series.iter().map(Option::is_some).collect();
         assert_eq!(shape, [false, true, true, false, true, true]);
         once
@@ -1339,8 +1328,14 @@ fn read_a_page_at_a_time_it_is_what_one_read_of_everything_is() {
             ..world
         };
         let kind = six_ways(&world, NOW);
-        let paged = read_paged(&world, &kind, None, &zone, UtcMs(NOW));
-        same_to_the_bit(&paged, &once, &zone, &format!("pages of {most}"));
+        let paged = read_paged(&world, &kind, &zone, UtcMs(NOW));
+        same_to_the_bit(
+            &paged,
+            &once,
+            &zone,
+            UtcMs(NOW),
+            &format!("pages of {most}"),
+        );
         let reads = world.reads();
         let pages = reads.iter().filter(|it| it.limit == limit("acme")).count();
         assert!(most == usize::MAX || pages > 1, "{most}: {pages}");
@@ -1350,24 +1345,24 @@ fn read_a_page_at_a_time_it_is_what_one_read_of_everything_is() {
         );
     }
 }
-/// What `whole` is kept as, for a later read.
-fn model_of(whole: Whole, kind: &Kind, zone: &Zone, now: UtcMs) -> Model {
-    Model {
+/// What `whole` is kept as, as the thread kept it at `now`.
+fn model_of(whole: &Whole, kind: &Kind, zone: &Zone, now: UtcMs) -> Box<Model> {
+    Box::new(Model {
         holders: kind.accounts.clone(),
         of: Revision(1),
         zone: zone.clone(),
-        series: whole.series,
-        history: whole.history,
-        walked: whole.walked,
+        series: whole.series.clone(),
+        history: whole.history.clone(),
         settled: settled_at(now),
-    }
+        ahead: None,
+    })
 }
 
-/// Read again a page at a time, a history kept from before is taken on as it would be with all
-/// of it read at once: where it holds, and where a reading stored late at the beginning, or an
-/// account heard since, has it made anew.
+/// Taken on a page at a time from where it settled, a kind kept from before is what one read
+/// of everything is, to the bit, with pages of any size. A reading stored late before then, or
+/// an account heard of since, has all of it read again.
 #[test]
-fn a_history_kept_from_before_is_taken_on_as_with_one_read() {
+fn a_kind_kept_from_before_is_taken_on_as_with_one_read() {
     let zone = Zone::fixed(-300);
     let earliest = |world: &World| {
         let first = lock(&world.readings)
@@ -1388,12 +1383,7 @@ fn a_history_kept_from_before_is_taken_on_as_with_one_read() {
         let before = World::new();
         let kind = six_ways(&before, then);
         let then = UtcMs(then);
-        let old = model_of(
-            one_read(&before, &kind, None, &zone, then),
-            &kind,
-            &zone,
-            then,
-        );
+        let old = one_read(&before, &kind, &zone, then);
         assert!(old.history.is_some(), "{what}");
         for most in [1, 5, 64, usize::MAX] {
             let world = World::new();
@@ -1402,14 +1392,30 @@ fn a_history_kept_from_before_is_taken_on_as_with_one_read() {
                 ..world
             };
             assert_eq!(six_ways(&world, NOW).accounts, kind.accounts);
-            if late {
+            let heard = if late {
                 let at = earliest(&world) - 3 * HOUR;
                 world.add("acme", reading("acme", at, 12.0, at + LENGTH / 2));
-            }
-            let once = one_read(&world, &kind, Some(&old), &zone, UtcMs(NOW));
-            assert_eq!(once.built, !taken_on, "{what}");
-            let paged = read_paged(&world, &kind, Some(&old), &zone, UtcMs(NOW));
-            same_to_the_bit(&paged, &once, &zone, &format!("{what}, pages of {most}"));
+                at
+            } else {
+                i64::MAX
+            };
+            let (shared, job) = (&world.foresight.shared, job(&kind, &zone));
+            let old = model_of(&old, &kind, &zone, then);
+            let taken = take_in(shared, &job, Some(old), heard, UtcMs(NOW));
+            let Ok(taken) = taken else {
+                panic!("{what}: not read");
+            };
+            assert_eq!(world.built(), usize::from(!taken_on), "{what}");
+            let reads = world.reads();
+            let from_the_beginning = reads.iter().any(|it| it.since == i64::MIN);
+            assert_eq!(from_the_beginning, !taken_on, "{what}: {reads:?}");
+            let taken = Whole {
+                series: taken.series,
+                history: taken.history,
+            };
+            let once = one_read(&world, &kind, &zone, UtcMs(NOW));
+            let what = format!("{what}, pages of {most}");
+            same_to_the_bit(&taken, &once, &zone, UtcMs(NOW), &what);
         }
     }
 }
@@ -1434,7 +1440,7 @@ fn a_length_that_changed_has_it_read_again_of_the_one_heard_last() {
     let once = {
         let world = World::new();
         let kind = put(&world);
-        one_read(&world, &kind, None, &zone, UtcMs(NOW))
+        one_read(&world, &kind, &zone, UtcMs(NOW))
     };
     let refs: Vec<&Series> = once.series.iter().flatten().collect();
     let lengths: Vec<i64> = refs.iter().map(|it| it.length_ms()).collect();
@@ -1446,8 +1452,14 @@ fn a_length_that_changed_has_it_read_again_of_the_one_heard_last() {
             ..world
         };
         let kind = put(&world);
-        let paged = read_paged(&world, &kind, None, &zone, UtcMs(NOW));
-        same_to_the_bit(&paged, &once, &zone, &format!("pages of {most}"));
+        let paged = read_paged(&world, &kind, &zone, UtcMs(NOW));
+        same_to_the_bit(
+            &paged,
+            &once,
+            &zone,
+            UtcMs(NOW),
+            &format!("pages of {most}"),
+        );
         let reads = world.reads();
         let first = reads
             .iter()
@@ -1523,12 +1535,6 @@ fn two_years_of_a_reading_a_minute() {
         }
     };
     let make = Arc::new(make);
-    let read = {
-        let make = Arc::clone(&make);
-        move |limit: &LimitId, since: UtcMs| {
-            Ok(make(limit, since..UtcMs(i64::MAX), usize::MAX)?.readings)
-        }
-    };
     let page = {
         let make = Arc::clone(&make);
         move |limit: &LimitId, time, most| make(limit, time, most)
@@ -1536,7 +1542,6 @@ fn two_years_of_a_reading_a_minute() {
     let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
     let (tell, told) = sync_channel(100);
     let foresight = Foresight::new(
-        Box::new(read),
         Box::new(page),
         Arc::clone(&clock) as Arc<dyn Clock>,
         Box::new(move || _ = tell.try_send(())),
@@ -1630,7 +1635,7 @@ fn two_years_of_a_reading_a_minute() {
             && kept
                 .model
                 .as_ref()
-                .is_some_and(|it| it.walked == UtcMs(later))
+                .is_some_and(|it| it.settled == settled_at(UtcMs(later)))
     });
 
     // All of it read again, and an ask meanwhile.
@@ -1678,4 +1683,407 @@ fn two_years_of_a_reading_a_minute() {
         bytes / 1000,
         said.first()
     );
+}
+
+/// What one worked out at `now` from the readings that `world` has says of `kind`: a forecaster
+/// of its own, which reads them all at once.
+fn once(world: &World, kind: &Kind, asks: &[Ask], now: i64) -> Vec<Outlook> {
+    let fresh = World::new();
+    *lock(&fresh.readings) = lock(&world.readings).clone();
+    fresh.clock.set(UtcMs(now));
+    if fresh.ask_of(kind, asks, 1, now).contains(&BUILDING) {
+        fresh.told.recv_timeout(WAIT).unwrap();
+    }
+    fresh.ask_of(kind, asks, 1, now)
+}
+
+impl World {
+    /// What it says once the thread took in everything that `revision` has, and needs to do no
+    /// more for an ask at `now`.
+    fn current(&self, kind: &Kind, asks: &[Ask], revision: u64, now: i64) -> Vec<Outlook> {
+        // Where nothing is to be said, nothing is worked out.
+        if asks.iter().all(|it| fixed(it, UtcMs(now)).is_some()) {
+            return self.ask_of(kind, asks, revision, now);
+        }
+        let shared = &self.foresight.shared;
+        self.until(kind, |model| {
+            model.of == Revision(revision)
+                && shared.late_of(&kind.name) >= model.settled
+                && model.answers_at(UtcMs(now))
+        });
+        self.ask_of(kind, asks, revision, now)
+    }
+}
+
+/// Readings stored anything from at once to 50 minutes after they were heard, and now and
+/// then hours after, and asks at any time, some just before the one asked before: whatever was
+/// asked before, every outlook is what one worked out at that moment from the readings stored by
+/// then says, to the bit.
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn what_is_said_depends_on_the_readings_and_the_time_and_on_nothing_else() {
+    let (mut compared, mut said, mut late) = (0, 0, 0);
+    for seed in 1..=3 {
+        let mut dice = Dice(seed);
+        let world = World::new();
+        world.put("acme", history("acme", 12, OPEN, NOW - 40 * MINUTE));
+        world.put("globex", history("globex", 8, OPEN, NOW - 40 * MINUTE));
+        let both = kind(&["acme", "globex"]);
+        world.ask(&both, 1, NOW);
+        world.worked_out(&both, 1);
+        let until = OPEN + 4 * LENGTH;
+        // What is to be stored, and when.
+        let mut coming: Vec<(i64, &str, LimitReading)> = vec![];
+        for (account, half) in [("acme", 1.0), ("globex", 0.5)] {
+            let (mut at, mut level, mut busy, mut window) = (NOW - 35 * MINUTE, 30.0, 0.5, -1);
+            while at < until {
+                // Every one to twelve minutes, in whole percents.
+                at += MINUTE + (dice.next() * 11.0 * MINUTE as f64) as i64;
+                let nth = (at - OPEN).div_euclid(LENGTH);
+                if nth != window {
+                    (level, busy, window) = (0.0, dice.next(), nth);
+                }
+                if dice.next() < busy {
+                    level = (level + dice.next() * 3.0 * half).min(100.0);
+                }
+                let resets = OPEN + LENGTH * (nth + 1);
+                let delay = if dice.next() < 0.03 {
+                    late += 1;
+                    2 * HOUR + (dice.next() * HOUR as f64) as i64
+                } else {
+                    (dice.next() * 50.0 * MINUTE as f64) as i64
+                };
+                let one = reading(account, at, level.round(), resets);
+                coming.push((at + delay, account, one));
+            }
+        }
+        coming.sort_by_key(|it| it.0);
+        let (mut now, mut revision, mut stored) = (NOW, 1, 0);
+        while now < until {
+            now += MINUTE + (dice.next() * 24.0 * MINUTE as f64) as i64;
+            world.clock.set(UtcMs(now));
+            // What came by now is stored, and told of as the daemon tells it.
+            let due = coming[stored..].partition_point(|it| it.0 <= now);
+            if due > 0 {
+                let batch = &coming[stored..stored + due];
+                for (_, account, one) in batch {
+                    world.add(account, one.clone());
+                }
+                let heard = batch.iter().map(|it| it.2.at.0).min().unwrap();
+                world.foresight.heard(UtcMs(heard));
+                (revision, stored) = (revision + 1, stored + due);
+            }
+            // Asked now, and now and then a little before.
+            let mut times = vec![now];
+            if dice.next() < 0.3 {
+                times.push(now - (dice.next() * 2.0 * MINUTE as f64) as i64);
+            }
+            for at in times {
+                let asks = world.asks(&both, at);
+                world.ask_of(&both, &asks, revision, at);
+                let kept = world.current(&both, &asks, revision, at);
+                let fresh = once(&world, &both, &asks, at);
+                let what = format!("seed {seed}, {} min in", (at - NOW) / MINUTE);
+                assert_eq!(kept, fresh, "{what}");
+                compared += 1;
+                said += kept
+                    .iter()
+                    .filter(|it| matches!(it, Outlook::Said(_)))
+                    .count();
+            }
+        }
+    }
+    eprintln!(
+        "{compared} asks the same as made at once, {said} forecasts said; {late} stored hours late"
+    );
+    assert!(
+        compared > 100 && said > 2 * compared / 3,
+        "{compared} {said}"
+    );
+    assert!(late > 0);
+}
+
+/// As the daemon has it while an agent works: a reading is stored, and the ask that comes with
+/// its new revision answers from what the last job read before it queues the job that reads
+/// the reading. Where a moment of the grid lies between the two, what is kept is still what one
+/// made of everything would be, and so is what each says, now and in the windows after.
+#[test]
+fn an_ask_before_its_job_changes_nothing_of_what_is_kept() {
+    let world = World::new();
+    world.put("acme", history("acme", 30, OPEN, NOW - 40 * MINUTE));
+    world.put("globex", history("globex", 20, OPEN, NOW - 40 * MINUTE));
+    let both = kind(&["acme", "globex"]);
+    world.ask(&both, 1, NOW);
+    world.worked_out(&both, 1);
+    let (mut revision, mut now, mut level) = (1, NOW, 50.0_f64);
+    let zone = Zone::utc();
+    // Every five minutes for twelve windows: a reading heard three minutes ago is stored, and
+    // asked. The moments of the grid are at two and a half minutes past a multiple of five.
+    let mut shown = 0;
+    while now < OPEN + 12 * LENGTH {
+        now += 5 * MINUTE;
+        let at = now - 3 * MINUTE;
+        let resets = OPEN + LENGTH * ((at - OPEN).div_euclid(LENGTH) + 1);
+        #[allow(clippy::cast_precision_loss)]
+        let rising = ((at - (resets - LENGTH)) / MINUTE) as f64 / 9.0;
+        level = if resets == OPEN {
+            (level + 0.7).min(95.0)
+        } else {
+            1.0 + rising
+        };
+        world.clock.set(UtcMs(now));
+        // Nobody works in the last fifth of a window: its end is walked with all there is.
+        if resets - at > LENGTH / 5 {
+            world.add("acme", reading("acme", at, level.round(), resets));
+            let half = (level / 2.0).round();
+            world.add("globex", reading("globex", at + 7, half, resets));
+            world.foresight.heard(UtcMs(at));
+            revision += 1;
+        }
+        world.ask(&both, revision, now);
+        let asks = world.asks(&both, now);
+        if asks.iter().any(|it| fixed(it, UtcMs(now)).is_none()) {
+            world.until_done(&both, revision);
+        }
+        // Now and then, what one made of everything at once says, against the kept one.
+        if (now - NOW) % (3 * HOUR) == 25 * MINUTE {
+            let kept = world.ask(&both, revision, now);
+            let made = once(&world, &both, &asks, now);
+            if kept != made {
+                shown += 1;
+                eprintln!(
+                    "at {}: kept {kept:?}\n   once {made:?}",
+                    (now - NOW) / MINUTE
+                );
+            }
+        }
+    }
+    let (series, kept) = {
+        let kinds = lock(&world.foresight.shared.kinds);
+        let model = kinds[&both.name].model.as_deref().unwrap();
+        (model.series.clone(), model.history.clone().unwrap())
+    };
+    let readings = lock(&world.readings);
+    let all: Vec<Series> = both
+        .accounts
+        .iter()
+        .filter_map(|it| Series::of(&readings[&it.limits[0]]))
+        .collect();
+    drop(readings);
+    let refs: Vec<&Series> = all.iter().collect();
+    let made = History::new(&refs, LENGTH, &zone, kept.at());
+    // And on: what each says for the next windows, with nothing more read.
+    let kept_refs: Vec<&Series> = series.iter().flatten().collect();
+    let (mut kept_on, mut made_on) = (kept.clone(), made.clone());
+    let mut differ = 0;
+    for step in 1..=20 {
+        let at = UtcMs(kept.at().0 + step * 2 * MINUTE);
+        assert!(kept_on.update(&kept_refs, &zone, at) && made_on.update(&refs, &zone, at));
+        for asked in 0..2 {
+            let a = kept_on.forecast(&kept_refs, asked, &zone, at);
+            let b = made_on.forecast(&refs, asked, &zone, at);
+            differ += usize::from(format!("{a:?}") != format!("{b:?}"));
+        }
+    }
+    assert_eq!(shown, 0, "outlooks that differ from one made at once");
+    assert!(
+        kept == made,
+        "the kept history is another than one made of everything"
+    );
+    assert_eq!(differ, 0, "of 40 answers after");
+    assert_eq!(world.built(), 1);
+}
+
+/// A reading stored hours late, in the window that is open, has all of it read and made anew:
+/// what was kept walked past the moments that it changes.
+#[test]
+fn a_reading_stored_hours_late_has_all_of_it_made_anew() {
+    let zone = Zone::utc();
+    let world = World::new();
+    let then = NOW - 20 * MINUTE;
+    world.put("acme", history("acme", 30, OPEN, then));
+    world.put("globex", history("globex", 20, OPEN, then));
+    let both = kind(&["acme", "globex"]);
+    let old = read_paged(&world, &both, &zone, UtcMs(then));
+    let old = model_of(&old, &both, &zone, UtcMs(then));
+    // Heard early in the open window, before a moment of the grid, and stored only now.
+    let late = OPEN - LENGTH + 30 * MINUTE;
+    world.add("acme", reading("acme", late, 30.0, OPEN));
+    let job = job(&both, &zone);
+    let Ok(taken) = take_in(&world.foresight.shared, &job, Some(old), late, UtcMs(NOW)) else {
+        panic!("not read");
+    };
+    let fresh = read_paged(&world, &both, &zone, UtcMs(NOW));
+    assert_eq!(world.built(), 1);
+    assert!(taken.history == fresh.history, "what was kept was kept");
+}
+
+/// On a copy of a real store: `PACER_STORE_COPY=<folder> cargo test --release -p pacer --bin
+/// pacer real_store_read_a_page_at_a_time -- --ignored --nocapture`. Each kind read a page at a
+/// time, as the thread reads it, against one read of everything; and the time each takes.
+/// Prints counts only.
+#[test]
+#[ignore = "needs a copy of a store"]
+fn real_store_read_a_page_at_a_time() {
+    use pacer_domain::LimitScope;
+    let folder = std::path::PathBuf::from(std::env::var("PACER_STORE_COPY").unwrap());
+    let store = Arc::new(pacer_store_sqlite::SqliteStore::open(&folder).unwrap());
+    let ever = store
+        .latest_limits(None, UtcMs(i64::MAX - 1))
+        .unwrap()
+        .value;
+    let now = UtcMs(ever.iter().map(|it| it.at.0).max().unwrap() + MINUTE);
+    let mut kinds: BTreeMap<String, BTreeMap<Option<AccountId>, BTreeSet<LimitId>>> =
+        BTreeMap::new();
+    for reading in &ever {
+        if reading.scope == LimitScope::Pool {
+            continue;
+        }
+        let name = format!("{}|{}", reading.provider, reading.identity());
+        let limit = reading.limit();
+        let of = kinds.entry(name).or_default();
+        of.entry(limit.account.clone()).or_default().insert(limit);
+    }
+    let pages = Arc::clone(&store);
+    let page = move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
+    let foresight = Foresight::new(
+        Box::new(page),
+        Arc::new(ManualClock::at(now)),
+        Box::new(|| {}),
+        Box::new(|_| {}),
+    );
+    let zone = Zone::fixed(-300);
+    let (mut same, mut kinds_seen) = (0, 0);
+    for (nth, (name, accounts)) in kinds.into_iter().enumerate() {
+        let accounts = accounts.into_iter().map(|(account, limits)| Holder {
+            account,
+            limits: limits.into_iter().collect(),
+        });
+        let kind = Kind {
+            name,
+            accounts: accounts.collect(),
+        };
+        let last = settled_at(now) - 1;
+        let start = Instant::now();
+        let paged = paged(&foresight.shared, &job(&kind, &zone), settled_at(now)).unwrap();
+        let took_paged = start.elapsed();
+        let start = Instant::now();
+        let mut count = 0;
+        let mut series: Vec<Option<Series>> = kind
+            .accounts
+            .iter()
+            .map(|holder| {
+                let all: Vec<LimitReading> = holder
+                    .limits
+                    .iter()
+                    .flat_map(|it| store.limit_history(it, UtcMs(i64::MIN)).unwrap().value)
+                    .collect();
+                count += all.len();
+                Series::of_keeping(all.iter(), UtcMs(last))
+            })
+            .collect();
+        let refs: Vec<&Series> = series.iter().flatten().collect();
+        let longest = refs.iter().max_by_key(|one| one.last_heard());
+        let history = longest.map(|one| History::new(&refs, one.length_ms(), &zone, UtcMs(last)));
+        drop(refs);
+        if history.is_some() {
+            for one in series.iter_mut().flatten() {
+                one.forget(UtcMs(last));
+            }
+        }
+        let took_once = start.elapsed();
+        let equal =
+            paged.history == history && format!("{:?}", paged.series) == format!("{series:?}");
+        let refs: Vec<&Series> = series.iter().flatten().collect();
+        let said = history.as_ref().map_or(0, |history| {
+            let said = said_of(history, &refs, &zone, now);
+            said.iter().filter(|it| it.starts_with("Some")).count()
+        });
+        eprintln!(
+            "kind {nth}: {} holders, {count} readings, paged {took_paged:?}, once {took_once:?}, \
+             same {equal}, forecasts said {said}",
+            kind.accounts.len()
+        );
+        same += usize::from(equal);
+        kinds_seen += 1;
+    }
+    assert_eq!(same, kinds_seen);
+}
+
+/// Nobody asked for ten days while readings came every minute. The job that the next ask
+/// queues reads what came since a page at a time, takes what was kept on with it, and says
+/// what one made of everything says.
+#[test]
+fn after_days_without_an_ask_what_came_is_read_a_page_at_a_time() {
+    let world = World::new();
+    world.put("acme", history("acme", 30, OPEN, NOW - 10 * MINUTE));
+    let acme = kind(&["acme"]);
+    world.ask(&acme, 1, NOW);
+    world.worked_out(&acme, 1);
+    world.reads();
+    let later = NOW + 10 * DAY;
+    let mut at = NOW;
+    while at < later {
+        let resets = OPEN + LENGTH * ((at - OPEN).div_euclid(LENGTH) + 1);
+        #[allow(clippy::cast_precision_loss)]
+        let level = ((at - (resets - LENGTH)) / MINUTE) as f64 / 4.0;
+        world.add(
+            "acme",
+            reading("acme", at, level.min(100.0).round(), resets),
+        );
+        at += MINUTE;
+    }
+    world.foresight.heard(UtcMs(NOW));
+    world.clock.set(UtcMs(later));
+    world.ask(&acme, 2, later);
+    world.until_done(&acme, 2);
+    let reads = world.reads();
+    let most = reads.iter().map(|it| it.gave).max().unwrap();
+    assert!(most <= PAGE, "one read of {most} readings");
+    assert!(
+        reads.len() > 5 && reads.iter().all(|it| it.since >= NOW - LATE_MS),
+        "{reads:?}"
+    );
+    assert_eq!(world.built(), 1);
+    let (kept, made) = kept_and_made(&world, &acme, later);
+    assert_eq!(kept, made);
+    assert!(kept[0].starts_with("Some"), "{kept:?}");
+}
+
+/// The provider makes the window twice as long. Taken on job by job, what is kept is of the old
+/// length, which says `notRead` of the new window; so it is made anew, of the new length, and
+/// says what one made at once says.
+#[test]
+fn a_length_that_changes_while_it_is_taken_on_has_it_made_anew() {
+    let world = World::new();
+    world.put("acme", history("acme", 30, OPEN, NOW - 10 * MINUTE));
+    let acme = kind(&["acme"]);
+    world.ask(&acme, 1, NOW);
+    world.worked_out(&acme, 1);
+    let long = 2 * LENGTH;
+    let resets = OPEN + long;
+    let mut at = OPEN + MINUTE;
+    let now = OPEN + long * 3 / 10;
+    let mut level = 1.0;
+    while at <= now {
+        let mut one = reading("acme", at, level, resets);
+        one.length_ms = Some(long);
+        world.add("acme", one);
+        level += 0.5;
+        at += 20 * MINUTE;
+    }
+    world.foresight.heard(UtcMs(OPEN));
+    world.clock.set(UtcMs(now));
+    let ask = [Ask {
+        holder: 0,
+        percent: level - 0.5,
+        resets: Some(UtcMs(resets)),
+        length_ms: long,
+    }];
+    world.ask_of(&acme, &ask, 2, now);
+    world.until_done(&acme, 2);
+    let kept = world.ask_of(&acme, &ask, 2, now);
+    assert_eq!(kept, once(&world, &acme, &ask, now));
+    assert_eq!(kept, [Outlook::Unsaid(Unsaid::FirstWindow)]);
+    assert_eq!(world.built(), 2);
 }

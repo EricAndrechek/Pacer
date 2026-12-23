@@ -100,7 +100,8 @@ impl Unsaid {
 pub trait Forecasts: Send + Sync {
     /// Of each limit in `asked`, in that order, where its window that is open at `now` will
     /// likely stand when it resets. From every reading of the kind's limits that the store
-    /// had at `limits`, the revision at which they last changed.
+    /// had at `limits`, the revision at which they last changed: what one worked out at `now`
+    /// from them would say, whatever was asked before.
     ///
     /// Takes about a millisecond. What takes longer, reading history again and working out
     /// what the forecasts go by, is done where nobody waits: until then, what it had before is
