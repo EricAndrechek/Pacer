@@ -23,6 +23,15 @@ public struct WidgetFile: Decodable, Equatable, Sendable {
         var usedPercent: Double
         var resetsAt: Date?
         var points: [Point]
+        /// The daemon's estimate between two readings, as in `/v1/limits`; nil where there is none.
+        /// The file is not written again only because one stopped: past `liveUntil` the reading holds.
+        var livePercentage: Double?
+        var liveIsEstimate: Bool?
+        var liveUntil: Date?
+
+        var live: LiveEstimate? {
+            LiveEstimate(percent: livePercentage, isEstimate: liveIsEstimate, until: liveUntil)
+        }
 
         /// What people read. A limit of one model can have the model's id for a label.
         var name: String { scoped ?? false ? pacerModelDisplayName(label) : label }
