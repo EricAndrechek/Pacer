@@ -233,7 +233,7 @@ fn the_names_of_what_is_sent_are_these_and_no_others() {
                     pauses plans processor projects requests requests_without_price sessions \
                     sources store_mb times_ms tokens_cache_read tokens_cache_write_1h \
                     tokens_cache_write_5m tokens_input tokens_input_mixed tokens_output \
-                    tokens_thinking version";
+                    tokens_thinking unpriced_models version";
     let expected: Vec<_> = expected.split_whitespace().collect();
     let mut found = names(&day["batch"][0]["properties"]);
     // Not every system says it.
