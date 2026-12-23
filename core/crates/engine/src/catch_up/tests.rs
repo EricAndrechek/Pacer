@@ -266,3 +266,29 @@ fn what_agents_send_is_stored_with_the_rest() {
     assert_eq!(fresh.state, State::OtherCommand);
     drop(busy);
 }
+
+/// A catch-up that is turned away says where the store stands, never revision 0: whoever keeps
+/// answers would go back to 0 and take it for another process's write.
+#[test]
+fn a_catch_up_another_command_holds_off_says_the_revision_it_found() {
+    let mut machine = Machine::new();
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/w/acme")]]);
+    machine.catch_up();
+    let at = machine.store.revision().unwrap();
+    assert!(at > Revision::default());
+    let held = machine.store.writer(WriterRole::Command).unwrap();
+    let work = Work {
+        patience: Duration::ZERO,
+        ..machine.work()
+    };
+    let fresh = machine.engine().catch_up(&work, &mut |_| {});
+    assert_eq!(fresh.state, State::OtherCommand);
+    assert_eq!((fresh.news.from, fresh.news.to), (at, at));
+    assert!(fresh.news.topics.is_empty());
+    drop(held);
+    let held = machine.store.writer(WriterRole::Daemon).unwrap();
+    let fresh = machine.engine().catch_up(&work, &mut |_| {});
+    assert_eq!(fresh.state, State::Daemon);
+    assert_eq!((fresh.news.from, fresh.news.to), (at, at));
+    drop(held);
+}

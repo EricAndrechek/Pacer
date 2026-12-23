@@ -228,14 +228,23 @@ impl Engine<'_> {
     /// goes wrong here, the store still answers from what it has, and the answer
     /// has to say what it may be missing.
     pub fn catch_up(&self, work: &Work, progress: &mut dyn FnMut(Progress)) -> Freshness {
+        // Before the ledger is asked for: a catch-up that is turned away has to say where the
+        // store stands, "nothing new at revision R". News from 0 to 0 would send a hub that
+        // keeps answers back to revision 0, and read as another process's write.
+        let found = self.store.revision();
+        let at = found.as_ref().map_or(Revision::default(), |at| *at);
         let mut fresh = Freshness {
             state: State::CaughtUp,
             sources: Vec::new(),
             folders_left: 0,
-            news: News::default(),
+            news: News {
+                from: at,
+                to: at,
+                ..News::default()
+            },
         };
         let ledger = self.take_ledger(work.writer, work.patience, work.stopping, progress);
-        let done = ledger.and_then(|mut ledger| {
+        let done = found.and(ledger).and_then(|mut ledger| {
             // Nobody else writes from here on.
             fresh.news.from = self.store.revision()?;
             let done = self.take_in(ledger.as_mut(), work, progress, &mut fresh);
