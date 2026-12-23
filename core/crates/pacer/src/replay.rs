@@ -43,6 +43,9 @@ the store; it is only read.
                     as fast
   --spend           where each day's spend ended at midnight, instead of limits:
                     its misses as a share of what the day cost, by the hour
+  --month           where each calendar month's spend ended, and that of every
+                    thirty days in a row: as a share of what it cost, by the
+                    share of it gone. DAYS are those on which they ended
 
 Moments before a limit was given back early, and those of windows nobody read
 in their last tenth, are counted apart and not scored.
@@ -51,6 +54,7 @@ in their last tenth, are counted apart and not scored.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+mod month;
 mod spend;
 
 struct Asked {
@@ -59,6 +63,7 @@ struct Asked {
     split: Day,
     halve_from: Option<Day>,
     spend: bool,
+    month: bool,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -83,6 +88,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     }
     let now = SystemClock.now();
     let zone = usage::zone(now);
+    if asked.month {
+        return month::run(&store, &zone, now, &asked);
+    }
     if asked.spend {
         return spend::run(&store, &zone, now, &asked);
     }
@@ -125,6 +133,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         halve_from: None,
         split: Day(i64::MIN),
         spend: false,
+        month: false,
     };
     let mut split = None;
     let mut words = lexopt::Parser::from_args(words);
@@ -156,6 +165,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .map_err(misused)?)?);
             }
             Long("spend") => asked.spend = true,
+            Long("month") => asked.month = true,
             other => return Err(misused(other.unexpected())),
         }
     }

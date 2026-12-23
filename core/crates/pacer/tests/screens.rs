@@ -27,7 +27,9 @@ use pacer_domain::{
 };
 use pacer_engine::Rules;
 use pacer_ports::testing::{ManualClock, SetSpend};
-use pacer_ports::{AtMidnight, Batch, Deriver, SpendOutlook, Spender, Store, WriterRole};
+use pacer_ports::{
+    AtMidnight, AtMonthEnd, Batch, Deriver, MonthOutlook, SpendOutlook, Spender, Store, WriterRole,
+};
 use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -265,6 +267,12 @@ impl Window {
                 rule: "past-same-kind-of-day".to_owned(),
             };
             set.set(Spender::Everybody, SpendOutlook::Said(said));
+            let month = AtMonthEnd {
+                usd: 21.004,
+                range: Some((14.0, 30.5)),
+                rule: "last-four-weeks".to_owned(),
+            };
+            set.set_month(Spender::Everybody, MonthOutlook::Said(month));
             Box::new(set)
         });
         let socket = home.path("pacer.sock");

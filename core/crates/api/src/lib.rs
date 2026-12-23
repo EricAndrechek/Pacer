@@ -53,8 +53,8 @@ pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame}
 pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{
-    Compared, DailyUsage, DayRow, ModelRow, ModelUsage, SpendForecast, TodayCompared,
-    YesterdayCompared, cents,
+    Compared, DailyUsage, DayRow, ModelRow, ModelUsage, MonthSpendForecast, SpendForecast,
+    TodayCompared, YesterdayCompared, cents,
 };
 pub use widgets::{
     WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject, WidgetSession,

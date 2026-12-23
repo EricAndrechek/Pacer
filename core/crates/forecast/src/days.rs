@@ -157,8 +157,26 @@ impl SpentDay {
         !self.unpriced && self.total() > 0.0
     }
 
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>() + size_of::<[f64; QUARTERS + 1]>()
+    }
+
+    /// A day on which nothing was spent.
+    pub(crate) fn nothing(day: Day) -> Self {
+        Self::of(day, &[0.0; QUARTERS], false)
+    }
+
+    /// Of it, what was spent by `share` of it: as if a forecast was asked then.
+    pub(crate) fn until(&self, share: f64) -> Self {
+        let mut quarters = [0.0; QUARTERS];
+        for (nth, spent) in quarters.iter_mut().enumerate() {
+            let (from, to) = (
+                nth as f64 / QUARTERS as f64,
+                (nth + 1) as f64 / QUARTERS as f64,
+            );
+            *spent = (self.by(to.min(share)) - self.by(from.min(share))).max(0.0);
+        }
+        Self::of(self.day, &quarters, self.unpriced)
     }
 }
 

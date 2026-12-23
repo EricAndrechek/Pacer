@@ -35,8 +35,14 @@
 //! end at midnight, with what makes that other than a limit: no cap, misses as a share of what
 //! the day cost, and a pick that is said only where it beat the pace so far on this person's
 //! own days near this hour.
+//!
+//! **A month's spend** ([`MonthHistory`]) is said the same way, where it beat the pace of the
+//! month so far near this share of a month: from what was spent so far and what is left of the
+//! month at what such days cost lately. It learns from every thirty days in a row, as a person
+//! has had too few calendar months to learn from.
 
 mod days;
+mod months;
 mod rules;
 mod table;
 mod windows;
@@ -49,6 +55,10 @@ use pacer_domain::{UtcMs, Zone};
 pub use days::{
     AtMidnight, DAY_CHOSEN_FROM, DAYS_FROZEN, DayAnswer, DayForecast, DayHistory, DayMoment,
     DayRule, QUARTERS, Silent, SpentDay, day_replay,
+};
+pub use months::{
+    AtMonthEnd, MONTH_CHOSEN_FROM, MONTHS_FROZEN, MonthAnswer, MonthForecast, MonthHistory,
+    MonthMoment, MonthRule, MonthSilent, month_replay,
 };
 pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use table::Moment;

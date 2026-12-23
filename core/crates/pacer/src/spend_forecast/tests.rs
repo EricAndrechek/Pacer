@@ -13,6 +13,8 @@ use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, QUARTERS_OF_A_DAY, Store, StoreError, Views, WriterRole};
 use serde_json::{Value, json};
 
+use pacer_forecast::{DayRule, MonthHistory, MonthRule};
+
 use super::*;
 
 const MINUTE: i64 = 60_000;
@@ -199,11 +201,62 @@ fn of_a_today_with_a_request_of_no_price_nothing_is_said() {
     );
 }
 
+/// Of this month, with the same days: thirty of them are too few to have a record near this
+/// share of a month, and what was spent and its pace are said all the same.
+#[test]
+fn the_month_route_answers_from_the_same_days() {
+    let daemon = Daemon::new(mornings());
+    let first = daemon.ask("/v1/usage/forecast/month");
+    assert_eq!(first["why"], "building", "{first}");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let answer = daemon.ask("/v1/usage/forecast/month");
+    // Six days of March at $160 and $112 by noon of the 7th: 6.5 days and a minute of 31.
+    let pace = 1072.0 * 31.0 / (6.0 + 721.0 / 1440.0);
+    let expected = json!({ "schemaVersion": 1, "generatedAt": "2026-03-07T12:00:00Z",
+        "revision": answer["revision"], "month": "2026-03", "endsAt": "2026-04-01T00:00:00Z",
+        "costUSD": 1072, "paceUSD": (pace * 100.0_f64).round() / 100.0, "why": "firstMonths" });
+    assert_eq!(answer, expected);
+    // The day's was worked out with it: nobody waits again.
+    assert_eq!(daemon.ask("/v1/usage/forecast")["atMidnightUSD"], 160.0);
+}
+
+/// Where only days of work cost anything, $160 each, for two hundred days: what is left of March
+/// is so many of them, and that is said, with the range of a rule that never missed.
+#[test]
+fn of_a_month_its_days_of_work_are_said() {
+    let mut facts = vec![];
+    for ago in 1..=200 {
+        let midnight = TODAY - ago * DAY;
+        // 2026-03-07 is a Saturday: of the days before it, the sixth and seventh of each week.
+        if ago % 7 == 0 || ago % 7 == 6 {
+            continue;
+        }
+        for quarter in 0..16 {
+            let at = midnight + 8 * 4 * QUARTER + quarter * QUARTER;
+            facts.push(request(&format!("w{ago}-{quarter}"), at, 10.0, "model-a"));
+        }
+    }
+    let daemon = Daemon::new(facts);
+    assert_eq!(daemon.ask("/v1/usage/forecast/month")["why"], "building");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let answer = daemon.ask("/v1/usage/forecast/month");
+    // March 2026 has 22 days of work, of which five were before the 7th.
+    assert_eq!(answer["costUSD"], 800.0, "{answer}");
+    assert_eq!(answer["atMonthEndUSD"], 3520.0, "{answer}");
+    assert_eq!(
+        (&answer["lowUSD"], &answer["highUSD"]),
+        (&json!(3520), &json!(3520))
+    );
+    assert_eq!(answer["rule"], "by-kind-of-day", "{answer}");
+}
+
 #[test]
 fn a_rule_is_named_in_a_word() {
-    assert_eq!(word(DayRule::PastKind), "past-same-kind-of-day");
-    assert_eq!(word(DayRule::Pace), "average-pace");
-    assert_eq!(word(DayRule::Last), "last-eight-days");
+    assert_eq!(word(DayRule::PastKind.name()), "past-same-kind-of-day");
+    assert_eq!(word(DayRule::Pace.name()), "average-pace");
+    assert_eq!(word(DayRule::Last.name()), "last-eight-days");
+    assert_eq!(word(MonthRule::Weeks.name()), "last-four-weeks");
+    assert_eq!(word(MonthRule::Kind.name()), "by-kind-of-day");
 }
 
 /// Of what no account is known for: what an account used is not of it, today nor on the days
@@ -325,11 +378,22 @@ impl Sight {
         std::mem::take(&mut *lock(&self.reads))
     }
 
-    /// What every day before `today` makes, worked out anew.
-    fn anew(&self, today: Day) -> DayHistory {
+    /// What every day before `today` makes, worked out anew: of the day, and of the month.
+    fn anew(&self, today: Day) -> (DayHistory, MonthHistory) {
         let read = |query: &UsageQuery| Ok(self.store.usage(query)?.value);
         let until = ever_until(self.zone.slots_of(today).from);
-        DayHistory::of(&spent_days_of(&read, &self.zone, until, &Spender::Everybody).unwrap())
+        let days = spent_days_of(&read, &self.zone, until, &Spender::Everybody).unwrap();
+        (DayHistory::of(&days), MonthHistory::of(&days, today))
+    }
+
+    /// What it has, of the day and of the month.
+    fn made(&self) -> (DayHistory, MonthHistory) {
+        let model = self.model().unwrap();
+        let now = &model.now;
+        (
+            DayHistory::clone(&now.history),
+            MonthHistory::clone(&now.month),
+        )
     }
 }
 
@@ -361,7 +425,7 @@ fn at_midnight_only_the_day_that_ended_is_read() {
     let yesterday = Zone::utc().slots_of(today).from;
     assert!(from.iter().all(|it| *it >= yesterday), "{from:?}");
     let next = Day(today.0 + 1);
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(next));
+    assert_eq!(sight.made(), sight.anew(next));
 }
 
 /// News of yesterday has yesterday read again, and only it, and added again only if it
@@ -395,7 +459,7 @@ fn news_of_yesterday_reads_only_yesterday_and_the_same_day_answers_meanwhile() {
     assert_eq!(sight.ask(NOW, older), said);
     sight.wait_for(today, older);
     assert!(sight.read_from().contains(&Slot(i64::MIN)));
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    assert_eq!(sight.made(), sight.anew(today));
     // Nobody heard "building" of either: nobody is told.
     assert!(sight.told.try_recv().is_err());
 }
@@ -494,7 +558,7 @@ fn days_of_23_and_25_hours_are_read_whole() {
     let first = SpendOutlook::Unsaid(SpendUnsaid::FirstDays);
     assert_eq!(sight.ask(now, days), first);
     let today = zone.day_of(UtcMs(now));
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    assert_eq!(sight.made(), sight.anew(today));
 }
 
 /// What a night costs, of eight accounts of two years in a store on disk: the work on each
