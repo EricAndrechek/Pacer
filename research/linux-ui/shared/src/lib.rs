@@ -5,6 +5,7 @@
 //! toolkit and not four ways of reading JSON.
 
 use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,8 +16,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use serde_json::Value;
 
-#[cfg(feature = "tray")]
+#[cfg(all(feature = "tray", target_os = "linux"))]
 pub mod tray;
+/// Elsewhere there is no tray here: on Windows and macOS it would be `tray-icon`'s.
+#[cfg(all(feature = "tray", not(target_os = "linux")))]
+pub mod tray {
+    pub struct Tray;
+    impl Tray {
+        pub fn start(_: impl Fn() + Send + Sync + 'static, _: impl Fn() + Send + Sync + 'static) -> Option<Tray> {
+            None
+        }
+        pub fn show(&self, _: Vec<String>) {}
+    }
+}
 
 /// How long the screen may stand without asking again: the even line moves with the clock, and
 /// nothing at `/v1/changes` says so.
@@ -61,6 +73,16 @@ pub fn wait_for_daemon(folder: &Path, patience: Duration) -> bool {
 /// window needs any route. This is the same exchange: one request per connection, on a thread
 /// that may be left behind, so a hanging daemon never holds up whoever asks.
 pub fn get(folder: &Path, path: &str) -> Option<Value> {
+    let answer = exchange(folder, path)?;
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.1 200") {
+        return None;
+    }
+    serde_json::from_str(body).ok()
+}
+
+#[cfg(unix)]
+fn exchange(folder: &Path, path: &str) -> Option<String> {
     let socket = folder.join(pacer_api::SOCKET);
     let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
     let (tell, told) = mpsc::channel();
@@ -76,12 +98,13 @@ pub fn get(folder: &Path, path: &str) -> Option<Value> {
             let _ = tell.send(answer);
         })
         .ok()?;
-    let answer = told.recv_timeout(Duration::from_secs(2)).ok()?.ok()?;
-    let (head, body) = answer.split_once("\r\n\r\n")?;
-    if !head.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    serde_json::from_str(body).ok()
+    told.recv_timeout(Duration::from_secs(2)).ok()?.ok()
+}
+
+/// The daemon has no door on Windows yet, and `pacer-client` says so too.
+#[cfg(not(unix))]
+fn exchange(_: &Path, _: &str) -> Option<String> {
+    None
 }
 
 /// How far ahead of even pace a limit is.
@@ -360,6 +383,7 @@ fn escape(text: &str) -> String {
 /// `limits` or `usage` changed, and at least every [`CLOCK`]. A daemon that goes away is asked
 /// again every second; one that comes back new says that everything changed.
 pub fn watch(folder: PathBuf, since: u64, mut changed: impl FnMut(Screen) + Send + 'static) {
+    #[cfg(unix)]
     thread::spawn(move || {
         let socket = folder.join(pacer_api::SOCKET);
         let mut since = Some(since);

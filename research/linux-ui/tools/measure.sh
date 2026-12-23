@@ -2,7 +2,8 @@
 # Measures one prototype the way the others are measured, against a fresh invented history.
 #   measure.sh NAME -- COMMAND...
 # Needs session.sh running (X, the session bus, the tray watcher) and nothing else running.
-# Writes $RUN/NAME/ (logs, pictures, results.txt). About 25 minutes.
+# Writes $RUN/NAME/ (logs, pictures, results.txt). About 25 minutes; QUICK=1 shortens every
+# stretch (idle 2+2 min, tray 1 min, busy 2 min) for the variants, about 10.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
@@ -31,6 +32,7 @@ daemon() { # a fresh history that ends now, the same every time (dev-invented.py
 
 start() { # THEME LOG
   local theme=$1 log=$2
+  : >"$log"
   PROTO_T0_MS=$(date +%s%3N) PROTO_THEME=$theme "${command[@]}" >"$log" 2>&1 &
   pid=$!
   for _ in $(seq 1200); do grep -q 'first-frame' "$log" && return 0; kill -0 "$pid" 2>/dev/null || return 1; sleep 0.05; done
@@ -49,7 +51,9 @@ say "binary $(stat -c %s "${command[0]}") bytes"
 daemon
 
 # Starting: five times, the first one counted apart (its files are not in the page cache yet).
-for nth in 1 2 3 4 5 6; do
+starts="1 2 3 4 5 6"
+[ "${QUICK:-0}" = 1 ] && starts="1 2 3"
+for nth in $starts; do
   start light "$out/start-$nth.log"
   sleep 2
   [ "$nth" = 1 ] && picture "$out/$name-light.png"
@@ -64,9 +68,14 @@ began=$(date +%s)
 stats libs "$pid" >"$out/libs.txt"
 sleep $((began + 120 - $(date +%s)))
 say "idle 2 min: $(stats mem "$pid")"
-sleep $((began + 300 - $(date +%s)))
-say "idle cpu 5-10 min: $(stats cpu "$pid" 300)"
-say "idle 10 min: $(stats mem "$pid")"
+if [ "${QUICK:-0}" = 1 ]; then
+  say "idle cpu 2-4 min: $(stats cpu "$pid" 120)"
+  say "idle 4 min: $(stats mem "$pid")"
+else
+  sleep $((began + 300 - $(date +%s)))
+  say "idle cpu 5-10 min: $(stats cpu "$pid" 300)"
+  say "idle 10 min: $(stats mem "$pid")"
+fi
 picture "$out/$name-after-10-min.png"
 
 # The tray: what a desktop would show of it.
@@ -80,8 +89,8 @@ python3 "$here/xwin.py" close "$(python3 "$here/xwin.py" find "$pid" Pacer)"
 sleep 5
 if kill -0 "$pid" 2>/dev/null; then
   say "closed: the window went, the program stays"
-  sleep 115
-  say "tray only 2 min: $(stats mem "$pid")"
+  if [ "${QUICK:-0}" = 1 ]; then sleep 55; else sleep 115; fi
+  say "tray only: $(stats mem "$pid")"
   say "tray only cpu 60 s: $(stats cpu "$pid" 60)"
   python3 "$here/sni.py" click Open >>"$out/tray.txt" 2>&1 || true
   sleep 5
@@ -99,10 +108,12 @@ daemon --busy
 start light "$out/busy.log"
 sleep 60
 daemon_pid=$(pgrep -f "pacerd daemon" | head -1)
-stats cpu "$daemon_pid" 300 >"$out/daemon-cpu.txt" &
-say "busy cpu 5 min: $(stats cpu "$pid" 300)"
+busy=300
+[ "${QUICK:-0}" = 1 ] && busy=120
+stats cpu "$daemon_pid" "$busy" >"$out/daemon-cpu.txt" &
+say "busy cpu: $(stats cpu "$pid" "$busy")"
 wait
-say "busy daemon cpu 5 min: $(cat "$out/daemon-cpu.txt")"
+say "busy daemon cpu: $(cat "$out/daemon-cpu.txt")"
 say "busy mem: $(stats mem "$pid")"
 stop
 tmux kill-session -t daemon 2>/dev/null || true

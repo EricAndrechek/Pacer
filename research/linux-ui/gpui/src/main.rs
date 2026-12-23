@@ -5,7 +5,7 @@ use std::time::Duration;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui::{
-    App, Bounds, Context, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, Render,
+    App, Bounds, Context, Entity, Hsla, IntoElement, PathBuilder, Pixels, Point, QuitMode, Render,
     SharedString, TitlebarOptions, Window, WindowBounds, WindowOptions, canvas, div, point,
     prelude::*, px, relative, rgb, size,
 };
@@ -36,6 +36,8 @@ fn main() {
     let screen = proto::load(&folder);
     let since = screen.as_ref().map_or(0, |screen| screen.revision);
     application().run(move |cx: &mut App| {
+        // Off macOS it ends with the last window by default; the tray stays.
+        cx.set_quit_mode(QuitMode::Explicit);
         let feed = cx.new(|_| Feed { screen });
         open(cx, feed.clone());
 
