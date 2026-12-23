@@ -14,11 +14,8 @@ use pacer_engine::price_list;
 use pacer_ports::{Clock, Dim, Grain, Store, UsageQuery, Web};
 use pacer_reports::words::ClaudeModel;
 
+use super::LATE_MS;
 use crate::prices::{self, Fetched};
-
-/// How far back a request counts. Whoever looks at the costs of an older day does not wait
-/// for a price, and the list is fetched hourly while there is one that lacks it.
-pub const LATE_MS: i64 = 2 * 24 * 60 * 60 * 1000;
 
 /// Asks for the list. When a server gave one, a new or the same, it is as fresh as a list
 /// gets (a 200: nothing here asks with a condition, so no 304 comes back), and each model

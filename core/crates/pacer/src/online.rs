@@ -6,10 +6,15 @@ mod asked;
 mod keychain;
 mod limits;
 mod unanswered;
+// Tells of a model that a fresh list still lacks: only a program with network code fetches
+// one (`web`), and only it tells anybody anything (`reports`).
+#[cfg(feature = "online")]
 mod unpriced;
 
+#[cfg(feature = "online")]
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+#[cfg(feature = "online")]
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -135,12 +140,14 @@ pub fn errands(pacer: &Pacer, here: &Locations) -> Vec<Errand> {
 
 fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
     let (store, data) = (pacer.store.clone(), pacer.data.clone());
+    #[cfg(feature = "online")]
     let told = Mutex::new(BTreeSet::new());
     let (found, finds) = std::sync::mpsc::channel();
     let look = move || {
         if !Thing::Prices.is_on(store.as_ref()) {
             return Looked::Off;
         }
+        #[cfg(feature = "online")]
         let fetched = unpriced::fetch_and_tell(
             web.as_ref(),
             store.as_ref(),
@@ -149,6 +156,8 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
             &told,
             reports::unpriced_model,
         );
+        #[cfg(not(feature = "online"))]
+        let fetched = prices::fetch(web.as_ref(), &data, SystemClock.now());
         let (looked, trouble) = match fetched {
             Fetched::Same => (Looked::Answered(None), None),
             Fetched::New(says) => {
@@ -183,12 +192,16 @@ fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
     })
 }
 
+/// How far back a request counts. Whoever looks at the costs of an older day does not wait
+/// for a price, and the list is fetched hourly while there is one that lacks it.
+const LATE_MS: i64 = 2 * 24 * 60 * 60 * 1000;
+
 /// Whether something was used of late that has no price, as on the day that a model comes
 /// out. Who looks at the costs of that day waits for it.
 fn misses_a_price(store: &dyn Store, now: UtcMs) -> bool {
     let used = store.usage(&UsageQuery {
         span: Some(SlotSpan {
-            from: UtcMs(now.0 - unpriced::LATE_MS).slot(),
+            from: UtcMs(now.0 - LATE_MS).slot(),
             to: Slot(now.slot().0 + 1),
         }),
         ..UsageQuery::default()
