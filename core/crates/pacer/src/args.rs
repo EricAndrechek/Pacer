@@ -35,6 +35,8 @@ pub enum Command {
     Import(Vec<OsString>),
     /// Prints the licences of what is built into the program.
     Licenses,
+    /// For whoever works on the forecasts, and so in no help.
+    ForecastReplay(Vec<OsString>),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -234,6 +236,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             )),
             Some("import") => Ok(Command::Import(rest(words)?)),
             Some("licenses") => licenses(words),
+            Some("forecast-replay") => Ok(Command::ForecastReplay(rest(words)?)),
             Some("help") => Ok(Command::Help(HELP)),
             Some("version") => Ok(Command::Version),
             Some(word) if let Some(task) = Task::named(word) => {
@@ -425,6 +428,20 @@ mod tests {
         assert_eq!(parse("licenses --help"), Ok(Command::Help(LICENSES_HELP)));
         assert!(parse("licenses now").is_err());
         assert!(LICENSES_HELP.lines().all(|line| line.chars().count() <= 80));
+    }
+
+    #[test]
+    fn the_forecast_replay_is_there_for_those_who_know_and_in_no_help() {
+        assert_eq!(
+            parse("forecast-replay --from 2026-11-01"),
+            Ok(Command::ForecastReplay(vec![
+                "--from".into(),
+                "2026-11-01".into()
+            ]))
+        );
+        for help in [HELP, USAGE_HELP, DAEMON_HELP, SESSIONS_HELP, LICENSES_HELP] {
+            assert!(!help.contains("forecast"), "{help}");
+        }
     }
 
     #[test]
