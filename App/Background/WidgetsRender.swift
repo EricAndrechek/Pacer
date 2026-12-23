@@ -14,6 +14,13 @@ enum WidgetsRender {
         Sheet(drawing: WidgetDrawing(account: account))
     }
 
+    /// With the daemon's estimate between two readings, on the made-up history.
+    @MainActor
+    static var estimates: some View {
+        let now = PacerClock.now
+        return Sheet(drawing: WidgetDrawing(file: .invented(at: now, estimates: true), account: nil, now: now))
+    }
+
     /// What is seldom so, or needs a widget that somebody set up.
     @MainActor
     static var states: [(name: String, view: AnyView)] {

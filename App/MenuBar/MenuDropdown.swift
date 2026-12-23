@@ -6,9 +6,9 @@ import SwiftUI
 /// What drops down from the menu bar, above the items to open, set up and quit Pacer:
 ///
 ///     work • signed in
-///     5H    [▓░···|·········]     1%
-///     7D    [▓▓▓▓▓▓|▓▓▓░····]    54%
-///     FABLE [····|··········]   idle
+///     5H    [▓░···|·········]            1%
+///     7D    [▓▓▓▓▓▓▒|▓▓▓░···]  read 54% 54.8%
+///     FABLE [····|··········]          idle
 ///     5-hour resets in 4 hr · weekly resets in 3 days
 ///     ─────────────────────────────
 ///     Today                  $650.12
@@ -17,6 +17,8 @@ import SwiftUI
 /// An account with a bar for each of its limits. The bar says how much is used, its tick where an
 /// even pace would be by now, and the line below when the limits that matter start anew, and where
 /// the most used one will likely be by then, or that one may be reached first (`MenuBlock.ahead`).
+/// Between two readings the daemon's estimate is the number, with its decimal, and a lighter tail
+/// of the bar past the reading; what was read is said beside it, as a menu shows no tooltips.
 ///
 /// It is there also while the menu is closed, since the menu takes its size as it opens. What can
 /// change that size is read all the time, and what cannot, at the opening.
@@ -24,16 +26,21 @@ struct MenuDropdown: View {
     let scope: UsageScope
     /// The menu's own draws only while it is open. A render has no menu.
     let isInMenu: Bool
+    /// Drawn in place of what the daemon says: made-up limits for a picture (`LiveRenderMode`).
+    let sample: [MenuBlock]?
 
     @State private var accounts = Answer<[MenuBlock]>()
     @State private var today = Answer<TodaysUse>()
     @State private var outlook = Answer<TodaysOutlook>()
+    /// When an estimate that was drawn stopped on its own, as the label has it.
+    @State private var estimateEnded = Date.distantPast
 
     static let width: CGFloat = 300
 
-    init(scope: UsageScope = .shared, isInMenu: Bool = false) {
+    init(scope: UsageScope = .shared, isInMenu: Bool = false, sample: [MenuBlock]? = nil) {
         self.scope = scope
         self.isInMenu = isInMenu
+        self.sample = sample
     }
 
     var body: some View {
@@ -42,9 +49,14 @@ struct MenuDropdown: View {
         let isOpen = menu.isOpen || !isInMenu
         let account = scope.accountId
         // The minute's tick can be from before this opening.
-        let now = max(PacerViewClock.minute.now, PacerClock.now)
-        let blocks = accounts.value ?? [.unread]
+        let now = max(PacerViewClock.minute.now, PacerClock.now, estimateEnded)
+        let blocks = sample ?? accounts.value ?? [.unread]
         let labels = BarLabel.all(of: blocks)
+        // One column for "read 42%" in every row, so that the bars of a menu end where the others do.
+        let besides = blocks.flatMap(\.windows).compactMap { $0.fuelRow(now: now).readout?.readBeside }
+        let estimateEnds = blocks.flatMap(\.windows).compactMap { window in
+            window.fuelRow(now: now).estimate == nil ? nil : window.live?.until
+        }.min()
         let used = today.isOfAnother ? nil : today.value
         let ahead = outlook.isOfAnother ? nil : outlook.value
         let layout = blocks.map { block in
@@ -55,7 +67,7 @@ struct MenuDropdown: View {
         return Drawn(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: menu.count, layout: layout)) {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                    BlockRows(block: block, labels: labels, now: now).padding(.top, index == 0 ? 0 : 12)
+                    BlockRows(block: block, labels: labels, besides: besides, now: now).padding(.top, index == 0 ? 0 : 12)
                 }
                 Divider().padding(.vertical, 8)
                 VStack(alignment: .leading, spacing: 4) {
@@ -81,6 +93,11 @@ struct MenuDropdown: View {
                atMostEvery: .seconds(5)) {
             try await TodaysOutlook($0, $1)
         }
+        // Only while it is open: each opening draws as of then.
+        .task(id: isOpen ? estimateEnds : nil) {
+            guard isOpen, let end = estimateEnds, let at = await PacerViewClock.waitUntil(end) else { return }
+            estimateEnded = at
+        }
     }
 }
 
@@ -89,6 +106,8 @@ private struct BlockRows: View {
     let block: MenuBlock
     /// Of every block, for the column of the labels.
     let labels: [BarLabel]
+    /// Every "read 42%" of the menu, for the column beside the numbers.
+    let besides: [String]
     let now: Date
 
     var body: some View {
@@ -96,7 +115,7 @@ private struct BlockRows: View {
         VStack(alignment: .leading, spacing: 5) {
             if let name = block.name { header(name) }
             ForEach(block.windows) { window in
-                LimitRow(window: window, fuel: window.fuelRow(now: now), labels: labels, now: now)
+                LimitRow(window: window, fuel: window.fuelRow(now: now), labels: labels, besides: besides, now: now)
             }
             if !caption.isEmpty {
                 Self.line(caption, block.ahead(now: now))
@@ -199,6 +218,7 @@ private struct LimitRow: View {
     let window: MenuBarWindowItem
     let fuel: MenuBarFuelRow
     let labels: [BarLabel]
+    let besides: [String]
     let now: Date
 
     var body: some View {
@@ -211,9 +231,27 @@ private struct LimitRow: View {
                 BarLabelText(label: BarLabel(window))
             }
             .frame(minWidth: 38, alignment: .leading)
-            PacerFuelBar(reading: fuel.filled, pace: fuel.pace)
+            PacerFuelBar(reading: fuel.filled, estimate: fuel.estimate, pace: fuel.pace)
+            if !besides.isEmpty { beside }
             value.frame(minWidth: 44, alignment: .trailing)
         }
+    }
+
+    /// "read 42%" beside an estimate, as wide as the widest of the menu, so that each bar ends where
+    /// the others do.
+    private var beside: some View {
+        ZStack(alignment: .trailing) {
+            ForEach(Array(Set(besides)).sorted(), id: \.self) { Self.besideText($0).hidden() }
+            Self.besideText(fuel.readout?.readBeside ?? "")
+        }
+    }
+
+    private static func besideText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10).monospacedDigit())
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .fixedSize()
     }
 
     /// Without a colour: the bar beside it has one, of the pace, and two could disagree.
@@ -230,10 +268,11 @@ private struct LimitRow: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.tertiary)
         case .percent(let percent):
-            Text(pacerWholePercent(percent))
+            // A reading whole, an estimate with its decimal (`PacerMeterValue`).
+            PacerMeterValue(fuel.readout?.percent ?? percent, isEstimate: fuel.estimate != nil)
                 .font(.system(size: 12, weight: .semibold).monospacedDigit())
                 .fixedSize()
-                .pacerToolTip(window.sampledAt.map { "read \(PacerReadAge.string($0, now: now))" } ?? "")
+                .pacerToolTip(fuel.readout.map { pacerMeterHelp($0, now: now) } ?? "")
         }
     }
 }
