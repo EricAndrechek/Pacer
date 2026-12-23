@@ -49,7 +49,7 @@ fn the_daemon_forecasts_where_nobody_waits_and_says_when_it_has() {
     let first = i64::try_from(now.as_millis()).unwrap() - 3 * LENGTH - LENGTH / 2;
     let mut world = World::at(first);
     let at = |world: &mut World, then: i64| world.pass(then - world.now);
-    // Three windows of five hours that are over, and one that is half over.
+    // Three windows that are over, and one that is half over.
     for nth in 0..3 {
         let (start, resets) = (first + nth * LENGTH, first + (nth + 1) * LENGTH);
         for (since, percent) in [(HOUR, 20), (3 * HOUR, 50), (4 * HOUR + 30 * MINUTE, 70)] {
