@@ -23,7 +23,10 @@ const DAY: i64 = 24 * HOUR;
 const LENGTH: i64 = 5 * HOUR;
 /// The window that is open now is half over.
 const OPEN: i64 = NOW + LENGTH / 2;
-const WAIT: Duration = Duration::from_secs(20);
+/// How long a test waits for the thread before it fails. Long, as it only bounds a hang: a
+/// debug build of 120 days of two accounts took over 20 s on a shared macOS runner while every
+/// other test ran beside it (2026-12-23), and is about 3 s on a laptop.
+const WAIT: Duration = Duration::from_secs(120);
 
 fn reading(account: &str, at: i64, percent: f64, resets: i64) -> LimitReading {
     let reading = json!({ "provider": "agent-a", "writer": "w1", "at": at, "source": "plugin",
