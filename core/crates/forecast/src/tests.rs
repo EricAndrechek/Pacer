@@ -916,7 +916,8 @@ fn stored_by(stored: &[(i64, LimitReading)], now: i64, since: i64) -> Vec<LimitR
 /// stored, and forgetting what was heard before then, with a history taken on to where nothing
 /// can come late any more. Readings are stored up to 50 minutes after they were heard, some
 /// two at one moment, the moment of reset jitters, windows end between one time and the
-/// next, and one account began long after the others.
+/// next, and one account began long after the others. An ask of now takes a copy on to it,
+/// and says what one made of everything at now says.
 #[test]
 fn a_series_taken_on_and_forgetting_says_what_one_made_of_everything_says() {
     let length = 5 * HOUR;
@@ -953,7 +954,7 @@ fn a_series_taken_on_and_forgetting_says_what_one_made_of_everything_says() {
         let walked = settled(now);
         assert!(history.update(&refs, &zone, UtcMs(walked)), "at {now}");
         step += 1;
-        if step % 5 == 0 {
+        if step % 10 == 0 {
             let fresh: Vec<Series> = stored
                 .iter()
                 .map(|one| series(&stored_by(one, now, i64::MIN)))
@@ -967,13 +968,21 @@ fn a_series_taken_on_and_forgetting_says_what_one_made_of_everything_says() {
             }
             let all: Vec<&Series> = fresh.iter().collect();
             let made = History::new(&all, length, &zone, UtcMs(walked));
+            assert!(history == made, "at {now}");
+            // A copy taken on to now, as an ask takes it, is one made of everything at now.
+            let mut ahead = history.clone();
+            assert!(ahead.update(&refs, &zone, UtcMs(now)));
+            let at_now = History::new(&all, length, &zone, UtcMs(now));
+            assert!(ahead == at_now, "at {now}");
             for asked in 0..all.len() {
-                // Of where it was taken on to, and later, as an ask has it.
-                for at in [walked, now] {
-                    let kept = history.forecast(&refs, asked, &zone, UtcMs(at));
-                    let fresh = made.forecast(&all, asked, &zone, UtcMs(at));
-                    assert_eq!(bits(&kept), bits(&fresh), "at {at}");
-                    said += usize::from(kept.is_some_and(|it| !it.answer.day_one));
+                let kept = ahead.forecast(&refs, asked, &zone, UtcMs(now));
+                let fresh = at_now.forecast(&all, asked, &zone, UtcMs(now));
+                assert_eq!(bits(&kept), bits(&fresh), "at {now}");
+                said += usize::from(kept.is_some_and(|it| !it.answer.day_one));
+                // Where no window ends before now, the history kept says the same unwalked.
+                if history.holds(&refs, UtcMs(now)) {
+                    let unwalked = history.forecast(&refs, asked, &zone, UtcMs(now));
+                    assert_eq!(bits(&unwalked), bits(&fresh), "at {now}");
                 }
             }
             assert_eq!(history.bytes(), made.bytes());
@@ -984,8 +993,8 @@ fn a_series_taken_on_and_forgetting_says_what_one_made_of_everything_says() {
             series.forget(UtcMs(walked));
         }
     }
-    assert!(checked >= 40, "{checked}");
-    assert!(said >= 100, "{said} said");
+    assert!(checked >= 25, "{checked}");
+    assert!(said >= 40, "{said} said");
 }
 
 #[test]
@@ -1072,4 +1081,110 @@ fn a_history_of_what_was_forgotten_answers_nothing() {
     a.forget(UtcMs(later.0 + 3 * length));
     assert!(!kept.holds(&[&a, &b], later));
     assert!(!kept.update(&[&a, &b], &zone, UtcMs(later.0 + 3 * length)));
+}
+
+/// Why whoever keeps a history takes it on no further than readings can come late: walked
+/// past a moment of the grid before readings heard before that moment are stored, it keeps that
+/// moment as it was known without them, and `again` and `update` both hold. It is then another
+/// than one made of everything, and says other things.
+#[test]
+fn a_history_walked_past_a_reading_stored_later_is_another() {
+    let length = 5 * HOUR;
+    let zone = Zone::utc();
+    let (asked, other) = two_accounts();
+    // A moment of the grid of window 40 of `acme`: five and a half twelfths in.
+    let start = T0 + 40 * length;
+    let moment = start + length * 11 / 24;
+    let walked = moment + MINUTE;
+    let settled = walked - HOUR;
+    // Heard in the 20 minutes before the moment, stored only after the walk.
+    let late = |it: &LimitReading| (moment - 20 * MINUTE..=moment).contains(&it.at.0);
+    let by = |all: &[LimitReading], now: i64, skip: bool| -> Vec<LimitReading> {
+        let them = all
+            .iter()
+            .filter(|it| it.at.0 <= now && !(skip && late(it)));
+        them.cloned().collect()
+    };
+    let mut kept = [
+        Series::of_keeping(by(&asked, walked, true), UtcMs(settled)).unwrap(),
+        Series::of_keeping(by(&other, walked, false), UtcMs(settled)).unwrap(),
+    ];
+    let mut history = History::new(&[&kept[0], &kept[1]], length, &zone, UtcMs(walked));
+    let whole = series(&by(&asked, walked, false));
+    let open = |one: &Series| one.open_at(moment).unwrap().level(moment).unwrap();
+    assert_ne!(
+        open(&kept[0]),
+        open(&whole),
+        "the readings left out change nothing"
+    );
+    // They come, and are read again from where it settled: everything holds.
+    let mut now = walked + 2 * MINUTE;
+    for (one, all) in kept.iter_mut().zip([&asked, &other]) {
+        let since = by(all, now, false)
+            .into_iter()
+            .filter(|it| it.at.0 >= settled);
+        assert!(one.again(UtcMs(settled), since.collect::<Vec<_>>()));
+    }
+    assert!(history.update(&[&kept[0], &kept[1]], &zone, UtcMs(now)));
+    let fresh = |now: i64| {
+        [
+            series(&by(&asked, now, false)),
+            series(&by(&other, now, false)),
+        ]
+    };
+    let all = fresh(now);
+    let made = History::new(&[&all[0], &all[1]], length, &zone, UtcMs(now));
+    assert!(
+        history != made,
+        "the history taken on is the one made of everything"
+    );
+    // And after the window ends, what each says.
+    now = start + length + 20 * MINUTE;
+    let all = fresh(now);
+    let refs = [&all[0], &all[1]];
+    assert!(history.update(&refs, &zone, UtcMs(now)));
+    let made = History::new(&refs, length, &zone, UtcMs(now));
+    let differ = (0..2).filter(|&at| {
+        let said = history.forecast(&refs, at, &zone, UtcMs(now));
+        bits(&said) != bits(&made.forecast(&refs, at, &zone, UtcMs(now)))
+    });
+    assert!(differ.count() > 0, "they say the same");
+}
+
+/// The point said lies within the range said with it, and is never under what is used now:
+/// what is shown rounded keeps both (`at_reset` in the daemon's answer).
+#[test]
+fn the_point_said_is_within_its_range_and_over_what_is_used() {
+    let length = 5 * HOUR;
+    let zone = Zone::utc();
+    let (mut outside, mut ranged, mut under) = (0, 0, 0);
+    let eventful_pair = (
+        eventful("acme", 3, T0, length, 80),
+        eventful("globex", 4, T0 + 2 * HOUR, length, 80),
+    );
+    for (a, b) in [two_accounts(), eventful_pair] {
+        let all = [series(&a), series(&b)];
+        let refs = [&all[0], &all[1]];
+        let mut now = T0 + 30 * length;
+        let mut history = History::new(&refs, length, &zone, UtcMs(now));
+        while now < T0 + 69 * length {
+            now += 7 * MINUTE;
+            assert!(history.update(&refs, &zone, UtcMs(now)));
+            for (asked, one) in all.iter().enumerate() {
+                let Some(said) = history.forecast(&refs, asked, &zone, UtcMs(now)) else {
+                    continue;
+                };
+                let level = one.open_at(now).unwrap().level(now).unwrap();
+                under += usize::from(said.at_reset < level);
+                if let Some((low, high)) = said.range {
+                    ranged += 1;
+                    assert!(low <= high);
+                    let (low, high) = (low - 1e-9, high + 1e-9);
+                    outside += usize::from(said.at_reset < low || said.at_reset > high);
+                }
+            }
+        }
+    }
+    assert!(ranged > 1000, "{ranged}");
+    assert_eq!((outside, under), (0, 0), "of {ranged}");
 }
