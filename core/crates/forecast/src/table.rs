@@ -6,13 +6,17 @@
 //! only readings from before. A walk can be taken on later from where it stopped: what it
 //! answered stays what it was, as nothing read later changes what was known before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use pacer_domain::{UtcMs, Zone};
 
 use crate::rules::{self, Answer, Now, Rule};
+use crate::spend::{Spend, Spent, SpentThen};
 use crate::windows::{Series, Window};
-use crate::{DAY_MS, GRID, HALF_LIFE, LOOKED_AT, RANGE_GAIN, RANGE_HOLDS, RECENT};
+use crate::{
+    DAY_MS, GRID, HALF_LIFE, LAST, LOOKED_AT, MOST_MISSES, RANGE_GAIN, RANGE_HOLDS, RATE_WINDOWS,
+    RECENT,
+};
 
 /// One finished window.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +31,10 @@ pub(crate) struct Done {
     /// At each share of the grid but its ends. Nothing where nobody had read it yet, or
     /// where it fell later: what came after says nothing of what was there before.
     pub snaps: [Option<Snap>; GRID - 1],
+    /// What was spent by each of them and after it, where what was spent is known.
+    pub spent: [Option<SpentThen>; GRID - 1],
+    /// How much it rose since it began, or was last given back, and what was spent on that.
+    pub paid: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,8 +48,7 @@ pub(crate) struct Snap {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Record {
     pub series: usize,
-    /// Its place in [`Table::done`], and among the finished windows of its limit.
-    pub window: usize,
+    /// Its place among the finished windows of its limit.
     pub nth: u32,
     /// When that window ended.
     pub ended: i64,
@@ -83,17 +90,19 @@ impl Decayed {
 
 pub(crate) struct Table {
     length_ms: i64,
-    /// In the order they ended.
-    done: Vec<Done>,
-    /// Places in `done`, by limit.
-    done_of: Vec<Vec<usize>>,
-    /// By limit: where its finished windows ended.
-    ends: Vec<Vec<f64>>,
-    /// In the order their windows ended.
-    records: Vec<Record>,
-    /// Places in `records`, by the moment of the grid, and by limit.
-    by_moment: Vec<Vec<usize>>,
-    by_series: Vec<Vec<usize>>,
+    /// By limit: its newest finished windows, the oldest first. Only as many as an answer
+    /// looks at ([`LOOKED_AT`]): those before them are dropped, so what it holds stops
+    /// growing once a limit has that many.
+    done: Vec<VecDeque<Done>>,
+    /// By limit: how many of its windows are over.
+    counts: Vec<u32>,
+    /// By limit: where its newest finished windows ended, as many as [`LAST`].
+    ends: Vec<VecDeque<f64>>,
+    /// By the moment of the grid: the newest records, in the order their windows ended. As
+    /// many as an answer looks at ([`MOST_MISSES`]).
+    by_moment: Vec<VecDeque<Record>>,
+    /// By limit: the records of its newest window that has any, in the order they were made.
+    last_window: Vec<Vec<Record>>,
     /// Every rule's misses, by limit and by the moment of the grid.
     misses: Vec<Vec<Decayed>>,
     /// By rule: how much of its earlier misses its range holds, as it stands now.
@@ -108,12 +117,11 @@ impl Table {
     fn new(series: usize, length_ms: i64) -> Self {
         Self {
             length_ms,
-            done: vec![],
-            done_of: vec![vec![]; series],
-            ends: vec![vec![]; series],
-            records: vec![],
-            by_moment: vec![vec![]; GRID],
-            by_series: vec![vec![]; series],
+            done: vec![VecDeque::new(); series],
+            counts: vec![0; series],
+            ends: vec![VecDeque::new(); series],
+            by_moment: vec![VecDeque::new(); GRID],
+            last_window: vec![vec![]; series],
             misses: vec![vec![Decayed::default(); GRID]; series],
             levels: [RANGE_HOLDS; Rule::ALL.len()],
             #[cfg(test)]
@@ -135,27 +143,25 @@ impl Table {
     /// Of each limit, its newest windows: older ones count for less than a thousandth, and are
     /// not looked at, so an answer takes as long after years as after months.
     pub fn done_near(&self) -> impl Iterator<Item = &Done> {
-        let newest = (LOOKED_AT * HALF_LIFE) as usize;
-        self.done_of.iter().flat_map(move |places| {
-            let from = places.len().saturating_sub(newest);
-            places[from..].iter().map(|place| {
+        self.done.iter().flat_map(move |done| {
+            done.iter().inspect(|_| {
                 #[cfg(test)]
                 self.weighed.set(self.weighed.get() + 1);
-                &self.done[*place]
             })
         })
     }
 
     pub fn count(&self, series: usize) -> u32 {
-        u32::try_from(self.ends[series].len()).unwrap_or(u32::MAX)
+        self.counts[series]
     }
 
     pub fn series(&self) -> usize {
-        self.ends.len()
+        self.counts.len()
     }
 
-    pub fn ends(&self, series: usize) -> &[f64] {
-        &self.ends[series]
+    /// Where its newest finished windows ended, the oldest first: [`LAST`] at most.
+    pub fn ends(&self, series: usize) -> impl Iterator<Item = f64> {
+        self.ends[series].iter().copied()
     }
 
     /// The moments of the grid within `band` of `share`.
@@ -165,10 +171,9 @@ impl Table {
 
     /// Of one moment of the grid, the newest first.
     pub fn records_at(&self, nth: usize) -> impl Iterator<Item = &Record> {
-        self.by_moment[nth].iter().rev().map(|place| {
+        self.by_moment[nth].iter().rev().inspect(|_| {
             #[cfg(test)]
             self.weighed.set(self.weighed.get() + 1);
-            &self.records[*place]
         })
     }
 
@@ -186,36 +191,54 @@ impl Table {
         self.levels[rule.index()]
     }
 
-    /// Of one limit, the oldest first.
-    pub fn of_series(&self, series: usize) -> impl DoubleEndedIterator<Item = &Record> {
-        self.by_series[series]
-            .iter()
-            .map(|place| &self.records[*place])
+    /// The points a dollar bought in the newest windows of a limit that anything was spent in:
+    /// all they rose over all that was spent in them.
+    pub fn rate_before(&self, series: usize) -> Option<f64> {
+        let (mut risen, mut spent) = (0.0, 0.0);
+        let paid = self.done[series].iter().rev().filter_map(|done| done.paid);
+        for (rose, paid) in paid.filter(|(_, paid)| *paid > 0.0).take(RATE_WINDOWS) {
+            risen += rose;
+            spent += paid;
+        }
+        (risen > 0.0 && spent > 0.0).then(|| risen / spent)
+    }
+
+    /// Of one limit, the records of its newest window that has any, the oldest first.
+    pub fn last_window(&self, series: usize) -> &[Record] {
+        &self.last_window[series]
     }
 
     pub fn bytes(&self) -> usize {
-        let places: usize = self
-            .by_moment
-            .iter()
-            .chain(&self.by_series)
-            .map(Vec::len)
-            .sum();
-        let ends: usize = self.ends.iter().map(Vec::len).sum();
-        self.done.len() * size_of::<Done>()
-            + self.records.len() * size_of::<Record>()
-            + (places + ends) * size_of::<usize>()
+        let done: usize = self.done.iter().map(VecDeque::len).sum();
+        let records: usize = self.by_moment.iter().map(VecDeque::len).sum::<usize>()
+            + self.last_window.iter().map(Vec::len).sum::<usize>();
+        let ends: usize = self.ends.iter().map(VecDeque::len).sum();
+        done * size_of::<Done>()
+            + records * size_of::<Record>()
+            + ends * size_of::<f64>()
+            + self.counts.len() * size_of::<u32>()
             + self.misses.len() * GRID * size_of::<Decayed>()
-            + self.done.len() * size_of::<usize>()
     }
 
     /// Of the moments, those that are scored: not those before a fall, as the level then
     /// was not there any more at the end, and no rule says less than the level.
     fn add(&mut self, done: Done, moments: Vec<Waiting>) {
         let (series, last, ended, nth) = (done.series, done.last, done.ended, done.nth);
-        let window = self.done.len();
-        self.done_of[series].push(window);
-        self.done.push(done);
-        self.ends[series].push(last);
+        // What an answer no longer looks at goes: a window older than the newest so many of
+        // its limit counts for less than a thousandth, and only the newest records of each
+        // moment of the grid are weighed (2026-12-22: 47 MB after two years of six accounts).
+        let kept = &mut self.done[series];
+        kept.push_back(done);
+        if kept.len() > (LOOKED_AT * HALF_LIFE) as usize {
+            kept.pop_front();
+        }
+        self.counts[series] += 1;
+        let ends = &mut self.ends[series];
+        ends.push_back(last);
+        if ends.len() > LAST {
+            ends.pop_front();
+        }
+        let mut window = vec![];
         for one in moments.into_iter().filter(|it| !it.fell_later) {
             for (level, range) in self.levels.iter_mut().zip(&one.answer.ranges) {
                 let Some((low, high)) = range else {
@@ -225,11 +248,9 @@ impl Table {
                 let off = f64::from(u8::from(held)) - RANGE_HOLDS;
                 *level = (*level - RANGE_GAIN * off).clamp(0.5, 0.99);
             }
-            let place = self.records.len();
             let values = one.answer.values;
-            self.records.push(Record {
+            let record = Record {
                 series,
-                window,
                 nth,
                 ended,
                 level: one.now.level,
@@ -238,10 +259,17 @@ impl Table {
                 rising: one.now.rise.is_none_or(|rise| rise > 0.0),
                 rise: one.now.rise,
                 minute: one.now.minute,
-            });
-            self.by_moment[one.grid].push(place);
-            self.by_series[series].push(place);
+            };
+            let at = &mut self.by_moment[one.grid];
+            at.push_back(record.clone());
+            if at.len() > MOST_MISSES {
+                at.pop_front();
+            }
+            window.push(record);
             self.misses[series][one.grid].add(nth, &values.map(|value| (value - last).abs()));
+        }
+        if !window.is_empty() {
+            self.last_window[series] = window;
         }
     }
 }
@@ -265,6 +293,14 @@ fn snapshot(window: &Window, at: i64, length_ms: i64, zone: &Zone) -> Option<Sna
     })
 }
 
+/// What was spent by `at` in a window that ended, and after it to its end.
+fn spent_then(window: &Window, spend: &Spend, at: i64, length_ms: i64) -> SpentThen {
+    SpentThen {
+        spent: Spent::of(window, spend, at, length_ms),
+        to_come: spend.between(at, window.end),
+    }
+}
+
 /// A moment of a window that is over, with what each rule said then.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moment {
@@ -284,6 +320,10 @@ pub struct Moment {
     /// Nobody read its window in the last tenth of it: where it ended may be more than was
     /// known.
     pub unread_end: bool,
+    /// How much its window rose since it began, or was last given back, and the dollars spent
+    /// on that: by this moment, and by the end. When what was spent is known.
+    pub spent: Option<(f64, f64)>,
+    pub paid: Option<(f64, f64)>,
 }
 
 /// A moment answered, of a window not over yet.
@@ -357,7 +397,8 @@ impl Walk {
         for (at, kind, place, nth, grid) in events {
             let window = &series[place].windows()[nth];
             if kind == 1 {
-                if let Some(now) = Now::of(window, at, length_ms, zone) {
+                let spend = series[place].spend();
+                if let Some(now) = Now::of(window, spend, at, length_ms, zone) {
                     let answer = rules::answer(&self.table, place, &now);
                     self.waiting.entry((place, nth)).or_default().push(Waiting {
                         grid,
@@ -369,10 +410,20 @@ impl Walk {
                 continue;
             }
             let waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
-            let snaps = std::array::from_fn(|before| {
+            let snap_at = |before: usize| {
                 let share = (before + 1) as f64 / GRID as f64;
-                let at = window.start + (share * length_ms as f64) as i64;
-                snapshot(window, at, length_ms, zone)
+                window.start + (share * length_ms as f64) as i64
+            };
+            let snaps: [Option<Snap>; GRID - 1] =
+                std::array::from_fn(|before| snapshot(window, snap_at(before), length_ms, zone));
+            let spend = series[place].spend();
+            let spent = std::array::from_fn(|before| {
+                let (spend, _) = spend.zip(snaps[before].as_ref())?;
+                Some(spent_then(window, spend, snap_at(before), length_ms))
+            });
+            let paid = spend.map(|spend| {
+                let paid = Spent::of(window, spend, window.end, length_ms);
+                (paid.risen, paid.since)
             });
             let unread_end = window.end - window.heard > (RECENT * length_ms as f64) as i64;
             for one in &waits {
@@ -386,6 +437,8 @@ impl Walk {
                     answer: one.answer.clone(),
                     fell_later: one.fell_later,
                     unread_end,
+                    spent: one.now.spent.map(|it| (it.risen, it.since)),
+                    paid,
                 });
             }
             let done = Done {
@@ -394,6 +447,8 @@ impl Walk {
                 ended: window.end,
                 last: window.last(),
                 snaps,
+                spent,
+                paid,
             };
             self.table.add(done, waits);
         }
