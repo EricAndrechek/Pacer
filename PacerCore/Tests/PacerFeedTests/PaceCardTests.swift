@@ -73,7 +73,8 @@ import Testing
     /// The card of accounts that have `windows` by name, the first being logged in.
     private func card(
         _ accounts: [(String, [Window])], scope: String? = nil, readings: [String] = [],
-        trouble: String? = nil, lastUsed: String = "15 19:00", more: [String: String] = [:]
+        trouble: String? = nil, lastUsed: String = "15 19:00", more: [String: String] = [:],
+        forecasts: [String] = []
     ) async throws -> Asked<PaceCard> {
         let list = Say.accounts(accounts.map(\.0), lastUsed: lastUsed, more: more)
         let trouble = trouble.map { #","trouble":{"why":"\#($0)"}"# } ?? ""
@@ -81,10 +82,16 @@ import Testing
             #"{"account":"\#(name.lowercased())","limits":\#(Self.limits(windows))\#(trouble)}"#
         }.joined(separator: ",")
         let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[\#(limits)]}"#
+        let ahead = #"{"generatedAt":"2026-10-15T20:00:00Z","forecasts":[\#(forecasts.joined(separator: ","))]}"#
         return try await Asked({ request in
             if request.path == "/v1/accounts" { return request.answer(body: list) }
+            if request.path == "/v1/limits/forecast" { return request.answer(body: ahead) }
             request.answer(body: request.path == "/v1/limits" ? all : Self.readings(readings))
         }) { try await PaceCard($0, scope: scope, now: Self.now) }
+    }
+
+    private static func forecast(_ account: String, _ window: String, resets: String, _ more: String) -> String {
+        #"{"account":"\#(account)","window":"\#(window)","resetsAt":"\#(Say.iso(resets))",\#(more)}"#
     }
 
     // MARK: - Which columns there are
@@ -456,5 +463,66 @@ import Testing
         // A newer daemon's word.
         let new = try #require(await source(["Acme"], Self.oauth + #","trouble":{"why":"solar-flare"}"#))
         #expect(new.warning(at: Say.at("15 22:00"))?.hasSuffix("Recent polls failed.") == true)
+    }
+
+    // MARK: - Where it will be at the reset
+
+    /// Of its own cycle, though the reset is said some seconds differently; of another cycle, and
+    /// of another account, not.
+    @Test func eachLimitHasTheForecastOfItsOwnCycle() async throws {
+        let card = try await card([("Acme", [.fiveHour, .week]), ("Globex", [.week])], forecasts: [
+            Self.forecast("acme", "seven_day", resets: "19 14:59", #""atResetPercent":67.2,"lowPercent":58,"highPercent":81.5,"rule":"past-recent-pace""#),
+            // The cycle before.
+            Self.forecast("acme", "five_hour", resets: "15 16:00", #""atResetPercent":90,"rule":"average-pace""#),
+            Self.forecast("globex", "seven_day", resets: "19 15:00", #""why":"building""#),
+        ]).value
+        let acme = card.accounts[0].limits
+        let week = try #require(acme[1].atReset(at: Self.now))
+        #expect(acme[0].atReset(at: Self.now) == nil)
+        #expect(week.chip(at: Self.now) == "≈67% at reset")
+        #expect(week.help.hasPrefix("Likely 58%–82% at reset"))
+        #expect(!week.byPaceSoFar && !week.mayHit)
+        #expect(card.accounts[1].limits[0].atReset(at: Self.now) == nil)
+        // The chart goes on to it.
+        #expect(acme[1].chart(at: Self.now)?.projection?.value == 67.2)
+        #expect(acme[1].chart(at: Self.now)?.projection?.time == Say.at("19 15:00"))
+    }
+
+    /// A full limit at the reset is a warning, and one is given only where the daemon backs it.
+    @Test func aLimitIsFullAtItsResetOnlyWhereThatIsBacked() async throws {
+        func said(_ more: String) async throws -> PaceCard.AtReset? {
+            let card = try await card([("Acme", [.fiveHour])],
+                                      forecasts: [Self.forecast("acme", "five_hour", resets: "15 21:00", more)])
+            return card.value.accounts[0].limits[0].atReset(at: Self.now)
+        }
+        #expect(try await said(#""atResetPercent":100"#) == nil)
+        let backed = try #require(try await said(#""atResetPercent":100,"mayHit":true,"mayHitInSeconds":2700"#))
+        #expect(backed.chip(at: Self.now) == "may hit the limit in 45 min.")
+        let weekly = try #require(try await said(#""atResetPercent":100,"mayHit":true"#))
+        #expect(weekly.chip(at: Self.now) == "may hit the limit")
+    }
+
+    /// Of a limit that is not read any more, nothing is said ahead, as of one that is full now.
+    @Test func noForecastOfALimitNotReadOrFull() async throws {
+        let old = Window.week.with { $0.readAt = "15 12:00" }
+        let full = Window.fiveHour.with { $0.used = 100 }
+        let card = try await card([("Acme", [full, .week]), ("Globex", [old])], forecasts: [
+            Self.forecast("acme", "five_hour", resets: "15 21:00", #""atResetPercent":100,"mayHit":true"#),
+            Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":50"#),
+            Self.forecast("globex", "seven_day", resets: "19 15:00", #""atResetPercent":50"#),
+        ]).value
+        #expect(card.accounts.flatMap(\.limits).map { $0.atReset(at: Self.now) != nil } == [false, true, false])
+    }
+
+    /// A daemon from before the route: the card is as it was.
+    @Test func withoutTheRouteTheCardHasNoForecast() async throws {
+        let card = try await Asked({ request in
+            if request.path == "/v1/accounts" { return request.answer(body: Say.accounts(["Acme"])) }
+            if request.path == "/v1/limits/forecast" { return request.answer("404 Not Found", body: "{}") }
+            let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"account":"acme","limits":\#(Self.limits([.week]))}]}"#
+            return request.answer(body: request.path == "/v1/limits" ? all : Self.readings([]))
+        }) { try await PaceCard($0, scope: nil, now: Self.now) }.value
+        #expect(card.accounts[0].limits[0].atReset(at: Self.now) == nil)
+        #expect(card.accounts[0].limits[0].used == 40)
     }
 }

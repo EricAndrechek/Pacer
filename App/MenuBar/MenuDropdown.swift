@@ -14,7 +14,8 @@ import SwiftUI
 ///     Today                  $650.12
 ///
 /// An account with a bar for each of its limits. The bar says how much is used, its tick where an
-/// even pace would be by now, and the line below when the limits that matter start anew.
+/// even pace would be by now, and the line below when the limits that matter start anew, and where
+/// the most used one will likely be by then, or that one may be reached first (`MenuBlock.ahead`).
 ///
 /// It is there also while the menu is closed, since the menu takes its size as it opens. What can
 /// change that size is read all the time, and what cannot, at the opening.
@@ -86,7 +87,7 @@ private struct BlockRows: View {
                 LimitRow(window: window, fuel: window.fuelRow(now: now), labels: labels, now: now)
             }
             if !caption.isEmpty {
-                Text(caption)
+                Self.line(caption, block.ahead(now: now))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                     .lineLimit(1)
@@ -94,6 +95,13 @@ private struct BlockRows: View {
                     .padding(.top, 1)
             }
         }
+    }
+
+    /// The caption, and after it what the forecast adds: a warning in orange, where one is backed.
+    private static func line(_ caption: String, _ ahead: MenuBlock.Ahead?) -> Text {
+        guard let ahead else { return Text(caption) }
+        let more = Text(ahead.words)
+        return Text(caption + " · ") + (ahead.isWarning ? more.foregroundStyle(UsageBand.orange.color) : more)
     }
 
     /// "work • signed in", "work • Desktop", "work · not signed in", or just the name, as 0.9. The

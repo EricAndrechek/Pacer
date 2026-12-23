@@ -341,7 +341,7 @@ them.
 
 Where each limit of `/v1/limits` will likely stand when it resets, from the windows of the same
 limit of every account there ever was, its own counting most. Without `account` it is of all of
-them. Nothing shows it yet.
+them. The Mac app's pace card and menu show it (`docs/mac-app-design.md`, "Forecasts").
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,

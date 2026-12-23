@@ -156,6 +156,15 @@ struct PaceColumn: View {
                 .hidden()
                 .accessibilityHidden(true)
             HStack(spacing: 6) {
+                // The answer to "will I make it?", first: a point, the range in its tooltip. A
+                // warning only where such a claim was right often enough before, and then "may".
+                if let ahead = limit.atReset(at: now) {
+                    Chip(text: ahead.chip(at: now),
+                         systemImage: ahead.mayHit ? "exclamationmark.triangle" : "arrow.right.to.line",
+                         tint: ahead.mayHit ? UsageBand.orange.color : .secondary, size: .compact)
+                        .fixedSize()
+                        .help(ahead.help)
+                }
                 if let burn = limit.burn(at: now) {
                     Chip(text: burn, systemImage: "arrow.up.right", tint: .secondary, size: .compact)
                         .fixedSize()

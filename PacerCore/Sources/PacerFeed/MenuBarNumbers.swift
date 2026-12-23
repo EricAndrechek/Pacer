@@ -99,6 +99,36 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
     /// The other programs that used it lately, "Desktop": only where each account has a block.
     public let clients: [String]
     public let windows: [MenuBarWindowItem]
+    /// By the limit's key: where the daemon has it at the reset of this cycle.
+    var forecasts: [String: PaceCard.AtReset] = [:]
+
+    /// What the caption says of the limits ahead.
+    public struct Ahead: Equatable, Sendable {
+        public let words: String
+        public let isWarning: Bool
+    }
+
+    /// "5-hour may hit the limit in 45 min", of the one that may be reached first where such a claim
+    /// was right often enough before; else "≈85% by then", of the limit whose reset the caption
+    /// says. Nil where the caption says nothing, or of a limit that is full already.
+    public func ahead(now: Date) -> Ahead? {
+        let facts = MenuBarWindows.captionFacts(windows, now: now)
+        guard !facts.isEmpty else { return nil }
+        let warnings = windows.compactMap { window -> (window: MenuBarWindowItem, at: Date?)? in
+            guard let said = forecasts[window.key], said.mayHit, let filled = window.fuelRow(now: now).filled,
+                  filled < 100 else { return nil }
+            return (window, said.mayHitAt)
+        }.sorted { ($0.at ?? .distantFuture) < ($1.at ?? .distantFuture) }
+        if let first = warnings.first {
+            let when = first.at.flatMap { at in
+                at > now ? " in \(MenuBarWindows.roughly(at.timeIntervalSince(now)))" : nil
+            } ?? ""
+            return Ahead(words: "\(first.window.captionName) may hit the limit\(when)", isWarning: true)
+        }
+        guard let named = facts.last?.item, let filled = named.fuelRow(now: now).filled, filled < 100,
+              let said = forecasts[named.key] else { return nil }
+        return Ahead(words: "≈\(SafeInt.value(said.percent, rounding: .toNearestOrAwayFromZero))% by then", isWarning: false)
+    }
 
     /// Before the first answer: the two limits that every plan has, without a number.
     public static let unread = MenuBlock(id: "", name: nil, signedIn: nil, clients: [], windows: MenuBarWindows.unread)
@@ -120,20 +150,30 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
         let clients = Dictionary(known.map { ($0.id, AccountClients($0).labels(at: now)) }) { first, _ in first }
         let used = known.filter { $0.isActive || ($0.activeSessions ?? 0) > 0 || clients[$0.id]?.isEmpty == false }
         let each = answer.parallelism == "concurrent" ? known : used
+        // A daemon that does not answer it yet, or not right now, leaves the menu as it was.
+        let forecasts = (try? await daemon.limitsForecast().forecasts) ?? []
+        func ahead(of account: String?, _ windows: [MenuBarWindowItem]) -> [String: PaceCard.AtReset] {
+            let theirs = forecasts.filter { $0.account == account }
+            let pairs = windows.compactMap { window in
+                PaceCard.forecast(of: window, in: theirs, now: now).map { (window.key, $0) }
+            }
+            return Dictionary(pairs) { first, _ in first }
+        }
         if each.count > 1 {
             let limits = try await daemon.limits().accounts
             return each.map { account in
-                MenuBlock(
+                let windows = limits.first { $0.account == account.id }?.limits.items ?? MenuBarWindows.unread
+                return MenuBlock(
                     id: account.id, name: account.label, signedIn: account.isActive ? true : nil,
-                    clients: clients[account.id] ?? [],
-                    windows: limits.first { $0.account == account.id }?.limits.items ?? MenuBarWindows.unread)
+                    clients: clients[account.id] ?? [], windows: windows, forecasts: ahead(of: account.id, windows))
             }
         }
         let shown = known.first { $0.id == (question.scope ?? answer.activeAccountId) }
         let name = known.count > 1 ? shown?.label : nil
+        let windows = try await daemon.snapshot(account: question.scope).limits.items
         return [MenuBlock(
             id: shown?.id ?? "", name: name, signedIn: name == nil ? nil : shown?.isActive, clients: [],
-            windows: try await daemon.snapshot(account: question.scope).limits.items)]
+            windows: windows, forecasts: ahead(of: shown?.id, windows))]
     }
 }
 

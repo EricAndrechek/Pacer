@@ -67,6 +67,8 @@ public struct PaceCard: Equatable, Sendable {
         /// Where the meter fell from, ringed on the chart: the line's last point before it was
         /// read back low. Each limit that fell has one, also where another one says it in words.
         let earlyReset: PaceChartView.Data.Point?
+        /// Where the daemon has it at the reset of this cycle, where it says that.
+        var forecast: AtReset?
 
         static func id(account: String?, window: String) -> String { "\(account ?? "")|\(window)" }
 
@@ -80,9 +82,20 @@ public struct PaceCard: Equatable, Sendable {
         }
 
         /// The line as the card draws it: with a ring where the meter fell when it was reset
-        /// early. The picture to share has none, as 0.9's had none.
+        /// early, and going on to where it will likely be at the reset. The picture to share has
+        /// neither, as 0.9's had none.
         public func chart(at now: Date) -> PaceChartView.Data? {
-            line(at: now).map { line in earlyReset.map { line.withEarlyResets([$0]) } ?? line }
+            line(at: now).map { line in
+                let ringed = earlyReset.map { line.withEarlyResets([$0]) } ?? line
+                return ringed.withProjection(atReset(at: now)?.drawnPercent)
+            }
+        }
+
+        /// What the daemon says of its reset, while this cycle runs and is still read: of one that
+        /// is not read any more, or full already, there is nothing to say ahead.
+        public func atReset(at now: Date) -> AtReset? {
+            guard let forecast, !isStale, !isFull(at: now), cycle(at: now)?.isAwaiting == false else { return nil }
+            return forecast
         }
 
         /// "reset early Tue 11 AM", while this cycle runs: also of a limit that is not read any
@@ -102,6 +115,54 @@ public struct PaceCard: Equatable, Sendable {
         public func isFull(at now: Date) -> Bool {
             guard let used, !isStale else { return false }
             return used.rounded(.down) >= 100 && cycle(at: now)?.isAwaiting == false
+        }
+    }
+
+    /// Where a limit will likely be when it resets (`/v1/limits/forecast`). A point, and the
+    /// calibrated range one step in, in its tooltip (AGENTS.md, "Forecasts and estimates").
+    public struct AtReset: Equatable, Sendable {
+        public let percent: Double
+        public let low: Double?
+        public let high: Double?
+        /// How it was said: by the pace so far, or by how earlier windows went on.
+        public let byPaceSoFar: Bool
+        /// That the limit may be reached first, where such a claim was right often enough before.
+        public let mayHit: Bool
+        /// When, only of a limit shorter than a day, and only where the daemon says it.
+        public let mayHitAt: Date?
+
+        /// Nil where the daemon gives no number, or one at the limit that it does not back as a
+        /// claim: that would be a warning that nothing stands behind.
+        init?(_ said: LimitsForecast.Forecast, now: Date) {
+            let mayHit = said.mayHit == true
+            guard let percent = said.atResetPercent, percent.isFinite, mayHit || percent < 99.5 else { return nil }
+            self.percent = percent
+            low = said.lowPercent
+            high = said.highPercent
+            byPaceSoFar = said.rule == "average-pace"
+            self.mayHit = mayHit
+            mayHitAt = mayHit ? said.mayHitInSeconds.map { now.addingTimeInterval($0) } : nil
+        }
+
+        /// Where the chart's dotted line ends.
+        var drawnPercent: Double { mayHit ? 100 : percent }
+
+        /// "≈67% at reset", or "may hit the limit in 2 hr.": an outcome, never a ratio. "May", as
+        /// it is a forecast however well it did.
+        public func chip(at now: Date) -> String {
+            guard mayHit else { return "≈\(SafeInt.value(percent, rounding: .toNearestOrAwayFromZero))% at reset" }
+            guard let mayHitAt, mayHitAt > now else { return "may hit the limit" }
+            return "may hit the limit \(pacerRelative(mayHitAt, style: .short, now: now))"
+        }
+
+        /// The range and how it was said, one step in.
+        public var help: String {
+            func whole(_ value: Double) -> String { "\(SafeInt.value(value, rounding: .toNearestOrAwayFromZero))%" }
+            let how = byPaceSoFar
+                ? "At the pace of this window so far."
+                : "By how your earlier windows went on from moments like this one."
+            guard let low, let high else { return "Where it will likely be when it resets. \(how)" }
+            return "Likely \(whole(low))–\(whole(high)) at reset: four in five such ranges held so far. \(how)"
         }
     }
 
@@ -139,18 +200,23 @@ public struct PaceCard: Equatable, Sendable {
         self.scope = scope
         let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
         let limits = try await daemon.limits().accounts
+        // In the same read as the limits, so that the two agree. A daemon that does not answer it
+        // yet, or not right now, leaves the card as it was without one.
+        let forecasts = (try? await daemon.limitsForecast().forecasts) ?? []
         // Two accounts' limits do not add up, so all of them means each.
         let shown = known.filter { scope == nil || $0.id == scope }
         accounts = []
         for account in shown.isEmpty ? [nil] : shown.map(Optional.some) {
             let its = limits.first { $0.account == account?.id }
-            accounts.append(try await Self.read(daemon, account, its, lines, now: now))
+            let theirs = forecasts.filter { $0.account == account?.id }
+            accounts.append(try await Self.read(daemon, account, its, theirs, lines, now: now))
         }
         if accounts.count > 1 { markStale() }
     }
 
     private static func read(
-        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?, _ lines: PaceLines, now: Date
+        _ daemon: PacerClient, _ account: Accounts.Account?, _ its: AllLimits.OfOne?,
+        _ forecasts: [LimitsForecast.Forecast], _ lines: PaceLines, now: Date
     ) async throws -> Account {
         let items = its?.limits.items ?? MenuBarWindows.unread
         let lines = try await lines.of(items, daemon, account: account?.id, now: now)
@@ -165,13 +231,28 @@ public struct PaceCard: Equatable, Sendable {
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
                 whyStale: its?.trouble?.sentence, resetEarlyAt: fell, burnPerHour: window?.recentBurnPercentPerHour,
-                line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } })
+                line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } },
+                forecast: Self.forecast(of: item, in: forecasts, now: now))
         }
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
             isSignedIn: account?.isActive ?? false, clients: account.map(AccountClients.init) ?? .none,
             limits: Self.sayingEachResetOnce(limits),
             loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+    }
+
+    /// The forecast of this cycle of `item`. The reset is written anew with each answer and
+    /// jitters, so the same cycle is one whose reset is within half a window (AGENTS.md,
+    /// "Correctness").
+    static func forecast(
+        of item: MenuBarWindowItem, in forecasts: [LimitsForecast.Forecast], now: Date
+    ) -> AtReset? {
+        guard let resetsAt = item.resetsAt else { return nil }
+        let said = forecasts.first { said in
+            said.window == item.key
+                && said.resetsAt.map { abs($0.timeIntervalSince(resetsAt)) < item.duration / 2 } == true
+        }
+        return said.flatMap { AtReset($0, now: now) }
     }
 
     /// One reset can empty several limits at once: a weekly one takes the week and a model's week

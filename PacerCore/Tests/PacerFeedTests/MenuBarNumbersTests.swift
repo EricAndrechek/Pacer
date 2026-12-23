@@ -184,7 +184,7 @@ import Testing
         let (blocks, questions) = try await blocks(Self.accounts("sequential", [("a", true, 1), ("b", false, 0)]))
         #expect(blocks.map(\.name) == ["Login a"])
         #expect(blocks.map(\.signedIn) == [true])
-        #expect(questions == ["/v1/accounts", "/v1/snapshot"])
+        #expect(questions == ["/v1/accounts", "/v1/limits/forecast", "/v1/snapshot"])
     }
 
     @Test func orTheOneThatIsLookedAt() async throws {
@@ -204,7 +204,7 @@ import Testing
         #expect(blocks.map(\.signedIn) == [nil, true, nil])
         // One that was never read has its bars without a number, and Ultra has no session.
         #expect(blocks.map { $0.windows.map(\.usedPercentage) } == [[nil, nil], [nil, nil], [12]])
-        #expect(questions == ["/v1/accounts", "/v1/limits"])
+        #expect(questions == ["/v1/accounts", "/v1/limits/forecast", "/v1/limits"])
     }
 
     @Test func elseThoseThatAreWorkedOnAtOnce() async throws {
@@ -233,6 +233,53 @@ import Testing
     @Test func oneAccountNeedsNoNameWithLoginsOfTheirOwnEither() async throws {
         let (blocks, questions) = try await blocks(Self.accounts("concurrent", [("a", true, 1)]))
         #expect(blocks.map(\.name) == [nil])
-        #expect(questions == ["/v1/accounts", "/v1/snapshot"])
+        #expect(questions == ["/v1/accounts", "/v1/limits/forecast", "/v1/snapshot"])
+    }
+
+    // MARK: - What the caption says ahead
+
+    private static let at = Date(timeIntervalSince1970: 1_792_065_600)
+
+    private static func item(_ key: String, _ used: Double, resetsIn hours: Double, length: Double) -> MenuBarWindowItem {
+        MenuBarWindowItem(
+            key: key, displayName: key == "five_hour" ? "5-hour" : "7-day", usedPercentage: used, sampledAt: at,
+            resetsAt: at.addingTimeInterval(hours * 3600), duration: length * 3600,
+            group: key == "five_hour" ? "session" : "weekly", isScoped: false)
+    }
+
+    private static func said(_ item: MenuBarWindowItem, _ percent: Double, mayHit: Bool? = nil, in seconds: Double? = nil)
+        -> PaceCard.AtReset? {
+        PaceCard.AtReset(.init(account: "a", window: item.key, resetsAt: item.resetsAt, atResetPercent: percent,
+                               mayHit: mayHit, mayHitInSeconds: seconds), now: at)
+    }
+
+    /// Of the limit whose reset the line says, and only of that one.
+    @Test func theLineSaysWhereTheMostUsedOneWillBe() throws {
+        let session = Self.item("five_hour", 70, resetsIn: 2, length: 5)
+        let week = Self.item("seven_day", 40, resetsIn: 72, length: 168)
+        let block = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
+                              forecasts: ["five_hour": try #require(Self.said(session, 85.4)),
+                                          "seven_day": try #require(Self.said(week, 90))])
+        #expect(MenuBarWindows.caption(block.windows, now: Self.at) == "5-hour resets in 2 hr")
+        #expect(block.ahead(now: Self.at) == MenuBlock.Ahead(words: "≈85% by then", isWarning: false))
+        let none = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
+                             forecasts: ["seven_day": try #require(Self.said(week, 90))])
+        #expect(none.ahead(now: Self.at) == nil)
+    }
+
+    /// A warning, where it is backed, comes before that, and of whichever limit may be reached first.
+    @Test func aBackedWarningIsSaidOfTheLimitItIsOf() throws {
+        let session = Self.item("five_hour", 70, resetsIn: 2, length: 5)
+        let week = Self.item("seven_day", 80, resetsIn: 72, length: 168)
+        let block = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week], forecasts: [
+            "five_hour": try #require(Self.said(session, 100, mayHit: true, in: 2700)),
+            "seven_day": try #require(Self.said(week, 100, mayHit: true)),
+        ])
+        #expect(block.ahead(now: Self.at) == MenuBlock.Ahead(words: "5-hour may hit the limit in 45 min", isWarning: true))
+        let weekly = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
+                               forecasts: ["seven_day": try #require(Self.said(week, 100, mayHit: true))])
+        #expect(weekly.ahead(now: Self.at) == MenuBlock.Ahead(words: "weekly may hit the limit", isWarning: true))
+        // Unbacked, a full one is no forecast at all.
+        #expect(Self.said(week, 100) == nil)
     }
 }

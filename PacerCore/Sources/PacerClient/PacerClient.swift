@@ -68,6 +68,11 @@ public struct PacerClient: Sendable {
         try await answer("/v1/limits")
     }
 
+    /// Where each limit of every account will likely stand when it resets.
+    public func limitsForecast() async throws -> LimitsForecast {
+        try await answer("/v1/limits/forecast")
+    }
+
     /// How often each limit was nearly or fully used, of `account` or of every one.
     public func limitCycles(account: String? = nil) async throws -> LimitCycles {
         try await answer("/v1/limits/cycles", [("account", account)])

@@ -33,6 +33,11 @@ public struct PaceChartView: View {
         /// so the widgets and the picture to share are as they were; the dashboard's chart has
         /// them (`withEarlyResets`).
         public let earlyResets: [Point]
+        /// Where the daemon's forecast has the limit at its reset (`/v1/limits/forecast`): a faint
+        /// dotted run from now to a small ring there. Nil (the default) draws nothing, so the
+        /// widgets and the picture to share are as they were; the dashboard's chart has it
+        /// (`withProjection`).
+        public let projection: Point?
 
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
@@ -63,7 +68,8 @@ public struct PaceChartView: View {
             durationSeconds: TimeInterval,
             points: [Point],
             usedPct: Double,
-            earlyResets: [Point] = []
+            earlyResets: [Point] = [],
+            projection: Point? = nil
         ) {
             self.cycleStart = cycleStart
             self.resetsAt = resetsAt
@@ -71,6 +77,7 @@ public struct PaceChartView: View {
             self.points = points
             self.usedPct = usedPct
             self.earlyResets = earlyResets
+            self.projection = projection
         }
     }
 
@@ -185,19 +192,18 @@ public struct PaceChartView: View {
         let tailBand = tail.map { band(at: $0) } ?? .white
 
         Chart {
-            // Dashed pace target.
-            LineMark(
-                x: .value("time", data.cycleStart),
-                y: .value("pct", 0.0),
-                series: .value("series", "pace")
-            )
-            LineMark(
-                x: .value("time", data.resetsAt),
-                y: .value("pct", 100.0),
-                series: .value("series", "pace")
-            )
-            .foregroundStyle(.secondary.opacity(0.4))
-            .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            // Dashed pace target. Both ends carry the style: a line is drawn in its first point's,
+            // and with it on the last alone the even pace came out solid and in the accent colour
+            // (macOS 27 SDK), like a line of usage.
+            ForEach([Data.Point(time: data.cycleStart, value: 0), Data.Point(time: data.resetsAt, value: 100)]) { end in
+                LineMark(
+                    x: .value("time", end.time),
+                    y: .value("pct", end.value),
+                    series: .value("series", "pace")
+                )
+                .foregroundStyle(.secondary.opacity(0.4))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+            }
 
             // Actual-usage line: one multi-point series per band run, so
             // adjacent colors don't blend and each run carries a smooth
@@ -233,6 +239,27 @@ public struct PaceChartView: View {
                         Circle()
                             .fill(PacerDesign.cardBackground)
                             .overlay(Circle().strokeBorder(Color.primary.opacity(0.85), lineWidth: 1.5))
+                            .frame(width: style.resetRingDiameter, height: style.resetRingDiameter)
+                    }
+            }
+
+            // The forecast: from where the line is now to where it will likely be at the reset.
+            // Dotted and faint in the line's own colour, so that it reads as the line going on and
+            // not as the even pace (dashed, grey), and ends in a ring, as a place and not a reading.
+            if let tail, let ahead = data.projection, ahead.time > tail.time {
+                ForEach([tail, ahead]) { point in
+                    LineMark(
+                        x: .value("time", point.time),
+                        y: .value("pct", point.value),
+                        series: .value("series", "ahead")
+                    )
+                    .foregroundStyle(tailBand.color.opacity(0.55))
+                    .lineStyle(StrokeStyle(lineWidth: style.lineWidth * 0.75, lineCap: .round, dash: [0.5, 4]))
+                }
+                PointMark(x: .value("time", ahead.time), y: .value("pct", ahead.value))
+                    .symbol {
+                        Circle()
+                            .strokeBorder(tailBand.color.opacity(0.8), lineWidth: 1.5)
                             .frame(width: style.resetRingDiameter, height: style.resetRingDiameter)
                     }
             }

@@ -126,10 +126,20 @@ Project colors have no picker (owner: colors that nobody has to look after;
 
 ## Forecasts
 
-There are none since 1.0: no projected line and range on the pace card, no "may hit the limit", no
-month's outlook, no model comparison, no live estimate between readings, no `pacer gate --eta`. They
-were Swift, and the views went with them. They are to be written in Rust, in the core, for every
-system, and get views made for what they answer. What was learned is in
+They were Swift in 0.9, and went with its views. They come back written in Rust, in the core, for
+every system, each with a view made for what it answers, in the order the owner chose (2026-12-23):
+where a limit will be at its reset first, then today's cost by midnight; the month's outlook only if
+it is missed; no model comparison and no "is today normal". A forecast is shown only where it did
+better than the plain pace on the person's own history, and "may hit the limit" only where that
+claim was right at least two times in three, always as "may", and without a clock time for a week.
+
+- **Where a limit will be at its reset** (`/v1/limits/forecast`): on the pace card a chip,
+  "≈67% at reset", with the calibrated range and how it was worked out in its tooltip, and the
+  chart's line going on, dotted and in its own colour, to a ring at the reset (`PaceCard.AtReset`,
+  `PaceChartView.Data.projection`). In the menu, after the reset it names: "· ≈67% by then", or
+  in orange "· 5-hour may hit the limit in 45 min" (`MenuBlock.ahead`). A limit not read any more,
+  or full already, has none; a forecast of a full limit that the daemon does not back as a claim is
+  shown nowhere. What was learned is in
 [`research/intelligence-engine.md`](research/intelligence-engine.md),
 [`research/forecast-ensemble.md`](research/forecast-ensemble.md),
 [`research/predictions-redesign.md`](research/predictions-redesign.md) and

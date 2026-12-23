@@ -470,8 +470,8 @@ Rules that follow from it:
 
 ## Forecasts and estimates: a point, the range one step in
 
-There are none until the core makes them (`docs/mac-app-design.md`, "Forecasts").
-When they come: **glanceable views show one number** (owner, 2026-10-20 and 2026-10-24), not "52–61%"
+They come from the core, one at a time (`docs/mac-app-design.md`, "Forecasts").
+**Glanceable views show one number** (owner, 2026-10-20 and 2026-10-24), not "52–61%"
 and not a band behind a chart. The calibrated range is one step in, on hover or in a detail sheet,
 and where a point would overclaim, hedge in words: "may hit limit in 9 hr".
 

@@ -199,27 +199,33 @@ public enum MenuBarWindows {
     /// stops its owner next. Two facts at most, and none said twice: the line is one row of a
     /// narrow menu. A window that is idle or that nothing was used of says nothing.
     public static func caption(_ items: [MenuBarWindowItem], now: Date) -> String {
-        let running = items.compactMap { item -> (name: String, used: Double, resetsAt: Date)? in
+        captionFacts(items, now: now).map(\.words).joined(separator: " · ")
+    }
+
+    /// The facts of `caption`, each with the limit that it is of, so that what is said of a limit
+    /// beside it goes with the right one.
+    public static func captionFacts(_ items: [MenuBarWindowItem], now: Date) -> [(item: MenuBarWindowItem, words: String)] {
+        let running = items.compactMap { item -> (item: MenuBarWindowItem, used: Double, resetsAt: Date)? in
             let row = item.fuelRow(now: now)
             guard let used = row.filled, used > 0, let resetsAt = row.resetsAt else { return nil }
-            return (item.captionName, used, resetsAt)
+            return (item, used, resetsAt)
         }
         let full = running.filter { $0.used >= 100 }.sorted { $0.resetsAt < $1.resetsAt }
         let rest = running.filter { $0.used < 100 }
             .sorted { $0.used != $1.used ? $0.used > $1.used : $0.resetsAt < $1.resetsAt }
-        var facts: [String] = []
+        var facts: [(item: MenuBarWindowItem, words: String)] = []
         var said: Set<String> = []
         for window in full + rest.prefix(1) where facts.count < 2 {
             let when = roughly(window.resetsAt.timeIntervalSince(now))
             guard said.insert(when).inserted else { continue }
-            facts.append("\(window.name) resets in \(when)")
+            facts.append((window.item, "\(window.item.captionName) resets in \(when)"))
         }
-        return facts.joined(separator: " · ")
+        return facts
     }
 
     /// "25 min", "28 hr", "4 days". Whole hours and days that are left, as the dashboard's caption
     /// has them (`pacerResetCaption`): rounded up, the menu said "6 days" beside its "5 days".
-    static func roughly(_ seconds: TimeInterval) -> String {
+    public static func roughly(_ seconds: TimeInterval) -> String {
         if seconds < 2 * 3600 { return "\(max(5, Int((seconds / 300).rounded()) * 5)) min" }
         if seconds < 48 * 3600 { return "\(Int(seconds / 3600)) hr" }
         return "\(Int(seconds / 86400)) days"
@@ -265,7 +271,7 @@ public extension MenuBarWindowItem {
     }
 
     /// "5-hour", "weekly", "Fable": how the caption names it.
-    var captionName: String {
+    public var captionName: String {
         switch key {
         case RateLimitWindowName.fiveHour: "5-hour"
         case RateLimitWindowName.sevenDay: "weekly"
