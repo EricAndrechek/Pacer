@@ -668,13 +668,22 @@ fn a_kept_history_answers_only_of_the_series_it_was_made_of() {
 fn a_history_taken_on_says_what_one_made_then_says() {
     let length = 5 * HOUR;
     let (asked, other) = two_accounts();
+    taken_on_and_made(&asked, &other);
+    // And of limits given back early, which is known only later.
+    let asked = eventful("acme", 3, T0, length, 80);
+    let other = eventful("globex", 4, T0 + 2 * HOUR, length, 80);
+    taken_on_and_made(&asked, &other);
+}
+
+fn taken_on_and_made(asked: &[LimitReading], other: &[LimitReading]) {
+    let length = 5 * HOUR;
     let zone = Zone::fixed(60);
     // As a daemon has them: only what was read by then.
     let by = |now: i64| -> [Series; 2] {
         let before = |all: &[LimitReading]| -> Vec<LimitReading> {
             all.iter().filter(|it| it.at.0 <= now).cloned().collect()
         };
-        [series(&before(&asked)), series(&before(&other))]
+        [series(&before(asked)), series(&before(other))]
     };
     let made = T0 + 20 * length;
     let then = by(made);
@@ -867,4 +876,200 @@ fn four_in_five_moments_are_within_their_range() {
         .count();
     let share = held as f64 / given.len() as f64;
     assert!((0.75..=0.85).contains(&share), "{share}");
+}
+
+/// When each of `all` was stored: most as they were heard, a fifth up to 50 minutes later.
+/// And a twentieth have a twin heard at the same moment that says a little more.
+fn stored_late(all: &[LimitReading], seed: u64) -> Vec<(i64, LimitReading)> {
+    let mut dice = Dice(seed);
+    let mut out = vec![];
+    for one in all {
+        let mut put = |reading: LimitReading, dice: &mut Dice| {
+            let late = if dice.next() < 0.2 {
+                (dice.next() * 50.0 * MINUTE as f64) as i64
+            } else {
+                0
+            };
+            out.push((reading.at.0 + late, reading));
+        };
+        if dice.next() < 0.05 {
+            let mut twin = one.clone();
+            let more = one.amount.used_fraction().unwrap() + 0.01;
+            twin.amount = Amount::share(more.min(1.0));
+            twin.resets = one.resets.map(|resets| UtcMs(resets.0 + 3));
+            put(twin, &mut dice);
+        }
+        put(one.clone(), &mut dice);
+    }
+    out
+}
+
+/// What was stored by `now`, heard from `since` on.
+fn stored_by(stored: &[(i64, LimitReading)], now: i64, since: i64) -> Vec<LimitReading> {
+    let by = stored
+        .iter()
+        .filter(|(when, it)| *when <= now && it.at.0 >= since);
+    by.map(|(_, it)| it.clone()).collect()
+}
+
+/// As a daemon keeps them: each series read again from an hour back whenever something is
+/// stored, and forgetting what was heard before then, with a history taken on to where nothing
+/// can come late any more. Readings are stored up to 50 minutes after they were heard, some
+/// two at one moment, the moment of reset jitters, windows end between one time and the
+/// next, and one account began long after the others.
+#[test]
+fn a_series_taken_on_and_forgetting_says_what_one_made_of_everything_says() {
+    let length = 5 * HOUR;
+    let stored = [
+        stored_late(&eventful("acme", 11, T0, length, 70), 21),
+        stored_late(
+            &history("globex", 12, T0 + 2 * HOUR, length, 70, 12 * MINUTE),
+            22,
+        ),
+        stored_late(
+            &history("initech", 13, T0 + 30 * length, length, 38, 15 * MINUTE),
+            23,
+        ),
+    ];
+    let zone = Zone::fixed(60);
+    let settled = |now: i64| now - HOUR;
+    let start = T0 + 31 * length;
+    let mut kept: Vec<Series> = stored
+        .iter()
+        .map(|one| Series::of_keeping(stored_by(one, start, i64::MIN), UtcMs(settled(start))))
+        .map(Option::unwrap)
+        .collect();
+    let refs: Vec<&Series> = kept.iter().collect();
+    let mut history = History::new(&refs, length, &zone, UtcMs(settled(start)));
+    let (mut now, mut step, mut checked, mut said) = (start, 0, 0, 0);
+    while now < T0 + 68 * length {
+        let since = settled(now);
+        now += 37 * MINUTE;
+        for (series, one) in kept.iter_mut().zip(&stored) {
+            assert!(series.again(UtcMs(since), stored_by(one, now, since)));
+        }
+        let refs: Vec<&Series> = kept.iter().collect();
+        // Nothing heard before then is stored any more.
+        let walked = settled(now);
+        assert!(history.update(&refs, &zone, UtcMs(walked)), "at {now}");
+        step += 1;
+        if step % 5 == 0 {
+            let fresh: Vec<Series> = stored
+                .iter()
+                .map(|one| series(&stored_by(one, now, i64::MIN)))
+                .collect();
+            for (one, whole) in kept.iter().zip(&fresh) {
+                assert!(one.first_nth() > 0);
+                assert_eq!(one.windows(), &whole.windows()[one.first_nth()..]);
+                assert_eq!(one.length_ms(), whole.length_ms());
+                assert_eq!(one.last_heard(), whole.last_heard());
+                assert_eq!(one.mark(walked), whole.mark(walked));
+            }
+            let all: Vec<&Series> = fresh.iter().collect();
+            let made = History::new(&all, length, &zone, UtcMs(walked));
+            for asked in 0..all.len() {
+                // Of where it was taken on to, and later, as an ask has it.
+                for at in [walked, now] {
+                    let kept = history.forecast(&refs, asked, &zone, UtcMs(at));
+                    let fresh = made.forecast(&all, asked, &zone, UtcMs(at));
+                    assert_eq!(bits(&kept), bits(&fresh), "at {at}");
+                    said += usize::from(kept.is_some_and(|it| !it.answer.day_one));
+                }
+            }
+            assert_eq!(history.bytes(), made.bytes());
+            checked += 1;
+        }
+        drop(refs);
+        for series in &mut kept {
+            series.forget(UtcMs(walked));
+        }
+    }
+    assert!(checked >= 40, "{checked}");
+    assert!(said >= 100, "{said} said");
+}
+
+#[test]
+fn what_a_series_kept_and_forgetting_holds_stops_growing() {
+    let length = 5 * HOUR;
+    let all = history("acme", 9, T0, length, 800, 10 * MINUTE);
+    let first = all.iter().filter(|it| it.at.0 < T0 + DAY);
+    let mut kept = Series::of_keeping(first, UtcMs(T0 + DAY - HOUR)).unwrap();
+    let (mut now, mut held) = (T0 + DAY, vec![]);
+    while now < T0 + 800 * length {
+        let since = now - HOUR;
+        now += HOUR;
+        let new = all.iter().filter(|it| it.at.0 >= since && it.at.0 <= now);
+        assert!(kept.again(UtcMs(since), new));
+        kept.forget(UtcMs(now - HOUR));
+        held.push(kept.bytes());
+    }
+    let most = |some: &[usize]| some.iter().copied().max().unwrap();
+    let (early, late) = (most(&held[500..1000]), most(&held[held.len() - 500..]));
+    // As much after 800 windows as after 100, give or take a level or two: a few windows'.
+    assert!(late < early + early / 4 && late < 8_000, "{early} {late}");
+    let whole = series(&all);
+    assert!(late * 50 < whole.bytes(), "{late} of {}", whole.bytes());
+    assert_eq!(kept.windows(), &whole.windows()[kept.first_nth()..]);
+}
+
+#[test]
+fn a_series_reads_again_only_what_it_kept() {
+    let length = 5 * HOUR;
+    let all = history("acme", 3, T0, length, 20, 10 * MINUTE);
+    let half = T0 + 10 * length + HOUR;
+    let before: Vec<_> = all.iter().filter(|it| it.at.0 < half).cloned().collect();
+    // Made of all, it takes in only what comes after its newest.
+    let mut of = series(&before);
+    let newest = of.last_heard().unwrap();
+    assert_eq!(of.kept_from(), UtcMs(newest + 1));
+    let was = of.clone();
+    assert!(!of.again(UtcMs(newest), &all));
+    assert_eq!(of, was);
+    assert!(of.again(UtcMs(newest + 1), &all));
+    assert_eq!(of.windows(), series(&all).windows());
+    // Kept from a moment, it reads again from then on, and once it forgot, from then on only.
+    let mut kept = Series::of_keeping(&before, UtcMs(half - 2 * HOUR)).unwrap();
+    assert!(!kept.again(UtcMs(half - 3 * HOUR), &all));
+    assert!(kept.again(UtcMs(half - 2 * HOUR), &all));
+    assert_eq!(kept.windows(), series(&all).windows());
+    kept.forget(UtcMs(T0 + 15 * length));
+    assert_eq!(kept.kept_from(), UtcMs(T0 + 15 * length));
+    assert!(!kept.again(UtcMs(half), &all));
+    let whole = series(&all);
+    assert_eq!(kept.windows(), &whole.windows()[kept.first_nth()..]);
+    assert_eq!(kept.first_nth(), 14);
+    // Where nothing is left that it can place, nothing changes.
+    let mut alone = Series::of_keeping(&all[..3], UtcMs(T0)).unwrap();
+    let was = alone.clone();
+    assert!(!alone.again(UtcMs(T0), &[] as &[LimitReading]));
+    assert_eq!(alone, was);
+}
+
+#[test]
+fn a_history_of_what_was_forgotten_answers_nothing() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    let zone = Zone::utc();
+    let (mut a, b) = (series(&asked), series(&other));
+    let now = UtcMs(T0 + 50 * length + length / 3);
+    let mut kept = History::new(&[&a, &b], length, &zone, now);
+    assert_eq!(kept.at(), now);
+    let said = kept.forecast(&[&a, &b], 0, &zone, now);
+    assert!(said.is_some());
+    // Up to where it was taken on, it answers as before.
+    a.forget(now);
+    assert_eq!(bits(&kept.forecast(&[&a, &b], 0, &zone, now)), bits(&said));
+    let later = UtcMs(now.0 + 10 * MINUTE);
+    assert!(kept.update(&[&a, &b], &zone, later));
+    // Made of it, nothing; nor a replay.
+    assert_eq!(
+        History::new(&[&a, &b], length, &zone, later).forecast(&[&a, &b], 0, &zone, later),
+        None
+    );
+    assert_eq!(forecast(&a, std::slice::from_ref(&b), &zone, later), None);
+    assert!(replay(&[a.clone(), b.clone()], &zone).0.is_empty());
+    // Forgotten past where it was taken on to, it holds no longer.
+    a.forget(UtcMs(later.0 + 3 * length));
+    assert!(!kept.holds(&[&a, &b], later));
+    assert!(!kept.update(&[&a, &b], &zone, UtcMs(later.0 + 3 * length)));
 }

@@ -3,6 +3,13 @@
 //! What is believed of a reading depends only on those before it. So a window, its levels and
 //! its end come out the same from a history that goes on after some moment as from one that
 //! stops there, as far as that moment: the answers can be asked of any time in the past.
+//!
+//! The same is why a series can be taken on: what was read after some moment is read on from
+//! where reading stopped there, and comes out as if everything had been read at once. And why
+//! it can forget: a window over before what can still be read again cannot change, so a
+//! [`crate::History`] that has walked past it needs no more of it than that it was there.
+
+use std::cmp::Ordering;
 
 use pacer_domain::{LimitReading, UtcMs, WindowKind, same_cycle};
 
@@ -17,6 +24,45 @@ const NOISE: f64 = 2.0;
 /// later window, for this long, that window began before this one was due to end: one reading
 /// that says so may be a stray.
 const SURE_MS: i64 = 10 * MINUTE_MS;
+
+/// What a reading says, as far as a series reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Said {
+    at: i64,
+    resets: Option<i64>,
+    undated: bool,
+    /// How long its window is, if it said.
+    length: Option<i64>,
+    percent: f64,
+}
+
+impl Said {
+    /// Nothing of a kind of limit that has no reset, or of a reading of no share.
+    fn of(reading: &LimitReading) -> Option<Self> {
+        if matches!(reading.kind, WindowKind::Continuous | WindowKind::None) {
+            return None;
+        }
+        let fraction = reading.amount.used_fraction()?;
+        Some(Self {
+            at: reading.at.0,
+            resets: reading.resets.map(|resets| resets.0),
+            undated: reading.undated,
+            length: reading.length_ms.filter(|length| *length > 0),
+            percent: fraction * 100.0,
+        })
+    }
+
+    /// The same readings give the same windows, in whatever order they came.
+    fn order(&self, other: &Self) -> Ordering {
+        let order = (self.at, self.resets, self.undated, self.length).cmp(&(
+            other.at,
+            other.resets,
+            other.undated,
+            other.length,
+        ));
+        order.then_with(|| self.percent.total_cmp(&other.percent))
+    }
+}
 
 /// What a reading says, as far as a forecast needs it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,10 +81,39 @@ struct Point {
 pub struct Series {
     /// As its newest reading had it: what it is named by, never what a forecast goes by.
     length_ms: i64,
+    /// Those it did not forget, and the open one, if any: of the place `forgot.count` on
+    /// among all of them.
     windows: Vec<Window>,
     /// When the oldest and the newest readings were heard.
     first_heard: i64,
     last_heard: i64,
+    forgot: Forgot,
+    /// The readings heard from this moment on are kept, and can be read again.
+    from: i64,
+    /// How far reading got with those heard before then.
+    base: Reader,
+    /// Those heard since, in the order they are read.
+    held: Vec<Said>,
+}
+
+/// The windows that were forgotten, and what is still known of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Forgot {
+    count: usize,
+    /// The last of them as it ended: when it reset, when it ended, and its level then.
+    last: Option<(i64, i64, u64)>,
+    /// Every window over before this was forgotten.
+    until: i64,
+}
+
+impl Default for Forgot {
+    fn default() -> Self {
+        Self {
+            count: 0,
+            last: None,
+            until: i64::MIN,
+        }
+    }
 }
 
 impl Series {
@@ -49,53 +124,151 @@ impl Series {
     /// long the window is has the length of the last one before it that did, and a reading of a
     /// kind of limit that has no reset says nothing of any window. So what comes later never
     /// changes the windows before it.
+    ///
+    /// What is heard after the newest of them can be [taken in](Self::again) later.
     pub fn of<'a>(readings: impl IntoIterator<Item = &'a LimitReading>) -> Option<Self> {
-        let mut said = vec![];
-        for reading in readings {
-            if matches!(reading.kind, WindowKind::Continuous | WindowKind::None) {
-                continue;
+        let said = sorted(readings.into_iter().filter_map(Said::of));
+        let from = said
+            .last()
+            .map_or(i64::MIN, |last| last.at.saturating_add(1));
+        Self::made(said, from)
+    }
+
+    /// As [`of`](Self::of), keeping what was heard from `from` on: what was read again from then
+    /// on can [be taken in](Self::again) in its place.
+    pub fn of_keeping<R: std::borrow::Borrow<LimitReading>>(
+        readings: impl IntoIterator<Item = R>,
+        from: UtcMs,
+    ) -> Option<Self> {
+        let said = readings.into_iter().filter_map(|it| Said::of(it.borrow()));
+        Self::made(sorted(said), from.0)
+    }
+
+    fn made(mut said: Vec<Said>, from: i64) -> Option<Self> {
+        let held = said.split_off(said.partition_point(|it| it.at < from));
+        let mut base = Reader::default();
+        let mut windows = vec![];
+        for one in &said {
+            windows.extend(base.read(one));
+        }
+        drop(said);
+        let mut series = Self {
+            length_ms: 0,
+            windows,
+            first_heard: 0,
+            last_heard: 0,
+            forgot: Forgot::default(),
+            from,
+            base,
+            held,
+        };
+        let windows = series.read_on(&series.held)?;
+        series.take(windows);
+        Some(series)
+    }
+
+    /// Takes in what was heard from `since` on, in place of what it had of then: what is new,
+    /// what was stored late, and what was stored again, as a better copy of a reading. As if it
+    /// had been made of all of them at once: what came before `since` is what it was.
+    ///
+    /// False, and nothing changed, where it did not keep that much ([`Self::kept_from`]), or
+    /// where nothing would be left that it can place.
+    pub fn again<R: std::borrow::Borrow<LimitReading>>(
+        &mut self,
+        since: UtcMs,
+        readings: impl IntoIterator<Item = R>,
+    ) -> bool {
+        if since.0 < self.from {
+            return false;
+        }
+        let said = readings.into_iter().filter_map(|it| Said::of(it.borrow()));
+        let new = sorted(said.filter(|it| it.at >= since.0));
+        let kept = self.held.partition_point(|it| it.at < since.0);
+        let mut held = Vec::with_capacity(kept + new.len());
+        held.extend_from_slice(&self.held[..kept]);
+        held.extend(new);
+        let Some(windows) = self.read_on(&held) else {
+            return false;
+        };
+        self.held = held;
+        self.take(windows);
+        true
+    }
+
+    /// From when on what was heard can be [read again](Self::again).
+    pub fn kept_from(&self) -> UtcMs {
+        UtcMs(self.from)
+    }
+
+    /// Forgets what was heard before `until`, and the windows over by then, but what tells it
+    /// from another series: how many they were, and the last as it ended. From then on, what
+    /// was heard can be read again only from `until` on, and what it holds stops growing: no
+    /// more than the windows not over by then, and the readings heard since.
+    ///
+    /// A [`crate::History`] of it that was walked to `until` or later needs nothing more of
+    /// them, and is taken on as before. Only one of a series that forgot nothing can be made,
+    /// and one walked to less than `until` holds no longer: both answer nothing.
+    pub fn forget(&mut self, until: UtcMs) {
+        let until = until.0;
+        // Nothing heard before then is read again.
+        if until > self.from {
+            let read = self.held.partition_point(|it| it.at < until);
+            for one in self.held.drain(..read) {
+                // Ended in the windows already.
+                let _ = self.base.read(&one);
             }
-            let Some(fraction) = reading.amount.used_fraction() else {
-                continue;
-            };
-            let length = reading.length_ms.filter(|length| *length > 0);
-            let resets = reading.resets.map(|resets| resets.0);
-            said.push((
-                reading.at.0,
-                resets,
-                reading.undated,
-                length,
-                fraction * 100.0,
-            ));
+            self.from = until;
         }
-        // The same readings give the same windows, in whatever order they came.
-        said.sort_by(|a, b| {
-            let order = (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3));
-            order.then_with(|| a.4.total_cmp(&b.4))
-        });
-        let mut points = vec![];
-        let mut length = None;
-        for (at, resets, undated, said_length, percent) in said {
-            length = said_length.or(length);
-            // Before anybody said how long its windows are, none of them can be placed.
-            let Some(length_ms) = length else {
-                continue;
-            };
-            points.push(Point {
-                at,
-                percent,
-                resets,
-                undated,
-                length_ms,
-            });
+        // Over before anything that can be read again, and so as it will stay: a window that
+        // was over then ended at its reset or when the next began, both before.
+        let over = self.windows.partition_point(|window| window.end < until);
+        if over > 0 {
+            let last = &self.windows[over - 1];
+            self.forgot.last = Some((last.resets, last.end, last.last().to_bits()));
+            self.forgot.count += over;
+            self.windows.drain(..over);
         }
-        let (first, last) = (points.first()?, points.last()?);
-        Some(Self {
-            length_ms: last.length_ms,
-            first_heard: first.at,
-            last_heard: last.at,
-            windows: windows(&points),
-        })
+        self.forgot.until = self.forgot.until.max(until);
+        self.windows.shrink_to_fit();
+        self.held.shrink_to_fit();
+    }
+
+    /// Whether it forgot any window.
+    pub(crate) fn forgot_any(&self) -> bool {
+        self.forgot.count > 0
+    }
+
+    /// The windows from what is kept of the reading before `from` on, with `held` read after.
+    /// Nothing where it would have no reading that it can place.
+    fn read_on(&self, held: &[Said]) -> Option<Read> {
+        let mut reader = self.base.clone();
+        let mut ended = vec![];
+        for one in held {
+            if let Some(window) = reader.read(one) {
+                // Its place among all the windows.
+                if reader.count > self.forgot.count {
+                    ended.push(window);
+                }
+            }
+        }
+        reader.first?;
+        Some(Read { reader, ended })
+    }
+
+    fn take(&mut self, read: Read) {
+        let Read { reader, ended } = read;
+        // Those that ended before what was read again stay as they were.
+        let before = self.base.count.saturating_sub(self.forgot.count);
+        self.windows.truncate(before);
+        self.windows.extend(ended);
+        let open = reader
+            .open
+            .as_ref()
+            .filter(|_| reader.count >= self.forgot.count);
+        self.windows.extend(open.map(|open| open.window.clone()));
+        if let (Some(first), Some((last, length_ms))) = (reader.first, reader.last) {
+            (self.first_heard, self.last_heard, self.length_ms) = (first, last, length_ms);
+        }
     }
 
     pub fn length_ms(&self) -> i64 {
@@ -107,22 +280,33 @@ impl Series {
     }
 
     /// What tells it from another series at `at`: when it was first heard, and how many of its
-    /// windows were over by then, the last of them as it ended.
+    /// windows were over by then, the last of them as it ended. Of a moment before what it
+    /// forgot, nothing that another has.
     pub(crate) fn mark(&self, at: i64) -> Mark {
+        if at < self.forgot.until {
+            return Mark::UNKNOWN;
+        }
         let ended = self.windows.partition_point(|window| window.end <= at);
-        let last = ended.checked_sub(1).map(|last| {
-            let window = &self.windows[last];
-            (window.resets, window.end, window.last().to_bits())
-        });
+        let last = match ended.checked_sub(1) {
+            Some(last) => {
+                let window = &self.windows[last];
+                Some((window.resets, window.end, window.last().to_bits()))
+            }
+            None => self.forgot.last,
+        };
         Mark {
             first_heard: self.first_heard,
-            ended,
+            ended: self.forgot.count + ended,
             last,
         }
     }
 
-    /// Whether a window `length_ms` long ended after `after`, by `until`.
+    /// Whether a window `length_ms` long ended after `after`, by `until`. Where it forgot what
+    /// ended then, as if one had.
     pub(crate) fn ended_between(&self, length_ms: i64, after: i64, until: i64) -> bool {
+        if after < self.forgot.until && until >= after {
+            return true;
+        }
         let from = self.windows.partition_point(|window| window.end <= after);
         self.windows[from..]
             .iter()
@@ -130,23 +314,54 @@ impl Series {
             .any(|window| window.length_ms == length_ms)
     }
 
+    /// Those it did not forget, and the open one: the first is the [`Self::first_nth`] of all.
     pub(crate) fn windows(&self) -> &[Window] {
         &self.windows
     }
 
-    /// The window that is open at `now`, if one is.
+    /// The place among all its windows of the first of [`Self::windows`].
+    pub(crate) fn first_nth(&self) -> usize {
+        self.forgot.count
+    }
+
+    /// The window that is open at `now`, if one is. Nothing of a moment before what it forgot.
     pub(crate) fn open_at(&self, now: i64) -> Option<&Window> {
+        if now < self.forgot.until {
+            return None;
+        }
         // Windows follow each other, so only the last one begun by then can be open.
         let begun = self.windows.partition_point(|window| window.first() <= now);
         let window = &self.windows[begun.checked_sub(1)?];
         (window.end > now).then_some(window)
     }
 
-    /// What its windows take, for whoever weighs it.
-    pub(crate) fn bytes(&self) -> usize {
-        let levels: usize = self.windows.iter().map(|it| it.levels.len()).sum();
-        self.windows.len() * size_of::<Window>() + levels * size_of::<(i64, f64)>()
+    /// What it takes, in bytes: its windows, and what it keeps to read again.
+    pub fn bytes(&self) -> usize {
+        let windows: usize = self.windows.iter().map(Window::bytes).sum();
+        let base = self
+            .base
+            .open
+            .as_ref()
+            .map_or(0, |open| open.window.bytes());
+        size_of::<Self>()
+            + windows
+            + (self.windows.capacity() - self.windows.len()) * size_of::<Window>()
+            + base
+            + self.held.capacity() * size_of::<Said>()
     }
+}
+
+fn sorted(said: impl Iterator<Item = Said>) -> Vec<Said> {
+    let mut said: Vec<Said> = said.collect();
+    said.sort_by(Said::order);
+    said
+}
+
+/// What reading on gave: where it got, and the windows that ended meanwhile and were not
+/// forgotten.
+struct Read {
+    reader: Reader,
+    ended: Vec<Window>,
 }
 
 /// See [`Series::mark`].
@@ -155,6 +370,15 @@ pub(crate) struct Mark {
     first_heard: i64,
     ended: usize,
     last: Option<(i64, i64, u64)>,
+}
+
+impl Mark {
+    /// What no series has.
+    const UNKNOWN: Self = Self {
+        first_heard: i64::MIN,
+        ended: usize::MAX,
+        last: None,
+    };
 }
 
 /// One window of one limit, as its readings told it.
@@ -198,9 +422,92 @@ impl Window {
     pub fn last(&self) -> f64 {
         self.levels.last().map_or(0.0, |(_, level)| *level)
     }
+
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.levels.capacity() * size_of::<(i64, f64)>()
+    }
+}
+
+/// How far reading got: what it goes on from with the next reading.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Reader {
+    /// How long windows are, as the newest reading that said so had it.
+    length: Option<i64>,
+    /// When the first reading that could be placed was heard, and the newest with its length.
+    first: Option<i64>,
+    last: Option<(i64, i64)>,
+    /// Of the last window that ended: when it resets, and how long it is.
+    ended: Option<(i64, i64)>,
+    /// How many ended.
+    count: usize,
+    open: Option<Open>,
+}
+
+impl Reader {
+    /// Reads one more, after those read so far in the order of [`Said::order`]. The window that
+    /// ended with it, if one did: one at most.
+    fn read(&mut self, said: &Said) -> Option<Window> {
+        self.length = said.length.or(self.length);
+        // Before anybody said how long its windows are, none of them can be placed.
+        let length_ms = self.length?;
+        self.first.get_or_insert(said.at);
+        self.last = Some((said.at, length_ms));
+        let point = Point {
+            at: said.at,
+            percent: said.percent,
+            resets: said.resets,
+            undated: said.undated,
+            length_ms,
+        };
+        // Over when it was heard: it says nothing of what is open.
+        if point.resets.is_some_and(|resets| resets <= point.at) {
+            return None;
+        }
+        let mut ended = None;
+        if let Some(reading) = self.open.as_mut() {
+            let (cycle, length_ms) = (reading.window.resets, reading.window.length_ms);
+            if point.at < cycle {
+                let resets = point.resets.map(UtcMs);
+                if same_cycle(resets, UtcMs(cycle), length_ms) {
+                    reading.take(&point);
+                } else if let Some(next) = point.resets.filter(|next| *next > cycle)
+                    && !point.undated
+                    && let Some((resets, level)) = reading.later(&point, next)
+                {
+                    // The next window began before this one was due to end: from now on, as
+                    // only now is it sure.
+                    let begun = Open::new(&point, point.at, level, resets);
+                    let mut over = std::mem::replace(reading, begun);
+                    over.window.end = point.at;
+                    return Some(self.ended(over.window));
+                }
+                // Else of a window before it, or one that has no date says of the next.
+                return None;
+            }
+            ended = self.open.take().map(|over| self.ended(over.window));
+        }
+        let Some(resets) = point.resets else {
+            return ended; // nothing is open: a window that is used begins
+        };
+        // Told late of the one that just ended.
+        let late = self.ended.is_some_and(|(last, length_ms)| {
+            same_cycle(Some(UtcMs(resets)), UtcMs(last), length_ms)
+        });
+        if !late {
+            self.open = Some(Open::new(&point, point.at, point.percent, resets));
+        }
+        ended
+    }
+
+    fn ended(&mut self, window: Window) -> Window {
+        self.ended = Some((window.resets, window.length_ms));
+        self.count += 1;
+        window
+    }
 }
 
 /// The window being read, and what may say that it fell, or that the next one began.
+#[derive(Debug, Clone, PartialEq)]
 struct Open {
     window: Window,
     /// Lower than the level since then, and the highest since.
@@ -281,52 +588,4 @@ impl Open {
     fn set(&mut self, at: i64, level: f64) {
         self.window.levels.push((at, level));
     }
-}
-
-fn windows(points: &[Point]) -> Vec<Window> {
-    let mut done: Vec<Window> = vec![];
-    let mut open: Option<Open> = None;
-    for point in points {
-        // Over when it was heard: it says nothing of what is open.
-        if point.resets.is_some_and(|resets| resets <= point.at) {
-            continue;
-        }
-        if let Some(reading) = open.as_mut() {
-            let (cycle, length_ms) = (reading.window.resets, reading.window.length_ms);
-            if point.at < cycle {
-                let resets = point.resets.map(UtcMs);
-                if same_cycle(resets, UtcMs(cycle), length_ms) {
-                    reading.take(point);
-                } else if let Some(next) = point.resets.filter(|next| *next > cycle)
-                    && !point.undated
-                    && let Some((resets, level)) = reading.later(point, next)
-                {
-                    // The next window began before this one was due to end: from now on, as
-                    // only now is it sure.
-                    let begun = Open::new(point, point.at, level, resets);
-                    let mut ended = std::mem::replace(reading, begun);
-                    ended.window.end = point.at;
-                    done.push(ended.window);
-                }
-                // Else of a window before it, or one that has no date says of the next.
-                continue;
-            }
-            if let Some(ended) = open.take() {
-                done.push(ended.window);
-            }
-        }
-        let Some(resets) = point.resets else {
-            continue; // nothing is open: a window that is used begins
-        };
-        // Told late of the one that just ended.
-        let late = done.last().is_some_and(|last| {
-            let resets = Some(UtcMs(resets));
-            same_cycle(resets, UtcMs(last.resets), last.length_ms)
-        });
-        if !late {
-            open = Some(Open::new(point, point.at, point.percent, resets));
-        }
-    }
-    done.extend(open.map(|open| open.window));
-    done
 }

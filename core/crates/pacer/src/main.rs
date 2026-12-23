@@ -10,6 +10,7 @@ mod clock;
 mod config;
 mod daemon;
 mod doctor;
+mod foresight;
 mod gate;
 mod import;
 mod imported;

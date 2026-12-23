@@ -222,3 +222,103 @@ fn a_reset_early_is_the_same_from_what_was_kept() {
         assert_eq!(kept, serde_json::json!(expected), "step {nth}");
     }
 }
+
+/// A forecast reads the limits again when they changed, and not when only use did.
+#[test]
+fn where_the_limits_last_changed_is_known() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let from = || world.keep.limits_from(&world.store).unwrap();
+    let revision = || world.store.revision().unwrap();
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let limits = from();
+    assert_eq!(limits, revision());
+    world.store([request("r1", 1, "s1")]);
+    assert!(revision() > limits);
+    assert_eq!(from(), limits);
+    world.store([reading("acme", 3, 30)]);
+    assert_eq!(from(), revision());
+    // A setting names, and changes no reading.
+    let limits = from();
+    let news = News {
+        from: revision(),
+        to: revision(),
+        topics: [Topic::Settings].into(),
+        ..News::default()
+    };
+    world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    assert_eq!(from(), limits);
+    // What another process wrote can be anything.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![request("r2", 1, "s1")],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    assert_eq!(from(), revision());
+}
+
+/// Whoever forecasts hears when each reading stored was heard, and the earliest there is where
+/// any reading may have changed.
+#[test]
+fn the_forecasts_hear_how_far_back_the_readings_changed() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let set = std::sync::Arc::new(pacer_ports::testing::SetForecasts::default());
+    world
+        .keep
+        .forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    // That link has every reading of the session another account's.
+    assert_eq!(set.heard_of(), [UtcMs(i64::MIN)]);
+    world.store([request("r1", 1, "s1")]);
+    assert_eq!(set.heard_of().len(), 1);
+    world.store([reading("acme", 3, 30), reading("acme", 5, 25)]);
+    assert_eq!(set.heard_of()[1], UtcMs(NOW - 5 * 60_000));
+    let news = News {
+        from: Revision(0),
+        to: world.store.revision().unwrap(),
+        ..News::default()
+    };
+    world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    assert_eq!(set.heard_of()[2], UtcMs(i64::MIN));
+}
+
+/// Another process stores old readings, and an answer looks at the store before the daemon
+/// next takes something in: the forecasts are told to read everything again all the same.
+#[test]
+fn the_forecasts_hear_of_another_writer_also_where_an_answer_saw_it_first() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let set = std::sync::Arc::new(pacer_ports::testing::SetForecasts::default());
+    world
+        .keep
+        .forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    world.store([reading("acme", 3, 30)]);
+    let before = set.heard_of();
+    // Another process (say `pacer import mac-store`) writes readings of long ago.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![reading("acme", 60 * 24 * 30, 10)],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    // The menu bar asks for /v1/limits first (or the forecast route itself does).
+    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    // Then the daemon takes in something of its own.
+    world.store([reading("acme", 1, 31)]);
+    let after = set.heard_of();
+    assert!(
+        after[before.len()..].contains(&UtcMs(i64::MIN)),
+        "the forecasts never heard that anything may have changed: {after:?}"
+    );
+}

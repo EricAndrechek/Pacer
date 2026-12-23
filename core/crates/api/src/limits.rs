@@ -1,5 +1,5 @@
-//! `/v1/limits`: how full the limits of every account are, and `/v1/limits/cycles`: how full
-//! they became.
+//! `/v1/limits`: how full the limits of every account are, `/v1/limits/cycles`: how full
+//! they became, and `/v1/limits/forecast`: how full they will likely be at their resets.
 
 use serde::Serialize;
 
@@ -68,4 +68,58 @@ impl CyclesOfOne {
         self.over90 += u64::from(highest >= 90.0);
         self.full += u64::from(highest >= 100.0);
     }
+}
+
+/// Where each limit that is open now will likely stand when it resets.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitForecasts {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    /// By account as in `/v1/accounts`, and then by window.
+    pub forecasts: Vec<ForecastOfOne>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForecastOfOne {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Its identity in `/v1/limits`.
+    pub window: String,
+    /// As in `/v1/limits`.
+    pub used_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Moment>,
+    /// Where it will likely stand at `resetsAt`, to a tenth of a percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at_reset_percent: Option<f64>,
+    /// Four in five of the earlier forecasts at this share of a window were within theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_percent: Option<f64>,
+    /// Which rule said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Why nothing is said, where nothing is: `building`, `notRead`, `early`, `firstWindow`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+}
+
+impl LimitForecasts {
+    pub fn new(now: Moment, revision: u64, forecasts: Vec<ForecastOfOne>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            revision,
+            forecasts,
+        }
+    }
+}
+
+/// A forecast in percent, to a tenth: more would claim more than it knows.
+pub fn tenth(percent: f64) -> f64 {
+    (percent * 10.0).round() / 10.0
 }

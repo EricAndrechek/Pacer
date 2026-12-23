@@ -154,23 +154,37 @@ pub fn forecast(asked: &Series, others: &[Series], zone: &Zone, now: UtcMs) -> O
 /// It keeps only what an answer can still look at, so what it holds stops growing once each
 /// limit has that many windows behind it: measured on 2026-12-22, 0.5 MB for the 5-hour
 /// limits of six accounts' last few months, and 1 MB after two years of six used day and
-/// night (47 MB when it kept everything).
+/// night (47 MB when it kept everything). Nor does it need the windows it walked past again:
+/// whoever keeps one can have the series [forget](Series::forget) them, up to [`Self::at`].
 pub struct History {
     walk: Walk,
     /// Of each series, as it was when last walked.
     marks: Vec<Mark>,
+    /// Made of series that forgot nothing: else it answers nothing.
+    of_all: bool,
 }
 
 impl History {
     /// Of `series` up to `now`, for windows `length_ms` long: those of other lengths are left
-    /// out.
+    /// out. Of a series that [forgot](Series::forget) windows, one that answers nothing, as
+    /// what it forgot is what this is made of.
     pub fn new(series: &[&Series], length_ms: i64, zone: &Zone, now: UtcMs) -> Self {
+        let of_all = !series.iter().any(|one| one.forgot_any());
         let mut walk = Walk::new(series.len(), length_ms);
-        walk.to(series, zone, now.0);
+        if of_all {
+            walk.to(series, zone, now.0);
+        }
         Self {
             marks: marks(series, walk.until()),
             walk,
+            of_all,
         }
+    }
+
+    /// When it is of: when it was made, or the last time it was taken on to. The series it is
+    /// of may forget what was over by then.
+    pub fn at(&self) -> UtcMs {
+        UtcMs(self.walk.until())
     }
 
     /// Whether it answers at `now`, for the same `series` with whatever was read since: they
@@ -178,6 +192,7 @@ impl History {
     pub fn holds(&self, series: &[&Series], now: UtcMs) -> bool {
         let (made, length_ms) = (self.walk.until(), self.walk.table.length_ms());
         now.0 >= made
+            && self.of_all
             && self.is_of(series)
             && !series
                 .iter()
@@ -187,7 +202,7 @@ impl History {
     /// Takes it on to `now`, as if it had been made then: only what happened since is walked.
     /// False, and nothing changed, for other series or a `now` before it was made.
     pub fn update(&mut self, series: &[&Series], zone: &Zone, now: UtcMs) -> bool {
-        if now.0 < self.walk.until() || !self.is_of(series) {
+        if now.0 < self.walk.until() || !self.of_all || !self.is_of(series) {
             return false;
         }
         self.walk.to(series, zone, now.0);
@@ -259,10 +274,14 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
 /// Every moment of every finished window of `series`, the same limit of a person's accounts,
 /// and what each rule said then from what was known then. Windows not as long as the newest
 /// of the first are left out. Also what the windows and the table took in the end, in bytes.
+/// Nothing of series that [forgot](Series::forget) any window.
 pub fn replay(series: &[Series], zone: &Zone) -> (Vec<Moment>, usize) {
     let Some(length_ms) = series.first().map(Series::length_ms) else {
         return (vec![], 0);
     };
+    if series.iter().any(Series::forgot_any) {
+        return (vec![], 0);
+    }
     let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
     let mut walk = Walk::new(all.len(), length_ms);

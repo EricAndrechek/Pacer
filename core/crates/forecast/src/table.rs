@@ -302,6 +302,7 @@ struct Waiting {
     grid: usize,
     now: Now,
     answer: Answer,
+    /// Said once its window is over.
     fell_later: bool,
 }
 
@@ -341,9 +342,11 @@ impl Walk {
         let mut events: Vec<(i64, u8, usize, usize, usize)> = vec![];
         for (place, one) in series.iter().enumerate() {
             let windows = one.windows();
-            // What was over by then has nothing more to say.
+            // What was over by then has nothing more to say, and may be forgotten.
             let open = windows.partition_point(|window| window.end <= from);
             for (nth, window) in windows.iter().enumerate().skip(open) {
+                // Its place among all the windows of its limit, forgotten or not.
+                let nth = one.first_nth() + nth;
                 if window.first() > until {
                     break;
                 }
@@ -365,7 +368,8 @@ impl Walk {
         events.sort_unstable();
         let mut moments = vec![];
         for (at, kind, place, nth, grid) in events {
-            let window = &series[place].windows()[nth];
+            let one = series[place];
+            let window = &one.windows()[nth - one.first_nth()];
             if kind == 1 {
                 if let Some(now) = Now::of(window, at, length_ms, zone) {
                     let answer = rules::answer(&self.table, place, &now);
@@ -373,12 +377,17 @@ impl Walk {
                         grid,
                         now,
                         answer,
-                        fell_later: window.fell.is_some_and(|fell| fell > at),
+                        fell_later: false,
                     });
                 }
                 continue;
             }
-            let waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
+            let mut waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
+            // Only once it is over: when this was walked, a fall later in the window may not
+            // have been heard yet, and a history taken on would say otherwise than one made.
+            for one in &mut waits {
+                one.fell_later = window.fell.is_some_and(|fell| fell > one.now.at);
+            }
             let snaps = std::array::from_fn(|before| {
                 let share = (before + 1) as f64 / GRID as f64;
                 let at = window.start + (share * length_ms as f64) as i64;
