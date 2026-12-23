@@ -38,7 +38,8 @@ pub use asked::{
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
 pub use limits::{
-    AllLimits, CyclesOfOne, ForecastOfOne, LimitCycles, LimitForecasts, LimitsOfOne, tenth,
+    AllLimits, CyclesOfOne, ForecastOfOne, LimitCycles, LimitForecastCompared, LimitForecasts,
+    LimitsOfOne, RuleCompared, tenth,
 };
 pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};

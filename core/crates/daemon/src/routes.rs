@@ -6,13 +6,13 @@ use pacer_api::{PROMETHEUS, SETTING, STORE, to_json};
 use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
-use crate::answers::{Answers, Whose};
+use crate::answers::{Answers, Compare, Whose};
 
 pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 15] = [
+pub const FROM_THE_STORE: [&str; 16] = [
     "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
@@ -22,6 +22,7 @@ pub const FROM_THE_STORE: [&str; 15] = [
     "/v1/limits/history",
     "/v1/limits/cycles",
     "/v1/limits/forecast",
+    "/v1/limits/forecast/compare",
     "/v1/usage/daily",
     "/v1/usage/models",
     "/v1/usage/compared",
@@ -159,6 +160,17 @@ fn answer(
         }
         "/v1/limits/cycles" => Reply::json(&answers.limit_cycles(whose()?.as_ref())?),
         "/v1/limits/forecast" => Reply::json(&answers.limit_forecasts(whose()?.as_ref())?),
+        "/v1/limits/forecast/compare" => match given("window").filter(|it| !it.is_empty()) {
+            None => Reply::text(400, "Pass ?window=<a window of /v1/limits>&account=<id>\n"),
+            Some(window) => match answers.limit_forecast_compared(whose()?.as_ref(), window)? {
+                Compare::One(answer) => Reply::json(&answer),
+                Compare::NoSuchLimit => Reply::text(404, "No such limit in /v1/limits\n"),
+                Compare::OfSeveral => Reply::text(
+                    400,
+                    "More than one account has that window: pass ?account=<id> too\n",
+                ),
+            },
+        },
         "/v1/usage/daily" => Reply::json(&answers.daily(number("days"), whose()?.as_ref())?),
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
         "/v1/usage/compared" => Reply::json(&answers.compared(whose()?.as_ref())?),
