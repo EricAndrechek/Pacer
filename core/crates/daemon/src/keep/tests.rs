@@ -20,12 +20,6 @@ struct World {
 impl World {
     /// The daemon stores `facts` and hears of it.
     fn store(&self, facts: impl IntoIterator<Item = Fact>) {
-        self.store_then(facts, || {});
-    }
-
-    /// The daemon stores `facts`, `between` happens, and the daemon hears of it.
-    fn store_then(&self, facts: impl IntoIterator<Item = Fact>, between: impl FnOnce()) {
-        let _writing = self.keep.writing();
         let facts: Vec<_> = facts.into_iter().collect();
         let used = facts.iter().filter(|it| matches!(it, Fact::Request(_)));
         let oldest = used.map(Fact::at).min();
@@ -46,8 +40,6 @@ impl World {
         let from = self.store.revision().unwrap();
         let mut ledger = self.store.writer(WriterRole::Daemon).unwrap();
         let changes = ledger.apply(batch, &FlatRules::default()).unwrap();
-        drop(ledger);
-        between();
         let news = News {
             from,
             to: changes.revision,
@@ -329,81 +321,4 @@ fn the_forecasts_hear_of_another_writer_also_where_an_answer_saw_it_first() {
         after[before.len()..].contains(&UtcMs(i64::MIN)),
         "the forecasts never heard that anything may have changed: {after:?}"
     );
-}
-
-fn told_of_forecasts() -> (World, std::sync::Arc<pacer_ports::testing::SetForecasts>) {
-    let world = World {
-        store: MemoryStore::with_id(WriterId::new("w1")),
-        keep: Keep::default(),
-    };
-    let set = std::sync::Arc::new(pacer_ports::testing::SetForecasts::default());
-    world
-        .keep
-        .forecast_with(Box::new(std::sync::Arc::clone(&set)));
-    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
-    world.store([reading("acme", 7, 25)]);
-    (world, set)
-}
-
-/// An answer looks at the store after the daemon wrote and before it told of it: that is not
-/// taken for another process, and the forecasts read only what was new, as they would have.
-#[test]
-fn an_answer_that_finds_what_the_daemon_wrote_first_has_nothing_read_again() {
-    let (world, set) = told_of_forecasts();
-    let before = set.heard_of();
-    world.store_then([reading("acme", 3, 30)], || {
-        let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
-    });
-    world.store_then([reading("acme", 2, 31)], || {
-        let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
-        let _ = world.keep.limits_from(&world.store).unwrap();
-    });
-    let after = &set.heard_of()[before.len()..];
-    let minutes = [3, 2].map(|it| UtcMs(NOW - it * 60_000));
-    assert_eq!(after, minutes);
-    // And what it answers is what is in the store.
-    let fresh = Keep::default();
-    assert_eq!(world.answers(&world.keep, NOW), world.answers(&fresh, NOW));
-}
-
-/// Another process writes while the daemon does, and an answer finds that first: the
-/// forecasts are told to read everything again, whichever came first.
-#[test]
-fn another_process_that_writes_while_the_daemon_does_is_heard_of() {
-    let other = |world: &World| {
-        let mut ledger = world.store.writer(WriterRole::Command).unwrap();
-        let batch = Batch {
-            facts: vec![reading("acme", 60 * 24 * 30, 10)],
-            ..Batch::default()
-        };
-        ledger.apply(batch, &FlatRules::default()).unwrap();
-    };
-    for first in [true, false] {
-        let (world, set) = told_of_forecasts();
-        let before = set.heard_of().len();
-        let writing = world.keep.writing();
-        if first {
-            other(&world);
-            let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
-            world.store([reading("acme", 3, 30)]);
-        } else {
-            world.store_then([reading("acme", 3, 30)], || {
-                other(&world);
-                let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
-            });
-        }
-        drop(writing);
-        let after = &set.heard_of()[before..];
-        assert!(after.contains(&UtcMs(i64::MIN)), "{first}: {after:?}");
-        let fresh = Keep::default();
-        assert_eq!(world.answers(&world.keep, NOW), world.answers(&fresh, NOW));
-    }
-    // Or nothing is told after it: once the daemon stops writing.
-    let (world, set) = told_of_forecasts();
-    let writing = world.keep.writing();
-    other(&world);
-    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
-    assert_ne!(set.heard_of().last(), Some(&UtcMs(i64::MIN)));
-    drop(writing);
-    assert_eq!(set.heard_of().last(), Some(&UtcMs(i64::MIN)));
 }

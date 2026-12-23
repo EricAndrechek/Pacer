@@ -171,7 +171,6 @@ impl<'a> Following<'a> {
     /// Only one thread writes, so what people set up is written here too, before all else.
     fn do_what_is_wanted(&self) {
         for wanted in self.hub.bell.take_wanted() {
-            let _writing = self.hub.writing();
             wanted(&self.with.engine, self.hub);
         }
     }
@@ -190,8 +189,6 @@ impl<'a> Following<'a> {
                 source.due = UtcMs(began.0 + ASK_AGAIN);
                 continue;
             }
-            let hub = self.hub;
-            let writing = hub.writing();
             let fresh = self.take_in(&self.sources[nth].alone, None);
             let is_complete = fresh.state == State::CaughtUp && is_whole(&fresh);
             let took = self.now().0 - began.0;
@@ -205,7 +202,6 @@ impl<'a> Following<'a> {
             source.empty_until = UtcMs(if is_empty { now.0 + SAY_AGAIN } else { now.0 });
             source.due = UtcMs(now.0 + source.next_look(&fresh.state, took));
             self.tell(&fresh);
-            drop(writing);
         }
         if self.sources.iter().all(|source| source.was_read) {
             self.hub.has_read_all();
@@ -238,8 +234,6 @@ impl<'a> Following<'a> {
             return;
         }
         let changed: Vec<_> = heard.changed.into_iter().collect();
-        let hub = self.hub;
-        let _writing = hub.writing();
         let fresh = self.take_in(self.with.agents, Some(&changed));
         match fresh.state {
             // It may have looked before this changed, or not have come to it.
@@ -264,8 +258,6 @@ impl<'a> Following<'a> {
     }
 
     fn look_at_folders(&mut self) {
-        let hub = self.hub;
-        let _writing = hub.writing();
         let fresh = self.take_in(self.with.agents, Some(&[]));
         if matches!(fresh.state, State::NotStored(_)) {
             self.folders_left = 0; // until something else is stored again
