@@ -104,6 +104,36 @@ struct Kept {
     filled: Filled,
     /// What the readings of each window said so far of a fall in it.
     watched: Watched,
+    /// How many are writing on the thread that writes ([`Keep::writing`]): kept whatever else
+    /// is dropped.
+    writing: u32,
+    /// Revisions that an answer found while the thread that writes was writing, before it told
+    /// what it wrote: from which, to which. It is told whether it wrote them all.
+    untold: Option<(Revision, Revision)>,
+}
+
+/// While it is held, the thread that writes is writing, and tells what it wrote before it lets
+/// go ([`Keep::hear`]). A revision that an answer finds meanwhile is most likely its own, and
+/// the forecasts are not told yet that anything may have changed: what it tells says. Where it
+/// told nothing of it, another process wrote, and they are told once this is let go.
+pub struct Writing<'a> {
+    keep: &'a Keep,
+}
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        let mut kept = self.keep.lock();
+        kept.writing = kept.writing.saturating_sub(1);
+        let untold = if kept.writing == 0 {
+            kept.untold.take()
+        } else {
+            None
+        };
+        drop(kept);
+        if let (Some(_), Some(forecasts)) = (untold, self.keep.forecasts()) {
+            forecasts.heard(UtcMs(i64::MIN));
+        }
+    }
 }
 
 impl Keep {
@@ -126,13 +156,27 @@ impl Keep {
         Ok(self.current(store)?.limits_from)
     }
 
+    /// Held by the thread that writes from before it writes until it told of it.
+    pub fn writing(&self) -> Writing<'_> {
+        self.lock().writing += 1;
+        Writing { keep: self }
+    }
+
     /// Drops what `news` makes wrong, and everything when another process wrote too.
     /// Says whether one did. `midnight` is when today began.
     pub fn hear(&self, news: &News, midnight: UtcMs) -> bool {
         let mut kept = self.lock();
-        let others = kept.revision != news.from;
+        // An answer found what came, and dropped what it made wrong: where that was this, no
+        // other process wrote.
+        let others = match kept.untold.take() {
+            Some((from, to)) => news.from != from || news.to < to,
+            None => kept.revision != news.from,
+        };
         if others {
-            *kept = Kept::default();
+            *kept = Kept {
+                writing: kept.writing,
+                ..Kept::default()
+            };
         }
         kept.revision = news.to;
         // Or somebody gave one a name.
@@ -192,14 +236,21 @@ impl Keep {
         let revision = store.revision()?;
         let mut kept = self.lock();
         if kept.revision != revision {
+            let (from, writing) = (kept.revision, kept.writing);
+            let untold = kept.untold.map_or(from, |(from, _)| from);
             *kept = Kept {
                 revision,
                 limits_from: revision,
+                writing,
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this
-            // revision, and would not say so. It only notes how far back to read.
-            if let Some(forecasts) = self.forecasts() {
+            // revision, and would not say so. It only notes how far back to read. Unless the
+            // thread that writes is writing: then it is most likely what it is about to tell
+            // of, which reads only what it wrote, and it says whether it was.
+            if writing > 0 {
+                kept.untold = Some((untold, revision));
+            } else if let Some(forecasts) = self.forecasts() {
                 forecasts.heard(UtcMs(i64::MIN));
             }
         }

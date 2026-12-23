@@ -214,6 +214,12 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Held by the thread that writes while it writes and until it told of it: what an answer
+    /// finds meanwhile is not taken for another process's ([`crate::keep::Writing`]).
+    pub(crate) fn writing(&self) -> crate::keep::Writing<'_> {
+        self.keep.writing()
+    }
+
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
     pub(crate) fn hear(&self, fresh: &Freshness, up_to_date: Vec<String>, folders_left: usize) {
         self.note(&fresh.news, |state| {
