@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, Zone, same_cycle};
+use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
 use pacer_forecast::{Forecast, History, Series};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
@@ -743,9 +743,12 @@ fn forget(series: &mut [Option<Series>], history: Option<&History>, settled: i64
     }
 }
 
-/// An hour ago.
+/// An hour ago, from the beginning of its minute: of one minute, the store keeps the last copy
+/// of a reading, and the earlier one goes, so a minute is read again whole or not at all
+/// (`settle_limits`).
 fn settled_at(now: UtcMs) -> i64 {
-    now.0.saturating_sub(LATE_MS)
+    let hour_ago = now.0.saturating_sub(LATE_MS);
+    hour_ago.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS
 }
 
 /// What `holder` read from `since` on.

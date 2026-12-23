@@ -1018,6 +1018,43 @@ fn a_kind_taken_on_job_by_job_says_what_one_built_at_once_says() {
     assert_eq!(kept, once);
 }
 
+#[test]
+fn a_copy_stored_later_in_the_minute_before_the_hour_is_read_once() {
+    let world = World::new();
+    world.put("acme", history("acme", 10, OPEN, NOW - 2 * HOUR));
+    let acme = kind(&["acme"]);
+    // Halfway through a minute: what is read again begins with that minute.
+    let now = NOW + 30_000;
+    world.clock.set(UtcMs(now));
+    let early = reading("acme", NOW - LATE_MS + 10_000, 66.0, OPEN);
+    world.add("acme", early.clone());
+    world.ask(&acme, 1, now);
+    world.told.recv_timeout(WAIT).unwrap();
+    world.reads();
+    // A better copy of it later in its minute takes its place in the store, as one that came
+    // later in a minute does.
+    let mut copy = early;
+    copy.at = UtcMs(NOW - LATE_MS + 40_000);
+    copy.amount = Amount::share(0.645);
+    {
+        let mut readings = lock(&world.readings);
+        let all = readings.get_mut(&limit("acme")).unwrap();
+        all.retain(|it| it.at.0 != NOW - LATE_MS + 10_000);
+        all.push(copy);
+    }
+    world.ask(&acme, 2, now);
+    world.until_done(&acme, 2);
+    // The copy is in the series, and what it took the place of is no longer, as in one made
+    // of what the store has now.
+    let (kept, made) = kept_and_made(&world, &acme, now);
+    assert_eq!(kept, made);
+    let reads = world.reads();
+    assert!(
+        reads.iter().all(|it| it.since == NOW - LATE_MS),
+        "{reads:?}"
+    );
+}
+
 /// For whoever weighs what a kind of limit takes: `cargo test --release -p pacer --bin pacer
 /// two_years_of_a_reading_a_minute -- --ignored --nocapture`. Six accounts that read a 5-hour
 /// limit every minute for two years, the moment of its reset said a few milliseconds
