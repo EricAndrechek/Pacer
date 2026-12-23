@@ -222,3 +222,31 @@ fn a_reset_early_is_the_same_from_what_was_kept() {
         assert_eq!(kept, serde_json::json!(expected), "step {nth}");
     }
 }
+
+/// A forecast reads the limits again when they changed, and not when only use did.
+#[test]
+fn where_the_limits_last_changed_is_known() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let from = || world.keep.limits_from(&world.store).unwrap();
+    let revision = || world.store.revision().unwrap();
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let limits = from();
+    assert_eq!(limits, revision());
+    world.store([request("r1", 1, "s1")]);
+    assert!(revision() > limits);
+    assert_eq!(from(), limits);
+    world.store([reading("acme", 3, 30)]);
+    assert_eq!(from(), revision());
+    // What another process wrote can be anything.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![request("r2", 1, "s1")],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    assert_eq!(from(), revision());
+}

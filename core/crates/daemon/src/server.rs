@@ -372,3 +372,7 @@ fn stream(line: &mut dyn Line, hub: &Hub, may_stay: &dyn Fn() -> bool) -> io::Re
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;
