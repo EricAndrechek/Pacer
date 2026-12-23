@@ -156,6 +156,10 @@ pub fn forecast(asked: &Series, others: &[Series], zone: &Zone, now: UtcMs) -> O
 /// limits of six accounts' last few months, and 1 MB after two years of six used day and
 /// night (47 MB when it kept everything). Nor does it need the windows it walked past again:
 /// whoever keeps one can have the series [forget](Series::forget) them, up to [`Self::at`].
+///
+/// Two are equal where everything they go by is: made at once, or taken on step by step from
+/// series read a page at a time, they then answer the same to the bit.
+#[derive(Clone, PartialEq)]
 pub struct History {
     walk: Walk,
     /// Of each series, as it was when last walked.

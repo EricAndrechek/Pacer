@@ -82,6 +82,7 @@ impl Decayed {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct Table {
     length_ms: i64,
     /// By limit: its newest finished windows, the oldest first. Only as many as an answer
@@ -297,7 +298,7 @@ pub struct Moment {
 }
 
 /// A moment answered, of a window not over yet.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Waiting {
     grid: usize,
     now: Now,
@@ -307,6 +308,7 @@ struct Waiting {
 }
 
 /// History walked up to a moment, for windows of one length.
+#[derive(Clone, PartialEq)]
 pub(crate) struct Walk {
     pub table: Table,
     /// Walked up to and with this instant.
