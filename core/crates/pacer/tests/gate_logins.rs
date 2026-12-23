@@ -83,8 +83,8 @@ fn a_wait_for_one_window_ends_also_when_that_is_gone() {
     let mut world = World::new();
     world.answer("s1", "acme", 100, NINE + 2 * HOUR, &json!({}));
     assert_eq!(world.run("gate --window 5h", "").0, Some(10));
-    let wait = world.start("wait", "");
-    thread::sleep(Duration::from_millis(700));
+    let mut wait = world.start("wait", "");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
     world.pass(8 * HOUR);
     let (exit, out) = said(wait);
     assert_eq!(exit, Some(0), "{out}");
@@ -119,8 +119,8 @@ fn what_was_refused_is_not_inherited() {
     world.answer("s1", "acme", 99, NINE + MINUTE, &json!({}));
     assert_eq!(world.run("gate --model opus", "").0, Some(10));
     assert_eq!(world.run("gate --account 9999", "").0, Some(4));
-    let wait = world.start("wait", "");
-    thread::sleep(Duration::from_millis(700));
+    let mut wait = world.start("wait", "");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
     world.pass(2 * MINUTE);
     let (exit, out) = said(wait);
     assert_eq!(exit, Some(0), "{out}");

@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::time::{Duration, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -85,6 +87,8 @@ impl World {
     }
 
     pub fn start(&self, line: &str, session: &str) -> Child {
+        // What another asked before is no sign of this one.
+        let _ = fs::remove_file(self.asked());
         let mut command = self.home.command(line);
         let command = command.env("PACER_TEST_CLOCK", self.home.path("clock"));
         command.envs(&self.env);
@@ -99,15 +103,70 @@ impl World {
         said(self.start(line, session))
     }
 
+    /// Whether `child` sleeps now, as it asks this clock for a later time; `false` when it
+    /// ended first. Then the clock can be moved on without a race: the time it waits for
+    /// is fixed, and it looks again once that has come. Moved before, at a moment of its
+    /// own choosing, the clock can pass before it sleeps, and it then sleeps for good: this
+    /// clock moves only when it is told to.
+    pub fn asleep(&self, child: &mut Child) -> bool {
+        let start = Instant::now();
+        loop {
+            if fs::remove_file(self.asked()).is_ok() {
+                return true;
+            }
+            if child.try_wait().unwrap().is_some() {
+                return false;
+            }
+            assert!(start.elapsed() < WAIT, "not asleep in {WAIT:?}");
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn asked(&self) -> PathBuf {
+        self.home.path("clock").with_extension("asked")
+    }
+
     pub fn verdict(&self, name: &str) -> Value {
         let file = self.home.path(&format!(".claude/pace/{name}.json"));
         serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
     }
 }
 
-/// Its exit code, and everything it printed.
-pub fn said(child: Child) -> (Option<i32>, String) {
-    let output = child.wait_with_output().unwrap();
-    let text = [output.stdout, output.stderr].concat();
-    (output.status.code(), String::from_utf8(text).unwrap())
+/// For as long as the slowest shared runner can take to answer; past it, an answer is
+/// not coming. A wait that sleeps on a clock nobody moves would otherwise keep the test
+/// for good (#821).
+pub const WAIT: Duration = Duration::from_secs(120);
+
+/// Its exit code, and everything it printed. It fails when that takes more than [`WAIT`],
+/// and says what the program had said by then.
+pub fn said(mut child: Child) -> (Option<i32>, String) {
+    let out = all_of(child.stdout.take());
+    let err = all_of(child.stderr.take());
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
+        }
+        if start.elapsed() > WAIT {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            break None;
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    let text = [out.join().unwrap(), err.join().unwrap()].concat();
+    let text = String::from_utf8(text).unwrap();
+    assert!(status.is_some(), "no end in {WAIT:?}; it said: {text}");
+    (status.unwrap().code(), text)
+}
+
+/// Read while it runs, so that it is never kept waiting for room in a pipe.
+fn all_of(from: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8>> {
+    thread::spawn(move || {
+        let mut bytes = vec![];
+        if let Some(mut from) = from {
+            from.read_to_end(&mut bytes).unwrap();
+        }
+        bytes
+    })
 }
