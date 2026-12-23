@@ -38,6 +38,9 @@ enum LiveRenderMode {
         case projects
         /// The detail of the project that cost the most.
         case project
+        /// What the forecast chip opens, of the first limit with a forecast: every model beside the
+        /// one on the dashboard.
+        case compare
         /// The sheets over the Projects tab, to join projects and to make collections.
         case projectSheets
         /// The Settings tab.
@@ -170,6 +173,8 @@ enum LiveRenderMode {
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(ProjectsView()))
         case .project:
             Picture(name: "", width: 760, isAlsoLight: true, view: AnyView(await dearestProject().frame(height: 2000)))
+        case .compare:
+            Picture(name: "", width: 660, isAlsoLight: true, view: AnyView(await firstForecast().frame(height: 1000)))
         case .settings:
             // Tall enough for every card down to the last one (Claude Code), which a shorter
             // picture cut off.
@@ -187,6 +192,16 @@ enum LiveRenderMode {
         return try? await DayUsed(CoreFeed.shared.client, today).sessions.max { $0.cost < $1.cost }?.id
     }
 
+    /// The first limit of the scope that has a forecast chip to click, else the first that was read,
+    /// whose sheet then says why there is nothing to compare.
+    private static func firstForecast() async -> ForecastCompareView {
+        let now = PacerClock.now
+        let card = try? await PaceCard(CoreFeed.shared.client, scope: UsageScope.shared.accountId, now: now)
+        let limits = card?.accounts.flatMap(\.limits) ?? []
+        let limit = limits.first { $0.atReset(at: now) != nil } ?? limits.first { $0.used != nil }
+        return ForecastCompareView(account: limit?.account, window: limit?.window ?? "seven_day")
+    }
+
     private static func dearestProject() async -> ProjectDetailView {
         let tab = ProjectsTab.Question(account: UsageScope.shared.accountId, range: .ninetyDays)
         let first = try? await ProjectsTab(CoreFeed.shared.client, tab).rows.first
@@ -196,7 +211,7 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .models, .day, .session, .project, .share: []
+        case .label, .menu, .models, .day, .session, .project, .compare, .share: []
         case .frame: [ColorScheme.dark, .light].map {
             Picture(name: $0 == .light ? "older-light" : "older", width: 900, scheme: $0, view: AnyView(
                 EngineLine(older: OlderEngine(

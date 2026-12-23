@@ -13,6 +13,9 @@ struct PaceColumn: View {
     let owner: PaceCard.Account?
     /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
     let past: String?
+    /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Nil, the chip
+    /// is only a chip.
+    var onForecast: (() -> Void)? = nil
     @State private var hovering = false
     @State private var sharing = false
 
@@ -160,9 +163,8 @@ struct PaceColumn: View {
                 // warning only where such a claim was right often enough before, and then "may".
                 if let ahead = limit.atReset(at: now) {
                     let chip = ahead.chip(at: now, used: limit.used)
-                    Chip(text: chip.text, tint: chip.band?.color ?? .secondary, size: .compact)
-                        .fixedSize()
-                        .help(ahead.help)
+                    forecastChip(Chip(text: chip.text, tint: chip.band?.color ?? .secondary, size: .compact),
+                                 help: ahead.help)
                 }
                 if let burn = limit.burn(at: now) {
                     Chip(text: burn, systemImage: "arrow.up.right", tint: .secondary, size: .compact)
@@ -178,6 +180,19 @@ struct PaceColumn: View {
                 // stays beside its ring also where the limit is not read any more.
                 if let at = limit.resetEarly(at: now) { PacerLimitResetEarlyChip(at: at) }
             }
+        }
+    }
+
+    /// Drawn the same either way: a click only opens the sheet behind it.
+    @ViewBuilder
+    private func forecastChip(_ chip: Chip, help: String) -> some View {
+        if let onForecast {
+            Button(action: onForecast) { chip }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help("\(help) Click to compare models.")
+        } else {
+            chip.fixedSize().help(help)
         }
     }
 

@@ -327,7 +327,7 @@ import Testing
     private static func limit(fell: String, from height: Double) -> PaceCard.Limit {
         let at = Say.at(fell)
         return PaceCard.Limit(
-            id: fell, name: fell, duration: 7 * 86_400, isScoped: false, used: 10, readAt: now,
+            id: fell, account: nil, window: "seven_day", name: fell, duration: 7 * 86_400, isScoped: false, used: 10, readAt: now,
             resetsAt: Say.at("19 15:00"), isActive: false, severity: nil, whyStale: nil, resetEarlyAt: at,
             burnPerHour: nil, line: nil, earlyReset: .init(time: at - 600, value: height))
     }
