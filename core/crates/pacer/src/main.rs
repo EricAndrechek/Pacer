@@ -21,6 +21,7 @@ mod parts;
 mod prices;
 mod progress;
 mod projects;
+mod replay;
 #[cfg(feature = "online")]
 mod reports;
 #[cfg(not(feature = "online"))]
@@ -122,6 +123,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Telemetry(words) => print(&reports::run(words)?),
         Command::Import(words) => imported::run(words),
         Command::Licenses => print(LICENSES),
+        Command::ForecastReplay(words) => print(&replay::run(words)?),
     }
 }
 

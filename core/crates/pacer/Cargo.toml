@@ -26,6 +26,7 @@ pacer-client.workspace = true
 pacer-daemon.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
+pacer-forecast.workspace = true
 pacer-import-mac.workspace = true
 pacer-online = { workspace = true, optional = true }
 pacer-platform-native.workspace = true
