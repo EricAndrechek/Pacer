@@ -124,8 +124,9 @@ public struct PaceCard: Equatable, Sendable {
         public let percent: Double
         public let low: Double?
         public let high: Double?
-        /// How it was said: by the pace so far, or by how earlier windows went on.
-        public let byPaceSoFar: Bool
+        /// How it was said, in words: the daemon picks a way by its record (`core/crates/forecast`,
+        /// `Rule`), and names it.
+        public let how: String
         /// That the limit may be reached first, where such a claim was right often enough before.
         public let mayHit: Bool
         /// When, only of a limit shorter than a day, and only where the daemon says it.
@@ -139,9 +140,27 @@ public struct PaceCard: Equatable, Sendable {
             self.percent = percent
             low = said.lowPercent
             high = said.highPercent
-            byPaceSoFar = said.rule == "average-pace"
+            how = Self.how(said.rule)
             self.mayHit = mayHit
             mayHitAt = mayHit ? said.mayHitInSeconds.map { now.addingTimeInterval($0) } : nil
+        }
+
+        /// A rule nobody here knows yet is one of earlier windows too: every one of them is.
+        static func how(_ rule: String?) -> String {
+            switch rule {
+            case "stays": "Little more was added from moments like this one before."
+            case "average-pace": "At the pace of this window so far."
+            case "last-eight": "Where the last windows of this limit ended."
+            default: "By how your earlier windows went on from moments like this one."
+            }
+        }
+
+        /// Whether it says anything beside `used`: not where it rounds to the number already shown,
+        /// as one number is never written twice. The dotted line still says that it stays.
+        public func isNews(beside used: Double?) -> Bool {
+            guard !mayHit, let used else { return true }
+            return SafeInt.value(percent, rounding: .toNearestOrAwayFromZero)
+                != SafeInt.value(used, rounding: .toNearestOrAwayFromZero)
         }
 
         /// Where the chart's dotted line ends.
@@ -158,9 +177,6 @@ public struct PaceCard: Equatable, Sendable {
         /// The range and how it was said, one step in.
         public var help: String {
             func whole(_ value: Double) -> String { "\(SafeInt.value(value, rounding: .toNearestOrAwayFromZero))%" }
-            let how = byPaceSoFar
-                ? "At the pace of this window so far."
-                : "By how your earlier windows went on from moments like this one."
             guard let low, let high else { return "Where it will likely be when it resets. \(how)" }
             return "Likely \(whole(low))–\(whole(high)) at reset: four in five such ranges held so far. \(how)"
         }

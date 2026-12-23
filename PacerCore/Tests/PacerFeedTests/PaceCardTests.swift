@@ -481,7 +481,10 @@ import Testing
         #expect(acme[0].atReset(at: Self.now) == nil)
         #expect(week.chip(at: Self.now) == "≈67% at reset")
         #expect(week.help.hasPrefix("Likely 58%–82% at reset"))
-        #expect(!week.byPaceSoFar && !week.mayHit)
+        #expect(week.how == "By how your earlier windows went on from moments like this one." && !week.mayHit)
+        #expect(PaceCard.AtReset.how("stays").hasPrefix("Little more"))
+        // 40% now, and not a number more by the reset: nothing new to write, though the line goes on.
+        #expect(week.isNews(beside: 40) && !week.isNews(beside: 67.4))
         #expect(card.accounts[1].limits[0].atReset(at: Self.now) == nil)
         // The chart goes on to it.
         #expect(acme[1].chart(at: Self.now)?.projection?.value == 67.2)

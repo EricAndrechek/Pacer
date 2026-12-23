@@ -24,6 +24,22 @@ struct HeldHeightTests {
         #expect(after.height(of: "month") == nil)
     }
 
+    @Test("a picture run waits at what the app kept, and keeps nothing for it")
+    func aPictureRunKeepsNothing() {
+        let store = defaults.make()
+        let app = CardHeights(store: store)
+        app.keep(1660, of: "pace", width: 866)
+        app.save()
+
+        let picture = CardHeights(store: store, saves: false)
+        #expect(picture.height(of: "pace") == 1660)
+        picture.keep(1108, of: "pace", width: 716)
+        picture.save()
+        // In its own run it holds at what it laid out.
+        #expect(picture.height(of: "pace") == 1108)
+        #expect(CardHeights(store: store).height(of: "pace") == 1660)
+    }
+
     @Test("a waiting card is as tall as it was, and one with its answer as tall as it is")
     func waitingCardKeepsItsHeight() {
         let heights = CardHeights(store: defaults.make())

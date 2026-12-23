@@ -43,15 +43,21 @@ struct HeldCardHeight: ViewModifier {
 /// own defaults, which no view and no observer watches, so a write redraws nothing.
 @MainActor
 public final class CardHeights {
-    public static let shared = CardHeights(store: PacerPreferences.privateStore)
+    /// A picture run (`make render-live`) is the same app, with the same defaults, drawing other
+    /// pages at other widths, often on an invented history: it waits at what the app kept, and
+    /// keeps nothing for it. Once it did, the next launch held the pace card at the picture's 1108
+    /// points where the person's has 1660, and it grew by a third under them.
+    public static let shared = CardHeights(store: PacerPreferences.privateStore, saves: !LaunchMode.isDiagnosticRun)
 
     static let key = "pacer.ui.cardHeights"
     private let store: UserDefaults
+    private let saves: Bool
     private var kept: [String: [Double]]
     private var saving: Task<Void, Never>?
 
-    init(store: UserDefaults) {
+    init(store: UserDefaults, saves: Bool = true) {
         self.store = store
+        self.saves = saves
         kept = store.dictionary(forKey: Self.key) as? [String: [Double]] ?? [:]
     }
 
@@ -92,6 +98,7 @@ public final class CardHeights {
     func save() {
         saving?.cancel()
         saving = nil
+        guard saves else { return }
         store.set(kept, forKey: Self.key)
     }
 }

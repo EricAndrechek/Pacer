@@ -265,6 +265,10 @@ import Testing
         let none = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
                              forecasts: ["seven_day": try #require(Self.said(week, 90))])
         #expect(none.ahead(now: Self.at) == nil)
+        // One that will be where it is now says nothing more: the bar has that number already.
+        let still = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
+                              forecasts: ["five_hour": try #require(Self.said(session, 70.2))])
+        #expect(still.ahead(now: Self.at) == nil)
     }
 
     /// A warning, where it is backed, comes before that, and of whichever limit may be reached first.

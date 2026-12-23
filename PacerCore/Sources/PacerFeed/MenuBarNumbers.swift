@@ -126,7 +126,7 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
             return Ahead(words: "\(first.window.captionName) may hit the limit\(when)", isWarning: true)
         }
         guard let named = facts.last?.item, let filled = named.fuelRow(now: now).filled, filled < 100,
-              let said = forecasts[named.key] else { return nil }
+              let said = forecasts[named.key], said.isNews(beside: filled) else { return nil }
         return Ahead(words: "≈\(SafeInt.value(said.percent, rounding: .toNearestOrAwayFromZero))% by then", isWarning: false)
     }
 

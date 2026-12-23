@@ -158,7 +158,7 @@ struct PaceColumn: View {
             HStack(spacing: 6) {
                 // The answer to "will I make it?", first: a point, the range in its tooltip. A
                 // warning only where such a claim was right often enough before, and then "may".
-                if let ahead = limit.atReset(at: now) {
+                if let ahead = limit.atReset(at: now), ahead.isNews(beside: limit.used) {
                     Chip(text: ahead.chip(at: now),
                          systemImage: ahead.mayHit ? "exclamationmark.triangle" : "arrow.right.to.line",
                          tint: ahead.mayHit ? UsageBand.orange.color : .secondary, size: .compact)
