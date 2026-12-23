@@ -1637,6 +1637,21 @@ fn two_years_of_a_reading_a_minute() {
                 .as_ref()
                 .is_some_and(|it| it.settled == settled_at(UtcMs(later)))
     });
+    // A window ended since the hour before: the ask takes a copy on to it, and the asks after
+    // take that on.
+    let (clone_ask, said) = ask(2, later);
+    assert!(said.iter().all(|it| *it != BUILDING), "{said:?}");
+    let (cached_ask, _) = ask(2, later);
+    clock.set(UtcMs(later + MINUTE));
+    let (minute_ask, _) = ask(2, later + MINUTE);
+    let with_ahead = foresight.bytes();
+    let (ahead, history) = {
+        let kinds = lock(&foresight.shared.kinds);
+        let model = kinds[&all.name].model.as_deref().unwrap();
+        let ahead = model.ahead.as_ref().map(History::bytes);
+        (ahead, model.history.as_ref().map(History::bytes))
+    };
+    assert!(ahead.is_some(), "no copy was taken");
 
     // All of it read again, and an ask meanwhile.
     foresight.heard(UtcMs(i64::MIN));
@@ -1674,13 +1689,19 @@ fn two_years_of_a_reading_a_minute() {
          ask of what is kept: {kept_ask:?}\n\
          one more reading each: the ask {first_ask:?}, the job {job:?}, at most {job_most} MB \
          meanwhile (from {before_job} MB)\n\
-         after three hours: the ask {gap_ask:?}, the thread walked them in {walked:?}\n\
+         after three hours: the ask {gap_ask:?}, the thread walked them in {walked:?}; \
+         past a window's end, the ask that copies {clone_ask:?}, the next {cached_ask:?}, a \
+         minute later {minute_ask:?}; {} kB by bytes() with the copy (history {} kB, copy {} \
+         kB)\n\
          all read again: the ask that queued it {queued:?}, an ask meanwhile {building_ask:?} \
          ({:?}), done in {again:?}, at most {again_most} MB meanwhile\n\
          {with_it} MB, and {without} MB once it is gone\n\
          then all of each account read at once, one after the other, {count} readings each: \
          {read_took:?} each, at most {read_most} MB meanwhile, then {after_read} MB",
         bytes / 1000,
+        with_ahead / 1000,
+        history.unwrap_or(0) / 1000,
+        ahead.unwrap_or(0) / 1000,
         said.first()
     );
 }
@@ -1999,10 +2020,14 @@ fn real_store_read_a_page_at_a_time() {
             let said = said_of(history, &refs, &zone, now);
             said.iter().filter(|it| it.starts_with("Some")).count()
         });
+        let kept: usize = paged.series.iter().flatten().map(Series::bytes).sum();
+        let history = paged.history.as_ref().map_or(0, History::bytes);
         eprintln!(
             "kind {nth}: {} holders, {count} readings, paged {took_paged:?}, once {took_once:?}, \
-             same {equal}, forecasts said {said}",
-            kind.accounts.len()
+             same {equal}, forecasts said {said}; kept {} kB, of which the history {} kB",
+            kind.accounts.len(),
+            (kept + history) / 1000,
+            history / 1000,
         );
         same += usize::from(equal);
         kinds_seen += 1;
