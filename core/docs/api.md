@@ -363,9 +363,9 @@ them. Nothing shows it yet.
 | `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
 | `why` | There instead of `atResetPercent`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. There can be new ones. |
 
-What a forecast says depends on the readings and on when it is asked, and on nothing else: it
-is what one worked out then from all the readings there are would say, however often, or
-seldom, anybody asked before. It is worked out from all of history the first time it is asked
+Once the engine has taken in what was stored, a forecast depends only on those readings and
+the time asked, never on when anybody asked before: it is what one worked out then from all
+the readings there are would say. Until then it says what it said last, or `building`. It is worked out from all of history the first time it is asked
 for, and taken on with what was read since when the limits change, both where nobody waits; a
 reading stored more than an hour after it was heard has all of it worked out again. Meanwhile
 the one from before is answered where it still holds: of the window that is open now, and not under

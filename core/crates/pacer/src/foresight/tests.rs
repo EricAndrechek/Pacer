@@ -2112,3 +2112,242 @@ fn a_length_that_changes_while_it_is_taken_on_has_it_made_anew() {
     assert_eq!(kept, [Outlook::Unsaid(Unsaid::FirstWindow)]);
     assert_eq!(world.built(), 2);
 }
+
+/// A store, a keep and the forecasts the daemon has, with the forecaster at hand.
+fn daemon_of_two() -> (Arc<MemoryStore>, Keep, Arc<Foresight>, Receiver<()>) {
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut facts: Vec<Fact> = vec![];
+    for (account, over) in [("acme", 8), ("globex", 6)] {
+        facts.extend(
+            history(account, over, OPEN, NOW)
+                .into_iter()
+                .map(Fact::Limit),
+        );
+    }
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let store = Arc::new(store);
+    let (tell, told) = sync_channel(10);
+    let pages = Arc::clone(&store);
+    let page = move |limit: &LimitId, time, _| Ok(pages.limit_page(limit, time, 7)?.value);
+    let foresight = Arc::new(
+        Foresight::new(
+            Box::new(page),
+            Arc::new(ManualClock::at(UtcMs(NOW))),
+            Box::new(move || _ = tell.try_send(())),
+            Box::new(|_| {}),
+        )
+        .restless(),
+    );
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(Arc::clone(&foresight)));
+    (store, keep, foresight, told)
+}
+
+fn ask_the_daemon(store: &MemoryStore, keep: &Keep) -> Value {
+    let names = crate::open::window_names();
+    let answers = Answers {
+        store,
+        names: &names,
+        keep,
+        zone: &Zone::utc(),
+        now: UtcMs(NOW),
+        lag: None,
+        online: &LimitsOnline::default(),
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let reply = pacer_daemon::reply(&answers, "/v1/limits/forecast").unwrap();
+    serde_json::from_str(&reply.body).unwrap()
+}
+
+fn wait_until(foresight: &Foresight, name: &str, is_done: impl Fn(&Model) -> bool) {
+    let start = Instant::now();
+    loop {
+        {
+            let kinds = lock(&foresight.shared.kinds);
+            if let Some(kept) = kinds.get(name)
+                && !kept.away
+                && kept.model.as_deref().is_some_and(&is_done)
+            {
+                return;
+            }
+        }
+        assert!(start.elapsed() < WAIT, "never done");
+        thread::yield_now();
+    }
+}
+
+fn history_of(foresight: &Foresight, name: &str) -> History {
+    let kinds = lock(&foresight.shared.kinds);
+    kinds[name]
+        .model
+        .as_deref()
+        .unwrap()
+        .history
+        .clone()
+        .unwrap()
+}
+
+/// The daemon stores a reading heard two hours ago (before `settled`), and an answer for the
+/// forecasts comes between that write and the daemon's tell: what the forecaster keeps is what
+/// one made at once of the same store, and the tell that follows leaves it so.
+#[test]
+fn an_ask_between_a_write_and_its_tell_still_finds_a_late_reading() {
+    let name = "agent-a|hours";
+    {
+        let (store, keep, foresight, told) = daemon_of_two();
+        let _ = ask_the_daemon(&store, &keep);
+        told.recv_timeout(WAIT).unwrap();
+        let first = store.revision().unwrap();
+        wait_until(&foresight, name, |model| model.of == first);
+        let late = OPEN - LENGTH + 30 * MINUTE;
+        let from = store.revision().unwrap();
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        let batch = Batch {
+            facts: vec![Fact::Limit(reading("acme", late, 30.0, OPEN))],
+            ..Batch::default()
+        };
+        let changes = ledger.apply(batch, &FlatRules::default()).unwrap();
+        drop(ledger);
+        // An answer before the tell.
+        let _ = ask_the_daemon(&store, &keep);
+        wait_until(&foresight, name, |model| model.of == changes.revision);
+        let kept = history_of(&foresight, name);
+        // What one made then of the same store has.
+        let (fresh_store, fresh_keep, fresh, fresh_told) = daemon_of_two();
+        let mut ledger = fresh_store.writer(WriterRole::Daemon).unwrap();
+        let batch = Batch {
+            facts: vec![Fact::Limit(reading("acme", late, 30.0, OPEN))],
+            ..Batch::default()
+        };
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+        drop(ledger);
+        let _ = ask_the_daemon(&fresh_store, &fresh_keep);
+        fresh_told.recv_timeout(WAIT).unwrap();
+        let fresh_revision = fresh_store.revision().unwrap();
+        wait_until(&fresh, name, |model| model.of == fresh_revision);
+        let made = history_of(&fresh, name);
+        // The tell.
+        let news = pacer_engine::News {
+            from,
+            to: changes.revision,
+            topics: changes.topics.into_iter().collect(),
+            read: Some(UtcMs(late)),
+            ..pacer_engine::News::default()
+        };
+        keep.hear(&news, UtcMs(NOW - 12 * HOUR));
+        // The next ask after the tell has it made anew.
+        let _ = ask_the_daemon(&store, &keep);
+        let shared = &foresight.shared;
+        wait_until(&foresight, name, |model| {
+            model.of == changes.revision && shared.late_of(name) >= model.settled
+        });
+        assert!(
+            history_of(&foresight, name) == made,
+            "not made anew after the tell"
+        );
+        assert!(kept == made, "kept for a while what one made then is not");
+    }
+}
+
+/// The property, with the clock set back by up to an hour now and then (asked at that
+/// earlier time), and asks at a window's end, a millisecond before and after.
+#[test]
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn a_forecast_kept_is_one_made_at_once_with_the_clock_set_back_and_asks_at_window_ends() {
+    let (mut compared, mut said, mut backs, mut edges) = (0, 0, 0, 0);
+    let mut differ: Vec<String> = vec![];
+    for seed in 11..=13 {
+        let mut dice = Dice(seed);
+        let world = World::new();
+        world.put("acme", history("acme", 12, OPEN, NOW - 40 * MINUTE));
+        world.put("globex", history("globex", 8, OPEN, NOW - 40 * MINUTE));
+        let both = kind(&["acme", "globex"]);
+        world.ask(&both, 1, NOW);
+        world.worked_out(&both, 1);
+        let until = OPEN + 4 * LENGTH;
+        let mut coming: Vec<(i64, &str, LimitReading)> = vec![];
+        for (account, half) in [("acme", 1.0), ("globex", 0.5)] {
+            let (mut at, mut level, mut busy, mut window) = (NOW - 35 * MINUTE, 30.0, 0.5, -1);
+            while at < until {
+                at += MINUTE + (dice.next() * 11.0 * MINUTE as f64) as i64;
+                let nth = (at - OPEN).div_euclid(LENGTH);
+                if nth != window {
+                    (level, busy, window) = (0.0, dice.next(), nth);
+                }
+                if dice.next() < busy {
+                    level = (level + dice.next() * 3.0 * half).min(100.0);
+                }
+                let resets = OPEN + LENGTH * (nth + 1);
+                let delay = if dice.next() < 0.03 {
+                    2 * HOUR + (dice.next() * HOUR as f64) as i64
+                } else {
+                    (dice.next() * 50.0 * MINUTE as f64) as i64
+                };
+                let one = reading(account, at, level.round(), resets);
+                coming.push((at + delay, account, one));
+            }
+        }
+        coming.sort_by_key(|it| it.0);
+        let (mut now, mut revision, mut stored) = (NOW, 1, 0);
+        while now < until {
+            now += MINUTE + (dice.next() * 24.0 * MINUTE as f64) as i64;
+            // Now and then onto a window's end, or a millisecond either side.
+            let end = OPEN + LENGTH * ((now - OPEN).div_euclid(LENGTH) + 1);
+            if end - now < 25 * MINUTE && dice.next() < 0.5 {
+                now = end + [-1, 0, 1][(dice.next() * 3.0) as usize % 3];
+                edges += 1;
+            }
+            world.clock.set(UtcMs(now));
+            let due = coming[stored..].partition_point(|it| it.0 <= now);
+            if due > 0 {
+                let batch = &coming[stored..stored + due];
+                for (_, account, one) in batch {
+                    world.add(account, one.clone());
+                }
+                let heard = batch.iter().map(|it| it.2.at.0).min().unwrap();
+                world.foresight.heard(UtcMs(heard));
+                (revision, stored) = (revision + 1, stored + due);
+            }
+            // (clock, asked at)
+            let mut times = vec![(now, now)];
+            if dice.next() < 0.25 {
+                let back = 5 * MINUTE + (dice.next() * 54.0 * MINUTE as f64) as i64;
+                times.push((now - back, now - back));
+                backs += 1;
+            }
+            for (clock, at) in times {
+                world.clock.set(UtcMs(clock));
+                let asks = world.asks(&both, at);
+                world.ask_of(&both, &asks, revision, at);
+                let kept = world.current(&both, &asks, revision, at);
+                let fresh = once(&world, &both, &asks, at);
+                if kept != fresh {
+                    differ.push(format!(
+                        "seed {seed}, {} min in (clock {} min back): kept {kept:?}\n  fresh {fresh:?}",
+                        (at - NOW) / MINUTE,
+                        (now - clock) / MINUTE
+                    ));
+                }
+                compared += 1;
+                said += kept
+                    .iter()
+                    .filter(|it| matches!(it, Outlook::Said(_)))
+                    .count();
+            }
+            world.clock.set(UtcMs(now));
+        }
+    }
+    eprintln!("{compared} compared, {said} said, {backs} set back, {edges} at window ends");
+    for one in differ.iter().take(5) {
+        eprintln!("{one}");
+    }
+    assert!(differ.is_empty(), "{} of {compared} differ", differ.len());
+}
