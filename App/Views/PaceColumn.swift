@@ -64,6 +64,7 @@ struct PaceColumn: View {
                 Chip(text: severity.word, tint: severity.band.color, size: .compact)
             }
             Spacer(minLength: 8)
+            compareButton(cycle, now)
             shareButton(now)
             resetCaption(cycle, now)
         }
@@ -227,6 +228,26 @@ struct PaceColumn: View {
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .frame(height: Self.chartHeight, alignment: .topLeading)
+    }
+
+    // MARK: - Every model
+
+    /// 0.9's "Compare models": revealed on hover beside the share button. It is the way in that can
+    /// be found, as the chip says nothing of being clickable, and the only one where the forecast is
+    /// withheld: then the panel says why none is on the dashboard.
+    @ViewBuilder
+    private func compareButton(_ cycle: DisplayCycle?, _ now: Date) -> some View {
+        if let onForecast, cycle?.isAwaiting == false, limit.chart(at: now) != nil {
+            Button(action: onForecast) {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Compare every forecast model's projection and its accuracy on your cycles")
+            .opacity(hovering ? 1 : 0)
+        }
     }
 
     // MARK: - The chart as a picture

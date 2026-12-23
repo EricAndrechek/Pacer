@@ -144,10 +144,11 @@ claim was right at least two times in three, always as "may", and without a cloc
   names: "· ≈67% by then", or in red "· 5-hour may hit limit in 45 min" (`MenuBlock.ahead`). A
   limit not read any more, or full already, has none; a forecast of a full limit that the daemon
   does not back as a claim is shown nowhere.
-- **Every way of saying it** (`/v1/limits/forecast/compare`): a click on the chip opens 0.9's
-  "Compare models" sheet (`ForecastCompareView`, `ForecastComparison`). Its chart is its own, drawn
-  as 0.9's was (`ProjectionChart`): zoomed from a quarter of the stretch ahead before now to where
-  the lines end, the even pace grey and dashed across it, a dashed line at now, the card's line
+- **Every way of saying it** (`/v1/limits/forecast/compare`): 0.9's chart icon, shown on hover in
+  each limit's header beside the share button, opens 0.9's "Compare models" sheet, also where the
+  forecast is withheld (the sheet says why); so does a click on the forecast chip
+  (`ForecastCompareView`, `ForecastComparison`). The sheet's chart is its own, drawn as 0.9's was
+  (`ProjectionChart`): zoomed from a quarter of the stretch ahead before now to where the lines end, the even pace grey and dashed across it, a dashed line at now, the card's line
   coloured by pace, and each drawn model dashed from now to where it has the limit at the reset in
   its identity colour, the dashboard's on top and stronger. The first port drew these on the
   dashboard's whole-window chart, where they lay on top of each other; the dashboard's chart is
