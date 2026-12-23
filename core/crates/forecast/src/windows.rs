@@ -13,7 +13,9 @@ use crate::MINUTE_MS;
 /// said in, and the one by which they are said low.
 const NOISE: f64 = 2.0;
 /// Lower by more, for this long, it fell: the limit was given back before its time, and the
-/// moment of its reset stayed where it was. A request that took long explains less.
+/// moment of its reset stayed where it was. A request that took long explains less. And of a
+/// later window, for this long, that window began before this one was due to end: one reading
+/// that says so may be a stray.
 const SURE_MS: i64 = 10 * MINUTE_MS;
 
 /// What a reading says, as far as a forecast needs it.
@@ -24,51 +26,75 @@ struct Point {
     resets: Option<i64>,
     /// Heard at `at`, and said at any time before.
     undated: bool,
+    /// How long its window is, as the newest reading by then that said so had it.
+    length_ms: i64,
 }
 
 /// One limit of one account, cut into its windows, the oldest first.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Series {
+    /// As its newest reading had it: what it is named by, never what a forecast goes by.
     length_ms: i64,
     windows: Vec<Window>,
-    /// When the newest reading was heard.
-    last_heard: Option<i64>,
+    /// When the oldest and the newest readings were heard.
+    first_heard: i64,
+    last_heard: i64,
 }
 
 impl Series {
     /// From the readings of one limit, from any sources and in any order. Nothing for a limit
     /// whose length nobody said, or that has no moment of reset.
+    ///
+    /// Each reading is taken as it was known when it was heard: a reading that does not say how
+    /// long the window is has the length of the last one before it that did, and a reading of a
+    /// kind of limit that has no reset says nothing of any window. So what comes later never
+    /// changes the windows before it.
     pub fn of<'a>(readings: impl IntoIterator<Item = &'a LimitReading>) -> Option<Self> {
-        let mut points = vec![];
-        let mut newest: Option<&LimitReading> = None;
+        let mut said = vec![];
         for reading in readings {
-            if newest.is_none_or(|newest| reading.at >= newest.at) {
-                newest = Some(reading);
+            if matches!(reading.kind, WindowKind::Continuous | WindowKind::None) {
+                continue;
             }
             let Some(fraction) = reading.amount.used_fraction() else {
                 continue;
             };
+            let length = reading.length_ms.filter(|length| *length > 0);
+            let resets = reading.resets.map(|resets| resets.0);
+            said.push((
+                reading.at.0,
+                resets,
+                reading.undated,
+                length,
+                fraction * 100.0,
+            ));
+        }
+        // The same readings give the same windows, in whatever order they came.
+        said.sort_by(|a, b| {
+            let order = (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3));
+            order.then_with(|| a.4.total_cmp(&b.4))
+        });
+        let mut points = vec![];
+        let mut length = None;
+        for (at, resets, undated, said_length, percent) in said {
+            length = said_length.or(length);
+            // Before anybody said how long its windows are, none of them can be placed.
+            let Some(length_ms) = length else {
+                continue;
+            };
             points.push(Point {
-                at: reading.at.0,
-                percent: fraction * 100.0,
-                resets: reading.resets.map(|resets| resets.0),
-                undated: reading.undated,
+                at,
+                percent,
+                resets,
+                undated,
+                length_ms,
             });
         }
-        let newest = newest?;
-        if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
-            return None;
-        }
-        let length_ms = newest.length_ms.filter(|length| *length > 0)?;
-        // The same readings give the same windows, in whatever order they came.
-        points.sort_by(|a, b| {
-            let order = (a.at, a.resets, a.undated).cmp(&(b.at, b.resets, b.undated));
-            order.then_with(|| a.percent.total_cmp(&b.percent))
-        });
+        let (first, last) = (points.first()?, points.last()?);
         Some(Self {
-            length_ms,
-            windows: windows(&points, length_ms),
-            last_heard: points.last().map(|point| point.at),
+            length_ms: last.length_ms,
+            first_heard: first.at,
+            last_heard: last.at,
+            windows: windows(&points),
         })
     }
 
@@ -77,7 +103,31 @@ impl Series {
     }
 
     pub fn last_heard(&self) -> Option<i64> {
-        self.last_heard
+        Some(self.last_heard)
+    }
+
+    /// What tells it from another series at `at`: when it was first heard, and how many of its
+    /// windows were over by then, the last of them as it ended.
+    pub(crate) fn mark(&self, at: i64) -> Mark {
+        let ended = self.windows.partition_point(|window| window.end <= at);
+        let last = ended.checked_sub(1).map(|last| {
+            let window = &self.windows[last];
+            (window.resets, window.end, window.last().to_bits())
+        });
+        Mark {
+            first_heard: self.first_heard,
+            ended,
+            last,
+        }
+    }
+
+    /// Whether a window `length_ms` long ended after `after`, by `until`.
+    pub(crate) fn ended_between(&self, length_ms: i64, after: i64, until: i64) -> bool {
+        let from = self.windows.partition_point(|window| window.end <= after);
+        self.windows[from..]
+            .iter()
+            .take_while(|window| window.end <= until)
+            .any(|window| window.length_ms == length_ms)
     }
 
     pub(crate) fn windows(&self) -> &[Window] {
@@ -99,6 +149,14 @@ impl Series {
     }
 }
 
+/// See [`Series::mark`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    first_heard: i64,
+    ended: usize,
+    last: Option<(i64, i64, u64)>,
+}
+
 /// One window of one limit, as its readings told it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Window {
@@ -106,13 +164,17 @@ pub(crate) struct Window {
     pub start: i64,
     /// When it resets, as its first reading said.
     pub resets: i64,
-    /// Its reset, or the first reading of a window after it, if that came first.
+    /// Its reset, or when a window after it was sure to have begun, if that came first.
     pub end: i64,
+    /// As the reading that began it had it.
+    pub length_ms: i64,
     /// The level after each reading that changed it, the first reading's too: when it was
     /// said, and how full. Oldest first, and within the window.
     levels: Vec<(i64, f64)>,
     /// When it was last believed to have fallen.
     pub fell: Option<i64>,
+    /// When the last reading of it was heard.
+    pub heard: i64,
 }
 
 impl Window {
@@ -138,28 +200,35 @@ impl Window {
     }
 }
 
-/// The window being read, and what may say that it fell.
+/// The window being read, and what may say that it fell, or that the next one began.
 struct Open {
     window: Window,
     /// Lower than the level since then, and the highest since.
     lower: Option<(i64, f64)>,
+    /// Of a later window since then: when that one resets, as the first of them said, and the
+    /// highest they said.
+    later: Option<(i64, i64, f64)>,
 }
 
 impl Open {
-    fn new(point: &Point, resets: i64, length_ms: i64) -> Self {
+    fn new(point: &Point, at: i64, percent: f64, resets: i64) -> Self {
         Self {
             window: Window {
-                start: resets.saturating_sub(length_ms),
+                start: resets.saturating_sub(point.length_ms),
                 resets,
                 end: resets,
-                levels: vec![(point.at, point.percent)],
+                length_ms: point.length_ms,
+                levels: vec![(at, percent)],
                 fell: None,
+                heard: at,
             },
             lower: None,
+            later: None,
         }
     }
 
     fn take(&mut self, point: &Point) {
+        self.window.heard = point.at;
         let level = self.window.last();
         // From whenever: it can only show that more was used than anyone knew.
         if point.undated {
@@ -168,6 +237,8 @@ impl Open {
             }
             return;
         }
+        // Of this window again: whatever said that the next one began was a stray.
+        self.later = None;
         if point.percent >= level - NOISE {
             self.lower = None;
             if point.percent > level {
@@ -187,12 +258,32 @@ impl Open {
         }
     }
 
+    /// A dated reading of a window that resets later than this one. The next window, once
+    /// it is sure to have begun: when it resets, and how full it is.
+    fn later(&mut self, point: &Point, resets: i64) -> Option<(i64, f64)> {
+        let length_ms = self.window.length_ms;
+        let (since, first, highest) = match self.later {
+            Some((since, first, highest))
+                if same_cycle(Some(UtcMs(resets)), UtcMs(first), length_ms) =>
+            {
+                (since, first, highest.max(point.percent))
+            }
+            _ => (point.at, resets, point.percent),
+        };
+        if point.at - since >= SURE_MS {
+            self.later = None;
+            return Some((first, highest));
+        }
+        self.later = Some((since, first, highest));
+        None
+    }
+
     fn set(&mut self, at: i64, level: f64) {
         self.window.levels.push((at, level));
     }
 }
 
-fn windows(points: &[Point], length_ms: i64) -> Vec<Window> {
+fn windows(points: &[Point]) -> Vec<Window> {
     let mut done: Vec<Window> = vec![];
     let mut open: Option<Open> = None;
     for point in points {
@@ -201,16 +292,19 @@ fn windows(points: &[Point], length_ms: i64) -> Vec<Window> {
             continue;
         }
         if let Some(reading) = open.as_mut() {
-            let cycle = reading.window.resets;
+            let (cycle, length_ms) = (reading.window.resets, reading.window.length_ms);
             if point.at < cycle {
                 let resets = point.resets.map(UtcMs);
                 if same_cycle(resets, UtcMs(cycle), length_ms) {
                     reading.take(point);
                 } else if let Some(next) = point.resets.filter(|next| *next > cycle)
                     && !point.undated
+                    && let Some((resets, level)) = reading.later(point, next)
                 {
-                    // The next window began before this one was due to end.
-                    let mut ended = std::mem::replace(reading, Open::new(point, next, length_ms));
+                    // The next window began before this one was due to end: from now on, as
+                    // only now is it sure.
+                    let begun = Open::new(point, point.at, level, resets);
+                    let mut ended = std::mem::replace(reading, begun);
                     ended.window.end = point.at;
                     done.push(ended.window);
                 }
@@ -227,10 +321,10 @@ fn windows(points: &[Point], length_ms: i64) -> Vec<Window> {
         // Told late of the one that just ended.
         let late = done.last().is_some_and(|last| {
             let resets = Some(UtcMs(resets));
-            same_cycle(resets, UtcMs(last.resets), length_ms)
+            same_cycle(resets, UtcMs(last.resets), last.length_ms)
         });
         if !late {
-            open = Some(Open::new(point, resets, length_ms));
+            open = Some(Open::new(point, point.at, point.percent, resets));
         }
     }
     done.extend(open.map(|open| open.window));

@@ -1,24 +1,27 @@
 //! The rules, each asked at one moment of one window, with only what was known then.
 
+use std::cmp::Reverse;
+
 use pacer_domain::{UtcMs, Zone};
 
-use crate::table::Table;
+use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
-    BAND, CHOOSER_BAND, DAY_MS, FIRST, GRID, HALF_LIFE, HOURS_APART, LAST, LEVEL_POINTS,
-    MOST_MISSES, OTHER_ACCOUNT, RANGE_HOLDS, RANGE_MISSES, RECENT, RECENT_FROM, RECORD,
-    RISE_POINTS, STEPS, WANTED, WIDER,
+    BAND, DAY_MS, FIRST, GRID, HOURS_APART, LAST, LEVEL_POINTS, MOST_MISSES, OTHER_ACCOUNT,
+    RANGE_HOLDS, RANGE_MISSES, RECENT, RECENT_FROM, RISE_POINTS, STEPS, WANTED, WIDER,
 };
 
 /// The ways of saying where a limit ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rule {
-    /// Past moments that looked like now, and what was added after them.
-    Past,
+    /// It stays where it is.
+    Stays,
     /// The pace so far goes on: "at this pace".
     Pace,
     /// It ends where the last windows of this limit ended.
     Last,
+    /// Past moments that looked like now, and what was added after them.
+    Past,
     /// [`Rule::Past`], and nearer the end more and more of the pace of the last tenth.
     PastAndRecent,
     /// [`Rule::Past`], with what is still added scaled by what this limit's last window really
@@ -28,19 +31,21 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Self; 5] = [
-        Self::Past,
+    pub const ALL: [Self; 6] = [
+        Self::Stays,
         Self::Pace,
         Self::Last,
+        Self::Past,
         Self::PastAndRecent,
         Self::PastScaled,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Past => "past moments",
+            Self::Stays => "stays",
             Self::Pace => "average pace",
             Self::Last => "last eight",
+            Self::Past => "past moments",
             Self::PastAndRecent => "past + recent pace",
             Self::PastScaled => "past, self-scaled",
         }
@@ -50,9 +55,6 @@ impl Rule {
         self as usize
     }
 }
-
-/// Those that the chooser picks from: design B.
-pub(crate) const CHOSEN_FROM: [Rule; 3] = [Rule::Past, Rule::Pace, Rule::Last];
 
 /// A window at one moment, as it was known then.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,6 +95,20 @@ impl Now {
     pub fn clamp(&self, value: f64) -> f64 {
         value.clamp(self.level, self.level.max(100.0))
     }
+
+    /// How unlike now a past moment was, in the level, the rise and the hour, each in its own
+    /// scale: squared and added up.
+    fn apart(&self, level: f64, rise: Option<f64>, minute: Option<i64>) -> f64 {
+        let squared = |apart: f64, scale: f64| (apart / scale).powi(2);
+        let hours = self.minute.zip(minute).map(|(a, b)| {
+            let apart = (a - b).rem_euclid(DAY_MS / 60_000);
+            apart.min(DAY_MS / 60_000 - apart) as f64 / 60.0
+        });
+        let rise = self.rise.zip(rise).map(|(a, b)| (a - b).abs());
+        squared(level - self.level, LEVEL_POINTS)
+            + rise.map_or(0.0, |rise| squared(rise, RISE_POINTS))
+            + hours.map_or(0.0, |hours| squared(hours, HOURS_APART))
+    }
 }
 
 pub(crate) fn rise(window: &Window, at: i64, length_ms: i64, level: f64) -> Option<f64> {
@@ -100,7 +116,7 @@ pub(crate) fn rise(window: &Window, at: i64, length_ms: i64, level: f64) -> Opti
     Some(level - window.level(before)?)
 }
 
-/// What every rule says at one moment, and which of them design B takes.
+/// What every rule says at one moment, and which of them the chooser takes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
     /// By [`Rule::index`]. Where a rule has nothing to go by, the pace.
@@ -110,10 +126,9 @@ pub struct Answer {
     /// How many windows of this limit were over by then, and of the same kind of others.
     pub own_windows: u32,
     pub other_windows: u32,
-    /// Design B's pick, by the limit's own record.
-    pub chosen: Rule,
-    /// Of 80%, from each rule's own earlier misses at this share of the window: once there
-    /// are enough of them. By [`Rule::index`].
+    /// From each rule's own earlier misses at this share of the window, the newest counting
+    /// most, so wide that it would have held four in five of them: once there are enough of
+    /// them. By [`Rule::index`].
     pub ranges: [Option<(f64, f64)>; Rule::ALL.len()],
 }
 
@@ -134,19 +149,21 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
     let day_one = past.is_none();
     let past = past.unwrap_or(pace);
     let last = last_ends(table, series).map_or(pace, |last| now.clamp(last));
-    let recent = with_recent(now, past);
-    let scaled = scaled(table, series, now, past);
-    let values = [past, pace, last, recent, scaled];
-    let ranges = Rule::ALL.map(|rule| range(table, now, rule, values[rule.index()]));
+    let mut values = [0.0; Rule::ALL.len()];
+    values[Rule::Stays.index()] = now.level;
+    values[Rule::Pace.index()] = pace;
+    values[Rule::Last.index()] = last;
+    values[Rule::Past.index()] = past;
+    values[Rule::PastAndRecent.index()] = with_recent(now, past);
+    values[Rule::PastScaled.index()] = scaled(table, series, now, past);
     let own_windows = table.count(series);
     let all: u32 = (0..table.series()).map(|it| table.count(it)).sum();
     Answer {
+        ranges: ranges(table, now, &values),
         values,
         day_one,
         own_windows,
         other_windows: all - own_windows,
-        chosen: choose(table, series, now.share),
-        ranges,
     }
 }
 
@@ -156,51 +173,41 @@ struct Near {
     value: f64,
     /// For its share of the window, its age and whose it was.
     weight: f64,
-    level: f64,
-    rise: Option<f64>,
-    hours: Option<f64>,
+    /// See [`Now::apart`].
+    apart: f64,
 }
 
 impl Near {
     /// Within a net `wide` times the narrowest.
     fn weight(&self, wide: f64) -> f64 {
-        let like = |apart: f64, scale: f64| (-0.5 * (apart / (scale * wide)).powi(2)).exp();
-        let rise = self.rise.map_or(1.0, |apart| like(apart, RISE_POINTS));
-        let hours = self.hours.map_or(1.0, |apart| like(apart, HOURS_APART));
-        self.weight * like(self.level, LEVEL_POINTS) * rise * hours
+        self.weight * (-0.5 * self.apart / (wide * wide)).exp()
     }
 }
 
 /// Design A: finished windows of the same limit, looked at the same share of the window.
 /// Nothing when there is none.
 fn past_moments(table: &Table, series: usize, now: &Now) -> Option<f64> {
+    // Only the snapshots near now's share: two at most.
+    let snaps: Vec<usize> = (0..GRID - 1)
+        .filter(|nth| (grid(nth + 1) - now.share).abs() < BAND)
+        .collect();
     let mut near = vec![];
-    for done in table.done() {
-        let age = f64::from(table.count(done.series) - 1 - done.nth);
+    for done in table.done_near() {
         let whose = if done.series == series {
             1.0
         } else {
             OTHER_ACCOUNT
         };
-        let weight = 0.5_f64.powf(age / HALF_LIFE) * whose;
-        for (nth, snap) in done.snaps.iter().enumerate() {
-            let Some(snap) = snap else {
+        let weight = table.age_weight(done.series, done.nth) * whose;
+        for nth in &snaps {
+            let Some(snap) = &done.snaps[*nth] else {
                 continue;
             };
             let apart = (grid(nth + 1) - now.share).abs();
-            if apart >= BAND {
-                continue;
-            }
-            let minutes = now.minute.zip(snap.minute).map(|(a, b)| {
-                let apart = (a - b).rem_euclid(DAY_MS / 60_000);
-                apart.min(DAY_MS / 60_000 - apart) as f64 / 60.0
-            });
             near.push(Near {
                 value: now.level + (done.last - snap.level),
                 weight: weight * (1.0 - apart / BAND),
-                level: (snap.level - now.level).abs(),
-                rise: now.rise.zip(snap.rise).map(|(a, b)| (a - b).abs()),
-                hours: minutes,
+                apart: now.apart(snap.level, snap.rise, snap.minute),
             });
         }
     }
@@ -284,71 +291,77 @@ fn scaled(table: &Table, series: usize, now: &Now, past: f64) -> f64 {
     now.clamp(now.level + (past - now.level) * ratio)
 }
 
-/// Design B: of the rules, the one that missed least so far near this share of the window,
-/// as far as this limit has a record of its own, else as far as the others of its kind do.
-fn choose(table: &Table, series: usize, share: f64) -> Rule {
-    let mut own = [0.0; Rule::ALL.len()];
-    let mut all = [0.0; Rule::ALL.len()];
-    let (mut own_count, mut all_count) = (0, 0);
-    for record in table.records_near(share, CHOOSER_BAND) {
-        let is_own = record.series == series;
-        for rule in CHOSEN_FROM {
-            let miss = (record.values[rule.index()] - record.truth).abs();
-            all[rule.index()] += miss;
-            if is_own {
-                own[rule.index()] += miss;
-            }
-        }
-        all_count += 1;
-        own_count += usize::from(is_own);
-    }
-    let best = |sums: &[f64; Rule::ALL.len()]| {
-        let mut best = CHOSEN_FROM[0];
-        for rule in CHOSEN_FROM {
-            if sums[rule.index()] < sums[best.index()] {
-                best = rule;
-            }
-        }
-        best
-    };
-    if own_count >= RECORD {
-        best(&own)
-    } else if all_count >= RECORD {
-        best(&all)
+/// For each rule, the narrowest range that would have held four in five of its own earlier misses
+/// at this share of the window, around what it says now: of the newest moments there, those
+/// that rose lately, or did not, as now, once there are enough of them. Each counts less the
+/// older it is, as habits change.
+fn ranges(
+    table: &Table,
+    now: &Now,
+    values: &[f64; Rule::ALL.len()],
+) -> [Option<(f64, f64)>; Rule::ALL.len()] {
+    let rising = now.rise.is_none_or(|rise| rise > 0.0);
+    let mut newest: Vec<&Record> = Table::moments_near(now.share, BAND)
+        .flat_map(|nth| table.records_at(nth).take(MOST_MISSES))
+        .collect();
+    newest.sort_by_key(|it| Reverse(it.ended));
+    newest.truncate(MOST_MISSES);
+    let alike: Vec<&Record> = newest
+        .iter()
+        .copied()
+        .filter(|it| it.rising == rising)
+        .collect();
+    let records = if alike.len() >= RANGE_MISSES {
+        alike
     } else {
-        Rule::Past
+        newest
+    };
+    if records.len() < RANGE_MISSES {
+        return [None; Rule::ALL.len()];
     }
+    let weights: Vec<f64> = records
+        .iter()
+        .map(|it| table.age_weight(it.series, it.nth))
+        .collect();
+    let mut misses = Vec::with_capacity(records.len());
+    Rule::ALL.map(|rule| {
+        misses.clear();
+        misses.extend(
+            records
+                .iter()
+                .zip(&weights)
+                .map(|(record, weight)| (record.truth - record.values[rule.index()], *weight)),
+        );
+        let value = values[rule.index()];
+        let (from, to) = narrowest(&mut misses, RANGE_HOLDS)?;
+        Some((now.clamp(value + from), now.clamp(value + to)))
+    })
 }
 
-/// The narrowest range that would have held so many of the rule's own earlier misses at this
-/// share of the window, around what it says now.
-fn range(table: &Table, now: &Now, rule: Rule, value: f64) -> Option<(f64, f64)> {
-    let rising = now.rise.is_none_or(|rise| rise > 0.0);
-    let alike = table
-        .records_near(now.share, BAND)
-        .filter(|it| it.rising == rising)
-        .count();
-    let same = alike >= RANGE_MISSES;
-    let mut misses: Vec<(usize, f64)> = table
-        .records_near(now.share, BAND)
-        .filter(|it| !same || it.rising == rising)
-        .map(|record| (record.window, record.truth - record.values[rule.index()]))
-        .collect();
-    if misses.len() < RANGE_MISSES {
+/// The narrowest span of `misses` that holds `share` of their weight.
+fn narrowest(misses: &mut [(f64, f64)], share: f64) -> Option<(f64, f64)> {
+    misses.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let total: f64 = misses.iter().map(|(_, weight)| weight).sum();
+    if total.is_nan() || total <= 0.0 {
         return None;
     }
-    // The newest first, as habits change.
-    misses.sort_by_key(|miss| std::cmp::Reverse(miss.0));
-    misses.truncate(MOST_MISSES);
-    let mut misses: Vec<f64> = misses.into_iter().map(|(_, miss)| miss).collect();
-    misses.sort_by(f64::total_cmp);
-    let held = ((misses.len() as f64 * RANGE_HOLDS).ceil() as usize).clamp(1, misses.len());
-    let mut best = (f64::INFINITY, 0.0, 0.0);
-    for low in 0..=misses.len() - held {
-        let (from, to) = (misses[low], misses[low + held - 1]);
-        if to - from < best.0 {
-            best = (to - from, from, to);
+    // A little less, so that whole shares of equal weights are not missed by a rounding.
+    let wanted = share * total * (1.0 - 1e-9);
+    let mut best: Option<(f64, f64, f64)> = None;
+    let (mut to, mut held) = (0, 0.0);
+    for from in 0..misses.len() {
+        while to < misses.len() && held < wanted {
+            held += misses[to].1;
+            to += 1;
         }
+        if held < wanted {
+            break;
+        }
+        let (low, high) = (misses[from].0, misses[to - 1].0);
+        if best.is_none_or(|(width, _, _)| high - low < width) {
+            best = Some((high - low, low, high));
+        }
+        held -= misses[from].1;
     }
-    Some((now.clamp(value + best.1), now.clamp(value + best.2)))
+    best.map(|(_, low, high)| (low, high))
 }

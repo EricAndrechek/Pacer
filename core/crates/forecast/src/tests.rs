@@ -93,6 +93,48 @@ fn history(
     out
 }
 
+/// As [`history`], with what a real one has as well: answers that came late and say no time,
+/// a limit given back early now and then, and windows that began before the one before them
+/// was due to end, and so begin later than the others.
+fn eventful(account: &str, seed: u64, from: i64, length: i64, windows: usize) -> Vec<LimitReading> {
+    let every = 10 * MINUTE;
+    let mut dice = Dice(seed);
+    let mut out = vec![];
+    let mut start = from;
+    for nth in 0..windows {
+        let resets = start + length;
+        let busy = dice.next();
+        let (falls, early) = (nth % 7 == 3, nth % 9 == 5);
+        // Given back at six tenths, or the next began at seven.
+        let until = if early {
+            start + length * 7 / 10
+        } else {
+            resets
+        };
+        let mut level: f64 = 0.0;
+        let mut at = start + (dice.next() * every as f64) as i64;
+        while at < until {
+            if dice.next() < busy {
+                level += dice.next() * 4.0;
+            }
+            if falls && at >= start + length * 6 / 10 {
+                level = 1.0;
+            }
+            let jitter = (dice.next() * 1_000.0) as i64 - 500;
+            let percent = level.min(100.0).round();
+            out.push(reading(account, at, percent, Some(resets + jitter), length));
+            if dice.next() < 0.1 {
+                let mut late = reading(account, at + MINUTE, percent + 3.0, None, length);
+                late.undated = true;
+                out.push(late);
+            }
+            at += every;
+        }
+        start = until;
+    }
+    out
+}
+
 fn series(readings: &[LimitReading]) -> Series {
     Series::of(readings).unwrap()
 }
@@ -119,53 +161,88 @@ fn what_came_after_a_moment_changes_nothing_of_its_answer() {
     for nth in [30_i64, 45, 61, 66] {
         for share in [0.15, 0.5, 0.83, 0.97] {
             let now = T0 + nth * length + (share * length as f64) as i64;
-            let full = forecast(&series(&asked), &[series(&other)], &zone, UtcMs(now));
-            // Up to the moment, and nothing after it.
-            let before = |all: &[LimitReading]| -> Vec<LimitReading> {
-                all.iter().filter(|it| it.at.0 <= now).cloned().collect()
-            };
-            let cut = forecast(
-                &series(&before(&asked)),
-                &[series(&before(&other))],
-                &zone,
-                UtcMs(now),
-            );
-            // Everything after it otherwise: other levels, a fall, a window that begins early,
-            // and other windows later.
-            let changed = |all: &[LimitReading], seed: u64| -> Vec<LimitReading> {
-                let mut dice = Dice(seed);
-                let mut out = before(all);
-                let account = if seed == 7 { "acme" } else { "globex" };
-                out.push(reading(
-                    account,
-                    now + MINUTE,
-                    3.0,
-                    Some(now + length),
-                    length,
-                ));
-                for step in 2..400 {
-                    let at = now + step * 7 * MINUTE;
-                    let resets = now + length + (step / 30) * 3 * HOUR + 17;
-                    let percent = (dice.next() * 100.0).round();
-                    out.push(reading(account, at, percent, Some(resets), length));
-                }
-                out
-            };
-            let other_future = forecast(
-                &series(&changed(&asked, 7)),
-                &[series(&changed(&other, 8))],
-                &zone,
-                UtcMs(now),
-            );
-            assert_eq!(bits(&full), bits(&cut), "at {nth}, {share}");
-            assert_eq!(bits(&full), bits(&other_future), "at {nth}, {share}");
-            if let Some(full) = full {
-                assert!(!full.answer.day_one);
-                answered += 1;
-            }
+            answered += usize::from(the_same_whatever_came_after(&asked, &other, &zone, now));
         }
     }
     assert!(answered >= 12, "{answered} answers");
+    // And with falls, early starts and answers that say no time before the moment.
+    let asked = eventful("acme", 3, T0, length, 80);
+    let other = eventful("globex", 4, T0 + 2 * HOUR, length, 80);
+    let one = series(&asked);
+    assert!(one.windows().iter().any(|it| it.fell.is_some()));
+    assert!(one.windows().iter().any(|it| it.end < it.resets));
+    let mut answered = 0;
+    for step in 0..60 {
+        let now = T0 + 25 * length + step * 47 * MINUTE;
+        answered += usize::from(the_same_whatever_came_after(&asked, &other, &zone, now));
+    }
+    assert!(answered >= 40, "{answered} answers");
+}
+
+/// Whether what is said at `now` comes out the same from the readings up to it, and from
+/// them followed by anything at all. And whether anything was said.
+fn the_same_whatever_came_after(
+    asked: &[LimitReading],
+    other: &[LimitReading],
+    zone: &Zone,
+    now: i64,
+) -> bool {
+    let length = 5 * HOUR;
+    let full = forecast(&series(asked), &[series(other)], zone, UtcMs(now));
+    // Up to the moment, and nothing after it.
+    let before = |all: &[LimitReading]| -> Vec<LimitReading> {
+        all.iter().filter(|it| it.at.0 <= now).cloned().collect()
+    };
+    let cut = forecast(
+        &series(&before(asked)),
+        &[series(&before(other))],
+        zone,
+        UtcMs(now),
+    );
+    // Everything after it otherwise: other levels, a fall, a window that begins early, later
+    // windows, and readings that say another length, none, or another kind of limit.
+    let changed = |all: &[LimitReading], seed: u64| -> Vec<LimitReading> {
+        let mut dice = Dice(seed);
+        let mut out = before(all);
+        let account = if seed == 7 { "acme" } else { "globex" };
+        out.push(reading(
+            account,
+            now + MINUTE,
+            3.0,
+            Some(now + length),
+            length,
+        ));
+        for step in 2..400 {
+            let at = now + step * 7 * MINUTE;
+            let resets = now + length + (step / 30) * 3 * HOUR + 17;
+            let percent = (dice.next() * 100.0).round();
+            let mut one = reading(account, at, percent, Some(resets), length);
+            match step % 50 {
+                10 => one.length_ms = None,
+                20 => one.length_ms = Some(3 * DAY),
+                30 => one.kind = WindowKind::Continuous,
+                40 => one.kind = WindowKind::None,
+                _ => {}
+            }
+            out.push(one);
+        }
+        // The newest of all says no length, and then another kind.
+        let mut unsaid = reading(account, now + 3 * DAY, 5.0, Some(now + 4 * DAY), length);
+        unsaid.length_ms = None;
+        let mut balance = reading(account, now + 3 * DAY + MINUTE, 5.0, None, length);
+        balance.kind = WindowKind::None;
+        out.extend([unsaid, balance]);
+        out
+    };
+    let other_future = forecast(
+        &series(&changed(asked, 7)),
+        &[series(&changed(other, 8))],
+        zone,
+        UtcMs(now),
+    );
+    assert_eq!(bits(&full), bits(&cut), "at {now}");
+    assert_eq!(bits(&full), bits(&other_future), "at {now}");
+    full.is_some_and(|full| !full.answer.day_one)
 }
 
 #[test]
@@ -178,7 +255,7 @@ fn the_replay_scores_what_a_forecast_would_have_said_then() {
     assert!(bytes < 5_000_000);
     let refs: Vec<&Series> = all.iter().collect();
     for moment in moments.iter().step_by(97) {
-        let history = History::new(&refs, &zone, moment.at);
+        let history = History::new(&refs, 5 * HOUR, &zone, moment.at);
         let then = history.forecast(&refs, moment.series, &zone, moment.at);
         let then = then.unwrap();
         assert_eq!(format!("{:?}", then.answer), format!("{:?}", moment.answer));
@@ -194,7 +271,7 @@ fn a_kept_history_holds_until_a_window_ends() {
     let all = [series(&asked), series(&other)];
     let refs: Vec<&Series> = all.iter().collect();
     let made = T0 + 50 * length + length / 3;
-    let history = History::new(&refs, &zone, UtcMs(made));
+    let history = History::new(&refs, length, &zone, UtcMs(made));
     for later in [made, made + 10 * MINUTE] {
         assert!(history.holds(&refs, UtcMs(later)));
         let kept = history.forecast(&refs, 0, &zone, UtcMs(later));
@@ -366,6 +443,7 @@ fn a_kind_nobody_had_before_starts_at_the_pace_and_others_of_other_lengths_are_l
     let with_weeks = with_weeks.unwrap();
     assert!(!with_weeks.answer.day_one);
     assert_eq!(with_weeks.by, KEPT);
+    assert_eq!(with_weeks.at_reset, with_weeks.answer.of(KEPT));
     assert_eq!(with_weeks.answer.own_windows, 0);
     assert_eq!(with_weeks.answer.other_windows, 6);
 }
@@ -447,4 +525,259 @@ fn a_limit_given_back_early_is_believed_once_it_stays_low() {
     assert_eq!(window.level(T0 + 49 * HOUR + 1), Some(47.0));
     assert_eq!(window.fell, Some(T0 + 50 * HOUR));
     assert_eq!(window.level(T0 + 50 * HOUR), Some(3.0));
+}
+
+#[test]
+fn one_stray_reading_ends_nothing_and_two_that_agree_begin_the_next_window() {
+    let length = 5 * HOUR;
+    let resets = T0 + length;
+    let steady = |until: i64| -> Vec<LimitReading> {
+        (0..until)
+            .map(|step| {
+                let at = T0 + step * 10 * MINUTE;
+                reading("acme", at, step as f64, Some(resets), length)
+            })
+            .collect()
+    };
+    // One reading of a window that would reset three hours after this one, mid-window.
+    let begun = T0 + 2 * HOUR + 5 * MINUTE;
+    let mut readings = steady(30);
+    readings.push(reading("acme", begun, 1.0, Some(resets + 3 * HOUR), length));
+    let one = series(&readings);
+    assert_eq!(one.windows().len(), 1);
+    assert_eq!(one.windows()[0].end, resets);
+    assert!((one.windows()[0].last() - 29.0).abs() < 1e-9);
+    // Two of them, with a reading of this window between: still a stray.
+    readings.push(reading(
+        "acme",
+        begun + 3 * MINUTE,
+        13.0,
+        Some(resets),
+        length,
+    ));
+    readings.push(reading(
+        "acme",
+        begun + 11 * MINUTE,
+        2.0,
+        Some(resets + 3 * HOUR),
+        length,
+    ));
+    assert_eq!(series(&readings).windows().len(), 1);
+    // Readings that agree for ten minutes: the next window began, from when it was sure. More
+    // than half a window after this one began, or it would be this one said differently.
+    let begun = T0 + 3 * HOUR + 5 * MINUTE;
+    let next = begun + length;
+    let mut early = steady(19);
+    for step in 0..12 {
+        let at = begun + step * 6 * MINUTE;
+        early.push(reading(
+            "acme",
+            at,
+            step as f64,
+            Some(next + step * 7),
+            length,
+        ));
+    }
+    let two = series(&early);
+    assert_eq!(two.windows().len(), 2);
+    let (first, second) = (&two.windows()[0], &two.windows()[1]);
+    let sure = begun + 12 * MINUTE;
+    assert_eq!(first.end, sure);
+    assert!((first.last() - 18.0).abs() < 1e-9);
+    assert_eq!((second.first(), second.resets), (sure, next));
+    // The highest that the window's readings said by then.
+    assert_eq!(second.level(sure), Some(2.0));
+    // Until then, the first one was open, and a forecast said so then as now.
+    let cut: Vec<_> = early.iter().filter(|it| it.at.0 < sure).cloned().collect();
+    assert_eq!(series(&cut).windows().len(), 1);
+    for at in [begun + MINUTE, sure - 1] {
+        let then = forecast(&series(&cut), &[], &Zone::utc(), UtcMs(at));
+        let now = forecast(&two, &[], &Zone::utc(), UtcMs(at));
+        assert_eq!(bits(&then), bits(&now));
+    }
+}
+
+#[test]
+fn a_reading_that_does_not_say_its_length_has_the_one_said_before() {
+    let length = 5 * HOUR;
+    let mut readings: Vec<_> = (0..30)
+        .map(|step| {
+            let at = T0 + step * 10 * MINUTE;
+            reading("acme", at, step as f64, Some(T0 + length), length)
+        })
+        .collect();
+    let whole = series(&readings);
+    // Later: one that says no length, then a limit of another kind.
+    let mut unsaid = reading(
+        "acme",
+        T0 + 5 * HOUR + MINUTE,
+        3.0,
+        Some(T0 + 10 * HOUR),
+        length,
+    );
+    unsaid.length_ms = None;
+    let mut trickle = reading("acme", T0 + 5 * HOUR + 2 * MINUTE, 4.0, None, length);
+    trickle.kind = WindowKind::Continuous;
+    readings.extend([unsaid, trickle]);
+    let later = series(&readings);
+    assert_eq!(later.windows()[0], whole.windows()[0]);
+    assert_eq!(later.windows()[1].length_ms, length);
+    assert_eq!(later.length_ms(), length);
+    // Before anybody said one, a reading places no window.
+    let mut first = reading("acme", T0 - HOUR, 9.0, Some(T0 + 4 * HOUR), length);
+    first.length_ms = None;
+    readings.push(first);
+    assert_eq!(series(&readings).windows()[0], whole.windows()[0]);
+}
+
+#[test]
+fn a_kept_history_answers_only_of_the_series_it_was_made_of() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    // Begins much later: an account that appeared mid-history.
+    let third = history("initech", 5, T0 + 30 * length, length, 30, 15 * MINUTE);
+    let zone = Zone::utc();
+    let (a, b, c) = (series(&asked), series(&other), series(&third));
+    let now = UtcMs(T0 + 50 * length + length / 3);
+    let made = History::new(&[&a, &b], length, &zone, now);
+    assert!(made.holds(&[&a, &b], now));
+    assert!(made.forecast(&[&a, &b], 0, &zone, now).is_some());
+    // More series than it was made of, the same in another order, fewer, others.
+    for given in [vec![&a, &b, &c], vec![&b, &a], vec![&a], vec![&a, &c]] {
+        assert!(!made.holds(&given, now));
+        for asked in 0..given.len() {
+            assert_eq!(made.forecast(&given, asked, &zone, now), None);
+        }
+    }
+    let mut taken = History::new(&[&a, &b], length, &zone, now);
+    assert!(!taken.update(&[&a, &b, &c], &zone, now));
+    assert!(!taken.update(&[&b, &a], &zone, now));
+    assert!(!taken.update(&[&a, &b], &zone, UtcMs(now.0 - 1)));
+    assert!(taken.update(&[&a, &b], &zone, now));
+    // Of a window of another length: nothing.
+    let week = series(&history("acme", 6, T0, 7 * DAY, 30, HOUR));
+    let weekly = History::new(&[&week], 7 * DAY, &zone, now);
+    assert!(weekly.forecast(&[&week], 0, &zone, now).is_some());
+    assert_eq!(
+        History::new(&[&week], length, &zone, now).forecast(&[&week], 0, &zone, now),
+        None
+    );
+}
+
+#[test]
+fn a_history_taken_on_says_what_one_made_then_says() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    let zone = Zone::fixed(60);
+    // As a daemon has them: only what was read by then.
+    let by = |now: i64| -> [Series; 2] {
+        let before = |all: &[LimitReading]| -> Vec<LimitReading> {
+            all.iter().filter(|it| it.at.0 <= now).cloned().collect()
+        };
+        [series(&before(&asked)), series(&before(&other))]
+    };
+    let made = T0 + 20 * length;
+    let then = by(made);
+    let mut kept = History::new(&[&then[0], &then[1]], length, &zone, UtcMs(made));
+    let mut answered = 0;
+    for step in 1..=30 {
+        let now = made + step * 2 * HOUR + 17 * MINUTE;
+        let all = by(now);
+        let refs = [&all[0], &all[1]];
+        assert!(kept.update(&refs, &zone, UtcMs(now)), "at {step}");
+        let fresh = History::new(&refs, length, &zone, UtcMs(now));
+        let said = kept.forecast(&refs, 0, &zone, UtcMs(now));
+        assert_eq!(
+            bits(&said),
+            bits(&fresh.forecast(&refs, 0, &zone, UtcMs(now)))
+        );
+        assert_eq!(kept.bytes(), fresh.bytes());
+        answered += usize::from(said.is_some());
+    }
+    assert!(answered >= 20, "{answered} answers");
+}
+
+#[test]
+fn twice_the_history_takes_twice_the_work_and_no_more() {
+    let length = 5 * HOUR;
+    let work = |windows: usize| -> usize {
+        let one = series(&history("acme", 9, T0, length, windows, 30 * MINUTE));
+        crate::weighed(&[one], &Zone::utc())
+    };
+    // Once there are more windows than an answer looks at, each 400 more take as much more
+    // work as the 400 before them: before, it was 5/3 as much each time.
+    let (one, two, three) = (work(400), work(800), work(1200));
+    let (before, after) = (two - one, three - two);
+    assert!(after as f64 <= 1.05 * before as f64, "{before} {after}");
+}
+
+/// For whoever weighs a rebuild: `cargo test --release -p pacer-forecast -- --ignored
+/// --nocapture`. Six accounts that each use a 5-hour limit around the clock for two years.
+#[test]
+#[ignore = "a measure, not a test"]
+#[allow(clippy::disallowed_methods)] // how long it takes, and nothing of the time of day
+fn two_years_of_history_at_its_heaviest() {
+    use std::time::Instant;
+    let length = 5 * HOUR;
+    let windows = (2 * 365 * DAY / length) as usize;
+    let all: Vec<Series> = (0..6)
+        .map(|nth| {
+            let account = format!("acme-{nth}");
+            series(&history(
+                &account,
+                nth,
+                T0 + nth as i64 * HOUR,
+                length,
+                windows,
+                10 * MINUTE,
+            ))
+        })
+        .collect();
+    let refs: Vec<&Series> = all.iter().collect();
+    let zone = Zone::fixed(60);
+    // Within the last window of the account asked about.
+    let now = UtcMs(all[0].last_heard().unwrap() - 2 * HOUR);
+    let watch = Instant::now();
+    let made = History::new(&refs, length, &zone, UtcMs(now.0 - DAY));
+    let rebuild = watch.elapsed();
+    let mut kept = made;
+    let watch = Instant::now();
+    assert!(kept.update(&refs, &zone, now));
+    let day = watch.elapsed();
+    let watch = Instant::now();
+    let said = kept.forecast(&refs, 0, &zone, now);
+    let answer = watch.elapsed();
+    assert!(said.is_some());
+    println!(
+        "{} windows: rebuilt in {rebuild:?}, taken on by a day in {day:?}, answered in \
+         {answer:?}; {} kB",
+        windows * 6,
+        kept.bytes() / 1000
+    );
+}
+
+#[test]
+fn a_window_nobody_read_at_its_end_is_marked_so() {
+    let length = 5 * HOUR;
+    let mut readings = vec![];
+    for nth in 0..20 {
+        let start = T0 + nth * length;
+        // The eleventh was last read halfway.
+        let steps = if nth == 10 { 15 } else { 30 };
+        for step in 0..steps {
+            let at = start + step * 10 * MINUTE;
+            readings.push(reading(
+                "acme",
+                at,
+                step as f64,
+                Some(start + length),
+                length,
+            ));
+        }
+    }
+    let (moments, _) = replay(&[series(&readings)], &Zone::utc());
+    let unread: Vec<_> = moments.iter().filter(|it| it.unread_end).collect();
+    assert!(!unread.is_empty());
+    assert!(unread.iter().all(|it| it.resets == UtcMs(T0 + 11 * length)));
+    assert!(moments.iter().all(|it| !it.fell_later));
 }

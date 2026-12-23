@@ -19,7 +19,8 @@
 //! hours, of a week, of one model or of a calendar day is the same code.
 //!
 //! The range is the rule's own: the narrowest one that would have held four in five of its
-//! earlier misses at that share of the window, once there are enough of them.
+//! earlier misses at that share of the window, the newer counting more, once there are enough
+//! of them.
 
 mod rules;
 mod table;
@@ -34,7 +35,8 @@ pub use rules::{Answer, Rule};
 pub use table::Moment;
 pub use windows::Series;
 
-use crate::table::Table;
+use crate::table::Walk;
+use crate::windows::Mark;
 
 const MINUTE_MS: i64 = 60_000;
 const DAY_MS: i64 = 24 * 60 * MINUTE_MS;
@@ -67,16 +69,18 @@ const WIDER: f64 = 1.5;
 const STEPS: i32 = 2;
 /// The pace of the last tenth is taken in from this share of the window on.
 const RECENT_FROM: f64 = 0.5;
-/// A window counts half as much as one that ended so many windows of its limit later.
+/// A window counts half as much as one that ended so many windows of its limit later. By
+/// count, not by time: measured on 2026-12-22, ageing by time missed more for 5-hour limits
+/// at every half-life tried, and so did ageing an account's windows by how long it rested.
+/// So the last windows of an account nobody used for months count as if they were recent.
 const HALF_LIFE: f64 = 24.0;
+/// Windows of a limit that so many half-lives of newer ones followed count for less than a
+/// thousandth, and are not looked at: so an answer takes as long after years as after months.
+const LOOKED_AT: f64 = 10.0;
 /// What a window of another account of the same person counts.
 const OTHER_ACCOUNT: f64 = 0.3;
 /// "Ends where my last eight ended."
 const LAST: usize = 8;
-/// The chooser goes by the misses within this much of now's share of the window, and only
-/// once there are so many of them: first this limit's own, else those of its kind.
-const CHOOSER_BAND: f64 = 0.25;
-const RECORD: usize = 12;
 /// The range: what share of the earlier misses it holds, from how many on, and of how many
 /// at most, the newest. Of those of moments that rose lately, or did not, as now, once there
 /// are enough of them: a limit nobody is using misses little.
@@ -84,7 +88,7 @@ const RANGE_HOLDS: f64 = 0.8;
 const RANGE_MISSES: usize = 40;
 const MOST_MISSES: usize = 200;
 
-/// The rule that [`forecast`] answers with: it missed least in the replay, though by little.
+/// What [`forecast`] answers with.
 pub const KEPT: Rule = Rule::PastAndRecent;
 
 /// Where a limit will stand at its reset.
@@ -93,10 +97,10 @@ pub struct Forecast {
     /// In percent of the limit.
     pub at_reset: f64,
     pub resets: UtcMs,
-    /// [`Rule::Pace`] while nothing else is known: "at this pace".
+    /// The rule it went by: [`Rule::Pace`] while nothing else is known, "at this pace".
     pub by: Rule,
-    /// Four in five of the rule's earlier misses at this share of the window would have been
-    /// within it. Once there are enough of them.
+    /// Four in five of the earlier misses of what was said at this share of the window would
+    /// have been within it. Once there are enough of them.
     pub range: Option<(f64, f64)>,
     /// Everything that every rule said.
     pub answer: Answer,
@@ -105,44 +109,76 @@ pub struct Forecast {
 /// Of the window of `asked` that is open at `now`: nothing when none is, in its first tenth, or
 /// when it was never read. `others` are the same person's other limits of the same kind, the
 /// same limit of another account. Only what was known at `now` counts: readings dated later,
-/// and windows that end later, are as if they were not there.
+/// and windows that end later, are as if they were not there. Windows not as long as the
+/// open one are left out.
 ///
-/// It goes through the whole history each time. Whoever asks often keeps a [`History`].
+/// It goes through the whole history each time: about a fifth of a second for a 5-hour limit
+/// of six accounts' last few months, some fifteen seconds for two years of six used day and
+/// night. Whoever asks more than once keeps a [`History`], and takes it on.
 pub fn forecast(asked: &Series, others: &[Series], zone: &Zone, now: UtcMs) -> Option<Forecast> {
+    let length_ms = asked.open_at(now.0)?.length_ms;
     let mut all = vec![asked];
     all.extend(others);
-    History::new(&all, zone, now).forecast(&all, 0, zone, now)
+    History::new(&all, length_ms, zone, now).forecast(&all, 0, zone, now)
 }
 
-/// What the rules go by for one kind of limit, as it was at one moment: made once, and then
-/// asked as often as wanted until another window of them ends.
+/// What the rules go by for one kind of limit, the same limit of a person's accounts: made
+/// once, then asked as often as wanted, and taken on as time goes by.
+///
+/// It is of the series it was made of, in that order: given others, or the same in another
+/// order, or one more, it answers nothing and [`update`](Self::update) refuses, and a new one
+/// is to be made. Readings are taken to come in the order they are dated: one dated before it
+/// was made that is heard after wants a new one too, as it changes what was known then.
 pub struct History {
-    table: Table,
-    made_at: i64,
+    walk: Walk,
+    /// Of each series, as it was when last walked.
+    marks: Vec<Mark>,
 }
 
 impl History {
-    /// Of `series`, limits of one kind: those not as long as the first are left out.
-    pub fn new(series: &[&Series], zone: &Zone, now: UtcMs) -> Self {
-        let (table, _) = table::walk(&of_length(series), zone, now.0);
+    /// Of `series` up to `now`, for windows `length_ms` long: those of other lengths are left
+    /// out.
+    pub fn new(series: &[&Series], length_ms: i64, zone: &Zone, now: UtcMs) -> Self {
+        let mut walk = Walk::new(series.len(), length_ms);
+        walk.to(series, zone, now.0);
         Self {
-            table,
-            made_at: now.0,
+            marks: marks(series, walk.until()),
+            walk,
         }
     }
 
-    /// Whether it still holds at `now`, for the same `series` with whatever was read since:
-    /// no window of them ended between, and `now` is not before it was made.
+    /// Whether it answers at `now`, for the same `series` with whatever was read since: they
+    /// are those it was made of, no window of them ended between, and `now` is not before.
     pub fn holds(&self, series: &[&Series], now: UtcMs) -> bool {
-        let ended = |window: &windows::Window| (self.made_at + 1..=now.0).contains(&window.end);
-        now.0 >= self.made_at
-            && !of_length(series)
+        let (made, length_ms) = (self.walk.until(), self.walk.table.length_ms());
+        now.0 >= made
+            && self.is_of(series)
+            && !series
                 .iter()
-                .any(|one| one.windows().iter().any(ended))
+                .any(|one| one.ended_between(length_ms, made, now.0))
+    }
+
+    /// Takes it on to `now`, as if it had been made then: only what happened since is walked.
+    /// False, and nothing changed, for other series or a `now` before it was made.
+    pub fn update(&mut self, series: &[&Series], zone: &Zone, now: UtcMs) -> bool {
+        if now.0 < self.walk.until() || !self.is_of(series) {
+            return false;
+        }
+        self.walk.to(series, zone, now.0);
+        self.marks = marks(series, self.walk.until());
+        true
+    }
+
+    fn is_of(&self, series: &[&Series]) -> bool {
+        series.len() == self.marks.len()
+            && series
+                .iter()
+                .zip(&self.marks)
+                .all(|(one, mark)| one.mark(self.walk.until()) == *mark)
     }
 
     /// Of `series[asked]`, as [`forecast`] has it. Nothing as well when it no longer
-    /// [holds](Self::holds).
+    /// [holds](Self::holds), or when the window open is not of its length.
     pub fn forecast(
         &self,
         series: &[&Series],
@@ -150,59 +186,57 @@ impl History {
         zone: &Zone,
         now: UtcMs,
     ) -> Option<Forecast> {
-        let length = series.first()?.length_ms();
-        let one = series.get(asked).filter(|one| one.length_ms() == length)?;
         if !self.holds(series, now) {
             return None;
         }
-        // Its place among those of the right length, as the table has them.
-        let place = series[..asked]
-            .iter()
-            .filter(|other| other.length_ms() == length)
-            .count();
-        let window = one.open_at(now.0)?;
-        let state = rules::Now::of(window, now.0, length, zone)?;
-        let answer = rules::answer(&self.table, place, &state);
-        let by = if answer.day_one { Rule::Pace } else { KEPT };
+        let length_ms = self.walk.table.length_ms();
+        let window = series.get(asked)?.open_at(now.0)?;
+        if window.length_ms != length_ms {
+            return None;
+        }
+        let state = rules::Now::of(window, now.0, length_ms, zone)?;
+        let answer = rules::answer(&self.walk.table, asked, &state);
+        let kept = if answer.day_one { Rule::Pace } else { KEPT };
         Some(Forecast {
-            at_reset: answer.of(by),
+            at_reset: answer.of(kept),
             resets: UtcMs(state.resets),
-            by,
-            range: answer.range(by).filter(|_| !answer.day_one),
+            by: kept,
+            range: answer.range(kept).filter(|_| !answer.day_one),
             answer,
         })
     }
 
     /// What it takes, in bytes.
     pub fn bytes(&self) -> usize {
-        self.table.bytes()
+        self.walk.table.bytes()
     }
 }
 
-fn of_length<'a>(series: &[&'a Series]) -> Vec<&'a Series> {
-    let length = series.first().map(|first| first.length_ms());
-    series
-        .iter()
-        .copied()
-        .filter(|one| Some(one.length_ms()) == length)
-        .collect()
+fn marks(series: &[&Series], at: i64) -> Vec<Mark> {
+    series.iter().map(|one| one.mark(at)).collect()
 }
 
-/// Every moment of every finished window of `series`, limits of one kind, and what each rule
-/// said then from what was known then. Those that are not as long as the first are left out.
-/// Also what the windows and the table took in the end, in bytes.
-pub fn replay(series: &[Series], zone: &Zone) -> (Vec<Moment>, usize) {
-    let length_ms = series.first().map(Series::length_ms);
-    let (places, all): (Vec<usize>, Vec<&Series>) = series
-        .iter()
-        .enumerate()
-        .filter(|(_, one)| Some(one.length_ms()) == length_ms)
-        .unzip();
+/// How many past moments and windows a walk to the end of `series` weighed, for a test.
+#[cfg(test)]
+pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
+    let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
-    let (table, mut moments) = table::walk(&all, zone, until.unwrap_or(i64::MIN));
-    for moment in &mut moments {
-        moment.series = places[moment.series];
-    }
+    let mut walk = Walk::new(all.len(), series[0].length_ms());
+    walk.to(&all, zone, until.unwrap_or(i64::MIN));
+    walk.table.weighed.get()
+}
+
+/// Every moment of every finished window of `series`, the same limit of a person's accounts,
+/// and what each rule said then from what was known then. Windows not as long as the newest
+/// of the first are left out. Also what the windows and the table took in the end, in bytes.
+pub fn replay(series: &[Series], zone: &Zone) -> (Vec<Moment>, usize) {
+    let Some(length_ms) = series.first().map(Series::length_ms) else {
+        return (vec![], 0);
+    };
+    let all: Vec<&Series> = series.iter().collect();
+    let until = all.iter().filter_map(|one| one.last_heard()).max();
+    let mut walk = Walk::new(all.len(), length_ms);
+    let moments = walk.to(&all, zone, until.unwrap_or(i64::MIN));
     let windows: usize = all.iter().map(|one| one.bytes()).sum();
-    (moments, table.bytes() + windows)
+    (moments, walk.table.bytes() + windows)
 }

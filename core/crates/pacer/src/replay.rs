@@ -5,6 +5,12 @@
 //! It opens the store to read and never writes to it, takes in nothing new, and neither
 //! starts a daemon nor asks one. What it prints is in percents of limits, added up: no
 //! account, no time and no level of any one window.
+//!
+//! The bars a forecast is to meet are the study's (2026-12-20, "How to prove it"), and are
+//! not worked out here: a mean miss at the reset of at most 6.7 points for 5-hour limits, 8.8
+//! for weekly ones and 7.3 for one model's weekly limit, which is what the app's own forecasts
+//! missed by; by time left never worse than the average pace, and weekly with 1 to 3 days
+//! left at most 5; a range of 80% that holds 75–90%.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -33,6 +39,9 @@ the store; it is only read.
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+
+Moments before a limit was given back early, and those of windows nobody read
+in their last tenth, are counted apart and not scored.
 ";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -50,8 +59,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         return Ok(HELP.to_owned());
     };
     let here = open::find_places()?;
-    // Never one made by asking: a folder without a store is a mistake.
-    if !SqliteStore::is_in(&here.data) {
+    // Never one made by asking: a folder without a store, or with an empty file that opening
+    // would make into one, is a mistake.
+    if !SqliteStore::is_whole_in(&here.data) {
         return Err(Failure::misused(format!(
             "There is no store in {}.",
             here.data.display()
@@ -72,10 +82,11 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "Windows that reset from {} on; apart, from {}. Frozen {}.",
+        "Windows that reset from {} on; apart, from {}. Frozen {}. Answered by: {}.",
         asked.from,
         asked.split,
-        Day(FROZEN.0.div_euclid(DAY_MS))
+        Day(FROZEN.0.div_euclid(DAY_MS)),
+        KEPT.name()
     );
     for (name, series) in kinds {
         let watch = Stopwatch::start();
@@ -256,6 +267,8 @@ struct Alone {
     /// From a [`History`] kept, and what that took.
     kept_ms: f64,
     kept_bytes: usize,
+    /// Taking a kept history on by a day.
+    day_ms: f64,
 }
 
 fn alone(series: &[Series], zone: &Zone) -> Option<Alone> {
@@ -272,61 +285,25 @@ fn alone(series: &[Series], zone: &Zone) -> Option<Alone> {
         .collect();
     let now = UtcMs(newest);
     let watch = Stopwatch::start();
-    forecast(&series[asked], &others, zone, now)?;
+    let said = forecast(&series[asked], &others, zone, now)?;
     let scratch_ms = watch.time().as_secs_f64() * 1000.0;
-    let all: Vec<&Series> = series.iter().collect();
-    let kept = History::new(&all, zone, now);
+    // As a daemon would: made a day before, and taken on since.
+    let mut all: Vec<&Series> = vec![&series[asked]];
+    all.extend(&others);
+    let mut kept = History::new(&all, series[asked].length_ms(), zone, UtcMs(now.0 - DAY_MS));
     let watch = Stopwatch::start();
-    kept.forecast(&all, asked, zone, now)?;
-    Some(Alone {
+    kept.update(&all, zone, now).then_some(())?;
+    let day_ms = watch.time().as_secs_f64() * 1000.0;
+    let watch = Stopwatch::start();
+    let again = kept.forecast(&all, 0, zone, now)?;
+    let kept_ms = watch.time().as_secs_f64() * 1000.0;
+    // Taken on, it says what one made at once does, to the bit.
+    (format!("{again:?}") == format!("{said:?}")).then_some(Alone {
         scratch_ms,
-        kept_ms: watch.time().as_secs_f64() * 1000.0,
+        kept_ms,
         kept_bytes: kept.bytes(),
+        day_ms,
     })
-}
-
-/// What the rules are scored as, the first being "it stays where it is".
-#[derive(Clone, Copy)]
-enum Scored {
-    Stays,
-    One(Rule),
-    Chosen,
-}
-
-impl Scored {
-    const ALL: [Self; 7] = [
-        Self::Stays,
-        Self::One(Rule::Pace),
-        Self::One(Rule::Last),
-        Self::One(Rule::Past),
-        Self::One(Rule::PastAndRecent),
-        Self::One(Rule::PastScaled),
-        Self::Chosen,
-    ];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Stays => "stays",
-            Self::One(rule) => rule.name(),
-            Self::Chosen => "B: chosen",
-        }
-    }
-
-    fn of(self, moment: &Moment) -> f64 {
-        match self {
-            Self::Stays => moment.level,
-            Self::One(rule) => moment.answer.of(rule),
-            Self::Chosen => moment.answer.of(moment.answer.chosen),
-        }
-    }
-
-    fn range(self, moment: &Moment) -> Option<(f64, f64)> {
-        match self {
-            Self::Stays => None,
-            Self::One(rule) => moment.answer.range(rule),
-            Self::Chosen => moment.answer.range(moment.answer.chosen),
-        }
-    }
 }
 
 #[derive(Default)]
@@ -365,6 +342,12 @@ fn windows_of(moments: &[&Moment]) -> usize {
     seen.len()
 }
 
+/// Whether where its window ended tells how it would have ended: not before a fall, which no
+/// rule says, nor of a window nobody read at its end.
+fn scored(moment: &&Moment) -> bool {
+    !moment.fell_later && !moment.unread_end
+}
+
 fn write_kind(
     out: &mut String,
     name: &str,
@@ -374,18 +357,29 @@ fn write_kind(
     timing: &Timing,
 ) {
     let starts = |day: Day| UtcMs(day.0 * DAY_MS);
-    let fresh: Vec<&Moment> = moments
+    let all: Vec<&Moment> = moments
         .iter()
         .filter(|it| it.resets >= starts(asked.from))
         .filter(|it| asked.until.is_none_or(|until| it.resets < starts(until)))
         .collect();
+    let fell: Vec<&Moment> = all.iter().copied().filter(|it| it.fell_later).collect();
+    let unread: Vec<&Moment> = all
+        .iter()
+        .copied()
+        .filter(|it| it.unread_end && !it.fell_later)
+        .collect();
+    let fresh: Vec<&Moment> = all.iter().copied().filter(scored).collect();
     let _ = writeln!(out, "\n== {name}: {} limits", count_series(moments));
     let _ = writeln!(
         out,
-        "{} moments in {} windows; of them fell later (given back early): {}",
+        "{} moments in {} windows scored; not scored: {} before the limit was given back \
+         early ({} windows), {} of windows nobody read in their last tenth ({})",
         fresh.len(),
         windows_of(&fresh),
-        fresh.iter().filter(|it| it.fell_later).count()
+        fell.len(),
+        windows_of(&fell),
+        unread.len(),
+        windows_of(&unread)
     );
     let _ = writeln!(
         out,
@@ -399,39 +393,36 @@ fn write_kind(
         let _ = write!(out, " {label:>8}");
     }
     let _ = writeln!(out);
-    for scored in Scored::ALL {
+    let left = |moment: &Moment| (1.0 - moment.share) * length_ms as f64;
+    for rule in Rule::ALL {
         let mut all = Sum::default();
-        let mut by = vec![];
+        for moment in &fresh {
+            all.add(moment.answer.of(rule), moment.truth);
+        }
+        let _ = write!(out, "{:<20} {:>6}", rule.name(), all.mean());
         for (_, from, to) in &bins {
             let mut sum = Sum::default();
-            for moment in &fresh {
-                let left = (1.0 - moment.share) * length_ms as f64;
-                if (*from..*to).contains(&left) {
-                    sum.add(scored.of(moment), moment.truth);
-                }
+            for moment in fresh.iter().filter(|it| (*from..*to).contains(&left(it))) {
+                sum.add(moment.answer.of(rule), moment.truth);
             }
-            by.push(sum);
-        }
-        for moment in &fresh {
-            all.add(scored.of(moment), moment.truth);
-        }
-        let _ = write!(out, "{:<20} {:>6}", scored.name(), all.mean());
-        for sum in &by {
             let _ = write!(out, " {:>8}", sum.mean());
         }
         let _ = writeln!(out);
     }
     let _ = write!(out, "{:<20} {:>6}", "moments", fresh.len());
     for (_, from, to) in &bins {
-        let left = |it: &&&Moment| (*from..*to).contains(&((1.0 - it.share) * length_ms as f64));
-        let _ = write!(out, " {:>8}", fresh.iter().filter(left).count());
+        let count = fresh.iter().filter(|it| (*from..*to).contains(&left(it)));
+        let _ = write!(out, " {:>8}", count.count());
     }
     let _ = writeln!(out);
     write_ranges(out, &fresh);
     write_history(out, &fresh);
-    write_chosen(out, &fresh);
     for (title, from) in [("apart", starts(asked.split)), ("after the freeze", FROZEN)] {
-        let late: Vec<&Moment> = moments.iter().filter(|it| it.resets >= from).collect();
+        let late: Vec<&Moment> = moments
+            .iter()
+            .filter(|it| it.resets >= from)
+            .filter(scored)
+            .collect();
         write_signed(out, title, &late);
     }
     let _ = writeln!(
@@ -446,10 +437,12 @@ fn write_kind(
     if let Some(alone) = &timing.alone {
         let _ = writeln!(
             out,
-            "the newest moment: {:.1} ms from scratch; {:.3} ms from a kept history of {:.0} kB",
+            "the newest moment: {:.1} ms from scratch; {:.3} ms from a kept history of {:.0} \
+             kB, which took {:.1} ms to take on by a day",
             alone.scratch_ms,
             alone.kept_ms,
-            alone.kept_bytes as f64 / 1000.0
+            alone.kept_bytes as f64 / 1000.0,
+            alone.day_ms
         );
     }
 }
@@ -486,11 +479,14 @@ fn bins(length_ms: i64) -> Vec<(String, f64, f64)> {
     bins
 }
 
+/// How often the range held: over every moment it was given at, which is what it is made
+/// for, and, apart, where the limit still moved after the moment, which picks moments by how
+/// they ended and so is only a second look.
 fn write_ranges(out: &mut String, moments: &[&Moment]) {
-    for scored in [Scored::One(Rule::Past), Scored::One(KEPT), Scored::Chosen] {
+    for rule in [Rule::Past, KEPT] {
         let (mut with, mut held, mut moved, mut moved_held, mut width) = (0, 0, 0, 0, 0.0);
         for moment in moments {
-            let Some((low, high)) = scored.range(moment) else {
+            let Some((low, high)) = moment.answer.range(rule) else {
                 continue;
             };
             let is_held = (low - 1e-9..=high + 1e-9).contains(&moment.truth);
@@ -508,9 +504,9 @@ fn write_ranges(out: &mut String, moments: &[&Moment]) {
         };
         let _ = writeln!(
             out,
-            "range of 80%, {}: given at {} of moments; held {}, where it still moved {} ({} \
+            "range of 80%, {}: given at {} of moments; held {}; where it still moved {} ({} \
              moments); mean width {}",
-            scored.name(),
+            rule.name(),
             share(with, moments.len()),
             share(held, with),
             share(moved_held, moved),
@@ -563,18 +559,6 @@ fn write_history(out: &mut String, moments: &[&Moment]) {
     let _ = writeln!(out);
 }
 
-fn write_chosen(out: &mut String, moments: &[&Moment]) {
-    let mut chosen: BTreeMap<&str, usize> = BTreeMap::new();
-    for moment in moments {
-        *chosen.entry(moment.answer.chosen.name()).or_default() += 1;
-    }
-    let chosen: Vec<_> = chosen
-        .iter()
-        .map(|(name, count)| format!("{name} {count}"))
-        .collect();
-    let _ = writeln!(out, "B chose: {}", chosen.join(", "));
-}
-
 fn write_signed(out: &mut String, title: &str, moments: &[&Moment]) {
     let _ = write!(
         out,
@@ -582,12 +566,12 @@ fn write_signed(out: &mut String, title: &str, moments: &[&Moment]) {
         moments.len(),
         windows_of(moments)
     );
-    for scored in Scored::ALL {
+    for rule in Rule::ALL {
         let mut sum = Sum::default();
         for moment in moments {
-            sum.add(scored.of(moment), moment.truth);
+            sum.add(moment.answer.of(rule), moment.truth);
         }
-        let _ = write!(out, " {} {} ({})", scored.name(), sum.mean(), sum.signed());
+        let _ = write!(out, " {} {} ({})", rule.name(), sum.mean(), sum.signed());
     }
     let _ = writeln!(out);
 }
