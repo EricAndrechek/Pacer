@@ -14,8 +14,9 @@ const PANICKED: i32 = 101;
 /// service to start it again. Every part is a thread with a name; those that only read something
 /// for another have none, and that one notices. What goes wrong with one connection concerns
 /// whoever asked, who must not be able to end the daemon. So does what goes wrong with the
-/// forecasts, which only one question asks for: they catch it themselves, and say "failed". The
-/// main thread ends it by itself.
+/// forecasts, which only one question asks for: they catch it themselves, say "failed", and it
+/// is told of as a problem, not a crash ([`crate::foresight::catching`]). The main thread ends
+/// it by itself.
 ///
 /// Behind the hook that tells of it, which is called first.
 pub fn end_with_each() {

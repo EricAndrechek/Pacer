@@ -1055,6 +1055,25 @@ fn a_copy_stored_later_in_the_minute_before_the_hour_is_read_once() {
     );
 }
 
+#[test]
+#[allow(clippy::panic)]
+fn what_the_forecasts_catch_is_known_while_they_do_and_not_after() {
+    assert_eq!(catching(), None);
+    assert_eq!(
+        caught(Catching::Work, catching).unwrap(),
+        Some(Catching::Work)
+    );
+    // One inside the other, and the outer one again after the inner.
+    let both = caught(Catching::Ask, || {
+        let inner = caught(Catching::Work, catching).unwrap();
+        (inner, catching())
+    });
+    assert_eq!(both.unwrap(), (Some(Catching::Work), Some(Catching::Ask)));
+    // After a panic too.
+    assert!(caught(Catching::Work, || panic!("a mistake of ours")).is_err());
+    assert_eq!(catching(), None);
+}
+
 /// For whoever weighs what a kind of limit takes: `cargo test --release -p pacer --bin pacer
 /// two_years_of_a_reading_a_minute -- --ignored --nocapture`. Six accounts that read a 5-hour
 /// limit every minute for two years, the moment of its reset said a few milliseconds

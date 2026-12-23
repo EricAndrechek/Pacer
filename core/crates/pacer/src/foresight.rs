@@ -22,7 +22,9 @@
 //! Whoever heard "building" is told once it is worked out, and nobody else: readings come every
 //! few seconds while an agent works, and each says "limits" by itself. What goes wrong in here,
 //! a panic too, makes that kind "failed" until its readings change, and touches nothing else.
+//! Such a panic is told of as a problem, once a day, and not as a crash ([`catching`]).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
@@ -44,6 +46,37 @@ pub type Read = Box<dyn Fn(&LimitId, UtcMs) -> StoreResult<Vec<LimitReading>> + 
 /// The thread's name. What goes wrong in it ends nothing but what it was working out
 /// (`crate::parts`).
 pub const FORECASTS: &str = "forecasts";
+
+thread_local! {
+    static CATCHING: Cell<Option<Catching>> = const { Cell::new(None) };
+}
+
+/// What the forecasts were doing where they catch a panic themselves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Catching {
+    /// Answering a question, on the thread of whoever asked.
+    Ask,
+    /// Working it out, on [`FORECASTS`].
+    Work,
+}
+
+/// What the forecasts catch a panic of on this thread now, if anything. Whoever asked hears
+/// that it failed, and nothing else stops; but it can go wrong again at every question until
+/// the readings change, so it is not told of as a crash, which would fill a day's crash
+/// reports and look like a daemon falling over, but as a problem once a day
+/// (`crate::reports`).
+#[cfg_attr(not(feature = "online"), allow(dead_code))]
+pub fn catching() -> Option<Catching> {
+    CATCHING.get()
+}
+
+/// `work`, with what goes wrong in it caught.
+fn caught<T>(doing: Catching, work: impl FnOnce() -> T) -> thread::Result<T> {
+    let before = CATCHING.replace(Some(doing));
+    let caught = panic::catch_unwind(AssertUnwindSafe(work));
+    CATCHING.set(before);
+    caught
+}
 
 /// Nothing is forecast in the first tenth of a window.
 const FIRST: f64 = 0.1;
@@ -236,6 +269,7 @@ impl Foresight {
         if let Some(fixed) = fixed_now {
             return fixed;
         }
+        crate::reports::trial_panic("outlook");
         let mut kinds = lock(&self.shared.kinds);
         let kept = kinds.entry(kind.name.clone()).or_default();
         if kept.failed == Some(limits) {
@@ -308,7 +342,7 @@ impl Forecasts for Foresight {
         now: UtcMs,
     ) -> Vec<Outlook> {
         let answer = || self.answer(kind, asked, limits, zone, now);
-        panic::catch_unwind(AssertUnwindSafe(answer)).unwrap_or_else(|_| {
+        caught(Catching::Ask, answer).unwrap_or_else(|_| {
             self.shared.went_wrong(&kind.name, limits, None, WENT_WRONG);
             let failed = |ask| fixed(ask, now).unwrap_or(Outlook::Unsaid(Unsaid::Failed));
             asked.iter().map(failed).collect()
@@ -584,7 +618,7 @@ fn work_on(shared: &Shared, job: &Job) -> bool {
     // Before anything is read: what is stored from now on is heard of next time.
     let late = lock(&shared.late).insert(name.clone(), i64::MAX);
     let late = late.unwrap_or(i64::MIN);
-    let worked = panic::catch_unwind(AssertUnwindSafe(|| take_in(shared, job, model, late, now)));
+    let worked = caught(Catching::Work, || take_in(shared, job, model, late, now));
     let mut kinds = lock(&shared.kinds);
     let Some(kept) = kinds.get_mut(name) else {
         return true;
@@ -629,6 +663,7 @@ fn take_in(
     late: i64,
     now: UtcMs,
 ) -> Result<Box<Model>, Option<Box<Model>>> {
+    crate::reports::trial_panic("forecast");
     let settled = settled_at(now);
     let mut model = model;
     // Of the same holders in the same zone, where nothing came in late, only what was heard
