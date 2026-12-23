@@ -80,6 +80,10 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 # Finds the parts of an HTTP request, and nothing more: what hyper reads them with,
 # without hyper. No dependency of its own, and ureq brings it already.
 httparse = { version = "1.10.1", default-features = false, features = ["std"] }
+# The settings file (`core/docs/settings.md`, "The file"): reads and writes TOML and keeps
+# what a person wrote around it, their comments, order and layout. The serde half of `toml`
+# would lose all of that.
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

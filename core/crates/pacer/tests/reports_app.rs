@@ -1,6 +1,6 @@
-//! What the program in Pacer.app tells its makers. The app has the switches for both, and says
-//! at each of its starts what they are, as `pacerd telemetry usage off`: until it has done that
-//! once, nothing may leave this computer.
+//! What the program in Pacer.app tells its makers. The switches for both are settings, which
+//! the app shows; an app before that said at each of its starts what they are, as `pacerd
+//! telemetry usage off`. Until something has said them once, nothing may leave this computer.
 
 #![cfg(all(unix, feature = "online"))]
 // These start the program and wait, and a helper that fails is a failed test.
@@ -203,25 +203,28 @@ fn turned_off_what_waits_is_gone_and_nothing_follows() {
     assert_ne!(who(), before);
 }
 
+/// They are settings, which the app follows: what is turned at a terminal is turned there.
 #[test]
-fn at_a_terminal_the_switches_are_the_apps() {
+fn at_a_terminal_the_switches_are_the_apps_too() {
     let mac = Mac::new(Makers::new());
+    let _engine = mac.engine();
     mac.app_says("crashes on");
     mac.app_says("usage on");
     // What the app does is not what somebody used.
     assert_eq!(mac.kept("noted.jsonl"), "");
-    for words in ["off", "usage off", "crashes on"] {
-        let (code, said) = mac.typed(&format!("telemetry {words}"));
-        assert_eq!(code, Some(1), "{words}");
-        // By its own name too, which is how the skill for agents finds it without the link.
-        let mut other = mac.of(&mac.pacerd, &format!("telemetry {words}"));
-        assert_eq!(other.output().unwrap().status.code(), Some(1), "{words}");
-        assert!(said.starts_with("pacer: Nothing was changed."), "{said}");
-        assert!(
-            said.contains("in the Settings of Pacer's app, under Privacy"),
-            "{said}"
-        );
+    for (words, kept, said) in [
+        ("off", r#"{"crashes":false,"usage":false}"#, "false\n"),
+        ("usage on", r#"{"crashes":false,"usage":true}"#, "true\n"),
+    ] {
+        let (code, typed) = mac.typed(&format!("telemetry {words}"));
+        assert_eq!(code, Some(0), "{words}: {typed}");
+        assert_eq!(mac.kept("switches.json"), kept, "{words}");
+        let (_, value) = mac.typed("config get telemetry.usage");
+        assert_eq!(value, said, "{words}");
     }
+    // By its own name too, which is how the skill for agents finds it without the link.
+    let mut other = mac.of(&mac.pacerd, "telemetry crashes on");
+    assert_eq!(other.output().unwrap().status.code(), Some(0));
     assert_eq!(
         mac.kept("switches.json"),
         r#"{"crashes":true,"usage":true}"#
@@ -234,5 +237,8 @@ fn at_a_terminal_the_switches_are_the_apps() {
         said.contains("in the app's Settings, under Privacy"),
         "{said}"
     );
-    assert!(!said.contains("telemetry off"), "{said}");
+    assert!(
+        said.contains("`pacer telemetry off`\nturns both off there too"),
+        "{said}"
+    );
 }

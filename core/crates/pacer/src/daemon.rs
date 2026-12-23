@@ -12,7 +12,8 @@ use std::{fs, process, thread};
 use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
     Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
-    follow, keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
+    follow, keep_port, keep_settings_file, keep_widgets, only_one, renew, run_errands, say_alerts,
+    take_telemetry,
 };
 use pacer_domain::{LimitId, UtcMs, Zone};
 use pacer_platform_native::{
@@ -26,6 +27,7 @@ use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::Foresight;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
+use crate::settings_file::Keeping;
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
@@ -108,6 +110,12 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     say(&format!("Answering at {}.", socket.path.display()));
     if let Err(error) = keep_port(&hub, port_again()) {
         let what = "No port is opened, whatever is set, as a thread cannot be started";
+        say(&cannot(what, &error).message);
+    }
+
+    let settings = Keeping::new(places.clone(), Arc::clone(&pacer.store) as Arc<dyn Store>);
+    if let Err(error) = keep_settings_file(Box::new(settings), Arc::new(SystemWatcher), &hub) {
+        let what = "The settings file is not kept, as a thread cannot be started";
         say(&cannot(what, &error).message);
     }
 

@@ -92,7 +92,7 @@ fn a_change_is_one_request_and_whoever_shows_it_hears_of_it() {
     assert!(back["saidAt"].is_null());
 
     let all = daemon.json("/v1/settings");
-    assert_eq!(all["settings"].as_array().unwrap().len(), 11);
+    assert_eq!(all["settings"].as_array().unwrap().len(), 14);
 }
 
 #[test]
