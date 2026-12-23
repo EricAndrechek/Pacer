@@ -240,6 +240,16 @@ fn where_the_limits_last_changed_is_known() {
     assert_eq!(from(), limits);
     world.store([reading("acme", 3, 30)]);
     assert_eq!(from(), revision());
+    // A setting names, and changes no reading.
+    let limits = from();
+    let news = News {
+        from: revision(),
+        to: revision(),
+        topics: [Topic::Settings].into(),
+        ..News::default()
+    };
+    world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    assert_eq!(from(), limits);
     // What another process wrote can be anything.
     let mut ledger = world.store.writer(WriterRole::Command).unwrap();
     let batch = Batch {

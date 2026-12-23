@@ -140,6 +140,10 @@ impl Keep {
         if others || accounts.iter().any(|topic| news.topics.contains(topic)) {
             kept.accounts = None;
             kept.limits = None;
+        }
+        // A name is no reading: no setting changes what a forecast reads.
+        let readings = [Topic::Accounts, Topic::Limits];
+        if others || readings.iter().any(|topic| news.topics.contains(topic)) {
             kept.limits_from = news.to;
         }
         let names = [Topic::Machines, Topic::Settings];
