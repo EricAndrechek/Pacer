@@ -9,6 +9,7 @@
 #   scopes               `auto` (all accounts together, then each; the default), or a comma-separated
 #                        list of `all` and account ids
 #   PACER_RENDER_PAGES   only these pages, as `menu,label` (`LiveRenderMode.Page`). make: PAGES=
+#   PACER_RENDER_WINDOW  the limit whose compare panel PAGES=compare opens, as `seven_day`.
 #   PACER_RENDER_APP     the Pacer.app to draw with, instead of the installed one. make: APP=
 #   PACER_RENDER_HOLD    draw nothing to a file: keep each page mounted for so many seconds and say
 #                        what that cost. make: HOLD=

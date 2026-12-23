@@ -177,10 +177,19 @@ public struct ForecastComparison: Equatable, Sendable {
                 && Self.sameCycle(said.resetsAt, limit?.resetsAt, lasting: limit?.duration)
         } ?? false
         let said = isOfIt ? compared : nil
+        // "Chosen by record" is one of the others at any moment, with the same numbers: a row of
+        // its own would print them twice. So where the daemon says which it took, that one is the
+        // row on the dashboard and the chooser has none (the owner's rule: no number twice).
+        let picked = said?.chosen.flatMap { name in
+            said?.rules.contains { $0.rule == name } == true && name != Self.chooser ? name : nil
+        }
+        let chooserShown = said?.rules.contains { $0.rule == Self.chooser && $0.shown == true } ?? false
+        let listed = (said?.rules ?? []).filter { picked == nil || $0.rule != Self.chooser }
         var seenShown = false
-        let rules = (said?.rules ?? []).map { rule in
+        let rules = listed.map { rule in
             // One shown at most, should the daemon ever name two.
-            let isShown = rule.shown == true && !seenShown
+            let says = picked == nil ? rule.shown == true : (chooserShown && rule.rule == picked)
+            let isShown = says && !seenShown
             if isShown { seenShown = true }
             return Rule(
                 id: rule.rule, atReset: rule.atResetPercent, low: rule.lowPercent, high: rule.highPercent,
@@ -193,6 +202,9 @@ public struct ForecastComparison: Equatable, Sendable {
         why = said?.why
         usedPercent = said?.usedPercent
     }
+
+    /// The rule that takes another's numbers by their record (`core/docs/api.md`).
+    static let chooser = "chosen-by-record"
 
     private static func sameCycle(_ said: Date?, _ known: Date?, lasting duration: TimeInterval?) -> Bool {
         guard let said, let known, let duration else { return true }

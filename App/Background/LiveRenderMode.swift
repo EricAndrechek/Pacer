@@ -192,13 +192,16 @@ enum LiveRenderMode {
         return try? await DayUsed(CoreFeed.shared.client, today).sessions.max { $0.cost < $1.cost }?.id
     }
 
-    /// The first limit of the scope that has a forecast chip to click, else the first that was read,
-    /// whose sheet then says why there is nothing to compare.
+    /// The limit `PACER_RENDER_WINDOW` names (`seven_day`), else the first of the scope that has a
+    /// forecast chip to click, else the first that was read, whose sheet then says why there is
+    /// nothing to compare.
     private static func firstForecast() async -> ForecastCompareView {
         let now = PacerClock.now
         let card = try? await PaceCard(CoreFeed.shared.client, scope: UsageScope.shared.accountId, now: now)
         let limits = card?.accounts.flatMap(\.limits) ?? []
-        let limit = limits.first { $0.atReset(at: now) != nil } ?? limits.first { $0.used != nil }
+        let named = ProcessInfo.processInfo.environment["PACER_RENDER_WINDOW"]
+        let limit = limits.first { $0.window == named && $0.used != nil }
+            ?? limits.first { $0.atReset(at: now) != nil } ?? limits.first { $0.used != nil }
         return ForecastCompareView(account: limit?.account, window: limit?.window ?? "seven_day")
     }
 

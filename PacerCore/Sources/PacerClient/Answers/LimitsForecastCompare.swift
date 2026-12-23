@@ -15,6 +15,8 @@ public struct LimitsForecastCompare: Decodable, Sendable, Equatable {
     /// other accounts.
     public let ownWindows: Int?
     public let otherWindows: Int?
+    /// The rule `chosen-by-record` takes its numbers from now, as `rule` in `/v1/limits/forecast`.
+    public let chosen: String?
     /// Best first by `typicalMissPercent`; those without a record last.
     public let rules: [Rule]
     /// Why none is shown, in the words of `/v1/limits/forecast`: `building`, `firstWindow`, …
@@ -68,7 +70,7 @@ public struct LimitsForecastCompare: Decodable, Sendable, Equatable {
 
     public init(
         account: String?, window: String?, resetsAt: Date?, usedPercent: Double?, ownWindows: Int? = nil,
-        otherWindows: Int? = nil, rules: [Rule], why: String? = nil
+        otherWindows: Int? = nil, chosen: String? = nil, rules: [Rule], why: String? = nil
     ) {
         self.account = account
         self.window = window
@@ -76,12 +78,13 @@ public struct LimitsForecastCompare: Decodable, Sendable, Equatable {
         self.usedPercent = usedPercent
         self.ownWindows = ownWindows
         self.otherWindows = otherWindows
+        self.chosen = chosen
         self.rules = rules
         self.why = why
     }
 
     private enum Field: String, CodingKey {
-        case account, window, resetsAt, usedPercent, ownWindows, otherWindows, rules, why
+        case account, window, resetsAt, usedPercent, ownWindows, otherWindows, chosen, rules, why
     }
 
     public init(from decoder: any Decoder) throws {
@@ -92,6 +95,7 @@ public struct LimitsForecastCompare: Decodable, Sendable, Equatable {
         usedPercent = try? fields.decodeIfPresent(Double.self, forKey: .usedPercent)
         ownWindows = try? fields.decodeIfPresent(Int.self, forKey: .ownWindows)
         otherWindows = try? fields.decodeIfPresent(Int.self, forKey: .otherWindows)
+        chosen = try? fields.decodeIfPresent(String.self, forKey: .chosen)
         rules = ((try? fields.decodeIfPresent([Readable<Rule>].self, forKey: .rules)) ?? []).compactMap(\.value)
         why = try? fields.decodeIfPresent(String.self, forKey: .why)
     }

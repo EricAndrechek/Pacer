@@ -101,6 +101,26 @@ import Testing
         #expect(said.rules.map(\.isShown) == [true, false])
     }
 
+    /// The chooser is one of the others with the same numbers: its row would print them twice, so
+    /// the one it took carries "on the dashboard" and the chooser has no row.
+    @Test func theChooserIsTheRuleItTook() async throws {
+        let rules = [
+            Self.rule("chosen-by-record", #""atResetPercent":85,"typicalMissPercent":4,"beatsPace":true,"shown":true"#),
+            Self.rule("past-recent-pace", #""atResetPercent":85,"typicalMissPercent":4.1,"beatsPace":true"#),
+            Self.rule("average-pace", #""atResetPercent":71,"typicalMissPercent":9.6"#),
+        ]
+        let took = try await sheet(Self.compare(rules, more: #","chosen":"past-recent-pace""#)).value
+        #expect(took.rules.map(\.id) == ["past-recent-pace", "average-pace"])
+        #expect(took.rules.map(\.isShown) == [true, false])
+        // Withheld, the chooser shows nothing, and neither does the rule it took.
+        let withheld = rules.map { $0.replacingOccurrences(of: #","shown":true"#, with: "") }
+        let none = try await sheet(Self.compare(withheld, more: #","chosen":"past-recent-pace""#)).value
+        #expect(none.rules.map(\.isShown) == [false, false])
+        // Where the daemon does not say which it took, its row stays as it is.
+        let unsaid = try await sheet(Self.compare(rules)).value
+        #expect(unsaid.rules.map(\.id) == ["chosen-by-record", "past-recent-pace", "average-pace"])
+    }
+
     // MARK: - Nothing to compare
 
     @Test func withoutTheRouteOrAnswerThereIsNothingToCompare() async throws {
