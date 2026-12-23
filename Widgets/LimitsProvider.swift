@@ -44,8 +44,9 @@ struct LimitsProvider<Configuration: WidgetConfigurationIntent & LimitsConfigura
 
     func timeline(for configuration: Configuration, in context: Context) async -> Timeline<LimitsEntry> {
         let drawing = WidgetDrawing()
-        // As often as limits are read.
-        return drawing.timeline(of: kind, context, again: 300, changes: drawing.limits(at: drawing.now).resets) {
+        // As often as limits are read, and anew where a limit resets or an estimate stops of itself.
+        let limits = drawing.limits(at: drawing.now)
+        return drawing.timeline(of: kind, context, again: 300, changes: limits.resets + limits.estimateEnds) {
             entry(drawing, configuration, $0)
         }
     }

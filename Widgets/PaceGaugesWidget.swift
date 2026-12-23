@@ -76,6 +76,7 @@ struct PaceGaugesWidgetView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                readLabel(limit)
             }
             ringGauge(for: limit, lineWidth: ring > 80 ? 10 : 8, labelSize: ring > 80 ? 24 : 20)
                 .frame(width: ring, height: ring)
@@ -142,6 +143,7 @@ struct PaceGaugesWidgetView: View {
                 Text(limit.label)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
+                readLabel(limit)
             }
             ringGauge(for: limit, lineWidth: 8, labelSize: 22)
                 .frame(width: 78, height: 78)
@@ -153,15 +155,30 @@ struct PaceGaugesWidgetView: View {
     /// Shared `PacerUI.CircularGauge` — same primitive the dashboard
     /// uses, identical geometry/coloring per UsageBand. No reading draws its
     /// "—" state, not a dimmed 0%: an account seen before its first reading
-    /// has not used nothing (#241).
+    /// has not used nothing (#241). An estimate draws the reading solid and
+    /// itself as a lighter tail, the label its number with the decimal.
     private func ringGauge(for limit: WidgetLimit, lineWidth: CGFloat, labelSize: CGFloat) -> some View {
         CircularGauge(
-            reading: limit.percent, lineWidth: lineWidth,
+            reading: limit.percent, estimate: limit.estimate, lineWidth: lineWidth,
             labelFont: .system(size: labelSize, weight: .semibold, design: .rounded))
     }
 
+    /// "· read 42%" after a limit's name, muted, when its number is an estimate (#318). Not on the
+    /// small canvas, whose title bar has no room.
+    @ViewBuilder
+    private func readLabel(_ limit: WidgetLimit) -> some View {
+        if let read = limit.readBeside {
+            Text("· \(read)")
+                .font(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+    }
+
+    /// Of the number shown.
     private func dotColor(for limit: WidgetLimit) -> Color? {
-        limit.percent.map { UsageBand(percentage: $0).color }
+        limit.shown.map { UsageBand(percentage: $0).color }
     }
 
     /// Via the shared `pacerWidgetResetCaption`: the countdown keeps itself

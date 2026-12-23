@@ -218,6 +218,41 @@ struct WidgetFileTests {
 
     // MARK: -
 
+    // MARK: - The estimate between two readings
+
+    /// "37.6%" with "read 37%" beside it, until the moment that the file says it stops: no file is
+    /// written then, so the timeline has an entry for it.
+    @Test func anEstimateIsDrawnUntilItStops() throws {
+        let file = try RecordedWidgetFile.changed { file in
+            Self.change(&file, window: 0) {
+                $0["livePercentage"] = 37.6
+                $0["liveIsEstimate"] = true
+                $0["liveUntil"] = "2026-10-15T20:40:00Z"
+            }
+        }
+        let drawn = WidgetLimits(file, account: nil, at: now)
+        let session = drawn.all[0]
+        #expect(session.percent == 37)
+        #expect(session.estimate == 37.6)
+        #expect(session.shown == 37.6)
+        #expect(session.readBeside == "read 37%")
+        #expect(drawn.estimateEnds == [moment("2026-10-15T20:40:00Z")])
+        // The others are as they were.
+        #expect(drawn.all[1].estimate == nil && drawn.all[1].shown == 44 && drawn.all[1].readBeside == nil)
+        let later = WidgetLimits(file, account: nil, at: moment("2026-10-15T20:40:00Z")).all[0]
+        #expect(later.estimate == nil && later.shown == 37)
+        // An older daemon's file has none of it.
+        #expect(try limits().estimateEnds.isEmpty)
+        #expect(try limits().all.allSatisfy { $0.estimate == nil })
+    }
+
+    @Test func theInventedFileHasEstimatesOnlyWhereAsked() {
+        #expect(WidgetLimits(.invented(at: now), account: nil, at: now).all.allSatisfy { $0.estimate == nil })
+        let shown = WidgetLimits(.invented(at: now, estimates: true), account: nil, at: now).all
+        #expect(shown.map(\.estimate) == [33.4, 62.0, nil])
+        #expect(shown.map(\.readBeside) == ["read 32%", "read 62%", nil])
+    }
+
     private static func change(_ file: inout [String: Any], _ change: (inout [[String: Any]]) -> Void) {
         var accounts = file["accounts"] as? [[String: Any]] ?? []
         var windows = accounts[0]["windows"] as? [[String: Any]] ?? []
