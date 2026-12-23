@@ -1,0 +1,21 @@
+[package]
+name = "pacer-slint"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The default features: the winit backend, FemtoVG (OpenGL) and the software renderer.
+slint = "1.19"
+pacer-ui-proto = { path = "../shared", features = ["tray"] }
+
+[build-dependencies]
+slint-build = "1.19"
+
+# The same in all four prototypes.
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]

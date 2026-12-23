@@ -1,0 +1,138 @@
+// The pace card and the Today tile. Charts are Paths with SVG commands made in Rust, in a
+// 1000 × 1000 box that is stretched over the chart.
+
+export struct Limit {
+    label: string,
+    big: string,
+    chip: string,
+    resets: string,
+    band: color,
+    used: string,
+}
+
+export struct Colors {
+    background: color,
+    card: color,
+    border: color,
+    text: color,
+    secondary: color,
+    grid: color,
+    even: color,
+    chip: color,
+}
+
+component Card inherits Rectangle {
+    in property <Colors> colors;
+    background: colors.card;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: colors.border;
+}
+
+component Chart inherits Rectangle {
+    in property <Colors> colors;
+    in property <Limit> limit;
+    in property <string> grid;
+    in property <string> even;
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        commands: grid;
+        stroke: colors.grid;
+        stroke-width: 1px;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        commands: even;
+        stroke: colors.even;
+        stroke-width: 1.5px;
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 1000;
+        viewbox-height: 1000;
+        commands: limit.used;
+        stroke: limit.band;
+        stroke-width: 2px;
+    }
+}
+
+export component AppWindow inherits Window {
+    in property <[Limit]> limits;
+    in property <string> account;
+    in property <string> today;
+    in property <Colors> colors;
+    in property <string> grid;
+    in property <string> even;
+    title: "Pacer";
+    preferred-width: 900px;
+    preferred-height: 560px;
+    default-font-family: "Inter";
+    background: colors.background;
+
+    VerticalLayout {
+        padding: 20px;
+        spacing: 16px;
+        alignment: start;
+        Card {
+            colors: colors;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text { text: "Rate-limit pace"; font-size: 15px; color: colors.text; }
+                Text { text: account; font-size: 12px; color: colors.secondary; }
+                HorizontalLayout {
+                    spacing: 16px;
+                    for limit in limits: VerticalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        Text { text: limit.label; font-size: 13px; color: colors.secondary; }
+                        Text { text: limit.big; font-size: 26px; color: limit.band; }
+                        HorizontalLayout {
+                            alignment: start;
+                            Rectangle {
+                                background: colors.chip;
+                                border-radius: 9px;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    padding-top: 2px;
+                                    padding-bottom: 2px;
+                                    Text { text: limit.chip; font-size: 11px; color: colors.text; }
+                                }
+                            }
+                        }
+                        Chart {
+                            height: 180px;
+                            colors: colors;
+                            limit: limit;
+                            grid: grid;
+                            even: even;
+                        }
+                        Text { text: limit.resets; font-size: 11px; color: colors.secondary; }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            Card {
+                colors: colors;
+                width: 220px;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 6px;
+                    Text { text: "Today"; font-size: 15px; color: colors.text; }
+                    Text { text: today; font-size: 34px; color: colors.text; }
+                    Text { text: "spent so far"; font-size: 12px; color: colors.secondary; }
+                }
+            }
+        }
+    }
+}

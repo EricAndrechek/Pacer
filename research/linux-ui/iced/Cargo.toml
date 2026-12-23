@@ -1,0 +1,18 @@
+[package]
+name = "pacer-iced"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# canvas: the charts. The default features bring wgpu with tiny-skia as its fallback.
+iced = { version = "0.14", features = ["canvas"] }
+pacer-ui-proto = { path = "../shared", features = ["tray"] }
+
+# The same in all four prototypes.
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]
