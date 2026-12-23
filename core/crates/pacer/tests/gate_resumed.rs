@@ -9,8 +9,7 @@
 mod common;
 
 use std::fs;
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::limits::{HOUR, MINUTE, World, said};
 use serde_json::{Value, json};
@@ -225,8 +224,8 @@ fn a_wait_goes_on_once_the_login_is_known() {
     let mut world = resumed(Some(10), GLOBEX);
     asked(&world, &json!({}));
     assert_eq!(stops_for(&world), acme(true));
-    let wait = world.start("wait --model opus --interval 5", "s1");
-    thread::sleep(Duration::from_millis(700));
+    let mut wait = world.start("wait --model opus --interval 5", "s1");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
     asked(&world, &both_known());
     world.pass(MINUTE);
     let (exit, out) = said(wait);

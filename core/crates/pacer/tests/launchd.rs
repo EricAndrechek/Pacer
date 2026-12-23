@@ -13,6 +13,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -254,11 +255,7 @@ fn it_comes_runs_and_goes_and_every_byte_is_as_before() {
         assert_eq!(named, data_text);
         let log = data.join("daemon.log");
         assert_eq!(of_plist(&plist, "StandardErrorPath"), log.to_str().unwrap());
-        assert!(
-            fs::read_to_string(&log)
-                .unwrap()
-                .starts_with("Answering at ")
-        );
+        assert!(common::untimed(&fs::read_to_string(&log).unwrap()).starts_with("Answering at "));
         let settings = fs::read_to_string(mac.home.path(".claude/settings.json")).unwrap();
         assert!(
             settings.contains("OTEL_LOGS_EXPORTER"),
@@ -577,4 +574,45 @@ fn a_build_for_development_leaves_the_launchd_of_its_person_alone() {
         assert!(!mac.agents().exists());
     }
     assert!(!real.path("bin/launchd").exists(), "nobody asked it");
+}
+
+/// A test that is killed has no bootout: the loop of its service, which starts the daemon again
+/// for ever, ends with the folder it is in, as when the home was removed.
+#[test]
+fn a_service_ends_with_its_folder_though_nobody_took_it_out() {
+    let mac = Mac::new();
+    mac.install_app();
+    let service = mac.home.path("bin/launchd").join(OF_THE_APP);
+    let loop_runs = |pid: &str| {
+        let ps = Command::new("ps")
+            .args(["-p", pid, "-o", "command="])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&ps.stdout).contains("keep")
+    };
+    let process = |name: &str| fs::read_to_string(service.join(name)).ok();
+    let daemon = process("pid").unwrap();
+    // The loop is the one that has the daemon as its child.
+    let ps = Command::new("ps")
+        .args(["-p", daemon.trim(), "-o", "ppid="])
+        .output()
+        .unwrap();
+    let parent = String::from_utf8(ps.stdout).unwrap().trim().to_owned();
+    assert!(loop_runs(&parent), "no loop of the service at {parent}");
+
+    // As a killed test leaves it: no `ending`, and no home for the service to be in.
+    fs::remove_dir_all(&service).unwrap();
+    let start = Instant::now();
+    while loop_runs(&parent) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "the loop of the service still runs ({parent}) after its folder is gone"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let gone = Command::new("kill")
+        .args(["-0", daemon.trim()])
+        .status()
+        .unwrap();
+    assert!(!gone.success(), "the daemon {daemon} still runs");
 }

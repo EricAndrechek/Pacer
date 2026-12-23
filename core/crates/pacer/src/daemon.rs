@@ -34,7 +34,7 @@ use crate::{Failure, imported, memory, online, parts, usage};
 /// the next time, as after a power cut.
 const ENDING: Duration = Duration::from_millis(700);
 
-mod log;
+pub(crate) mod log;
 
 /// The zone is asked for anew after this long: a laptop travels.
 const ZONE_MS: i64 = 60 * 1000;

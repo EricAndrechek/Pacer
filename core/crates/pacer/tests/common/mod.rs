@@ -49,7 +49,12 @@ impl Home {
         );
         let path = std::env::temp_dir().join(name);
         fs::create_dir_all(&path).unwrap();
-        Self(path.canonicalize().unwrap(), data)
+        // For the stand-in `launchctl` (beside the tests): a service that it keeps running ends
+        // with the process that made its home, however that ended, and not only at a bootout.
+        // Beside the home and not in it: tests compare what is in a home before and after.
+        let path = path.canonicalize().unwrap();
+        fs::write(pid_file(&path), std::process::id().to_string()).unwrap();
+        Self(path, data)
     }
 
     pub fn path(&self, inside: &str) -> PathBuf {
@@ -127,12 +132,63 @@ impl Home {
 
 impl Drop for Home {
     fn drop(&mut self) {
+        let left = self.end_services();
         // Every folder of the home, as a test may have closed any: what cannot be written in
         // cannot be removed, and stays in the temp folder.
         #[cfg(unix)]
         writable(&self.0, true);
         let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_file(pid_file(&self.0));
+        // Not while another failure unwinds: that one is what to read.
+        assert!(
+            left.is_empty() || std::thread::panicking(),
+            "the test ended with services of the stand-in launchctl still in its home (taken out \
+             now, but a test is to do that itself): {left:?}"
+        );
     }
+}
+
+impl Home {
+    /// Takes out what a test left in the stand-in `launchctl`'s launchd, and waits for the end
+    /// of each service's loop: one that is left restarts its daemon for ever. The labels of
+    /// those it had to take out.
+    fn end_services(&self) -> Vec<String> {
+        let launchctl = self.0.join("bin/launchctl");
+        let labels: Vec<String> = fs::read_dir(self.0.join("bin/launchd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|it| it.path().is_dir())
+            .map(|it| it.file_name().to_string_lossy().into_owned())
+            .collect();
+        for label in &labels {
+            let _ = Command::new(&launchctl)
+                .args(["bootout", &format!("gui/{}/{label}", uid())])
+                .output();
+        }
+        let start = Instant::now();
+        while labels
+            .iter()
+            .any(|it| self.0.join("bin/launchd").join(it).exists())
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        labels
+    }
+}
+
+/// Where the pid of the test is for the stand-in `launchctl`: `<home>.pid`.
+fn pid_file(home: &Path) -> PathBuf {
+    let mut name = home.as_os_str().to_owned();
+    name.push(".pid");
+    name.into()
+}
+
+/// The user id, as `launchctl` words the domain of a service.
+fn uid() -> String {
+    let id = Command::new("id").arg("-u").output().unwrap();
+    String::from_utf8(id.stdout).unwrap().trim().to_owned()
 }
 
 /// Of who runs the tests, for git. Not where they have a Pacer themselves: it is another
