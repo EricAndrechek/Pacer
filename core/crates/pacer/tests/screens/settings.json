@@ -80,6 +80,20 @@
       }
     },
     {
+      "here": false,
+      "name": "menubar"
+    },
+    {
+      "here": false,
+      "name": "telemetry.crashes",
+      "value": true
+    },
+    {
+      "here": false,
+      "name": "telemetry.usage",
+      "value": true
+    },
+    {
       "about": [
         "claude-code",
         "seven_day"

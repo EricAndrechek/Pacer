@@ -230,6 +230,19 @@ config`. Each setting has a scope (this machine, this account, everywhere) and
 a changed-at time, so a later sync knows what travels, and the latest change
 wins.
 
+[decided] **Every setting lives in one place, the engine,** the Mac app's menu
+bar and its two privacy switches too (`menubar`, `telemetry.crashes`,
+`telemetry.usage`); what a window looks like now and the app's own bookkeeping
+stay in the app. **And they can be kept in a person's dotfiles:** the engine
+writes every setting that was said to `~/.config/pacer/settings.toml` (XDG, on
+macOS too) after each change, and takes in what is changed there, as a change
+said then. The store stays the truth: no state of the file short of somebody
+taking lines out of it changes a setting, and a line that cannot be used is
+said by its line and left alone. The settings of one computer go under a table
+of its name, so one file serves every computer. This is not sync: the file
+carries what a person chose, never history. `core/docs/settings.md`, "The
+file", has the rules.
+
 ### One record format, and sync later
 
 **What travels** (sizes from a real store, compressed): requests, 82 MB; limit
