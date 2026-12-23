@@ -12,6 +12,11 @@ minimumReleaseAgeExclude:
 # css-what 8.1.0 fixes three parser advisories (selector delimiters re-emitted
 # raw; deeply nested selectors overflowing the stack in parse and stringify).
 # It reaches the build only through svgo → css-select, and svgo 4.1 still pins
-# css-what ^7 / css-select ^6. Drop this once svgo moves to css-select 7.
+# css-what ^7 / css-select ^6.
+# css-select 7.0.0 brings domutils 4.1, which fixes six parser advisories in
+# domutils (nested documents, among others); css-select 6 pulls in domutils 3.
+# It too reaches the build only through svgo → css-select. Drop both overrides
+# once svgo moves to css-select 7.
 overrides:
   css-what: 8.1.0
+  css-select: 7.0.0
