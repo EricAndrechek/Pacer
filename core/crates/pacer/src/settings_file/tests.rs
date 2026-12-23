@@ -626,6 +626,8 @@ fn no_setting_in_the_file_is_a_credential() {
     }
 }
 
+// The copy beside the store is kept only where there is code that sends.
+#[cfg(feature = "online")]
 #[test]
 fn the_switches_beside_the_store_follow_the_store() {
     let place = Place::new();
@@ -648,6 +650,8 @@ fn the_switches_beside_the_store_follow_the_store() {
     assert_eq!(copy(), r#"{"crashes":false,"usage":true}"#);
 }
 
+// The copy beside the store is kept only where there is code that sends.
+#[cfg(feature = "online")]
 #[test]
 fn a_no_that_an_earlier_pacer_kept_beside_the_store_is_carried_into_it() {
     let place = Place::new();
