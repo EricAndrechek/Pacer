@@ -5,7 +5,7 @@ use pacer_domain::{
 
 use super::super::generate::{self, START};
 use super::{Open, RULES, apply, batch, ok, usage};
-use crate::{ChangeSet, Cursor, Dim, Filter, Store, Topic, Views, WriterRole};
+use crate::{ChangeSet, Cursor, Dim, Filter, Readings, Store, Topic, Views, WriterRole};
 
 const FOREVER: UtcMs = UtcMs(i64::MAX);
 
@@ -382,4 +382,92 @@ pub fn a_session_that_is_unheard_has_no_account(open: Open) {
     apply(&*store, batch([link(START + 4 * HOUR, 1)]));
     let globex = (Some(generate::account(1)), true);
     assert_eq!(whose(), [acme(), globex, (None, false)]);
+}
+
+/// Years of readings are read a page at a time: pages that follow each other are one read, as
+/// a page never ends within a minute, where copies of one reading are.
+pub fn a_long_history_comes_in_pages_that_are_one_read(open: Open) {
+    const MINUTE: i64 = 60_000;
+    let store = open();
+    let account = generate::account(0);
+    let at = |minute: i64, second: i64| START + minute * MINUTE + second * 1_000;
+    let polled = |minute, percent| LimitReading {
+        source: SourceId::new("poll"),
+        writer: WriterId::new("w2"),
+        ..generate::reading(at(minute, 30), percent)
+    };
+    let in_session = |n, second, percent| LimitReading {
+        account: None,
+        session: Some(generate::session(n)),
+        ..generate::reading(at(2, second), percent)
+    };
+    let mut undated = generate::reading(at(3, 40), 50);
+    undated.undated = true;
+    let other = LimitReading {
+        window: WindowId::new("day"),
+        ..generate::reading(at(1, 10), 70)
+    };
+    let facts = [
+        generate::reading(at(0, 0), 10),
+        generate::reading(at(1, 0), 11),
+        polled(1, 21),
+        other,
+        // Three copies of one reading, two of them stored before their account was known.
+        in_session(0, 5, 40),
+        in_session(1, 30, 41),
+        generate::reading(at(2, 50), 42),
+        generate::reading(at(3, 0), 13),
+        undated,
+        polled(4, 24),
+        generate::reading(at(6, 59), 16),
+    ];
+    apply(&*store, batch(facts.map(Fact::from)));
+    let links = [0, 1].map(|n| {
+        let link = generate::link(START - 900, account.clone(), Some(generate::session(n)));
+        Fact::from(link)
+    });
+    apply(&*store, batch(links));
+    let limit = generate::reading(START, 0).limit();
+    let whole = ok(store.limit_history(&limit, UtcMs(0))).value;
+    assert_eq!(
+        shares(&whole),
+        [10, 11, 21, 42, 13, 50, 24, 16].map(|it| Some(f64::from(it) / 100.0))
+    );
+    for most in [1, 2, 3, 4, 100] {
+        let paged = super::super::answers::pages(&*store, &limit, UtcMs(0), most);
+        assert_eq!(paged, whole, "of {most}");
+    }
+    // A stretch of whole minutes is what one read has of it, in pages too.
+    let stretch = UtcMs(at(1, 0))..UtcMs(at(4, 0));
+    let within: Vec<_> = whole
+        .iter()
+        .filter(|it| stretch.contains(&it.at))
+        .cloned()
+        .collect();
+    assert_eq!(
+        ok(store.limit_page(&limit, stretch.clone(), 100))
+            .value
+            .readings,
+        within
+    );
+    let first = ok(store.limit_page(&limit, stretch.clone(), 1)).value;
+    assert_eq!(shares(&first.readings), [Some(0.11), Some(0.21)]);
+    assert_eq!(first.more_from, Some(UtcMs(at(2, 0))));
+    let rest = ok(store.limit_page(&limit, UtcMs(at(2, 0))..stretch.end, 1)).value;
+    assert_eq!(shares(&rest.readings), [Some(0.42)]);
+    assert_eq!(rest.more_from, Some(UtcMs(at(3, 0))));
+    let last = ok(store.limit_page(&limit, UtcMs(at(3, 0))..stretch.end, 3)).value;
+    assert_eq!(shares(&last.readings), [Some(0.13), Some(0.5)]);
+    assert_eq!(last.more_from, None);
+    let nothing = UtcMs(at(5, 0))..UtcMs(at(6, 0));
+    assert_eq!(
+        ok(store.limit_page(&limit, nothing, 1)).value,
+        Readings::default()
+    );
+    let unknown = LimitReading {
+        window: WindowId::new("hour"),
+        ..generate::reading(START, 0)
+    };
+    let none = ok(store.limit_page(&unknown.limit(), UtcMs(0)..FOREVER, 1)).value;
+    assert_eq!(none, Readings::default());
 }
