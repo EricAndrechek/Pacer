@@ -34,6 +34,9 @@ public struct SettingName: Hashable, Sendable {
     public static let alertReset = Self("alert.reset")
     public static let alertEarlyReset = Self("alert.early_reset")
     public static let alertDaySummary = Self("alert.day_summary")
+    /// Whether `alert.limit` is judged on the live estimate between two readings too, as
+    /// `{"on":true}`. Off where nothing was said.
+    public static let alertEstimates = Self("alert.estimates")
     /// Whether this computer says any alert.
     public static let alertsOn = Self("alerts.on")
     /// `account` is nil where nobody knows whose the limit is.
