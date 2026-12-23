@@ -79,19 +79,23 @@ fn the_daemon_forecasts_where_nobody_waits_and_says_when_it_has() {
     assert_eq!(rows.len(), 2, "{asked}");
     assert!(rows.iter().all(|it| it["why"] == "building"), "{asked}");
     assert!(took < Duration::from_secs(2), "{took:?}");
-    let topics = loop {
+    // Each limit is worked out on its own, and each is told of once it is.
+    let building = |answer: &Value| {
+        let rows = answer["forecasts"].as_array().unwrap();
+        rows.iter().any(|it| it["why"] == "building")
+    };
+    let answer = loop {
         let event = events.next();
-        if event["topics"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("limits"))
-        {
-            break event["topics"].clone();
+        let topics = event["topics"].as_array().unwrap();
+        if !topics.contains(&json!("limits")) {
+            continue;
+        }
+        assert_eq!(topics, &[json!("limits")], "{event}");
+        let answer = daemon.json("/v1/limits/forecast");
+        if !building(&answer) {
+            break answer;
         }
     };
-    assert_eq!(topics, json!(["limits"]));
-
-    let answer = daemon.json("/v1/limits/forecast");
     let rows = answer["forecasts"].as_array().unwrap();
     let hours = rows.iter().find(|it| it["usedPercent"] == 40.0).unwrap();
     assert_eq!(hours["account"], "acme", "{answer}");
