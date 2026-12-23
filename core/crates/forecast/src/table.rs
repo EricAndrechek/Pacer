@@ -82,6 +82,19 @@ impl Decayed {
     }
 }
 
+/// A count kept for a test. It says nothing of what a table goes by, so two tables are equal
+/// whatever each counted: one that answered is still the one made at once.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(crate) struct Counted(pub std::cell::Cell<usize>);
+
+#[cfg(test)]
+impl PartialEq for Counted {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct Table {
     length_ms: i64,
@@ -105,7 +118,7 @@ pub(crate) struct Table {
     /// How many past moments the answers weighed, for a test that this grows as history does
     /// and not faster.
     #[cfg(test)]
-    pub weighed: std::cell::Cell<usize>,
+    pub weighed: Counted,
 }
 
 impl Table {
@@ -120,7 +133,7 @@ impl Table {
             misses: vec![vec![Decayed::default(); GRID]; series],
             levels: [RANGE_HOLDS; Rule::ALL.len()],
             #[cfg(test)]
-            weighed: std::cell::Cell::new(0),
+            weighed: Counted::default(),
         }
     }
 
@@ -141,7 +154,7 @@ impl Table {
         self.done.iter().flat_map(move |done| {
             done.iter().inspect(|_| {
                 #[cfg(test)]
-                self.weighed.set(self.weighed.get() + 1);
+                self.weighed.0.set(self.weighed.0.get() + 1);
             })
         })
     }
@@ -168,7 +181,7 @@ impl Table {
     pub fn records_at(&self, nth: usize) -> impl Iterator<Item = &Record> {
         self.by_moment[nth].iter().rev().inspect(|_| {
             #[cfg(test)]
-            self.weighed.set(self.weighed.get() + 1);
+            self.weighed.0.set(self.weighed.0.get() + 1);
         })
     }
 

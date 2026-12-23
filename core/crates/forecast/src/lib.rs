@@ -149,7 +149,11 @@ pub fn forecast(asked: &Series, others: &[Series], zone: &Zone, now: UtcMs) -> O
 /// It is of the series it was made of, in that order: given others, or the same in another
 /// order, or one more, it answers nothing and [`update`](Self::update) refuses, and a new one
 /// is to be made. Readings are taken to come in the order they are dated: one dated before it
-/// was made that is heard after wants a new one too, as it changes what was known then.
+/// was made that is heard after wants a new one too, as it changes what was known then. That
+/// is not looked for: [`holds`](Self::holds) and `update` tell series apart only by their
+/// windows that are over, and a reading that came late into the window open then, or into one
+/// before the last, can pass. So whoever keeps one takes it on no further than readings can no
+/// longer come late, and asks of a later moment a [clone](Clone) taken on to it.
 ///
 /// It keeps only what an answer can still look at, so what it holds stops growing once each
 /// limit has that many windows behind it: measured on 2026-12-22, 0.5 MB for the 5-hour
@@ -191,8 +195,15 @@ impl History {
         UtcMs(self.walk.until())
     }
 
+    /// How long the windows it is of are: those of other lengths are left out.
+    pub fn length_ms(&self) -> i64 {
+        self.walk.table.length_ms()
+    }
+
     /// Whether it answers at `now`, for the same `series` with whatever was read since: they
     /// are those it was made of, no window of them ended between, and `now` is not before.
+    /// Where it holds, it answers as it would taken on to `now`: what an answer goes by
+    /// changes only as windows end.
     pub fn holds(&self, series: &[&Series], now: UtcMs) -> bool {
         let (made, length_ms) = (self.walk.until(), self.walk.table.length_ms());
         now.0 >= made
@@ -272,7 +283,7 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
     let until = all.iter().filter_map(|one| one.last_heard()).max();
     let mut walk = Walk::new(all.len(), series[0].length_ms());
     walk.to(&all, zone, until.unwrap_or(i64::MIN));
-    walk.table.weighed.get()
+    walk.table.weighed.0.get()
 }
 
 /// Every moment of every finished window of `series`, the same limit of a person's accounts,

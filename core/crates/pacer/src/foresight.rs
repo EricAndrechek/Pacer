@@ -3,21 +3,29 @@
 //! What a forecast goes by, a [`History`], is worked out once from all of history, which takes
 //! a fifth of a second for a few months of six accounts and can take fifteen at two years. So
 //! that is done on a thread of its own, started the first time somebody asks, and never while
-//! anyone waits: until it is there, the limits of that kind are "building". Then each ask takes
-//! it on to the time asked, which walks what happened since the last ask: a little, as long as
-//! somebody asks now and then. After a longer while the thread walks it too, and meanwhile the
-//! ask hears what was said before.
+//! anyone waits: until it is there, the limits of that kind are "building".
 //!
-//! When the readings change, the thread reads what was heard since it last read, less the hour
-//! in which a reading can still come late, and takes the series and the history on with that
-//! where they hold. All of history is read again only where a reading came later than that, or
-//! nobody can tell ([`Forecasts::heard`]). Meanwhile it answers from what it had, where that
-//! still holds, and "building" where it does not.
+//! What it says depends on the readings and on the time asked, and never on when anybody asked
+//! before: it is what one worked out at that moment from all the readings there are would say.
+//! A reading can be stored up to an hour after it was heard, and what it says of a moment
+//! changes what was known then. So the history kept is walked only as far as the hour before
+//! the store was last read, past which nothing can come late any more: a reading heard before
+//! that and stored after is told of ([`Forecasts::heard`]), and has all of it worked out anew.
+//! An ask answers from the history kept where no window ended since, as what an answer goes
+//! by changes only as windows end, and else from a copy of it taken on to the time asked, which
+//! the asks after take on further. Further than an ask walks, the thread takes it on, and
+//! meanwhile the ask hears what was said before.
+//!
+//! When the readings change, the thread reads what was heard since that hour, and takes the
+//! series and the history on with it where they hold. All of history is read again only where
+//! a reading came later than that, or nobody can tell. Meanwhile it answers from what it had,
+//! where that still holds, and "building" where it does not.
 //!
 //! All of it is read a page at a time ([`Views::limit_page`](pacer_ports::Views::limit_page)),
-//! and the history taken on with each page and the windows it walked past forgotten before the
-//! next is read: what it holds while it does is a page, however long the history. That is the
-//! same, to the bit, as with all of it read at once.
+//! what is new as well, and the history taken on with each page and the windows it walked past
+//! forgotten before the next is read: what it holds while it does is a page, however long the
+//! history or the time since it last read. That is the same, to the bit, as with all of it read
+//! at once.
 //!
 //! It keeps no readings but those of that hour: of each limit, only the windows that were not
 //! over before it, and what tells the series apart ([`Series::forget`]). The history has walked
@@ -46,9 +54,6 @@ use pacer_ports::{
     Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Readings, Revision, StoreError,
     StoreResult, Unsaid,
 };
-
-/// The readings of one limit, from all sources, heard at that moment or later.
-pub type Read = Box<dyn Fn(&LimitId, UtcMs) -> StoreResult<Vec<LimitReading>> + Send + Sync>;
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
@@ -97,13 +102,11 @@ const FIRST: f64 = 0.1;
 /// and with years of history each new one could keep a core busy otherwise.
 const RESTING: u32 = 9;
 
-/// A clock set back by more than this is set back: the history is worked out again. Less is
-/// the ask that took the time before the one that took this on.
-const SET_BACK_MS: i64 = 60 * 1000;
-
-/// So far an ask takes a history on itself, which walks it for well under a millisecond (some
-/// 20 ms for each day). Further is the thread's, and the ask hears what was said before.
-const ASK_WALKS_MS: i64 = 30 * 60 * 1000;
+/// So far past where the thread left a history an ask takes a copy of it on itself: the hour
+/// that the thread leaves alone, and half an hour more. That walks a millisecond or so (some 20
+/// ms for each day), and copies what the history holds (a megabyte at most). Further is the
+/// thread's, and the ask hears what was said before.
+const ASK_WALKS_MS: i64 = LATE_MS + 30 * 60 * 1000;
 
 /// All of a limit's history is read so many readings at a time, and let go of before the next
 /// page, as the history is taken on with each: two years of a reading a minute are half a
@@ -142,7 +145,6 @@ enum Work {
 }
 
 struct Shared {
-    read: Read,
     page: Page,
     clock: Arc<dyn Clock>,
     /// Called when somebody heard "building" of what is there now.
@@ -150,7 +152,8 @@ struct Shared {
     say: Box<dyn Fn(&str) + Send + Sync>,
     kinds: Mutex<BTreeMap<String, Kept>>,
     /// Of each kind that the thread read, the earliest that a reading stored since was heard.
-    /// Apart from the rest, as whoever stores readings says it and must not wait.
+    /// Apart from the rest, as whoever stores readings says it and must not wait: it is taken
+    /// after `kinds`, and nothing is taken after it.
     late: Mutex<BTreeMap<String, i64>>,
     /// How often a history was worked out from the beginning.
     built: AtomicUsize,
@@ -190,12 +193,14 @@ struct Model {
     /// Of each holder, the series of what it read: none where nothing it read can be placed in
     /// a window. Each keeps what was heard from `settled` on, to read again.
     series: Vec<Option<Series>>,
-    /// None where no holder has a series.
+    /// Taken on to the moment before `settled`, and never further: what it walked past is as
+    /// it will stay. None where no holder has a series.
     history: Option<History>,
-    /// Up to when it was taken on.
-    walked: UtcMs,
     /// What was heard before this was read; what was heard later is read again each time.
     settled: i64,
+    /// `history` taken on to the last ask that needed it, of these series: so that the asks
+    /// that follow walk only what happened since.
+    ahead: Option<History>,
 }
 
 struct Job {
@@ -212,7 +217,6 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Foresight {
     pub fn new(
-        read: Read,
         page: Page,
         clock: Arc<dyn Clock>,
         told: Box<dyn Fn() + Send + Sync>,
@@ -220,7 +224,6 @@ impl Foresight {
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
-                read,
                 page,
                 clock,
                 told,
@@ -323,7 +326,10 @@ impl Foresight {
                 (from_said(&kept.said, kind, asked), true)
             }
             Some(model) => {
-                let changed = model.of != limits || model.holders != kind.accounts;
+                // A reading came late since it was read, which only all of it read again takes
+                // in: what it says is of readings that changed since.
+                let late = self.shared.late_of(&kind.name) < model.settled;
+                let changed = model.of != limits || model.holders != kind.accounts || late;
                 if changed {
                     again = Some(false);
                 }
@@ -331,22 +337,25 @@ impl Foresight {
                 if model.zone != *zone {
                     again.get_or_insert(false);
                     (unknown(), true)
-                } else if now.0 < model.walked.0 - SET_BACK_MS {
+                } else if model.history.as_ref().is_some_and(|it| now < it.at()) {
+                    // Before what it walked past: the clock was set back. An ask that took the
+                    // time a little before the thread read is after it, and is answered.
                     again = Some(true);
                     (unknown(), true)
                 } else {
-                    // An ask that took the time just before the thread took it on is as of then.
-                    let now = UtcMs(now.0.max(model.walked.0));
-                    if now.0 - model.walked.0 > ASK_WALKS_MS {
-                        again.get_or_insert(false);
-                        (from_said(&kept.said, kind, asked), true)
-                    } else if take_on(model, zone, now) {
-                        let found = from_model(model, kind, asked, zone, now);
-                        remember(&mut kept.said, kind, asked, &found);
-                        (found, changed)
-                    } else {
-                        again = Some(true);
-                        (unknown(), true)
+                    match model.said_at(kind, asked, zone, now) {
+                        Ok(found) => {
+                            remember(&mut kept.said, kind, asked, &found);
+                            (found, changed)
+                        }
+                        Err(Unwalked::Far) => {
+                            again.get_or_insert(false);
+                            (from_said(&kept.said, kind, asked), true)
+                        }
+                        Err(Unwalked::Other) => {
+                            again = Some(true);
+                            (unknown(), true)
+                        }
                     }
                 }
             }
@@ -426,59 +435,113 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// The earliest that a reading of `kind` stored since the thread last read it was heard.
+    fn late_of(&self, kind: &str) -> i64 {
+        lock(&self.late).get(kind).copied().unwrap_or(i64::MAX)
+    }
+}
+
+/// Why an ask cannot say what a model goes by at the time asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unwalked {
+    /// Further than an ask walks: the thread is to take it on.
+    Far,
+    /// It does not hold for its own series, which never is: it is to be worked out anew.
+    Other,
+}
+
 impl Model {
     fn bytes(&self) -> usize {
         let series: usize = self.series.iter().flatten().map(Series::bytes).sum();
-        series + self.history.as_ref().map_or(0, History::bytes)
+        let histories = self.history.iter().chain(&self.ahead);
+        series + histories.map(History::bytes).sum::<usize>()
     }
 
     fn series(&self) -> Vec<&Series> {
         self.series.iter().flatten().collect()
     }
 
-    /// The place among [`Self::series`] of the holder at `at`.
-    fn place(&self, at: usize) -> Option<usize> {
-        self.series.get(at)?.as_ref()?;
-        Some(self.series[..at].iter().flatten().count())
+    /// What it says of each of `asked` at `now`, as one made then of what it read would say:
+    /// none of an account that is new to the kind.
+    fn said_at(
+        &mut self,
+        kind: &Kind,
+        asked: &[Ask],
+        zone: &Zone,
+        now: UtcMs,
+    ) -> Result<Vec<Option<Outlook>>, Unwalked> {
+        let Self {
+            holders,
+            series: all,
+            history,
+            ahead,
+            ..
+        } = self;
+        let series: Vec<&Series> = all.iter().flatten().collect();
+        let history = match history {
+            Some(history) => Some(as_of(history, ahead, &series, zone, now)?),
+            None => None,
+        };
+        let of = |ask: &Ask| {
+            let Some(holder) = kind.accounts.get(ask.holder) else {
+                return Some(Outlook::Unsaid(Unsaid::NotRead));
+            };
+            let at = holders.iter().position(|it| it.account == holder.account)?;
+            // Its place among the series.
+            let place = all.get(at).and_then(Option::as_ref);
+            let place = place.map(|_| all[..at].iter().flatten().count());
+            let said = place.zip(history);
+            let said =
+                said.and_then(|(place, history)| history.forecast(&series, place, zone, now));
+            Some(said.map_or(Outlook::Unsaid(Unsaid::NotRead), outlook))
+        };
+        Ok(asked.iter().map(of).collect())
+    }
+
+    /// Whether an ask at `now` can say what it goes by, without the thread.
+    fn answers_at(&self, now: UtcMs) -> bool {
+        self.history.as_ref().is_none_or(|history| {
+            let series = self.series();
+            history.holds(&series, now) || walks_to(history, now)
+        })
     }
 }
 
-/// Takes `model` on to `now`: only what happened since it was is walked. Of the same series,
-/// that holds.
-fn take_on(model: &mut Model, zone: &Zone, now: UtcMs) -> bool {
-    let series: Vec<&Series> = model.series.iter().flatten().collect();
-    let goes_on = match model.history.as_mut() {
-        Some(history) => history.update(&series, zone, now),
-        None => true,
-    };
-    if goes_on {
-        model.walked = now;
-    }
-    goes_on
+/// Whether an ask takes `history` on to `now` itself.
+fn walks_to(history: &History, now: UtcMs) -> bool {
+    (0..=ASK_WALKS_MS).contains(&(now.0 - history.at().0))
 }
 
-/// What `model` says of each of `asked`: none of an account that is new to the kind.
-fn from_model(
-    model: &Model,
-    kind: &Kind,
-    asked: &[Ask],
+/// `history`, as taken on to `now` with `series`: itself where no window ended since, as an
+/// answer then goes by the same, and else `ahead`, taken on to `now` from where it was, or from
+/// a copy of `history` where it was later or is of none. Never `history` itself taken on: past
+/// where it was walked, readings can still come late.
+fn as_of<'a>(
+    history: &'a History,
+    ahead: &'a mut Option<History>,
+    series: &[&Series],
     zone: &Zone,
     now: UtcMs,
-) -> Vec<Option<Outlook>> {
-    let series = model.series();
-    let of = |ask: &Ask| {
-        let Some(holder) = kind.accounts.get(ask.holder) else {
-            return Some(Outlook::Unsaid(Unsaid::NotRead));
-        };
-        let at = model
-            .holders
-            .iter()
-            .position(|it| it.account == holder.account)?;
-        let said = model.place(at).zip(model.history.as_ref());
-        let said = said.and_then(|(place, history)| history.forecast(&series, place, zone, now));
-        Some(said.map_or(Outlook::Unsaid(Unsaid::NotRead), outlook))
-    };
-    asked.iter().map(of).collect()
+) -> Result<&'a History, Unwalked> {
+    if history.holds(series, now) {
+        return Ok(history);
+    }
+    if !walks_to(history, now) {
+        return Err(Unwalked::Far);
+    }
+    let goes_on = ahead
+        .as_mut()
+        .is_some_and(|taken| taken.at() <= now && taken.update(series, zone, now));
+    if !goes_on {
+        let mut taken = history.clone();
+        if !taken.update(series, zone, now) {
+            *ahead = None;
+            return Err(Unwalked::Other);
+        }
+        *ahead = Some(taken);
+    }
+    ahead.as_ref().ok_or(Unwalked::Other)
 }
 
 /// What was said last of each of `asked`.
@@ -639,7 +702,8 @@ fn work_on(shared: &Shared, job: &Job) -> bool {
             && model.of == job.of
             && model.holders == job.kind.accounts
             && model.zone == job.zone
-            && now.0 - model.walked.0 <= ASK_WALKS_MS
+            && shared.late_of(name) >= model.settled
+            && model.answers_at(now)
     });
     if is_done {
         if kept.sent.is_some_and(|(of, _)| of == job.of) {
@@ -700,27 +764,24 @@ fn take_in(
     now: UtcMs,
 ) -> Result<Box<Model>, Option<Box<Model>>> {
     crate::reports::trial_panic("forecast");
-    let settled = settled_at(now);
-    let mut model = model;
     // Of the same holders in the same zone, where nothing came in late, only what was heard
     // since it settled is read.
-    if let Some(was) = model.as_mut().filter(|it| {
+    if let Some(was) = model.as_deref().filter(|it| {
         !job.again && late >= it.settled && it.holders == job.kind.accounts && it.zone == job.zone
     }) {
-        match taken_on(shared, job, was, now, settled) {
-            Ok(true) => return model.ok_or(None),
-            Ok(false) => {}
+        match taken_on(shared, job, was, now) {
+            Ok(Some(taken)) => return Ok(Box::new(taken)),
+            Ok(None) => {}
             Err(_) => return Err(model),
         }
     }
-    // All of it, a page at a time.
-    let holds = model
-        .as_deref()
-        .filter(|it| !job.again && it.holders == job.kind.accounts && it.zone == job.zone);
-    let Ok(whole) = paged(shared, job, holds, settled, now) else {
+    // All of it, a page at a time. What was kept is not taken on: what it walked past may be
+    // otherwise now, or nobody can tell.
+    let settled = settled_at(now);
+    let Ok(whole) = paged(shared, job, settled) else {
         return Err(model);
     };
-    if whole.built {
+    if whole.history.is_some() {
         shared.built.fetch_add(1, Atomic::Relaxed);
     }
     Ok(Box::new(Model {
@@ -729,19 +790,17 @@ fn take_in(
         zone: job.zone.clone(),
         series: whole.series,
         history: whole.history,
-        walked: whole.walked,
         settled,
+        ahead: None,
     }))
 }
 
 /// What all of a kind's history read again gives.
 struct Whole {
-    /// As [`Model::series`]: forgotten up to `settled`.
+    /// As [`Model::series`]: forgotten up to the moment before `settled`.
     series: Vec<Option<Series>>,
+    /// As [`Model::history`].
     history: Option<History>,
-    walked: UtcMs,
-    /// The history was worked out anew.
-    built: bool,
 }
 
 /// Where reading one holder's history got.
@@ -752,32 +811,25 @@ struct Holding {
     next: Option<i64>,
 }
 
-/// Reads all of `job`'s kind again, a page of each limit at a time, with which the history is
-/// taken on before the next is read, and the windows it walked past forgotten: what is held at
-/// once is a page of readings and what the series and the history keep, however long the
-/// history. As if all of it had been read at once: the series are as made of all of it, and the
-/// history is `old`'s taken on where that holds, which is what a history taken on from series of
-/// what was read up to then is, else one made anew to the bit.
+/// Of the series heard last, how long its windows are: what a history is of.
+fn heard_last(holding: &[Holding]) -> Option<i64> {
+    let series = holding.iter().filter_map(|it| it.series.as_ref());
+    let last = series.max_by_key(|one| one.last_heard());
+    last.map(Series::length_ms)
+}
+
+/// Reads all of `job`'s kind again, a page of each limit at a time, with which a history made
+/// anew is taken on before the next is read, and the windows it walked past forgotten: what is
+/// held at once is a page of readings and what the series and the history keep, however long
+/// the history. As if all of it had been read at once: the series are as made of all of it, and
+/// the history as one made of them to the moment before `settled`, to the bit.
 ///
 /// Only once every holder was read until it has a series, or has nothing more, is it known
 /// which series there are: so each is read that far first, and may be ahead of the others. And
-/// only at the end is it known how long the windows of the series heard last are, which a history
-/// made anew is of: where that was not as at first, it is all read again. So is it where `old`
-/// does not hold. Each is seldom.
-fn paged(
-    shared: &Shared,
-    job: &Job,
-    old: Option<&Model>,
-    settled: i64,
-    now: UtcMs,
-) -> StoreResult<Whole> {
-    let shape = |series: &mut dyn Iterator<Item = bool>| -> Vec<bool> { series.collect() };
-    // The longest time, and nobody waits for it.
-    let longest = |refs: &[&Series]| {
-        let longest = refs.iter().max_by_key(|one| one.last_heard());
-        longest.map(|one| one.length_ms())
-    };
-    let (mut keep_old, mut length) = (true, None);
+/// only at the end is it known how long the windows of the series heard last are, which the
+/// history is of: where that was not as at first, it is all read again. That is seldom.
+fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
+    let mut length = None;
     // Three times at most: what is stored meanwhile could have it read again and again.
     for _ in 0..3 {
         let mut holding = Vec::with_capacity(job.kind.accounts.len());
@@ -791,49 +843,29 @@ fn paged(
             }
             holding.push(one);
         }
-        let now_shape = shape(&mut holding.iter().map(|it| it.series.is_some()));
-        // Of the same series in the same order, it is taken on.
-        let holds = old.filter(|it| shape(&mut it.series.iter().map(Option::is_some)) == now_shape);
-        // An ask that took the time just before is as of then; a clock set back is not.
-        let walked = holds.map_or(now, |it| UtcMs(now.0.max(it.walked.0)));
-        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
-        let kept = holds.and_then(|it| it.history.clone()).filter(|_| keep_old);
-        // Anew, it is walked from the beginning as what it is of is read.
-        let (history, anew) = match (kept, length.or_else(|| longest(&refs))) {
-            (Some(kept), _) => (kept, None),
-            (None, Some(length)) => {
-                let made = History::new(&refs, length, &job.zone, UtcMs(i64::MIN));
-                (made, Some(length))
-            }
+        // The longest time, and nobody waits for it.
+        let Some(of) = length.or_else(|| heard_last(&holding)) else {
             // Nothing can be placed in a window.
-            (None, None) => {
-                drop(refs);
-                return Ok(Whole {
-                    series: holding.into_iter().map(|it| it.series).collect(),
-                    history: None,
-                    walked,
-                    built: false,
-                });
-            }
+            return Ok(Whole {
+                series: holding.into_iter().map(|it| it.series).collect(),
+                history: None,
+            });
         };
+        // Walked from the beginning as what it is of is read.
+        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
+        let made = History::new(&refs, of, &job.zone, UtcMs(i64::MIN));
         drop(refs);
-        let Some(history) = walk_on(shared, job, &mut holding, history, settled, walked)? else {
-            // Of what was read again, the history kept is another: one is made anew.
-            keep_old = false;
+        let Some(history) = walk_on(shared, job, &mut holding, made, settled)? else {
+            // What was read does not go together: something was stored meanwhile.
             continue;
         };
-        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
-        let heard_last = longest(&refs);
-        drop(refs);
-        if anew.is_some() && heard_last != anew {
-            length = heard_last;
+        if heard_last(&holding) != Some(of) {
+            length = heard_last(&holding);
             continue;
         }
         return Ok(Whole {
             series: holding.into_iter().map(|it| it.series).collect(),
             history: Some(history),
-            walked,
-            built: anew.is_some(),
         });
     }
     Err(StoreError::Failed {
@@ -843,31 +875,28 @@ fn paged(
 }
 
 /// Reads on the holders that are furthest behind and takes `history` on to where every one of
-/// them was read, until all is: then to `walked`. What it walked past is forgotten as it goes,
-/// as far as `settled`. None where `history` does not hold for what was read.
+/// them was read, until all is: then to the moment before `settled`, and no further, as what
+/// was heard from then on can still come late. What it walked past is forgotten as it goes.
+/// None where `history` does not hold for what was read.
 fn walk_on(
     shared: &Shared,
     job: &Job,
     holding: &mut [Holding],
     mut history: History,
     settled: i64,
-    walked: UtcMs,
 ) -> StoreResult<Option<History>> {
+    let last = settled.saturating_sub(1);
     loop {
         // Everything heard before this was read, of every holder.
         let read_to = holding.iter().filter_map(|it| it.next).min();
-        let to = read_to.map_or(walked.0, |next| next.saturating_sub(1).min(walked.0));
+        let to = read_to.map_or(last, |next| next.saturating_sub(1).min(last));
         let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
-        // A history kept from before is of a later moment, until it is read that far; once all
-        // is, it is taken on to `walked`, or does not hold, as with all of it read at once.
-        let step = read_to.is_none() || to >= history.at().0;
-        if step && !history.update(&refs, &job.zone, UtcMs(to)) {
+        if !history.update(&refs, &job.zone, UtcMs(to)) {
             return Ok(None);
         }
         drop(refs);
-        let until = to.min(history.at().0).min(settled);
         for series in holding.iter_mut().filter_map(|it| it.series.as_mut()) {
-            series.forget(UtcMs(until));
+            series.forget(UtcMs(to));
         }
         let Some(from) = read_to else {
             return Ok(Some(history));
@@ -894,10 +923,11 @@ fn read_on(
     let readings = pages.iter().flatten();
     Ok(match one.series.as_mut() {
         Some(series) => series.again(UtcMs(from), readings),
-        // What was heard from `settled` on is read again later. Before what can be placed
-        // nothing is read of a series, so it began with what was read now.
+        // What was heard from `settled` on is read again later, and the history is taken on
+        // to the moment before: so much is kept. Before what can be placed nothing is read of
+        // a series, so it began with what was read now.
         None => {
-            let keeping = next.unwrap_or(i64::MAX).min(settled);
+            let keeping = next.unwrap_or(i64::MAX).min(settled.saturating_sub(1));
             one.series = Series::of_keeping(readings, UtcMs(keeping));
             true
         }
@@ -941,59 +971,54 @@ fn page_of(
     Ok((pages, more.then_some(until)))
 }
 
-/// Takes `model` on with what was heard since it settled. False where that does not do, as a
-/// holder has a series now that had none, or a window the history walked past is another
-/// now: then all of it is read again.
-fn taken_on(
-    shared: &Shared,
-    job: &Job,
-    model: &mut Model,
-    now: UtcMs,
-    settled: i64,
-) -> StoreResult<bool> {
-    let since = UtcMs(model.settled);
-    let mut read = Vec::with_capacity(job.kind.accounts.len());
-    for holder in &job.kind.accounts {
-        read.push(read_since(&shared.read, holder, since)?);
-    }
-    let mut series = model.series.clone();
-    for (one, readings) in series.iter_mut().zip(&read) {
-        let goes_on = match one {
-            Some(one) => one.again(since, readings),
-            // Nothing heard before could be placed: what can be now begins a series.
-            None => Series::of_keeping(readings, since).is_none(),
-        };
-        if !goes_on {
-            return Ok(false);
+/// `model` taken on with what was heard since it settled, read a page at a time as all of it
+/// is, and the history to the moment before an hour ago: as one made of all of it then. None
+/// where that does not do, as a holder has a series now that had none, a window the history
+/// walked past is another now, or the windows heard last are of another length now: then all of
+/// it is read again.
+fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResult<Option<Model>> {
+    // A clock set back a little leaves it where it was.
+    let settled = settled_at(now).max(model.settled);
+    let mut holding: Vec<Holding> = model
+        .series
+        .iter()
+        .map(|series| Holding {
+            series: series.clone(),
+            next: Some(model.settled),
+        })
+        .collect();
+    let history = match model.history.clone() {
+        Some(history) => {
+            let Some(history) = walk_on(shared, job, &mut holding, history, settled)? else {
+                return Ok(None);
+            };
+            if heard_last(&holding) != Some(history.length_ms()) {
+                return Ok(None);
+            }
+            Some(history)
         }
-    }
-    drop(read);
-    // An ask that took the time just before is as of then.
-    let walked = UtcMs(now.0.max(model.walked.0));
-    let refs: Vec<&Series> = series.iter().flatten().collect();
-    let goes_on = match model.history.as_mut() {
-        Some(history) => history.update(&refs, &job.zone, walked),
-        None => refs.is_empty(),
+        // Nothing could be placed in a window: once something can, all of it is read again.
+        None => {
+            for (holder, one) in job.kind.accounts.iter().zip(holding.iter_mut()) {
+                while let (None, Some(from)) = (&one.series, one.next) {
+                    read_on(shared, holder, one, from, settled)?;
+                }
+                if one.series.is_some() {
+                    return Ok(None);
+                }
+            }
+            None
+        }
     };
-    drop(refs);
-    if !goes_on {
-        return Ok(false);
-    }
-    forget(&mut series, model.history.as_ref(), settled);
-    model.series = series;
-    model.of = job.of;
-    model.walked = walked;
-    model.settled = settled;
-    Ok(true)
-}
-
-/// What was heard before this is not read again, and what a history walked past by then is
-/// forgotten.
-fn forget(series: &mut [Option<Series>], history: Option<&History>, settled: i64) {
-    let until = history.map_or(settled, |it| it.at().0.min(settled));
-    for one in series.iter_mut().flatten() {
-        one.forget(UtcMs(until));
-    }
+    Ok(Some(Model {
+        holders: model.holders.clone(),
+        of: job.of,
+        zone: model.zone.clone(),
+        series: holding.into_iter().map(|it| it.series).collect(),
+        history,
+        settled,
+        ahead: None,
+    }))
 }
 
 /// An hour ago, from the beginning of its minute: of one minute, the store keeps the last copy
@@ -1002,16 +1027,6 @@ fn forget(series: &mut [Option<Series>], history: Option<&History>, settled: i64
 fn settled_at(now: UtcMs) -> i64 {
     let hour_ago = now.0.saturating_sub(LATE_MS);
     hour_ago.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS
-}
-
-/// What `holder` read from `since` on.
-fn read_since(read: &Read, holder: &Holder, since: UtcMs) -> StoreResult<Vec<LimitReading>> {
-    let mut all = vec![];
-    for limit in &holder.limits {
-        let readings = read(limit, since)?;
-        all.extend(readings.into_iter().filter(|it| it.at >= since));
-    }
-    Ok(all)
 }
 
 #[cfg(test)]

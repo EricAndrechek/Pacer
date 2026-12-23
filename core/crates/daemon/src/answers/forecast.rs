@@ -123,15 +123,99 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
     }
 }
 
-/// As the forecaster says it: of the window open now, and never under what is used.
+/// As the forecaster says it: of the window open now, and never under what is used, also once
+/// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
+/// the nearest tenth of what is a little over it is under it.
 fn say(row: &mut ForecastOfOne, outlook: Outlook) {
+    // The least tenth that is not under what is used.
+    let least = {
+        let used = row.used_percent;
+        let near = tenth(used);
+        if near < used { tenth(near + 0.1) } else { near }
+    };
+    // Rounded and then raised, both in order: the point stays within its range.
+    let shown = |percent: f64| tenth(percent).max(least);
     match outlook {
         Outlook::Said(said) => {
-            row.at_reset_percent = Some(tenth(said.percent));
-            row.low_percent = said.range.map(|(low, _)| tenth(low));
-            row.high_percent = said.range.map(|(_, high)| tenth(high));
+            // The engine's range is the narrowest span of past misses, which skewed misses
+            // leave without a miss of nothing: the point is then outside it. The API says
+            // the point is between the two, so the range grows to take it in.
+            let range = said
+                .range
+                .map(|(low, high)| (low.min(said.percent), high.max(said.percent)));
+            row.at_reset_percent = Some(shown(said.percent));
+            row.low_percent = range.map(|(low, _)| shown(low));
+            row.high_percent = range.map(|(_, high)| shown(high));
             row.rule = Some(said.rule);
         }
         Outlook::Unsaid(why) => row.why = Some(why.word()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_domain::UtcMs;
+    use pacer_ports::AtReset;
+
+    use super::*;
+
+    /// Of what is used to a hundredth, and a forecast a little over it: what is shown is not
+    /// under it, nor is its range, and the point is within the range still.
+    #[test]
+    fn nothing_is_shown_under_what_is_used_however_it_is_rounded() {
+        let cases = [
+            // Used, said, its range; shown, its range.
+            (40.04, 40.04, (39.2, 40.06), 40.1, (40.1, 40.1)),
+            (40.06, 40.07, (40.06, 52.0), 40.1, (40.1, 52.0)),
+            (39.7, 67.24, (58.0, 81.46), 67.2, (58.0, 81.5)),
+            (0.3, 0.3, (0.3, 0.34), 0.3, (0.3, 0.3)),
+            (100.0, 100.0, (100.0, 100.0), 100.0, (100.0, 100.0)),
+        ];
+        for (used, said, range, at_reset, (low, high)) in cases {
+            let mut row = ForecastOfOne {
+                used_percent: used,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent: said,
+                resets: UtcMs(0),
+                range: Some(range),
+                rule: "average-pace".into(),
+            });
+            say(&mut row, outlook);
+            let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
+            assert_eq!(shown, (Some(at_reset), Some(low), Some(high)), "of {used}");
+            let at = row.at_reset_percent.unwrap();
+            assert!(at >= used && row.low_percent.unwrap() <= at);
+            assert!(at <= row.high_percent.unwrap() && row.low_percent.unwrap() >= used);
+        }
+    }
+
+    /// A range of skewed misses can leave the point out (60.0 with (62.0, 62.0)): it is said
+    /// within the range all the same.
+    #[test]
+    fn the_point_is_within_a_range_that_left_it_out() {
+        for (said, range) in [
+            (60.0, (62.0, 62.0)),
+            (60.0, (50.0, 58.0)),
+            (60.0, (61.0, 70.0)),
+        ] {
+            let mut row = ForecastOfOne {
+                used_percent: 10.0,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent: said,
+                resets: UtcMs(0),
+                range: Some(range),
+                rule: "average-pace".into(),
+            });
+            say(&mut row, outlook);
+            let (low, at, high) = (row.low_percent, row.at_reset_percent, row.high_percent);
+            assert!(
+                low <= at && at <= high,
+                "{said} in {range:?}: {low:?} {at:?} {high:?}"
+            );
+        }
     }
 }
