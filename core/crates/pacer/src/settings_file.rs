@@ -490,6 +490,7 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
 }
 
 /// Brings the switches of reports to what the store says now, after a command changed them.
+#[cfg(feature = "online")]
 pub fn follow_switches(pacer: &Pacer, here: &Locations) {
     let lock = lock(&here.data);
     let mut nothing = |_: Vec<(SettingName, Option<Value>)>| Ok(());

@@ -56,9 +56,10 @@ pub fn turn_off(_here: &Locations) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The settings say what they say, and nothing reads them here.
+/// The settings say what they say, and nothing reads them here. Not a unit struct, so that it is
+/// made as the other one is (`Told::default()`).
 #[derive(Debug, Default)]
-pub struct Told;
+pub struct Told(());
 
 pub fn follow_store(
     _here: &Locations,
