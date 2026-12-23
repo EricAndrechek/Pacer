@@ -711,6 +711,22 @@ fn twice_the_history_takes_twice_the_work_and_no_more() {
     assert!(after as f64 <= 1.05 * before as f64, "{before} {after}");
 }
 
+#[test]
+fn what_a_history_holds_stops_growing() {
+    let length = 5 * HOUR;
+    let zone = Zone::utc();
+    let held = |windows: usize| -> usize {
+        let one = series(&history("acme", 9, T0, length, windows, 30 * MINUTE));
+        let now = UtcMs(one.last_heard().unwrap());
+        History::new(&[&one], length, &zone, now).bytes()
+    };
+    // Past what an answer looks at, only the newest window's records may differ in number.
+    let (some, twice) = (held(400), held(800));
+    let one_window = 11 * size_of::<crate::table::Record>();
+    assert!(some.abs_diff(twice) <= one_window, "{some} {twice}");
+    assert!(held(100) < some);
+}
+
 /// For whoever weighs a rebuild: `cargo test --release -p pacer-forecast -- --ignored
 /// --nocapture`. Six accounts that each use a 5-hour limit around the clock for two years.
 #[test]
