@@ -14,6 +14,11 @@
 //! nobody can tell ([`Forecasts::heard`]). Meanwhile it answers from what it had, where that
 //! still holds, and "building" where it does not.
 //!
+//! All of it is read a page at a time ([`Views::limit_page`](pacer_ports::Views::limit_page)),
+//! and the history taken on with each page and the windows it walked past forgotten before the
+//! next is read: what it holds while it does is a page, however long the history. That is the
+//! same, to the bit, as with all of it read at once.
+//!
 //! It keeps no readings but those of that hour: of each limit, only the windows that were not
 //! over before it, and what tells the series apart ([`Series::forget`]). The history has walked
 //! past the rest, and needs no more of it. So what it holds is as much after years as after
@@ -26,6 +31,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -37,11 +43,16 @@ use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zon
 use pacer_forecast::{Forecast, History, Series};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
-    Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Revision, StoreResult, Unsaid,
+    Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Readings, Revision, StoreError,
+    StoreResult, Unsaid,
 };
 
 /// The readings of one limit, from all sources, heard at that moment or later.
 pub type Read = Box<dyn Fn(&LimitId, UtcMs) -> StoreResult<Vec<LimitReading>> + Send + Sync>;
+
+/// A page of the readings of one limit, from all sources, heard in that stretch of time: about
+/// so many, as [`pacer_ports::Views::limit_page`] has them.
+pub type Page = Box<dyn Fn(&LimitId, Range<UtcMs>, usize) -> StoreResult<Readings> + Send + Sync>;
 
 /// The thread's name. What goes wrong in it ends nothing but what it was working out
 /// (`crate::parts`).
@@ -94,6 +105,13 @@ const SET_BACK_MS: i64 = 60 * 1000;
 /// 20 ms for each day). Further is the thread's, and the ask hears what was said before.
 const ASK_WALKS_MS: i64 = 30 * 60 * 1000;
 
+/// All of a limit's history is read so many readings at a time, and let go of before the next
+/// page, as the history is taken on with each: two years of a reading a minute are half a
+/// gigabyte, and a few gigabytes while they are read, which the allocator then keeps. Some two
+/// weeks of a reading a minute, about 15 MB as they are read; fewer would make more steps of the
+/// walk and more questions of the store, each of which costs about as much whatever its size.
+const PAGE: usize = 20_000;
+
 /// A reading can be stored so long after it was heard, and is still read again with what is
 /// new: the hour that the daemon's answers wait for one. What comes later is told of
 /// ([`Forecasts::heard`]), and everything is read again.
@@ -122,6 +140,7 @@ enum Work {
 
 struct Shared {
     read: Read,
+    page: Page,
     clock: Arc<dyn Clock>,
     /// Called when somebody heard "building" of what is there now.
     told: Box<dyn Fn() + Send + Sync>,
@@ -134,6 +153,8 @@ struct Shared {
     built: AtomicUsize,
     /// [`RESTING`], but in tests.
     resting: u32,
+    /// [`PAGE`], but in tests.
+    most: usize,
 }
 
 /// One kind, as far as anybody who asks needs it.
@@ -189,6 +210,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Foresight {
     pub fn new(
         read: Read,
+        page: Page,
         clock: Arc<dyn Clock>,
         told: Box<dyn Fn() + Send + Sync>,
         say: Box<dyn Fn(&str) + Send + Sync>,
@@ -196,6 +218,7 @@ impl Foresight {
         Self {
             shared: Arc::new(Shared {
                 read,
+                page,
                 clock,
                 told,
                 say,
@@ -203,6 +226,7 @@ impl Foresight {
                 late: Mutex::default(),
                 built: AtomicUsize::new(0),
                 resting: RESTING,
+                most: PAGE,
             }),
             work: Mutex::default(),
         }
@@ -213,6 +237,15 @@ impl Foresight {
     fn restless(mut self) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.resting = 0;
+        }
+        self
+    }
+
+    /// Reading all of history `most` readings of a limit at a time.
+    #[cfg(test)]
+    fn paged_by(mut self, most: usize) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.most = most;
         }
         self
     }
@@ -677,50 +710,225 @@ fn take_in(
             Err(_) => return Err(model),
         }
     }
-    // All of it.
-    let mut series = Vec::with_capacity(job.kind.accounts.len());
-    for holder in &job.kind.accounts {
-        match whole_series(&shared.read, holder, UtcMs(settled)) {
-            Ok(one) => series.push(one),
-            Err(_) => return Err(model),
-        }
-    }
-    let shape =
-        |series: &[Option<Series>]| -> Vec<bool> { series.iter().map(Option::is_some).collect() };
+    // All of it, a page at a time.
     let holds = model
-        .as_ref()
-        .is_some_and(|it| !job.again && it.holders == job.kind.accounts && it.zone == job.zone);
-    // Of the same series in the same order, it is taken on.
-    let holds = holds && model.as_ref().map(|it| shape(&it.series)) == Some(shape(&series));
-    // An ask that took the time just before is as of then; a clock set back is not.
-    let walked = match &model {
-        Some(model) if holds => UtcMs(now.0.max(model.walked.0)),
-        _ => now,
+        .as_deref()
+        .filter(|it| !job.again && it.holders == job.kind.accounts && it.zone == job.zone);
+    let Ok(whole) = paged(shared, job, holds, settled, now) else {
+        return Err(model);
     };
-    let mut history = model.and_then(|it| it.history).filter(|_| holds);
-    let refs: Vec<&Series> = series.iter().flatten().collect();
-    let goes_on = history
-        .as_mut()
-        .is_some_and(|history| history.update(&refs, &job.zone, walked));
-    if !goes_on {
-        // The longest time, and nobody waits for it.
-        let longest = refs.iter().max_by_key(|one| one.last_heard());
-        history = longest.map(|one| History::new(&refs, one.length_ms(), &job.zone, walked));
-        if history.is_some() {
-            shared.built.fetch_add(1, Atomic::Relaxed);
-        }
+    if whole.built {
+        shared.built.fetch_add(1, Atomic::Relaxed);
     }
-    drop(refs);
-    forget(&mut series, history.as_ref(), settled);
     Ok(Box::new(Model {
         holders: job.kind.accounts.clone(),
         of: job.of,
         zone: job.zone.clone(),
-        series,
-        history,
-        walked,
+        series: whole.series,
+        history: whole.history,
+        walked: whole.walked,
         settled,
     }))
+}
+
+/// What all of a kind's history read again gives.
+struct Whole {
+    /// As [`Model::series`]: forgotten up to `settled`.
+    series: Vec<Option<Series>>,
+    history: Option<History>,
+    walked: UtcMs,
+    /// The history was worked out anew.
+    built: bool,
+}
+
+/// Where reading one holder's history got.
+struct Holding {
+    /// Of all it read so far: none until something can be placed in a window.
+    series: Option<Series>,
+    /// Where its next page begins, if anything is left.
+    next: Option<i64>,
+}
+
+/// Reads all of `job`'s kind again, a page of each limit at a time, with which the history is
+/// taken on before the next is read, and the windows it walked past forgotten: what is held at
+/// once is a page of readings and what the series and the history keep, however long the
+/// history. As if all of it had been read at once: the series are as made of all of it, and the
+/// history is `old`'s taken on where that holds, which is what a history taken on from series of
+/// what was read up to then is, else one made anew to the bit.
+///
+/// Only once every holder was read until it has a series, or has nothing more, is it known
+/// which series there are: so each is read that far first, and may be ahead of the others. And
+/// only at the end is it known how long the windows of the series heard last are, which a history
+/// made anew is of: where that was not as at first, it is all read again. So is it where `old`
+/// does not hold. Each is seldom.
+fn paged(
+    shared: &Shared,
+    job: &Job,
+    old: Option<&Model>,
+    settled: i64,
+    now: UtcMs,
+) -> StoreResult<Whole> {
+    let shape = |series: &mut dyn Iterator<Item = bool>| -> Vec<bool> { series.collect() };
+    // The longest time, and nobody waits for it.
+    let longest = |refs: &[&Series]| {
+        let longest = refs.iter().max_by_key(|one| one.last_heard());
+        longest.map(|one| one.length_ms())
+    };
+    let (mut keep_old, mut length) = (true, None);
+    // Three times at most: what is stored meanwhile could have it read again and again.
+    for _ in 0..3 {
+        let mut holding = Vec::with_capacity(job.kind.accounts.len());
+        for holder in &job.kind.accounts {
+            let mut one = Holding {
+                series: None,
+                next: Some(i64::MIN),
+            };
+            while let (None, Some(from)) = (&one.series, one.next) {
+                read_on(shared, holder, &mut one, from, settled)?;
+            }
+            holding.push(one);
+        }
+        let now_shape = shape(&mut holding.iter().map(|it| it.series.is_some()));
+        // Of the same series in the same order, it is taken on.
+        let holds = old.filter(|it| shape(&mut it.series.iter().map(Option::is_some)) == now_shape);
+        // An ask that took the time just before is as of then; a clock set back is not.
+        let walked = holds.map_or(now, |it| UtcMs(now.0.max(it.walked.0)));
+        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
+        let kept = holds.and_then(|it| it.history.clone()).filter(|_| keep_old);
+        // Anew, it is walked from the beginning as what it is of is read.
+        let (history, anew) = match (kept, length.or_else(|| longest(&refs))) {
+            (Some(kept), _) => (kept, None),
+            (None, Some(length)) => {
+                let made = History::new(&refs, length, &job.zone, UtcMs(i64::MIN));
+                (made, Some(length))
+            }
+            // Nothing can be placed in a window.
+            (None, None) => {
+                drop(refs);
+                return Ok(Whole {
+                    series: holding.into_iter().map(|it| it.series).collect(),
+                    history: None,
+                    walked,
+                    built: false,
+                });
+            }
+        };
+        drop(refs);
+        let Some(history) = walk_on(shared, job, &mut holding, history, settled, walked)? else {
+            // Of what was read again, the history kept is another: one is made anew.
+            keep_old = false;
+            continue;
+        };
+        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
+        let heard_last = longest(&refs);
+        drop(refs);
+        if anew.is_some() && heard_last != anew {
+            length = heard_last;
+            continue;
+        }
+        return Ok(Whole {
+            series: holding.into_iter().map(|it| it.series).collect(),
+            history: Some(history),
+            walked,
+            built: anew.is_some(),
+        });
+    }
+    Err(StoreError::Failed {
+        what: "reading the limits for a forecast",
+        code: None,
+    })
+}
+
+/// Reads on the holders that are furthest behind and takes `history` on to where every one of
+/// them was read, until all is: then to `walked`. What it walked past is forgotten as it goes,
+/// as far as `settled`. None where `history` does not hold for what was read.
+fn walk_on(
+    shared: &Shared,
+    job: &Job,
+    holding: &mut [Holding],
+    mut history: History,
+    settled: i64,
+    walked: UtcMs,
+) -> StoreResult<Option<History>> {
+    loop {
+        // Everything heard before this was read, of every holder.
+        let read_to = holding.iter().filter_map(|it| it.next).min();
+        let to = read_to.map_or(walked.0, |next| next.saturating_sub(1).min(walked.0));
+        let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
+        // A history kept from before is of a later moment, until it is read that far; once all
+        // is, it is taken on to `walked`, or does not hold, as with all of it read at once.
+        let step = read_to.is_none() || to >= history.at().0;
+        if step && !history.update(&refs, &job.zone, UtcMs(to)) {
+            return Ok(None);
+        }
+        drop(refs);
+        let until = to.min(history.at().0).min(settled);
+        for series in holding.iter_mut().filter_map(|it| it.series.as_mut()) {
+            series.forget(UtcMs(until));
+        }
+        let Some(from) = read_to else {
+            return Ok(Some(history));
+        };
+        for (holder, one) in job.kind.accounts.iter().zip(holding.iter_mut()) {
+            if one.next == Some(from) && !read_on(shared, holder, one, from, settled)? {
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// Reads the next page of `holder` from `from` on into `one`. False where its series would not
+/// take it, which never is.
+fn read_on(
+    shared: &Shared,
+    holder: &Holder,
+    one: &mut Holding,
+    from: i64,
+    settled: i64,
+) -> StoreResult<bool> {
+    let (readings, next) = page_of(shared, holder, from)?;
+    one.next = next;
+    Ok(match one.series.as_mut() {
+        Some(series) => series.again(UtcMs(from), readings),
+        // What was heard from `settled` on is read again later. Before what can be placed
+        // nothing is read of a series, so it began with what was read now.
+        None => {
+            let keeping = next.unwrap_or(i64::MAX).min(settled);
+            one.series = Series::of_keeping(readings, UtcMs(keeping));
+            true
+        }
+    })
+}
+
+/// The page of what `holder` read from `from` on: of each of its limits a page, all of them up
+/// to where the first that stops short stops, so that none is read further than another. Where
+/// the next page begins, if anything is left.
+fn page_of(
+    shared: &Shared,
+    holder: &Holder,
+    from: i64,
+) -> StoreResult<(Vec<LimitReading>, Option<i64>)> {
+    let (mut all, mut until, mut more) = (Vec::new(), i64::MAX, false);
+    for limit in &holder.limits {
+        let page = (shared.page)(limit, UtcMs(from)..UtcMs(until), shared.most)?;
+        if let Some(next) = page.more_from {
+            // A minute that is all on the page.
+            let next = next.0.div_euclid(LIMIT_BUCKET_MS) * LIMIT_BUCKET_MS;
+            if next <= from {
+                return Err(StoreError::Failed {
+                    what: "reading the limits a page at a time",
+                    code: None,
+                });
+            }
+            if next < until {
+                until = next;
+                all.retain(|it: &LimitReading| it.at.0 < until);
+            }
+            more = true;
+        }
+        all.extend(page.readings);
+    }
+    Ok((all, more.then_some(until)))
 }
 
 /// Takes `model` on with what was heard since it settled. False where that does not do, as a
@@ -794,25 +1002,6 @@ fn read_since(read: &Read, holder: &Holder, since: UtcMs) -> StoreResult<Vec<Lim
         all.extend(readings.into_iter().filter(|it| it.at >= since));
     }
     Ok(all)
-}
-
-/// The series of all that `holder` read, keeping what was heard from `settled` on. One limit's
-/// readings after the other, and each let go of once it is in: two years of a reading a minute
-/// are half a gigabyte for as long as they are read.
-fn whole_series(read: &Read, holder: &Holder, settled: UtcMs) -> StoreResult<Option<Series>> {
-    let mut failed = None;
-    let readings = holder
-        .limits
-        .iter()
-        .flat_map(|limit| match read(limit, UtcMs(i64::MIN)) {
-            Ok(readings) => readings,
-            Err(error) => {
-                failed.get_or_insert(error);
-                vec![]
-            }
-        });
-    let series = Series::of_keeping(readings, settled);
-    failed.map_or(Ok(series), Err)
 }
 
 #[cfg(test)]

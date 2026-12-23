@@ -86,6 +86,25 @@ struct Read1 {
     gave: usize,
 }
 
+/// Of `readings`, a page as a store gives it: those heard in `time` in the order they were
+/// heard, about `most` of them, and never a minute in two pages.
+fn page_of_these(readings: &[LimitReading], time: &Range<UtcMs>, most: usize) -> Readings {
+    let mut within: Vec<&LimitReading> =
+        readings.iter().filter(|it| time.contains(&it.at)).collect();
+    within.sort_by_key(|it| it.at);
+    let minute = |reading: &LimitReading| reading.at.0.div_euclid(LIMIT_BUCKET_MS);
+    let full = within.get(most.max(1) - 1).map(|it| minute(it));
+    let end = within
+        .iter()
+        .position(|it| full.is_some_and(|full| minute(it) > full));
+    let more_from = end.map(|end| UtcMs(minute(within[end]) * LIMIT_BUCKET_MS));
+    within.truncate(end.unwrap_or(usize::MAX));
+    Readings {
+        readings: within.into_iter().cloned().collect(),
+        more_from,
+    }
+}
+
 /// A forecaster that reads from `readings`, writing down each read, and waits before each read
 /// for as long as somebody holds `gate` shut. A read of a limit in `broken` panics, and every
 /// read fails while `full` says so.
@@ -113,7 +132,8 @@ impl World {
         let (them, shut) = (Arc::clone(&readings), Arc::clone(&gate));
         let (counted, wrong, no_room) =
             (Arc::clone(&reads), Arc::clone(&broken), Arc::clone(&full));
-        let read = move |limit: &LimitId, since: UtcMs| {
+        // Read since a moment, or a page at a time.
+        let read = move |limit: &LimitId, time: Range<UtcMs>, most: usize| {
             if let Some(gate) = lock(&shut).as_ref() {
                 gate.recv().unwrap();
             }
@@ -121,19 +141,29 @@ impl World {
             if no_room.load(Atomic::Relaxed) {
                 return Err(pacer_ports::StoreError::Full);
             }
-            let all = lock(&them).get(limit).cloned().unwrap_or_default();
-            let new: Vec<LimitReading> = all.into_iter().filter(|it| it.at >= since).collect();
+            let page = page_of_these(
+                lock(&them).get(limit).map_or(&[], Vec::as_slice),
+                &time,
+                most,
+            );
             lock(&counted).push(Read1 {
                 limit: limit.clone(),
-                since: since.0,
-                gave: new.len(),
+                since: time.start.0,
+                gave: page.readings.len(),
             });
-            Ok(new)
+            Ok(page)
         };
+        let read = Arc::new(read);
+        let page = Arc::clone(&read);
+        let since = move |limit: &LimitId, since: UtcMs| {
+            Ok(read(limit, since..UtcMs(i64::MAX), usize::MAX)?.readings)
+        };
+        let page = move |limit: &LimitId, time, most| page(limit, time, most);
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let says = Arc::clone(&said);
         let foresight = Foresight::new(
-            Box::new(read),
+            Box::new(since),
+            Box::new(page),
             Arc::clone(&clock) as Arc<dyn Clock>,
             Box::new(move || _ = tell.try_send(())),
             Box::new(move |it| lock(&says).push(it.to_owned())),
@@ -817,12 +847,19 @@ impl Daemon {
         let (keep, (tell, told)) = (Keep::default(), sync_channel(10));
         let broken = Arc::new(AtomicBool::new(false));
         let (from, wrong) = (Arc::clone(&store), Arc::clone(&broken));
+        let (pages, also_wrong) = (Arc::clone(&store), Arc::clone(&broken));
         let read = move |limit: &LimitId, since| {
             assert!(!wrong.load(Atomic::Relaxed), "as the test has it");
             Ok(from.limit_history(limit, since)?.value)
         };
+        // Pages of a few, as a daemon reads years.
+        let page = move |limit: &LimitId, time, _| {
+            assert!(!also_wrong.load(Atomic::Relaxed), "as the test has it");
+            Ok(pages.limit_page(limit, time, 7)?.value)
+        };
         keep.forecast_with(Box::new(Foresight::new(
             Box::new(read),
+            Box::new(page),
             Arc::new(ManualClock::at(UtcMs(NOW))),
             Box::new(move || _ = tell.try_send(())),
             Box::new(|_| {}),
@@ -1074,6 +1111,343 @@ fn what_the_forecasts_catch_is_known_while_they_do_and_not_after() {
     assert_eq!(catching(), None);
 }
 
+/// The same throws for the same seed.
+struct Dice(u64);
+
+impl Dice {
+    #[allow(clippy::cast_precision_loss)]
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+/// `windows` windows `length` long from `from` on, read every 20 minutes up to `until`: some
+/// busy, some quiet, in whole percents, the moment of reset said a few milliseconds differently
+/// each time. And now and then an answer that came late and says no time, a limit given back
+/// early, and a window that began before the one before it was due to end.
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn eventful(account: &str, seed: u64, from: i64, length: i64, until: i64) -> Vec<LimitReading> {
+    let every = 20 * MINUTE;
+    let mut dice = Dice(seed);
+    let (mut out, mut start, mut nth) = (vec![], from, 0);
+    while start <= until {
+        let resets = start + length;
+        let busy = dice.next();
+        let (falls, early) = (nth % 7 == 3, nth % 9 == 5);
+        let ends = if early {
+            start + length * 7 / 10
+        } else {
+            resets
+        };
+        let mut level: f64 = 0.0;
+        let mut at = start + (dice.next() * every as f64) as i64;
+        while at < ends && at <= until {
+            if dice.next() < busy {
+                level += dice.next() * 6.0;
+            }
+            if falls && at >= start + length * 6 / 10 {
+                level = 1.0;
+            }
+            let jitter = (dice.next() * 1_000.0) as i64 - 500;
+            let percent = level.min(100.0).round();
+            let mut one = reading(account, at, percent, resets + jitter);
+            one.length_ms = Some(length);
+            out.push(one);
+            if dice.next() < 0.1 {
+                let mut late = reading(account, at + MINUTE, percent + 3.0, resets);
+                (late.undated, late.resets, late.length_ms) = (true, None, Some(length));
+                out.push(late);
+            }
+            at += every;
+        }
+        (start, nth) = (ends, nth + 1);
+    }
+    out
+}
+
+/// A second limit that is the same one of `account`, as a source that numbers it has it.
+fn numbered(account: &str) -> LimitId {
+    LimitId {
+        window: pacer_domain::WindowId::new("hours-2"),
+        ..limit(account)
+    }
+}
+
+/// Six accounts of one kind, each read differently, as far as `until`: one from the beginning,
+/// with a reading from a clock that is ahead; one that came halfway, read by two sources that
+/// name the limit differently; one heard only in the last hour; one whose readings said no
+/// length for months, so that nothing could be placed; one of a limit that never resets; and
+/// one with no readings at all.
+fn six_ways(world: &World, until: i64) -> Kind {
+    let from = NOW - 60 * LENGTH;
+    let mut acme = eventful("acme", 1, from, LENGTH, until);
+    acme.push(reading("acme", NOW + 2 * HOUR, 99.0, OPEN + LENGTH));
+    world.put("acme", acme);
+    let globex = eventful("globex", 2, NOW - 25 * LENGTH + 17 * MINUTE, LENGTH, until);
+    let (by_name, other): (Vec<_>, Vec<_>) = globex
+        .into_iter()
+        .enumerate()
+        .partition(|(nth, _)| nth % 3 != 0);
+    world.put("globex", by_name.into_iter().map(|(_, it)| it).collect());
+    let other = other.into_iter().map(|(_, it)| LimitReading {
+        window: pacer_domain::WindowId::new("hours-2"),
+        ..it
+    });
+    lock(&world.readings).insert(numbered("globex"), other.collect());
+    world.put(
+        "initech",
+        eventful("initech", 3, NOW - 40 * MINUTE, LENGTH, until),
+    );
+    let mut umbrella = eventful("umbrella", 4, from + 7 * HOUR, LENGTH, until);
+    for one in umbrella.iter_mut().filter(|it| it.at.0 < NOW - 20 * LENGTH) {
+        one.length_ms = None;
+    }
+    world.put("umbrella", umbrella);
+    let mut hooli = eventful("hooli", 5, from, LENGTH, until);
+    for one in &mut hooli {
+        one.kind = pacer_domain::WindowKind::Continuous;
+    }
+    world.put("hooli", hooli);
+    let mut kind = named(
+        "six ways",
+        &["hooli", "globex", "acme", "nobody", "umbrella", "initech"],
+    );
+    kind.accounts[1].limits.push(numbered("globex"));
+    kind
+}
+
+/// What a kind was worked out as before it was read a page at a time: every reading of each
+/// holder read at once, and a history made of all of them, or `old`'s taken on.
+fn one_read(world: &World, kind: &Kind, old: Option<&Model>, zone: &Zone, now: UtcMs) -> Whole {
+    let settled = settled_at(now);
+    let readings = lock(&world.readings);
+    let mut series: Vec<Option<Series>> = kind
+        .accounts
+        .iter()
+        .map(|holder| {
+            let all = holder
+                .limits
+                .iter()
+                .filter_map(|it| readings.get(it))
+                .flatten();
+            Series::of_keeping(all, UtcMs(settled))
+        })
+        .collect();
+    drop(readings);
+    let shape =
+        |series: &[Option<Series>]| -> Vec<bool> { series.iter().map(Option::is_some).collect() };
+    let holds = old.is_some_and(|it| shape(&it.series) == shape(&series));
+    let walked = match old {
+        Some(model) if holds => UtcMs(now.0.max(model.walked.0)),
+        _ => now,
+    };
+    let mut history = old.and_then(|it| it.history.clone()).filter(|_| holds);
+    let refs: Vec<&Series> = series.iter().flatten().collect();
+    let goes_on = history
+        .as_mut()
+        .is_some_and(|history| history.update(&refs, zone, walked));
+    let mut built = false;
+    if !goes_on {
+        let longest = refs.iter().max_by_key(|one| one.last_heard());
+        history = longest.map(|one| History::new(&refs, one.length_ms(), zone, walked));
+        built = history.is_some();
+    }
+    drop(refs);
+    forget(&mut series, history.as_ref(), settled);
+    Whole {
+        series,
+        history,
+        walked,
+        built,
+    }
+}
+
+/// `kind` read a page of `most` at a time, as the forecasts thread reads it.
+fn read_paged(world: &World, kind: &Kind, old: Option<&Model>, zone: &Zone, now: UtcMs) -> Whole {
+    let job = Job {
+        kind: kind.clone(),
+        of: Revision(1),
+        zone: zone.clone(),
+        again: false,
+    };
+    paged(&world.foresight.shared, &job, old, settled_at(now), now).unwrap()
+}
+
+/// That two are the same to the bit: the series and the history, and what each answers of each
+/// limit at `now` and a little later.
+fn same_to_the_bit(paged: &Whole, once: &Whole, zone: &Zone, what: &str) {
+    assert_eq!(
+        format!("{:?}", paged.series),
+        format!("{:?}", once.series),
+        "{what}"
+    );
+    assert!(paged.history == once.history, "{what}");
+    assert_eq!(
+        (paged.walked, paged.built),
+        (once.walked, once.built),
+        "{what}"
+    );
+    let (Some(history), Some(again)) = (&paged.history, &once.history) else {
+        assert!(paged.history.is_none() && once.history.is_none(), "{what}");
+        return;
+    };
+    let refs: Vec<&Series> = paged.series.iter().flatten().collect();
+    let mut said = 0;
+    for later in [0, MINUTE, 40 * MINUTE] {
+        let at = UtcMs(paged.walked.0 + later);
+        for asked in 0..refs.len() {
+            let one = history.forecast(&refs, asked, zone, at);
+            let other = again.forecast(&refs, asked, zone, at);
+            assert_eq!(format!("{one:?}"), format!("{other:?}"), "{what}");
+            said += usize::from(one.is_some());
+        }
+    }
+    assert!(said > 0, "{what}: nothing said");
+}
+
+/// Read a page of one reading at a time, or of a few, or all at once: the same series and the
+/// same history, to the bit, as one read of everything. Pages end in the middle of windows,
+/// of one limit of a holder before another, at readings that came late and say no time, and
+/// one account's series begins pages after the others'.
+#[test]
+fn read_a_page_at_a_time_it_is_what_one_read_of_everything_is() {
+    let zone = Zone::fixed(-300);
+    let once = {
+        let world = World::new();
+        let kind = six_ways(&world, NOW);
+        let once = one_read(&world, &kind, None, &zone, UtcMs(NOW));
+        let shape: Vec<bool> = once.series.iter().map(Option::is_some).collect();
+        assert_eq!(shape, [false, true, true, false, true, true]);
+        once
+    };
+    for most in [1, 3, 17, 200, usize::MAX] {
+        let world = World::new();
+        let world = World {
+            foresight: world.foresight.paged_by(most),
+            ..world
+        };
+        let kind = six_ways(&world, NOW);
+        let paged = read_paged(&world, &kind, None, &zone, UtcMs(NOW));
+        same_to_the_bit(&paged, &once, &zone, &format!("pages of {most}"));
+        let reads = world.reads();
+        let pages = reads.iter().filter(|it| it.limit == limit("acme")).count();
+        assert!(most == usize::MAX || pages > 1, "{most}: {pages}");
+        assert!(
+            reads.iter().all(|it| it.gave <= most.saturating_add(1)),
+            "{reads:?}"
+        );
+    }
+}
+/// What `whole` is kept as, for a later read.
+fn model_of(whole: Whole, kind: &Kind, zone: &Zone, now: UtcMs) -> Model {
+    Model {
+        holders: kind.accounts.clone(),
+        of: Revision(1),
+        zone: zone.clone(),
+        series: whole.series,
+        history: whole.history,
+        walked: whole.walked,
+        settled: settled_at(now),
+    }
+}
+
+/// Read again a page at a time, a history kept from before is taken on as it would be with all
+/// of it read at once: where it holds, and where a reading stored late at the beginning, or an
+/// account heard since, has it made anew.
+#[test]
+fn a_history_kept_from_before_is_taken_on_as_with_one_read() {
+    let zone = Zone::fixed(-300);
+    let earliest = |world: &World| {
+        let first = lock(&world.readings)
+            .values()
+            .flatten()
+            .map(|it| it.at.0)
+            .min();
+        first.unwrap()
+    };
+    // Since when, what was stored late, and whether it is taken on.
+    let cases: [(i64, bool, bool); 3] = [
+        (NOW - 20 * MINUTE, false, true),
+        (NOW - 20 * MINUTE, true, false),
+        (NOW - 5 * HOUR, false, false),
+    ];
+    for (then, late, taken_on) in cases {
+        let what = format!("since {}, late {late}", (NOW - then) / MINUTE);
+        let before = World::new();
+        let kind = six_ways(&before, then);
+        let then = UtcMs(then);
+        let old = model_of(
+            one_read(&before, &kind, None, &zone, then),
+            &kind,
+            &zone,
+            then,
+        );
+        assert!(old.history.is_some(), "{what}");
+        for most in [1, 5, 64, usize::MAX] {
+            let world = World::new();
+            let world = World {
+                foresight: world.foresight.paged_by(most),
+                ..world
+            };
+            assert_eq!(six_ways(&world, NOW).accounts, kind.accounts);
+            if late {
+                let at = earliest(&world) - 3 * HOUR;
+                world.add("acme", reading("acme", at, 12.0, at + LENGTH / 2));
+            }
+            let once = one_read(&world, &kind, Some(&old), &zone, UtcMs(NOW));
+            assert_eq!(once.built, !taken_on, "{what}");
+            let paged = read_paged(&world, &kind, Some(&old), &zone, UtcMs(NOW));
+            same_to_the_bit(&paged, &once, &zone, &format!("{what}, pages of {most}"));
+        }
+    }
+}
+
+/// Windows that were twice as long for months: the history is of the length heard last, which
+/// only all of it read says, so the first pages, of the old length, have it read again.
+#[test]
+fn a_length_that_changed_has_it_read_again_of_the_one_heard_last() {
+    let zone = Zone::fixed(60);
+    let changed = NOW - 30 * LENGTH;
+    let put = |world: &World| {
+        let mut acme = eventful("acme", 7, NOW - 50 * LENGTH, 2 * LENGTH, changed - 1);
+        acme.extend(eventful("acme", 8, changed, LENGTH, NOW));
+        world.put("acme", acme);
+        // Of the old length still, and heard last but for the hour before now.
+        world.put(
+            "globex",
+            eventful("globex", 9, NOW - 48 * LENGTH, 2 * LENGTH, NOW - HOUR),
+        );
+        named("changed", &["acme", "globex"])
+    };
+    let once = {
+        let world = World::new();
+        let kind = put(&world);
+        one_read(&world, &kind, None, &zone, UtcMs(NOW))
+    };
+    let refs: Vec<&Series> = once.series.iter().flatten().collect();
+    let lengths: Vec<i64> = refs.iter().map(|it| it.length_ms()).collect();
+    assert_eq!(lengths, [LENGTH, 2 * LENGTH]);
+    for (most, again) in [(2, true), (usize::MAX, false)] {
+        let world = World::new();
+        let world = World {
+            foresight: world.foresight.paged_by(most),
+            ..world
+        };
+        let kind = put(&world);
+        let paged = read_paged(&world, &kind, None, &zone, UtcMs(NOW));
+        same_to_the_bit(&paged, &once, &zone, &format!("pages of {most}"));
+        let reads = world.reads();
+        let first = reads
+            .iter()
+            .filter(|it| it.since == i64::MIN && it.limit == limit("acme"));
+        assert_eq!(first.count(), if again { 2 } else { 1 }, "{most}");
+    }
+}
+
 /// For whoever weighs what a kind of limit takes: `cargo test --release -p pacer --bin pacer
 /// two_years_of_a_reading_a_minute -- --ignored --nocapture`. Six accounts that read a 5-hour
 /// limit every minute for two years, the moment of its reset said a few milliseconds
@@ -1108,42 +1482,54 @@ fn two_years_of_a_reading_a_minute() {
     let newest = Arc::new(AtomicI64::new(NOW));
     let make = {
         let (templates, limits, newest) = (templates.clone(), limits.clone(), Arc::clone(&newest));
-        move |limit: &LimitId, since: UtcMs| -> pacer_ports::StoreResult<Vec<LimitReading>> {
+        move |limit: &LimitId, time: Range<UtcMs>, most: usize| -> StoreResult<Readings> {
+            let mut page = Readings::default();
             let Some(account) = limits.iter().position(|it| it == limit) else {
-                return Ok(vec![]);
+                return Ok(page);
             };
             let offset = account as i64 * 7_000;
-            let from = (since.0.max(first) - first).div_euclid(MINUTE);
-            let until = newest.load(Atomic::Relaxed);
-            let mut out = vec![];
+            let from = (time.start.0.max(first) - first).div_euclid(MINUTE);
+            let until = newest.load(Atomic::Relaxed).min(time.end.0 - 1);
             let mut nth = from;
             loop {
                 let at = first + nth * MINUTE + offset;
                 if at > until {
                     break;
                 }
-                if at >= since.0 {
+                if at >= time.start.0 {
+                    // One a minute: a page ends where the next minute begins.
+                    if page.readings.len() >= most {
+                        page.more_from = Some(UtcMs(at.div_euclid(MINUTE) * MINUTE));
+                        break;
+                    }
                     let (percent, resets) = said(account, at);
                     let mut one = templates[account].clone();
                     one.at = UtcMs(at);
                     one.amount = Amount::share(percent / 100.0);
                     one.resets = Some(UtcMs(resets));
-                    out.push(one);
+                    page.readings.push(one);
                 }
                 nth += 1;
             }
-            Ok(out)
+            Ok(page)
         }
     };
     let make = Arc::new(make);
     let read = {
         let make = Arc::clone(&make);
-        move |limit: &LimitId, since: UtcMs| make(limit, since)
+        move |limit: &LimitId, since: UtcMs| {
+            Ok(make(limit, since..UtcMs(i64::MAX), usize::MAX)?.readings)
+        }
+    };
+    let page = {
+        let make = Arc::clone(&make);
+        move |limit: &LimitId, time, most| make(limit, time, most)
     };
     let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
     let (tell, told) = sync_channel(100);
     let foresight = Foresight::new(
         Box::new(read),
+        Box::new(page),
         Arc::clone(&clock) as Arc<dyn Clock>,
         Box::new(move || _ = tell.try_send(())),
         Box::new(|_| {}),
@@ -1204,7 +1590,9 @@ fn two_years_of_a_reading_a_minute() {
     let watch = Instant::now();
     let mut count = 0;
     for limit in &limits {
-        let one = make(limit, UtcMs(i64::MIN)).unwrap();
+        let one = make(limit, UtcMs(i64::MIN)..UtcMs(i64::MAX), usize::MAX)
+            .unwrap()
+            .readings;
         count = one.len();
         drop(one);
     }
