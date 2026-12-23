@@ -1,7 +1,7 @@
 //! `pacer daemon`: in the foreground, for systemd, launchd or a terminal to run.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use pacer_platform_native::{
 };
 use pacer_ports::{Clock, Store, Views};
 
+use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::Foresight;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
@@ -33,6 +34,8 @@ use crate::{Failure, imported, memory, online, parts, usage};
 /// the next time, as after a power cut.
 const ENDING: Duration = Duration::from_millis(700);
 
+mod log;
+
 /// The zone is asked for anew after this long: a laptop travels.
 const ZONE_MS: i64 = 60 * 1000;
 
@@ -41,6 +44,8 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     if asked.in_background {
         go_to_the_background()?;
     }
+    // After that: stderr is the log's file by then.
+    log::begin();
     parts::end_with_each();
     pacer_platform_native::process::keep_memory_private();
     // Early, or a version that comes meanwhile would be taken for this one.
@@ -181,27 +186,37 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
 fn runs_already(data: &Path) -> Result<u8, Failure> {
     let failure = Failure::misused(format!("A daemon runs already for {}.", data.display()));
     let was_said = log_ends_with(&data.join(LOG_FILE), &failure.said());
-    if was_said {
-        Ok(failure.code)
-    } else {
-        Err(failure)
+    if !was_said {
+        say(&failure.said());
     }
+    Ok(failure.code)
 }
 
-/// Whether what this says goes to `log`, and `line` is the last one there.
+/// Whether what this says goes to `log`, and `line` is the last one there, with or without
+/// the time that starts it.
 fn log_ends_with(log: &Path, line: &str) -> bool {
     let ends = || -> io::Result<bool> {
         let own = io::stderr().as_fd().try_clone_to_owned()?;
         let (own, mut log) = (fs::File::from(own).metadata()?, fs::File::open(log)?);
         let there = log.metadata()?;
-        let end = format!("\n{line}\n");
-        if (own.dev(), own.ino()) != (there.dev(), there.ino()) || there.len() < end.len() as u64 {
+        if (own.dev(), own.ino()) != (there.dev(), there.ino()) {
             return Ok(false);
         }
-        let mut last = vec![0; end.len()];
-        log.seek(SeekFrom::End(-(end.len() as i64)))?;
-        log.read_exact(&mut last)?;
-        Ok(last == end.as_bytes())
+        // The line as it was said, or after the time that starts it, and a byte more to see
+        // where the line begins.
+        let take = there.len().min((line.len() + TIME_LEN + 2) as u64);
+        let mut tail = vec![0; take as usize];
+        log.seek(SeekFrom::End(-(take as i64)))?;
+        log.read_exact(&mut tail)?;
+        let tail = String::from_utf8_lossy(&tail);
+        let Some(last) = tail
+            .strip_suffix('\n')
+            .and_then(|tail| tail.strip_suffix(line))
+        else {
+            return Ok(false);
+        };
+        let begins_the_line = last.is_empty() && take == there.len() || last.ends_with('\n');
+        Ok(begins_the_line || last.len() == TIME_LEN && !last.contains('\n'))
     };
     ends().unwrap_or(false)
 }
@@ -374,12 +389,6 @@ fn end_when_asked(
         started.map_err(|error| cannot(&error))?;
     }
     Ok(answering)
-}
-
-/// To whoever reads the log: systemd and launchd keep what is written here.
-fn say(sentence: &str) {
-    // Nobody may be reading it any more.
-    let _ = writeln!(io::stderr(), "{sentence}");
 }
 
 /// The store with what SQLite keeps beside it.

@@ -211,7 +211,12 @@ The same in all that is said above but for this (`platform-native/src/launchd.rs
   leave out an exit code nor give up. So a second daemon for a folder is tried until the first one
   ends. It leaves the log as it is, and says why it ends only where that is not the last line there
   already. What the service says is in `daemon.log` in Pacer's folder, which starts anew at the first
-  start after it has grown to a megabyte.
+  start after it has grown to a megabyte. Each line of it starts with the UTC time to the millisecond
+  (`2026-12-23T17:49:10.073Z Memory: 30 MB in use, 117 MB at the most.`), as the Mac app's log does,
+  so that a reader can tell which run a line is from; a message of several lines is timed on its first.
+  Not where stderr is the systemd journal (`JOURNAL_STREAM` names stderr's device and inode), which
+  times each line itself and would show the time twice, and not on a terminal, where a person who runs
+  `pacer daemon` by hand reads plain lines. Both are looked at once, at the start.
 - launchd does not say that a file is another one than it read. So the old service is ended before the
   file is written anew, and one that setup was ended in the middle of is started by the next setup.
   A service of the same name from another file is neither ended nor replaced.

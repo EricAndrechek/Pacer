@@ -163,6 +163,17 @@ pub fn answer(output: &Output) -> String {
     out
 }
 
+/// A line of the daemon's log without the time that starts it.
+pub fn untimed(line: &str) -> &str {
+    let time = line.split_once(' ');
+    let is_time = |time: &str| {
+        let bytes = time.as_bytes();
+        bytes.len() == 24 && bytes[4] == b'-' && bytes[10] == b'T' && bytes[23] == b'Z'
+    };
+    time.filter(|(time, _)| is_time(time))
+        .map_or(line, |(_, rest)| rest)
+}
+
 /// `pacer daemon`, answering. Killed at the latest when the test is done.
 pub struct Daemon {
     pub process: Child,
@@ -211,7 +222,7 @@ impl Daemon {
         let mut line = String::new();
         let read = self.log.as_mut().unwrap().read_line(&mut line).unwrap();
         assert_ne!(read, 0, "the log ended");
-        line
+        untimed(&line).to_owned()
     }
 
     /// The body of the answer, which must be one.
@@ -265,7 +276,10 @@ impl Daemon {
         let (tell, told) = mpsc::channel();
         thread::spawn(move || {
             let mut lines = String::new();
-            while log.read_line(&mut lines).is_ok_and(|length| length > 0) {
+            let mut line = String::new();
+            while log.read_line(&mut line).is_ok_and(|length| length > 0) {
+                lines.push_str(untimed(&line));
+                line.clear();
                 if lines.contains(&what) {
                     let _ = tell.send((log, lines));
                     return;
@@ -283,7 +297,7 @@ impl Daemon {
         let mut log = String::new();
         let mut rest = self.log.take().unwrap();
         rest.read_to_string(&mut log).unwrap();
-        let lines = log.split_inclusive('\n');
+        let lines = log.split_inclusive('\n').map(untimed);
         lines
             .filter(|line| !line.starts_with("No login of Claude Code's is in a file here"))
             // Said at the start and then every hour, whatever else there is to say.

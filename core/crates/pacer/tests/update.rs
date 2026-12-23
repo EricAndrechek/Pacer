@@ -141,7 +141,10 @@ fn a_daemon_that_cannot_use_its_store_stays_and_goes_on_by_itself() {
 
     fs::write(&store, good).unwrap();
     let said = log.next().unwrap().unwrap();
-    assert!(said.starts_with("Answering at "), "{said}");
+    assert!(
+        common::untimed(&said).starts_with("Answering at "),
+        "{said}"
+    );
     assert_eq!(daemon.try_wait().unwrap(), None);
     daemon.kill().unwrap();
     daemon.wait().unwrap();
