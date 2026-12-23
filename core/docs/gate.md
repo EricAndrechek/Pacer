@@ -234,6 +234,12 @@ suite fails on any difference.
   either, so a first request goes.
 - **A clock that is set back** while the plugin waits or leaves Pacer alone: what it heard later than
   now counts for nothing, and it asks again at once.
+- **A computer that sleeps during a wait** (no vector): `wait` sleeps 2 s at a time at most, each
+  measured against the clock on the wall, as a sleep of the system does not count while the
+  computer sleeps. So it looks again within 2 s of anything new that the store or the inbox has,
+  every `--interval`, at the reset it waits for, and within 2 s of waking. A reset that came
+  between a look and the rest after it is not rested for: it looks again at once. A look judges
+  its limits at the moment they were read, not at a later one.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
@@ -265,7 +271,9 @@ suite fails on any difference.
   its hash. It does not: it looks only whether there is one. So `claude -p --resume` with another
   token waits for the login of before, at most six hours, and says so.
 - **W5** A window is looked for at the first look of a wait only. Later it can be gone, because it
-  ended and nothing was asked since.
+  ended and nothing was asked since. Not even then when the wait holds the gate's pause of that
+  window (T2): the gate found it, and it can have ended before the wait first looks, as when the
+  computer slept between the two.
 - **T1** A wait inherits nothing from a gate that was refused (E2), as by a typo in `--account`,
   but the settings of the one before.
 - **Times** are told to the minute after two seconds more: 4:59:59 is 5:00.

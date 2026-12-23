@@ -109,10 +109,12 @@ impl Io for Screen {
 
     /// In short sleeps, each measured by the clock on the wall: a computer that was
     /// suspended sleeps on for what was left, and what it waited for can be long past.
+    /// Past already when this begins, as after a sleep right after the look, it is not
+    /// rested for at all.
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
         let UtcMs(began) = self.now();
-        let mut until = began + seconds * 1000;
-        if let Some(UtcMs(at)) = or_at.filter(|at| at.0 > began) {
+        let mut until = began.saturating_add(seconds.saturating_mul(1000));
+        if let Some(UtcMs(at)) = or_at {
             until = until.min(at);
         }
         loop {

@@ -137,13 +137,17 @@ impl Gate<'_> {
         let again =
             |trouble: &Trouble| trouble.kind == Unread::Silent && (trouble.passes || !hurried);
         let mut attempt = 1;
-        let limits = loop {
-            match self.known.limits(self.io.now()) {
+        // The limits are of this moment, and so is the look: a clock read again after
+        // them can be hours on, when the computer slept meanwhile, and a window that
+        // they have still full would seem to begin a pause of its own then.
+        let (limits, now) = loop {
+            let now = self.io.now();
+            match self.known.limits(now) {
                 Err(trouble) if again(&trouble) && attempt < tries => {
                     self.io.sleep(attempt as f64);
                     attempt += 1;
                 }
-                answer => break answer?,
+                answer => break (answer?, now),
             }
         };
         if let Some(complaint) = self.known.complaint() {
@@ -176,7 +180,6 @@ impl Gate<'_> {
         let leaving = burns(windows.iter());
         let others = (settings.account != EVERY_LOGIN)
             .then(|| judge_logins(&others, &leaving, settings.headroom.fixed()));
-        let now = self.io.now();
         Ok(Sight {
             now,
             others,
