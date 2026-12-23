@@ -12,6 +12,7 @@
 //! set back. Meanwhile it answers from what it had.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -61,6 +62,8 @@ struct Shared {
     told: Box<dyn Fn() + Send + Sync>,
     say: Box<dyn Fn(&str) + Send + Sync>,
     kinds: Mutex<BTreeMap<String, Kept>>,
+    /// How often a history was worked out from the beginning.
+    built: AtomicUsize,
 }
 
 /// What one kind's forecasts go by.
@@ -112,6 +115,7 @@ impl Foresight {
                 told,
                 say,
                 kinds: Mutex::default(),
+                built: AtomicUsize::new(0),
             }),
             work: Mutex::default(),
         }
@@ -319,7 +323,9 @@ fn take_in(shared: &Shared, job: &Job) -> bool {
     let refs: Vec<&Series> = series.iter().collect();
     {
         let mut kinds = lock(&shared.kinds);
+        // Asked for again, it is worked out from the beginning: it no longer held.
         if let Some(kept) = kinds.get_mut(&job.kind.name)
+            && !job.again
             && kept.holders == job.kind.accounts
             && kept.places == places
         {
@@ -342,6 +348,7 @@ fn take_in(shared: &Shared, job: &Job) -> bool {
     let length = series.iter().max_by_key(|one| one.last_heard());
     let history = length.map(|one| History::new(&refs, one.length_ms(), &job.zone, now));
     drop(refs);
+    shared.built.fetch_add(1, Ordering::Relaxed);
     let kept = Kept {
         holders: job.kind.accounts.clone(),
         of: job.of,
