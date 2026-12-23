@@ -7,8 +7,9 @@ use pacer_domain::{UtcMs, Zone};
 use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
-    BAND, DAY_MS, FIRST, GRID, HOURS_APART, LAST, LEVEL_POINTS, MOST_MISSES, OTHER_ACCOUNT,
-    RANGE_HOLDS, RANGE_MISSES, RECENT, RECENT_FROM, RISE_POINTS, STEPS, WANTED, WIDER,
+    BAND, CHOOSER_BAND, DAY_MS, FIRST, GRID, HOURS_APART, LAST, LEVEL_POINTS, MOST_MISSES,
+    OTHER_ACCOUNT, PICK_HALF_LIFE, PICK_MASS, RANGE_MISSES, RECENT, RECENT_FROM, RECORD,
+    RISE_POINTS, STEPS, WANTED, WIDER,
 };
 
 /// The ways of saying where a limit ends.
@@ -28,16 +29,24 @@ pub enum Rule {
     /// added against what the rule said it would: a test of a rule that notices it has been
     /// missing one way, as when a limit is made larger for a while.
     PastScaled,
+    /// Of [`CHOSEN_FROM`], the one that missed least at the past moments that looked most like
+    /// now, the newest counting most.
+    Picked,
+    /// [`Rule::Picked`] where its own record at this share of the window is better than that of
+    /// [`Rule::PastAndRecent`], and that rule elsewhere.
+    Chosen,
 }
 
 impl Rule {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Stays,
         Self::Pace,
         Self::Last,
         Self::Past,
         Self::PastAndRecent,
         Self::PastScaled,
+        Self::Picked,
+        Self::Chosen,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +57,8 @@ impl Rule {
             Self::Past => "past moments",
             Self::PastAndRecent => "past + recent pace",
             Self::PastScaled => "past, self-scaled",
+            Self::Picked => "picked by likeness",
+            Self::Chosen => "chosen by record",
         }
     }
 
@@ -55,6 +66,15 @@ impl Rule {
         self as usize
     }
 }
+
+/// Those that [`Rule::Picked`] picks from.
+pub const CHOSEN_FROM: [Rule; 5] = [
+    Rule::PastAndRecent,
+    Rule::Past,
+    Rule::Last,
+    Rule::Stays,
+    Rule::Pace,
+];
 
 /// A window at one moment, as it was known then.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,9 +146,11 @@ pub struct Answer {
     /// How many windows of this limit were over by then, and of the same kind of others.
     pub own_windows: u32,
     pub other_windows: u32,
+    /// What [`Rule::Chosen`] took, of [`CHOSEN_FROM`]: [`Rule::Pace`] on a day one.
+    pub chosen: Rule,
     /// From each rule's own earlier misses at this share of the window, the newest counting
-    /// most, so wide that it would have held four in five of them: once there are enough of
-    /// them. By [`Rule::index`].
+    /// most, so wide that four in five of its moments so far were within it: once there are
+    /// enough of them. By [`Rule::index`].
     pub ranges: [Option<(f64, f64)>; Rule::ALL.len()],
 }
 
@@ -156,6 +178,14 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
     values[Rule::Past.index()] = past;
     values[Rule::PastAndRecent.index()] = with_recent(now, past);
     values[Rule::PastScaled.index()] = scaled(table, series, now, past);
+    let (picked, chosen) = if day_one {
+        (Rule::Pace, Rule::Pace)
+    } else {
+        let picked = pick(table, now);
+        (picked, guard(table, now, picked))
+    };
+    values[Rule::Picked.index()] = values[picked.index()];
+    values[Rule::Chosen.index()] = values[chosen.index()];
     let own_windows = table.count(series);
     let all: u32 = (0..table.series()).map(|it| table.count(it)).sum();
     Answer {
@@ -164,6 +194,7 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
         day_one,
         own_windows,
         other_windows: all - own_windows,
+        chosen,
     }
 }
 
@@ -291,10 +322,68 @@ fn scaled(table: &Table, series: usize, now: &Now, past: f64) -> f64 {
     now.clamp(now.level + (past - now.level) * ratio)
 }
 
-/// For each rule, the narrowest range that would have held four in five of its own earlier misses
+/// Of [`CHOSEN_FROM`], the one that missed least at the past moments that looked like now:
+/// near this share of the window, of every limit of this length, each weighed by how like
+/// now it was, as past moments weigh theirs, and by its age, half as much every
+/// [`PICK_HALF_LIFE`] windows of its limit. What a person does with their limits is
+/// theirs: one uses up each login before the next, another never comes near the end. Nothing
+/// here knows which, only what each rule would have said, and how a person uses a limit
+/// changes sooner than how a window fills. Until there are enough such moments,
+/// [`Rule::PastAndRecent`].
+fn pick(table: &Table, now: &Now) -> Rule {
+    let mut misses = [0.0; Rule::ALL.len()];
+    let (mut mass, mut count) = (0.0, 0);
+    for nth in Table::moments_near(now.share, CHOOSER_BAND) {
+        for record in table.records_at(nth).take(MOST_MISSES) {
+            let age = f64::from(table.count(record.series) - 1 - record.nth);
+            let apart = now.apart(record.level, record.rise, record.minute);
+            let weight = (-age / PICK_HALF_LIFE).exp2() * (-0.5 * apart).exp();
+            mass += weight;
+            count += 1;
+            for rule in CHOSEN_FROM {
+                let miss = (record.values[rule.index()] - record.truth).abs();
+                misses[rule.index()] += weight * miss;
+            }
+        }
+    }
+    if mass < PICK_MASS || count < RECORD {
+        return Rule::PastAndRecent;
+    }
+    let mut best = CHOSEN_FROM[0];
+    for rule in CHOSEN_FROM {
+        if misses[rule.index()] < misses[best.index()] {
+            best = rule;
+        }
+    }
+    best
+}
+
+/// `picked` where, near this share of the window and over every limit of this length, what
+/// [`Rule::Picked`] said missed less so far than what [`Rule::PastAndRecent`] said, the
+/// newest counting most; else that. A pick is made from few moments, and the record of
+/// picking says where that pays: on one person's history, for weekly limits and not for
+/// 5-hour ones.
+fn guard(table: &Table, now: &Now, picked: Rule) -> Rule {
+    let (mut picking, mut blend) = (0.0, 0.0);
+    for nth in Table::moments_near(now.share, CHOOSER_BAND) {
+        for limit in 0..table.series() {
+            let misses = table.misses_at(limit, nth).as_of(table.count(limit));
+            picking += misses[Rule::Picked.index()];
+            blend += misses[Rule::PastAndRecent.index()];
+        }
+    }
+    if picking < blend {
+        picked
+    } else {
+        Rule::PastAndRecent
+    }
+}
+
+/// For each rule, the narrowest range that would have held so much of its own earlier misses
 /// at this share of the window, around what it says now: of the newest moments there, those
 /// that rose lately, or did not, as now, once there are enough of them. Each counts less the
-/// older it is, as habits change.
+/// older it is, as habits change. How much it holds follows how often its ranges held so far,
+/// so that four in five do ([`Table::level`]).
 fn ranges(
     table: &Table,
     now: &Now,
@@ -333,7 +422,7 @@ fn ranges(
                 .map(|(record, weight)| (record.truth - record.values[rule.index()], *weight)),
         );
         let value = values[rule.index()];
-        let (from, to) = narrowest(&mut misses, RANGE_HOLDS)?;
+        let (from, to) = narrowest(&mut misses, table.level(rule))?;
         Some((now.clamp(value + from), now.clamp(value + to)))
     })
 }

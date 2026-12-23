@@ -3,7 +3,7 @@ use pacer_domain::{
     WindowId, WindowKind, WriterId, Zone,
 };
 
-use crate::{FIRST, Forecast, History, KEPT, Rule, Series, forecast, replay};
+use crate::{CHOSEN_FROM, FIRST, Forecast, History, KEPT, Rule, Series, forecast, replay};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -442,7 +442,7 @@ fn a_kind_nobody_had_before_starts_at_the_pace_and_others_of_other_lengths_are_l
     let with_weeks = forecast(&series(&asked), &[series(&weeks)], &Zone::utc(), UtcMs(now));
     let with_weeks = with_weeks.unwrap();
     assert!(!with_weeks.answer.day_one);
-    assert_eq!(with_weeks.by, KEPT);
+    assert!(CHOSEN_FROM.contains(&with_weeks.by), "{:?}", with_weeks.by);
     assert_eq!(with_weeks.at_reset, with_weeks.answer.of(KEPT));
     assert_eq!(with_weeks.answer.own_windows, 0);
     assert_eq!(with_weeks.answer.other_windows, 6);
@@ -780,4 +780,75 @@ fn a_window_nobody_read_at_its_end_is_marked_so() {
     assert!(!unread.is_empty());
     assert!(unread.iter().all(|it| it.resets == UtcMs(T0 + 11 * length)));
     assert!(moments.iter().all(|it| !it.fell_later));
+}
+
+#[test]
+fn one_who_took_to_using_up_each_window_is_told_so_by_the_record() {
+    // For sixty windows usage rose evenly to somewhere between 20 and 60; then each window
+    // was used up from seven tenths on.
+    let length = 5 * HOUR;
+    let mut dice = Dice(11);
+    let mut readings = vec![];
+    for nth in 0..110 {
+        let start = T0 + nth * length;
+        let end = 20.0 + dice.next() * 40.0;
+        for step in 0..30 {
+            let share = f64::from(step) / 30.0;
+            let percent = if nth >= 60 && share >= 0.7 {
+                100.0
+            } else {
+                end * share
+            };
+            let at = start + i64::from(step) * 10 * MINUTE;
+            readings.push(reading(
+                "acme",
+                at,
+                percent.round(),
+                Some(start + length),
+                length,
+            ));
+        }
+    }
+    let (moments, _) = replay(&[series(&readings)], &Zone::utc());
+    let late: Vec<&crate::Moment> = moments
+        .iter()
+        .filter(|it| it.answer.own_windows >= 75 && it.share < 0.7)
+        .collect();
+    assert!(late.len() > 100, "{}", late.len());
+    let miss = |rule: Rule| {
+        let sum: f64 = late
+            .iter()
+            .map(|it| (it.answer.of(rule) - it.truth).abs())
+            .sum();
+        sum / late.len() as f64
+    };
+    assert!(
+        miss(Rule::Chosen) < miss(Rule::PastAndRecent) / 2.0,
+        "{} {}",
+        miss(Rule::Chosen),
+        miss(Rule::PastAndRecent)
+    );
+    let by_last = late
+        .iter()
+        .filter(|it| it.answer.chosen == Rule::Last)
+        .count();
+    assert!(by_last * 2 > late.len(), "{by_last} of {}", late.len());
+}
+
+#[test]
+fn four_in_five_moments_are_within_their_range() {
+    let (asked, other) = two_accounts();
+    let all = [series(&asked), series(&other)];
+    let (moments, _) = replay(&all, &Zone::utc());
+    let given: Vec<_> = moments
+        .iter()
+        .filter_map(|it| Some((it.answer.range(KEPT)?, it.truth)))
+        .collect();
+    assert!(given.len() > 500, "{}", given.len());
+    let held = given
+        .iter()
+        .filter(|((low, high), truth)| (low - 1e-9..=high + 1e-9).contains(truth))
+        .count();
+    let share = held as f64 / given.len() as f64;
+    assert!((0.75..=0.85).contains(&share), "{share}");
 }

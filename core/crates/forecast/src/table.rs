@@ -12,7 +12,7 @@ use pacer_domain::{UtcMs, Zone};
 
 use crate::rules::{self, Answer, Now, Rule};
 use crate::windows::{Series, Window};
-use crate::{DAY_MS, GRID, HALF_LIFE, LOOKED_AT, RECENT};
+use crate::{DAY_MS, GRID, HALF_LIFE, LOOKED_AT, RANGE_GAIN, RANGE_HOLDS, RECENT};
 
 /// One finished window.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +50,35 @@ pub(crate) struct Record {
     pub values: [f64; Rule::ALL.len()],
     /// Whether it rose over the last tenth before the moment, as far as was known.
     pub rising: bool,
+    /// As at that moment, for how like now it was.
+    pub rise: Option<f64>,
+    pub minute: Option<i64>,
+}
+
+/// Every rule's misses at one moment of the grid, of one limit, added up as its windows end:
+/// each counts half as much for every [`HALF_LIFE`] windows of the limit that ended after it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Decayed {
+    /// The place of the window last added, among those of its limit.
+    nth: u32,
+    misses: [f64; Rule::ALL.len()],
+}
+
+impl Decayed {
+    fn add(&mut self, nth: u32, misses: &[f64; Rule::ALL.len()]) {
+        let kept = 0.5_f64.powf(f64::from(nth - self.nth) / HALF_LIFE);
+        for (sum, miss) in self.misses.iter_mut().zip(misses) {
+            *sum = *sum * kept + miss;
+        }
+        self.nth = nth;
+    }
+
+    /// As they count once `count` windows of the limit are over.
+    pub fn as_of(&self, count: u32) -> [f64; Rule::ALL.len()] {
+        let newest = count.saturating_sub(1).max(self.nth);
+        let kept = 0.5_f64.powf(f64::from(newest - self.nth) / HALF_LIFE);
+        self.misses.map(|miss| miss * kept)
+    }
 }
 
 pub(crate) struct Table {
@@ -65,6 +94,10 @@ pub(crate) struct Table {
     /// Places in `records`, by the moment of the grid, and by limit.
     by_moment: Vec<Vec<usize>>,
     by_series: Vec<Vec<usize>>,
+    /// Every rule's misses, by limit and by the moment of the grid.
+    misses: Vec<Vec<Decayed>>,
+    /// By rule: how much of its earlier misses its range holds, as it stands now.
+    levels: [f64; Rule::ALL.len()],
     /// How many past moments the answers weighed, for a test that this grows as history does
     /// and not faster.
     #[cfg(test)]
@@ -81,6 +114,8 @@ impl Table {
             records: vec![],
             by_moment: vec![vec![]; GRID],
             by_series: vec![vec![]; series],
+            misses: vec![vec![Decayed::default(); GRID]; series],
+            levels: [RANGE_HOLDS; Rule::ALL.len()],
             #[cfg(test)]
             weighed: std::cell::Cell::new(0),
         }
@@ -137,6 +172,20 @@ impl Table {
         })
     }
 
+    /// Every rule's misses at one moment of the grid, of one limit.
+    pub fn misses_at(&self, series: usize, nth: usize) -> &Decayed {
+        &self.misses[series][nth]
+    }
+
+    /// How much of a rule's earlier misses its range is to hold now: four in five at first,
+    /// then more after each moment it did not hold, and less after each that it did, by
+    /// [`RANGE_GAIN`] of how far that was from four in five. So four in five of the moments
+    /// of this kind of limit are within their range, however much more or less they miss
+    /// than those before them (adaptive conformal inference, Gibbs and Candès, 2021).
+    pub fn level(&self, rule: Rule) -> f64 {
+        self.levels[rule.index()]
+    }
+
     /// Of one limit, the oldest first.
     pub fn of_series(&self, series: usize) -> impl DoubleEndedIterator<Item = &Record> {
         self.by_series[series]
@@ -155,6 +204,7 @@ impl Table {
         self.done.len() * size_of::<Done>()
             + self.records.len() * size_of::<Record>()
             + (places + ends) * size_of::<usize>()
+            + self.misses.len() * GRID * size_of::<Decayed>()
             + self.done.len() * size_of::<usize>()
     }
 
@@ -167,6 +217,14 @@ impl Table {
         self.done.push(done);
         self.ends[series].push(last);
         for one in moments.into_iter().filter(|it| !it.fell_later) {
+            for (level, range) in self.levels.iter_mut().zip(&one.answer.ranges) {
+                let Some((low, high)) = range else {
+                    continue;
+                };
+                let held = (low - 1e-9..=high + 1e-9).contains(&last);
+                let off = f64::from(u8::from(held)) - RANGE_HOLDS;
+                *level = (*level - RANGE_GAIN * off).clamp(0.5, 0.99);
+            }
             let place = self.records.len();
             let values = one.answer.values;
             self.records.push(Record {
@@ -178,9 +236,12 @@ impl Table {
                 truth: last,
                 values,
                 rising: one.now.rise.is_none_or(|rise| rise > 0.0),
+                rise: one.now.rise,
+                minute: one.now.minute,
             });
             self.by_moment[one.grid].push(place);
             self.by_series[series].push(place);
+            self.misses[series][one.grid].add(nth, &values.map(|value| (value - last).abs()));
         }
     }
 }

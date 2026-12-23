@@ -417,6 +417,7 @@ fn write_kind(
     let _ = writeln!(out);
     write_ranges(out, &fresh);
     write_history(out, &fresh);
+    write_chosen(out, &fresh);
     for (title, from) in [("apart", starts(asked.split)), ("after the freeze", FROZEN)] {
         let late: Vec<&Moment> = moments
             .iter()
@@ -483,7 +484,7 @@ fn bins(length_ms: i64) -> Vec<(String, f64, f64)> {
 /// for, and, apart, where the limit still moved after the moment, which picks moments by how
 /// they ended and so is only a second look.
 fn write_ranges(out: &mut String, moments: &[&Moment]) {
-    for rule in [Rule::Past, KEPT] {
+    for rule in [Rule::Past, Rule::PastAndRecent, KEPT] {
         let (mut with, mut held, mut moved, mut moved_held, mut width) = (0, 0, 0, 0, 0.0);
         for moment in moments {
             let Some((low, high)) = moment.answer.range(rule) else {
@@ -557,6 +558,18 @@ fn write_history(out: &mut String, moments: &[&Moment]) {
         }
     }
     let _ = writeln!(out);
+}
+
+fn write_chosen(out: &mut String, moments: &[&Moment]) {
+    let mut chosen: BTreeMap<&str, usize> = BTreeMap::new();
+    for moment in moments {
+        *chosen.entry(moment.answer.chosen.name()).or_default() += 1;
+    }
+    let chosen: Vec<_> = chosen
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect();
+    let _ = writeln!(out, "chosen: {}", chosen.join(", "));
 }
 
 fn write_signed(out: &mut String, title: &str, moments: &[&Moment]) {

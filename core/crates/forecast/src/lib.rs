@@ -12,15 +12,24 @@
 //! in, all of it at the end: what a window does near its end, the moments of other weeks say
 //! least well.
 //!
+//! **Chosen by record.** That, past moments alone, "ends where my last eight ended", "stays
+//! where it is" and the average pace are each scored at every moment of every window of the
+//! same length that is over. Of the moments near this share of the window, each weighed by
+//! how much it looked like now and the newest counting most, the rule that missed least is
+//! picked. The pick is said where picking has missed less so far than the first of them, near
+//! this share of the window; elsewhere, the first. One person uses up each login before the
+//! next, another never comes near the end of one: the record tells which, and nothing here
+//! names either.
+//!
 //! With nothing to go by, it is the pace so far, said as such. In the first tenth of a window
 //! nothing is said, as too little has happened to tell one window from another.
 //!
 //! No window is named here. Everything is a share of the window's own length, so a limit of
 //! hours, of a week, of one model or of a calendar day is the same code.
 //!
-//! The range is the rule's own: the narrowest one that would have held four in five of its
-//! earlier misses at that share of the window, the newer counting more, once there are enough
-//! of them.
+//! The range is the rule's own: the narrowest one that would have held so much of its earlier
+//! misses at that share of the window, the newer counting more, once there are enough of
+//! them. How much follows how often its ranges held so far, so that four in five did.
 
 mod rules;
 mod table;
@@ -31,7 +40,7 @@ mod tests;
 
 use pacer_domain::{UtcMs, Zone};
 
-pub use rules::{Answer, Rule};
+pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use table::Moment;
 pub use windows::Series;
 
@@ -81,15 +90,27 @@ const LOOKED_AT: f64 = 10.0;
 const OTHER_ACCOUNT: f64 = 0.3;
 /// "Ends where my last eight ended."
 const LAST: usize = 8;
+/// The chooser goes by the misses within this much of now's share of the window, and only
+/// once there are so many of them.
+const CHOOSER_BAND: f64 = 0.25;
+const RECORD: usize = 12;
+/// What the pick goes by counts half as much every so many windows of its limit, and it
+/// picks once there are so many moments' worth like now. Chosen on 2026-12-22, with the
+/// rest frozen: 4 to 6 windows, and 3 moments' worth, did as well as each other.
+const PICK_HALF_LIFE: f64 = 6.0;
+const PICK_MASS: f64 = 3.0;
 /// The range: what share of the earlier misses it holds, from how many on, and of how many
 /// at most, the newest. Of those of moments that rose lately, or did not, as now, once there
 /// are enough of them: a limit nobody is using misses little.
 const RANGE_HOLDS: f64 = 0.8;
 const RANGE_MISSES: usize = 40;
 const MOST_MISSES: usize = 200;
+/// How far one moment's range holding, or not, moves how much the next ranges hold. Chosen on
+/// 2026-12-22: 0.005 to 0.02 held 80–85% on every kind of limit in both stretches of history.
+const RANGE_GAIN: f64 = 0.01;
 
 /// What [`forecast`] answers with.
-pub const KEPT: Rule = Rule::PastAndRecent;
+pub const KEPT: Rule = Rule::Chosen;
 
 /// Where a limit will stand at its reset.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,8 +120,8 @@ pub struct Forecast {
     pub resets: UtcMs,
     /// The rule it went by: [`Rule::Pace`] while nothing else is known, "at this pace".
     pub by: Rule,
-    /// Four in five of the earlier misses of what was said at this share of the window would
-    /// have been within it. Once there are enough of them.
+    /// Four in five of the moments so far were within theirs. Once there are enough earlier
+    /// misses at this share of the window.
     pub range: Option<(f64, f64)>,
     /// Everything that every rule said.
     pub answer: Answer,
@@ -200,7 +221,11 @@ impl History {
         Some(Forecast {
             at_reset: answer.of(kept),
             resets: UtcMs(state.resets),
-            by: kept,
+            by: if kept == Rule::Chosen {
+                answer.chosen
+            } else {
+                kept
+            },
             range: answer.range(kept).filter(|_| !answer.day_one),
             answer,
         })
