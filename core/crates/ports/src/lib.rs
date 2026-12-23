@@ -41,7 +41,8 @@ pub use platform::{
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use spend::{
-    AtMidnight, QUARTERS_OF_A_DAY, SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid, Spender,
+    AtMidnight, DaysFrom, QUARTERS_OF_A_DAY, SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid,
+    Spender,
 };
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,

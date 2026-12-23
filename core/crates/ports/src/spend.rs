@@ -33,6 +33,26 @@ pub struct SpendAsk {
     pub unpriced: u64,
 }
 
+/// How far back what was used changed, as far as the daemon can tell: the revisions at which
+/// the days before today, and those before yesterday, last changed, or whose they were. What
+/// was worked out of the days before yesterday holds until the second moves: news of today,
+/// which can still be of yesterday, has only yesterday read again, and so has a midnight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DaysFrom {
+    pub before_today: Revision,
+    pub before_yesterday: Revision,
+}
+
+impl DaysFrom {
+    /// Both at `revision`: anything may have changed.
+    pub fn all(revision: Revision) -> Self {
+        Self {
+            before_today: revision,
+            before_yesterday: revision,
+        }
+    }
+}
+
 /// What is said of where today's spend will stand at midnight.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpendOutlook {
@@ -64,10 +84,12 @@ pub enum SpendUnsaid {
     Early,
     /// Too few earlier days to go by, or to have a record near this hour.
     FirstDays,
-    /// Near this hour, the forecast has missed no less so far than the pace so far carried on
-    /// to midnight would have: that simple rule is as good as it.
+    /// Near this hour, the rule with the best record so far is the pace so far carried on to
+    /// midnight, or it did not miss a fifth less than that pace would have: the simple rule is
+    /// as good.
     NoBetterThanPace,
-    /// Working it out went wrong. It is tried again once the days change.
+    /// Working it out went wrong. Where the store could not be read it is tried again in a
+    /// while, else once the days change; whoever was told so is told again once it works.
     Failed,
 }
 
@@ -87,15 +109,15 @@ impl SpendUnsaid {
 
 pub trait SpendForecasts: Send + Sync {
     /// Where `asked.today` will likely end at midnight in `zone`, at `now`: from every day
-    /// before it as the store had them at `days`, the revision at which they last changed.
+    /// before it as the store had them at `days`, the revisions at which they last changed.
     ///
-    /// Takes about a millisecond. What takes longer, reading every earlier day and working out
+    /// Takes about a millisecond. What takes longer, reading the earlier days and working out
     /// what the forecast goes by, is done where nobody waits: until then, what it had of the
     /// same day is answered, and [`SpendUnsaid::Building`] where it has none.
     fn at_midnight(
         &self,
         asked: &SpendAsk,
-        days: Revision,
+        days: DaysFrom,
         zone: &Zone,
         now: UtcMs,
     ) -> SpendOutlook;

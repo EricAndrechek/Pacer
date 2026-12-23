@@ -413,14 +413,17 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 | `atMidnightUSD` | Where today will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
 | `lowUSD`, `highUSD` | Four in five of the rule's earlier forecasts near this hour ended within theirs: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMidnightUSD` is between them. For a detail view: a glance shows `atMidnightUSD`. |
 | `rule` | Which way of saying it was chosen, by how well each did near this hour on earlier days, as `past-same-kind-of-day` or `shaped-by-the-hour`. There can be new ones. |
-| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read, which can take a second; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, its forecasts on earlier days did not miss a fifth less than the pace so far carried on to midnight would have. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the days before change. There can be new ones. |
+| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 2 s for two years of an account, at midnight some milliseconds; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
 
 It goes by the days on which anything was spent, of whose it is: an earlier day of which a request
 has no known price is not one of them. It depends only on those, what today cost so far and the
-time asked, never on when anybody asked before. Earlier days are read once a day, where nobody
-waits, and again when something before today was stored late or became somebody else's; meanwhile
-what was read of them is answered. A day on which the clocks change is taken by the clock on the
-wall. `pacer forecast-replay --spend` shows how it did on one's own days: how far each rule's
+time asked, never on when anybody asked before. Earlier days are read once, where nobody waits.
+After that, at midnight and on news of yesterday (in the first hour of a day a copy of one of its
+requests can still come), only yesterday is read again; all of them only when something before
+yesterday was stored late or became somebody else's. Meanwhile what was read of them is answered. A day on which the clocks change is taken by the clock on the
+wall. An earlier day's record is scored on that day as it ended up, with what came late of it;
+today is only what came so far, so where much of a day comes late, the record is a little
+kinder than what is seen live. `pacer forecast-replay --spend` shows how it did on one's own days: how far each rule's
 forecast at each hour was from where those days ended, as a share of what they cost.
 
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`

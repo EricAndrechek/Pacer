@@ -8,6 +8,7 @@ use pacer_ports::{
 };
 
 use super::{Answers, Whose};
+use crate::keep::Midnights;
 
 impl Answers<'_> {
     /// `/v1/usage/forecast`: of everybody, unless somebody is asked for.
@@ -35,7 +36,8 @@ impl Answers<'_> {
         let outlook = if asked.unpriced > 0 {
             Some(SpendOutlook::Unsaid(SpendUnsaid::Unpriced))
         } else if let Some(forecaster) = self.keep.spend_forecasts() {
-            let days = self.keep.days_from(self.store)?;
+            let midnights = Midnights::of(self.zone, self.now);
+            let days = self.keep.days_from(self.store, midnights)?;
             Some(forecaster.at_midnight(&asked, days, self.zone, self.now))
         } else {
             None

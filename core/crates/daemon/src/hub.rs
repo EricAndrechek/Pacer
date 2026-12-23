@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
-use crate::keep::Keep;
+use crate::keep::{Keep, Midnights};
 use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
@@ -238,8 +238,7 @@ impl Hub {
     fn note(&self, news: &News, also: impl FnOnce(&mut State)) {
         let now = self.clock().now();
         let zone = (self.parts.zone)(now);
-        let midnight = zone.slots_of(zone.day_of(now)).from.start();
-        let by_others = self.keep.hear(news, midnight);
+        let by_others = self.keep.hear(news, Midnights::of(&zone, now));
         let programs = self.programs_if_due(news, now);
         let mut state = self.state();
         also(&mut state);

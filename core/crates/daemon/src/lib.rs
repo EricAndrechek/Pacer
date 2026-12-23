@@ -49,7 +49,7 @@ pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};
 pub use follow::{Follow, follow};
 pub use hub::{AskSwitcher, Hub, OnDisk, Parts};
 pub use intake::{Intake, is_free, take_telemetry};
-pub use keep::Keep;
+pub use keep::{Keep, Midnights};
 pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};

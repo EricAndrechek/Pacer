@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
 use pacer_daemon::answers::Answers;
-use pacer_daemon::{Keep, LimitsOnline};
+use pacer_daemon::{Keep, LimitsOnline, Midnights};
 use pacer_domain::{AccountId, Amount, Fact, Switcher, WriterId};
 use pacer_forecast::forecast;
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
@@ -2242,7 +2242,11 @@ fn an_ask_between_a_write_and_its_tell_still_finds_a_late_reading() {
             read: Some(UtcMs(late)),
             ..pacer_engine::News::default()
         };
-        keep.hear(&news, UtcMs(NOW - 12 * HOUR));
+        let midnights = Midnights {
+            today: UtcMs(NOW - 12 * HOUR),
+            yesterday: UtcMs(NOW - 36 * HOUR),
+        };
+        keep.hear(&news, midnights);
         // The next ask after the tell has it made anew.
         let _ = ask_the_daemon(&store, &keep);
         let shared = &foresight.shared;

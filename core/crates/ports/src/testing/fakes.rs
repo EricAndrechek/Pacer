@@ -10,8 +10,8 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
-    KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
+    Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
+    Keychain, KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
     PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk, SpendForecasts, SpendOutlook,
     SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake, WatchGuard, Watcher,
 };
@@ -437,7 +437,7 @@ impl Forecasts for SetForecasts {
 #[derive(Default)]
 pub struct SetSpend {
     said: Mutex<BTreeMap<Spender, SpendOutlook>>,
-    asked: Mutex<Vec<(SpendAsk, Revision, UtcMs)>>,
+    asked: Mutex<Vec<(SpendAsk, DaysFrom, UtcMs)>>,
 }
 
 impl SetSpend {
@@ -447,7 +447,7 @@ impl SetSpend {
     }
 
     /// What was asked, with the revision of the days before and the time.
-    pub fn asked(&self) -> Vec<(SpendAsk, Revision, UtcMs)> {
+    pub fn asked(&self) -> Vec<(SpendAsk, DaysFrom, UtcMs)> {
         lock(&self.asked).clone()
     }
 }
@@ -456,7 +456,7 @@ impl SpendForecasts for SetSpend {
     fn at_midnight(
         &self,
         asked: &SpendAsk,
-        days: Revision,
+        days: DaysFrom,
         _zone: &Zone,
         now: UtcMs,
     ) -> SpendOutlook {

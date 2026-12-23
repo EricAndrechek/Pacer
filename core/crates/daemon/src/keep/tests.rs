@@ -1,7 +1,7 @@
 use pacer_api::write;
 use pacer_domain::{AccountId, Fact, Request, SessionId, Switcher, WriterId, Zone};
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Views, WriterRole};
+use pacer_ports::{Batch, DaysFrom, Views, WriterRole};
 
 use super::*;
 use crate::answers::{Answers, Whose};
@@ -11,6 +11,14 @@ use crate::testing;
 /// 2026-03-07 12:00 UTC, which is seven hours after midnight here.
 const NOW: i64 = 1_772_884_800_000;
 const HOUR: i64 = 60 * 60 * 1000;
+
+/// Of today here, which began seven hours ago.
+fn midnights() -> Midnights {
+    Midnights {
+        today: UtcMs(NOW - 7 * HOUR),
+        yesterday: UtcMs(NOW - 31 * HOUR),
+    }
+}
 
 struct World {
     store: MemoryStore,
@@ -49,7 +57,7 @@ impl World {
             read,
             looked: 0,
         };
-        self.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+        self.keep.hear(&news, midnights());
     }
 
     /// Everything that is answered from what `keep` has.
@@ -248,7 +256,7 @@ fn where_the_limits_last_changed_is_known() {
         topics: [Topic::Settings].into(),
         ..News::default()
     };
-    world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    world.keep.hear(&news, midnights());
     assert_eq!(from(), limits);
     // What another process wrote can be anything.
     let mut ledger = world.store.writer(WriterRole::Command).unwrap();
@@ -259,6 +267,80 @@ fn where_the_limits_last_changed_is_known() {
     ledger.apply(batch, &FlatRules::default()).unwrap();
     drop(ledger);
     assert_eq!(from(), revision());
+}
+
+/// A forecast of today's spend reads the days before again where they changed, and only
+/// yesterday where nothing before it did.
+#[test]
+fn where_the_days_before_last_changed_is_known() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let from = || world.keep.days_from(&world.store, midnights()).unwrap();
+    let revision = || world.store.revision().unwrap();
+    world.store([link("s1", "acme"), request("r0", 30, "s1")]);
+    let first = from();
+    assert_eq!(first, DaysFrom::all(revision()));
+    // Of today, after its first hour: neither.
+    world.store([request("r1", 2, "s1")]);
+    assert!(revision() > first.before_today);
+    assert_eq!(from(), first);
+    // Of the first hour of today, which can still be of yesterday: yesterday only.
+    world.store([request("r2", 7, "s1")]);
+    let late = from();
+    assert_eq!(late.before_today, revision());
+    assert_eq!(late.before_yesterday, first.before_yesterday);
+    // Of yesterday afternoon, read late: yesterday only, too.
+    world.store([request("r3", 20, "s1")]);
+    assert_eq!(from().before_today, revision());
+    assert_eq!(from().before_yesterday, first.before_yesterday);
+    // Of the first hour of yesterday, read late: both.
+    world.store([request("r4", 31, "s1")]);
+    assert_eq!(from(), DaysFrom::all(revision()));
+    // An account told apart: both, wherever its requests were.
+    let before = from();
+    world.store([link("s2", "globex")]);
+    assert!(revision() > before.before_today);
+    assert_eq!(from(), DaysFrom::all(revision()));
+    // What another process wrote can be anything.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![request("r5", 1, "s1")],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    assert_eq!(from(), DaysFrom::all(revision()));
+}
+
+/// At midnight what was before today is before yesterday, and all of the day that ended is
+/// new to what is before today.
+#[test]
+fn at_midnight_the_days_before_today_are_those_before_yesterday() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let revision = || world.store.revision().unwrap();
+    world.store([link("s1", "acme"), request("r0", 30, "s1")]);
+    let today = world.keep.days_from(&world.store, midnights()).unwrap();
+    world.store([request("r1", 2, "s1")]);
+    let tomorrow = Midnights {
+        today: UtcMs(NOW + 17 * HOUR),
+        yesterday: midnights().today,
+    };
+    let next = world.keep.days_from(&world.store, tomorrow).unwrap();
+    assert_eq!(next.before_yesterday, today.before_today);
+    assert_eq!(next.before_today, revision());
+    // Days later, or in another zone, nothing is known of either.
+    world.store([request("r2", 1, "s1")]);
+    let later = Midnights {
+        today: UtcMs(NOW + 65 * HOUR),
+        yesterday: UtcMs(NOW + 41 * HOUR),
+    };
+    let later = world.keep.days_from(&world.store, later).unwrap();
+    assert_eq!(later, DaysFrom::all(revision()));
 }
 
 /// Whoever forecasts hears when each reading stored was heard, and the earliest there is where
@@ -285,7 +367,7 @@ fn the_forecasts_hear_how_far_back_the_readings_changed() {
         to: world.store.revision().unwrap(),
         ..News::default()
     };
-    world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
+    world.keep.hear(&news, midnights());
     assert_eq!(set.heard_of()[2], UtcMs(i64::MIN));
 }
 

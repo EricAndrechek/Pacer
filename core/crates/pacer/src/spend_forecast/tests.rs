@@ -1,15 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::sync_channel;
 
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::{
-    Extras, Fact, ModelId, ProviderId, Request, RequestId, SessionId, SourceId, Switcher,
+    Extras, Fact, ModelId, NanoUsd, ProviderId, Request, RequestId, SessionId, SourceId, Switcher,
     TRANSCRIPT, Tokens, WriterId,
 };
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Store, Views, WriterRole};
+use pacer_ports::{Batch, QUARTERS_OF_A_DAY, Store, StoreError, Views, WriterRole};
 use serde_json::{Value, json};
 
 use super::*;
@@ -85,6 +86,36 @@ fn mornings() -> Vec<Fact> {
     facts
 }
 
+/// The same, of another session.
+fn request_in(session: &str, id: &str, at: i64, dollars: f64) -> Fact {
+    let Fact::Request(request) = request(id, at, dollars, "model-a") else {
+        unreachable!()
+    };
+    Fact::Request(Request {
+        session: Some(SessionId::new(session)),
+        ..request
+    })
+}
+
+/// Whose `session` is.
+fn link(session: &str, account: &str, at: i64) -> Fact {
+    let link = json!({ "provider": "agent-a", "writer": "w1", "at": at,
+        "account": format!("maker/{account}"), "session": session, "evidence": "response" });
+    Fact::Account(serde_json::from_value(link).unwrap())
+}
+
+fn stored(facts: Vec<Fact>) -> MemoryStore {
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &RULES).unwrap();
+    drop(ledger);
+    store
+}
+
 struct Daemon {
     store: Arc<MemoryStore>,
     keep: Keep,
@@ -93,15 +124,7 @@ struct Daemon {
 
 impl Daemon {
     fn new(facts: Vec<Fact>) -> Self {
-        let store = MemoryStore::with_id(WriterId::new("w1"));
-        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
-        let batch = Batch {
-            facts,
-            ..Batch::default()
-        };
-        ledger.apply(batch, &RULES).unwrap();
-        drop(ledger);
-        let store = Arc::new(store);
+        let store = Arc::new(stored(facts));
         let (keep, (tell, told)) = (Keep::default(), sync_channel(10));
         let used = Arc::clone(&store);
         let read = move |query: &UsageQuery| Ok(used.usage(query)?.value);
@@ -181,4 +204,421 @@ fn a_rule_is_named_in_a_word() {
     assert_eq!(word(DayRule::PastKind), "past-same-kind-of-day");
     assert_eq!(word(DayRule::Pace), "average-pace");
     assert_eq!(word(DayRule::Last), "last-eight-days");
+}
+
+/// Of what no account is known for: what an account used is not of it, today nor on the days
+/// before, and what it says is what those of nobody's alone say.
+#[test]
+fn of_nobody_what_an_account_used_is_left_out() {
+    let mut facts = mornings();
+    // Acme's, of another session: $2 a quarter of an hour, all day every day.
+    facts.push(link("s2", "acme", TODAY - 40 * DAY));
+    for ago in 0..=30 {
+        for quarter in 0..96 {
+            let at = TODAY - ago * DAY + quarter * QUARTER + 2 * MINUTE;
+            if at < NOW {
+                facts.push(request_in("s2", &format!("a{ago}-{quarter}"), at, 2.0));
+            }
+        }
+    }
+    let daemon = Daemon::new(facts);
+    let first = daemon.ask("/v1/usage/forecast?account=unattributed");
+    assert_eq!(first["why"], "building", "{first}");
+    assert_eq!(first["costUSD"], 112.0, "{first}");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let nobody = daemon.ask("/v1/usage/forecast?account=unattributed");
+    assert_eq!(nobody["account"], "unattributed", "{nobody}");
+    assert_eq!(nobody["costUSD"], 112, "{nobody}");
+    assert_eq!(nobody["atMidnightUSD"], 160, "{nobody}");
+    assert_eq!(nobody["rule"], "past-moments", "{nobody}");
+    // Of everybody, Acme's too.
+    assert_eq!(daemon.ask("/v1/usage/forecast")["costUSD"], 208.0);
+}
+
+/// A forecaster of everybody's spend in `zone`, of what `facts` used, which writes down the
+/// first slot of each read, and cannot read the store while `locked` is above nought.
+struct Sight {
+    sight: SpendSight,
+    store: Arc<MemoryStore>,
+    zone: Zone,
+    told: Receiver<()>,
+    reads: Arc<Mutex<Vec<Slot>>>,
+    locked: Arc<AtomicUsize>,
+}
+
+impl Sight {
+    fn new(facts: Vec<Fact>, zone: Zone) -> Self {
+        let store = Arc::new(stored(facts));
+        let reads: Arc<Mutex<Vec<Slot>>> = Arc::default();
+        let locked = Arc::new(AtomicUsize::new(0));
+        let (tell, told) = sync_channel(10);
+        let (used, noted, held) = (Arc::clone(&store), Arc::clone(&reads), Arc::clone(&locked));
+        let read = move |query: &UsageQuery| {
+            if held.load(SeqCst) > 0 {
+                return Err(StoreError::Locked);
+            }
+            if let Some(span) = query.span {
+                lock(&noted).push(span.from);
+            }
+            Ok(used.usage(query)?.value)
+        };
+        let sight = SpendSight::new(
+            Box::new(read),
+            Box::new(move || _ = tell.try_send(())),
+            Box::new(|_| {}),
+        );
+        Self {
+            sight: sight.restless(),
+            store,
+            zone,
+            told,
+            reads,
+            locked,
+        }
+    }
+
+    /// What is said at `now` of everybody's spend, of the days before as they were at `days`.
+    fn ask(&self, now: i64, days: DaysFrom) -> SpendOutlook {
+        let today = self.zone.day_of(UtcMs(now));
+        let read = |query: &UsageQuery| Ok(self.store.usage(query)?.value);
+        let mut all = ByAccount::new();
+        let span = self.zone.slots_of(today);
+        paged(
+            &read,
+            &self.zone,
+            span,
+            &UsageQuery::default(),
+            &mut |row| {
+                take(&mut all, &self.zone, row);
+            },
+        )
+        .unwrap();
+        let quarters = together(&all).remove(&today).unwrap_or_default();
+        let asked = SpendAsk {
+            whose: Spender::Everybody,
+            today,
+            quarters: quarters.nano.map(NanoUsd),
+            unpriced: quarters.unpriced,
+        };
+        assert_eq!(asked.quarters.len(), QUARTERS_OF_A_DAY);
+        self.sight.at_midnight(&asked, days, &self.zone, UtcMs(now))
+    }
+
+    fn model(&self) -> Option<Arc<Model>> {
+        let all = lock(&self.sight.shared.kept);
+        all.get(&Spender::Everybody)?.model.clone()
+    }
+
+    /// Until what it has is of the days before `today` at `days`.
+    fn wait_for(&self, today: Day, days: DaysFrom) {
+        let watch = Stopwatch::start();
+        let of =
+            |model: &Model| model.now.of.until == today && model.now.of.of == days.before_today;
+        while !self.model().is_some_and(|it| of(&it)) {
+            assert!(watch.time() < WAIT, "it was never worked out");
+            thread::yield_now();
+        }
+    }
+
+    /// Where each read since the last time began.
+    fn read_from(&self) -> Vec<Slot> {
+        std::mem::take(&mut *lock(&self.reads))
+    }
+
+    /// What every day before `today` makes, worked out anew.
+    fn anew(&self, today: Day) -> DayHistory {
+        let read = |query: &UsageQuery| Ok(self.store.usage(query)?.value);
+        let until = ever_until(self.zone.slots_of(today).from);
+        DayHistory::of(&spent_days_of(&read, &self.zone, until, &Spender::Everybody).unwrap())
+    }
+}
+
+const BUILDING: SpendOutlook = SpendOutlook::Unsaid(SpendUnsaid::Building);
+const FAILED: SpendOutlook = SpendOutlook::Unsaid(SpendUnsaid::Failed);
+
+/// At midnight, with nothing before yesterday changed, only the day that ended is read, and
+/// what is made of it is what all of the days make. Until it is there the new day is
+/// "building".
+#[test]
+fn at_midnight_only_the_day_that_ended_is_read() {
+    let sight = Sight::new(mornings(), Zone::utc());
+    let today = Day(TODAY / DAY);
+    let days = DaysFrom::all(Revision(1));
+    assert_eq!(sight.ask(NOW, days), BUILDING);
+    sight.told.recv_timeout(WAIT).unwrap();
+    assert!(matches!(sight.ask(NOW, days), SpendOutlook::Said(_)));
+    assert!(sight.read_from().contains(&Slot(i64::MIN)));
+    // As the daemon has it then: what was before today is before yesterday.
+    let tomorrow = DaysFrom {
+        before_today: Revision(2),
+        before_yesterday: Revision(1),
+    };
+    let after = TODAY + DAY + 30 * MINUTE;
+    assert_eq!(sight.ask(after, tomorrow), BUILDING);
+    sight.told.recv_timeout(WAIT).unwrap();
+    let from = sight.read_from();
+    assert!(!from.is_empty());
+    let yesterday = Zone::utc().slots_of(today).from;
+    assert!(from.iter().all(|it| *it >= yesterday), "{from:?}");
+    let next = Day(today.0 + 1);
+    assert_eq!(*sight.model().unwrap().now.history, sight.anew(next));
+}
+
+/// News of yesterday has yesterday read again, and only it, and added again only if it
+/// changed; meanwhile what was worked out of the same day answers. News of an older day has
+/// every day read again.
+#[test]
+fn news_of_yesterday_reads_only_yesterday_and_the_same_day_answers_meanwhile() {
+    let sight = Sight::new(mornings(), Zone::utc());
+    let today = Day(TODAY / DAY);
+    let days = DaysFrom::all(Revision(1));
+    sight.ask(NOW, days);
+    sight.told.recv_timeout(WAIT).unwrap();
+    let said = sight.ask(NOW, days);
+    assert!(matches!(said, SpendOutlook::Said(_)), "{said:?}");
+    let was = sight.model().unwrap();
+    sight.read_from();
+    let news = DaysFrom {
+        before_today: Revision(2),
+        ..days
+    };
+    assert_eq!(sight.ask(NOW, news), said);
+    sight.wait_for(today, news);
+    let from = sight.read_from();
+    let yesterday = Zone::utc().slots_of(Day(today.0 - 1)).from;
+    assert!(from.iter().all(|it| *it >= yesterday), "{from:?}");
+    // Yesterday was as it was: nothing was added again.
+    let now = sight.model().unwrap();
+    assert!(Arc::ptr_eq(&now.now.history, &was.now.history));
+    assert!(Arc::ptr_eq(&now.before.history, &was.before.history));
+    let older = DaysFrom::all(Revision(3));
+    assert_eq!(sight.ask(NOW, older), said);
+    sight.wait_for(today, older);
+    assert!(sight.read_from().contains(&Slot(i64::MIN)));
+    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    // Nobody heard "building" of either: nobody is told.
+    assert!(sight.told.try_recv().is_err());
+}
+
+/// A store that cannot be read is read again by itself, with nothing changed, and whoever
+/// heard "failed" is told once it works. Of the same day, what was worked out answers
+/// meanwhile.
+#[test]
+fn a_store_that_cannot_be_read_is_read_again() {
+    let sight = Sight::new(mornings(), Zone::utc());
+    let today = Day(TODAY / DAY);
+    let days = DaysFrom::all(Revision(1));
+    sight.locked.store(1, SeqCst);
+    assert_eq!(sight.ask(NOW, days), BUILDING);
+    sight.told.recv_timeout(WAIT).unwrap();
+    assert_eq!(sight.ask(NOW, days), FAILED);
+    sight.locked.store(0, SeqCst);
+    sight.told.recv_timeout(WAIT).unwrap();
+    let said = sight.ask(NOW, days);
+    assert!(matches!(said, SpendOutlook::Said(_)), "{said:?}");
+    sight.locked.store(1, SeqCst);
+    let news = DaysFrom::all(Revision(2));
+    assert_eq!(sight.ask(NOW, news), said);
+    // While it goes on failing, nobody who was answered is told anything.
+    let failing = sight.told.recv_timeout(Duration::from_millis(100));
+    assert!(failing.is_err());
+    assert_eq!(sight.ask(NOW, news), said);
+    sight.locked.store(0, SeqCst);
+    sight.wait_for(today, news);
+    assert_eq!(sight.ask(NOW, news), said);
+}
+
+/// The rest after the work of one day does not keep the next waiting: a build just before
+/// midnight would else hold up the one after it for nine times as long.
+#[test]
+fn a_new_day_is_not_kept_waiting_by_the_rest_after_the_one_before() {
+    let mut sight = Sight::new(mornings(), Zone::utc());
+    // So that the rest after a build of half a millisecond is fifty seconds.
+    Arc::get_mut(&mut sight.sight.shared).unwrap().resting = 100_000;
+    let days = DaysFrom::all(Revision(1));
+    assert_eq!(sight.ask(NOW, days), BUILDING);
+    sight.told.recv_timeout(WAIT).unwrap();
+    let tomorrow = DaysFrom {
+        before_today: Revision(2),
+        before_yesterday: Revision(1),
+    };
+    let after = TODAY + DAY + MINUTE;
+    assert_eq!(sight.ask(after, tomorrow), BUILDING);
+    sight.told.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
+/// Of a zone whose clocks change: a day of 23 hours and one of 25 are each read whole, an hour
+/// that the clocks go through twice in the quarters of the clock with both, and a forecast is
+/// worked out of them and asked.
+#[test]
+fn days_of_23_and_25_hours_are_read_whole() {
+    // At -5:00, and -4:00 from 2026-03-08 7:00 UTC to 2026-11-01 6:00 UTC.
+    let (spring, autumn) = (1_772_953_200_000, 1_793_512_800_000);
+    let zone = Zone::with_changes(-300, [(UtcMs(spring), -240), (UtcMs(autumn), -300)]);
+    let mut facts = vec![];
+    // $1 at a minute past each quarter of an hour, from the midnight before each change to the
+    // one after the next day.
+    for change in [spring, autumn] {
+        let first = zone
+            .slots_of(Day(zone.day_of(UtcMs(change)).0 - 1))
+            .from
+            .start()
+            .0;
+        let last = zone
+            .slots_of(Day(zone.day_of(UtcMs(change)).0 + 1))
+            .from
+            .start()
+            .0;
+        let mut at = first + MINUTE;
+        while at < last {
+            facts.push(request(&format!("q{at}"), at, 1.0, "model-a"));
+            at += QUARTER;
+        }
+    }
+    let sight = Sight::new(facts, zone.clone());
+    let read = |query: &UsageQuery| Ok(sight.store.usage(query)?.value);
+    let until = ever_until(zone.slots_of(Day(zone.day_of(UtcMs(autumn)).0 + 2)).from);
+    let days = spent_days_of(&read, &zone, until, &Spender::Everybody).unwrap();
+    let totals: Vec<f64> = days.iter().map(SpentDay::total).collect();
+    assert_eq!(totals, [96.0, 92.0, 96.0, 100.0]);
+    // From 2:00 to 3:00 there was no time; from 1:00 to 2:00 there was twice as much.
+    let hour = |day: &SpentDay, from: f64| day.by((from + 1.0) / 24.0) - day.by(from / 24.0);
+    assert_eq!((hour(&days[1], 2.0), hour(&days[1], 3.0)), (0.0, 4.0));
+    assert_eq!((hour(&days[3], 1.0), hour(&days[3], 2.0)), (8.0, 4.0));
+    // At 1:30 the second time, on the day of 25 hours.
+    let now = autumn + 30 * MINUTE;
+    assert_eq!(zone.minute_of_day(UtcMs(now)), 90);
+    let days = DaysFrom::all(Revision(1));
+    assert_eq!(sight.ask(now, days), BUILDING);
+    sight.told.recv_timeout(WAIT).unwrap();
+    let first = SpendOutlook::Unsaid(SpendUnsaid::FirstDays);
+    assert_eq!(sight.ask(now, days), first);
+    let today = zone.day_of(UtcMs(now));
+    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+}
+
+/// What a night costs, of eight accounts of two years in a store on disk: the work on each
+/// when it is first asked about, at midnight, and on news of yesterday. Run by hand on a quiet
+/// computer: `cargo test -p pacer --bin pacer what_a_night_costs -- --ignored --nocapture`.
+#[test]
+#[ignore = "it measures, and writes a store of two years first"]
+fn what_a_night_costs() {
+    use pacer_domain::AccountId;
+    use pacer_store_sqlite::SqliteStore;
+
+    const ACCOUNTS: i64 = 8;
+    const DAYS: i64 = 730;
+    let folder = std::env::temp_dir().join(format!("pacer-night-{}", std::process::id()));
+    let store = SqliteStore::open(&folder).unwrap();
+    let mut facts: Vec<Fact> = (0..ACCOUNTS)
+        .map(|it| {
+            link(
+                &format!("s{it}"),
+                &format!("a{it}"),
+                TODAY - (DAYS + 9) * DAY,
+            )
+        })
+        .collect();
+    let mut dice = 7_u64;
+    let mut throw = || {
+        dice = dice.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (dice >> 11) as f64 / (1_u64 << 53) as f64
+    };
+    // From 8:00 to 18:00, a request a quarter of an hour of each account; on a weekend, some.
+    for ago in 0..DAYS {
+        let midnight = TODAY - ago * DAY;
+        let weekend = (midnight / DAY + 3).rem_euclid(7) >= 5;
+        for account in 0..ACCOUNTS {
+            for quarter in 32..72 {
+                let dollars = 0.1 + 2.0 * throw();
+                if weekend && throw() < 0.7 {
+                    continue;
+                }
+                let id = format!("{account}-{ago}-{quarter}");
+                let at = midnight + quarter * QUARTER + MINUTE;
+                facts.push(request_in(&format!("s{account}"), &id, at, dollars));
+            }
+        }
+    }
+    let requests = facts.len() - 8;
+    for chunk in facts.chunks(20_000) {
+        let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        let batch = Batch {
+            facts: chunk.to_vec(),
+            ..Batch::default()
+        };
+        ledger.apply(batch, &RULES).unwrap();
+    }
+    let store = Arc::new(store);
+    let used = Arc::clone(&store);
+    let shared = Shared {
+        read: Box::new(move |query| Ok(used.usage(query)?.value)),
+        told: Box::new(|| {}),
+        say: Box::new(|_| {}),
+        kept: Mutex::default(),
+        resting: 0,
+        read_again: READ_AGAIN,
+    };
+    let (today, zone) = (Day(TODAY / DAY), Zone::utc());
+    let [mut anew, mut midnight, mut same, mut changed] = [Duration::ZERO; 4];
+    for account in 0..ACCOUNTS {
+        let whose = Spender::Account(AccountId::new(format!("maker/a{account}")));
+        let job = |today: Day, days: DaysFrom| Job {
+            whose: whose.clone(),
+            key: Key {
+                today,
+                zone: zone.clone(),
+                days,
+            },
+        };
+        let timed = |job: &Job, start: Option<Start>, sum: &mut Duration| {
+            let watch = Stopwatch::start();
+            let model = make(&shared, job, start).unwrap();
+            *sum += watch.time();
+            model
+        };
+        let first = job(today, DaysFrom::all(Revision(1)));
+        let model = timed(&first, None, &mut anew);
+        let next = DaysFrom {
+            before_today: Revision(2),
+            before_yesterday: Revision(1),
+        };
+        let next = job(Day(today.0 + 1), next);
+        let start = Start::of(&model, &next.key.before());
+        let model = timed(&next, start, &mut midnight);
+        let news = DaysFrom {
+            before_today: Revision(3),
+            before_yesterday: Revision(1),
+        };
+        let news = job(Day(today.0 + 1), news);
+        let start = Start::of(&model, &news.key.before());
+        assert!(start.as_ref().is_some_and(|it| it.with.is_some()));
+        timed(&news, start, &mut same);
+        let start = Start::of(&model, &news.key.before()).map(|it| Start { with: None, ..it });
+        timed(&news, start, &mut changed);
+    }
+    drop(shared);
+    drop(store);
+    std::fs::remove_dir_all(&folder).unwrap();
+    let each = |sum: Duration| sum / u32::try_from(ACCOUNTS).unwrap();
+    println!(
+        "{ACCOUNTS} accounts of {DAYS} days, {requests} requests. Each: anew {:?}, at midnight \
+         {:?}, on news of a yesterday that did not change {:?}, and of one that did {:?}.",
+        each(anew),
+        each(midnight),
+        each(same),
+        each(changed)
+    );
+    // From 0:00 to 1:00, asked of each once a second, every ask with news of the first hour.
+    // Before, each was worked out anew, at most a tenth of the time: of eight, eight tenths of
+    // the hour. Now each ask reads yesterday, and adds it again only where it changed.
+    let resting = f64::from(RESTING + 1);
+    let before = 3600.0 * (ACCOUNTS as f64 / resting).min(1.0);
+    let now = midnight.as_secs_f64() + 3600.0 * ACCOUNTS as f64 * each(same).as_secs_f64();
+    println!(
+        "From midnight to one, asked of each once a second: {before:.0} s of work before, \
+         {now:.1} s now; at midnight {:.1} s of \"building\" before, {:.2} s now.",
+        anew.as_secs_f64(),
+        midnight.as_secs_f64()
+    );
 }
