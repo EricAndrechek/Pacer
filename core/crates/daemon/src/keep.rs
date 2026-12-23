@@ -197,6 +197,11 @@ impl Keep {
                 limits_from: revision,
                 ..Kept::default()
             };
+            // Another process wrote, and nobody heard what: the next news follows on from this
+            // revision, and would not say so. It only notes how far back to read.
+            if let Some(forecasts) = self.forecasts() {
+                forecasts.heard(UtcMs(i64::MIN));
+            }
         }
         Ok(kept)
     }

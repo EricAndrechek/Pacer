@@ -288,3 +288,37 @@ fn the_forecasts_hear_how_far_back_the_readings_changed() {
     world.keep.hear(&news, UtcMs(NOW - 7 * HOUR));
     assert_eq!(set.heard_of()[2], UtcMs(i64::MIN));
 }
+
+/// Another process stores old readings, and an answer looks at the store before the daemon
+/// next takes something in: the forecasts are told to read everything again all the same.
+#[test]
+fn the_forecasts_hear_of_another_writer_also_where_an_answer_saw_it_first() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let set = std::sync::Arc::new(pacer_ports::testing::SetForecasts::default());
+    world
+        .keep
+        .forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    world.store([reading("acme", 3, 30)]);
+    let before = set.heard_of();
+    // Another process (say `pacer import mac-store`) writes readings of long ago.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![reading("acme", 60 * 24 * 30, 10)],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    // The menu bar asks for /v1/limits first (or the forecast route itself does).
+    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    // Then the daemon takes in something of its own.
+    world.store([reading("acme", 1, 31)]);
+    let after = set.heard_of();
+    assert!(
+        after[before.len()..].contains(&UtcMs(i64::MIN)),
+        "the forecasts never heard that anything may have changed: {after:?}"
+    );
+}
