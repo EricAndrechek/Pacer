@@ -114,7 +114,7 @@ pub(crate) struct Table {
     last_window: Vec<Vec<Record>>,
     /// Every rule's misses, by limit and by the moment of the grid.
     misses: Vec<Vec<Decayed>>,
-    /// How many moments' worth, the same way.
+    /// What was claimed besides, the same way.
     tallies: Vec<Vec<Tally>>,
     /// By rule: how much of its earlier misses its range holds, as it stands now.
     levels: [f64; Rule::ALL.len()],
@@ -194,7 +194,7 @@ impl Table {
         &self.misses[series][nth]
     }
 
-    /// How many moments' worth there are at one moment of the grid, of one limit.
+    /// What was claimed at one moment of the grid, of one limit, and how that went.
     pub fn tally_at(&self, series: usize, nth: usize) -> &Tally {
         &self.tallies[series][nth]
     }
@@ -272,7 +272,8 @@ impl Table {
             }
             window.push(record);
             self.misses[series][one.grid].add(nth, &values.map(|value| (value - last).abs()));
-            self.tallies[series][one.grid].add(nth);
+            let reached_in = one.reached.map(|reached| reached - one.now.at);
+            self.tallies[series][one.grid].add(nth, &one.answer.said, reached_in);
         }
         if !window.is_empty() {
             self.last_window[series] = window;
@@ -318,6 +319,9 @@ pub struct Moment {
     /// Nobody read its window in the last tenth of it: where it ended may be more than was
     /// known.
     pub unread_end: bool,
+    /// When a reading after the moment first said that the limit was reached: all of it used,
+    /// or requests refused.
+    pub reached: Option<UtcMs>,
 }
 
 /// A moment answered, of a window not over yet.
@@ -328,6 +332,7 @@ struct Waiting {
     answer: Answer,
     /// Said once its window is over.
     fell_later: bool,
+    reached: Option<i64>,
 }
 
 /// History walked up to a moment, for windows of one length.
@@ -403,6 +408,7 @@ impl Walk {
                         now,
                         answer,
                         fell_later: false,
+                        reached: None,
                     });
                 }
                 continue;
@@ -412,6 +418,7 @@ impl Walk {
             // have been heard yet, and a history taken on would say otherwise than one made.
             for one in &mut waits {
                 one.fell_later = window.fell.is_some_and(|fell| fell > one.now.at);
+                one.reached = window.reached_after(one.now.at);
             }
             let snaps = std::array::from_fn(|before| {
                 let share = (before + 1) as f64 / GRID as f64;
@@ -430,6 +437,7 @@ impl Walk {
                     answer: one.answer.clone(),
                     fell_later: one.fell_later,
                     unread_end,
+                    reached: one.reached.map(UtcMs),
                 });
             }
             let done = Done {

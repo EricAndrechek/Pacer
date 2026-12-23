@@ -41,7 +41,7 @@ mod tests;
 
 use pacer_domain::{UtcMs, Zone};
 
-pub use claims::{MARGIN, Score, Withheld};
+pub use claims::{MARGIN, Said, Score, Withheld};
 pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use table::Moment;
 pub use windows::Series;
@@ -130,6 +130,11 @@ pub struct Forecast {
     /// Why `at_reset` is not to be shown, if it is not, by the record of what was said before
     /// near this share of the window ([`Answer::withheld`]).
     pub withheld: Option<Withheld>,
+    /// It may reach the limit before `resets`: it says so, and such claims near this share of
+    /// the window were right often enough so far.
+    pub may_hit: bool,
+    /// When, of a limit shorter than a day, where the times said were near enough so far.
+    pub hits_at: Option<UtcMs>,
 }
 
 /// Of the window of `asked` that is open at `now`: nothing when none is, in its first tenth, or
@@ -268,6 +273,8 @@ impl History {
             },
             range: answer.range(kept).filter(|_| !answer.day_one),
             withheld: answer.withheld(),
+            may_hit: answer.may_hit(),
+            hits_at: answer.hits_in().map(|ms| UtcMs(now.0.saturating_add(ms))),
             answer,
         })
     }

@@ -424,6 +424,8 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
             range,
             rule: "past-recent-pace".into(),
             withheld: None,
+            may_hit: false,
+            hits_at: None,
         })
     };
     set.set(
@@ -456,13 +458,14 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
     let all = of(None);
     let resets = "2026-03-08T12:00:00Z";
     let globex = json!({ "account": "globex", "window": "week", "usedPercent": 12.0,
-        "resetsAt": resets, "why": "building" });
+        "resetsAt": resets, "why": "building", "mayHit": false });
     let acme = [
         json!({ "account": "acme", "window": "week", "usedPercent": 41.0, "resetsAt": resets,
             "atResetPercent": 87.3, "lowPercent": 80.0, "highPercent": 96.0,
-            "rule": "past-recent-pace" }),
+            "rule": "past-recent-pace", "mayHit": false }),
         json!({ "account": "acme", "window": "week|Saga|", "usedPercent": 9.0,
-            "resetsAt": resets, "atResetPercent": 30.0, "rule": "past-recent-pace" }),
+            "resetsAt": resets, "atResetPercent": 30.0, "rule": "past-recent-pace",
+            "mayHit": false }),
     ];
     assert_eq!(all["schemaVersion"], 1);
     assert_eq!(all["generatedAt"], "2026-03-07T12:00:00Z");
@@ -517,6 +520,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         (Unsaid::NoReset, "noReset"),
         (Unsaid::Failed, "failed"),
         (Unsaid::NoBetterThanPace, "noBetterThanPace"),
+        (Unsaid::Unsure, "unsure"),
     ] {
         set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(why));
         let all = of(None);
@@ -535,6 +539,6 @@ fn without_a_forecaster_nothing_is_said_of_where_limits_end() {
         json(&answers.limit_forecasts(None).unwrap())
     });
     let row = json!({ "account": "acme", "window": "week", "usedPercent": 41.0,
-        "resetsAt": "2026-03-08T12:00:00Z" });
+        "resetsAt": "2026-03-08T12:00:00Z", "mayHit": false });
     assert_eq!(all["forecasts"], json!([row]));
 }

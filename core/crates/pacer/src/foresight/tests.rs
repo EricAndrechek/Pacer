@@ -924,6 +924,7 @@ fn the_route_answers_from_the_forecasts_of_a_store() {
         assert_eq!(forecast["account"], account, "{answer}");
         assert_eq!(forecast["window"], "hours");
         assert_eq!(forecast["resetsAt"], "2026-03-07T14:30:00Z");
+        assert_eq!(forecast["mayHit"], false, "{answer}");
         let Some(at_reset) = forecast["atResetPercent"].as_f64() else {
             assert_eq!(forecast["why"], "noBetterThanPace", "{answer}");
             assert!(forecast.get("rule").is_none(), "{answer}");

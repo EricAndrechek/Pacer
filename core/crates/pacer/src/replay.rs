@@ -43,8 +43,9 @@ the store; it is only read.
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
 
 Moments before a limit was given back early, and those of windows nobody read
-in their last tenth, are counted apart and not scored. What would be shown is
-told of all of them and, apart, of those from the split on.
+in their last tenth, are counted apart and not scored. What would be shown, and
+the claims that a limit may be reached, are told of all of them and, apart, of
+those from the split on.
 ";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

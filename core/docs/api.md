@@ -347,21 +347,28 @@ them. Nothing shows it yet.
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
   "forecasts": [
+    { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "session",
+      "usedPercent": 62, "resetsAt": "2026-12-18T17:30:00Z", "atResetPercent": 100,
+      "lowPercent": 91.4, "highPercent": 100, "rule": "past-recent-pace", "mayHit": true,
+      "mayHitInSeconds": 4980 },
     { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "week",
       "usedPercent": 39.7, "resetsAt": "2026-12-21T17:00:00Z", "atResetPercent": 67.2,
-      "lowPercent": 58, "highPercent": 81.5, "rule": "past-recent-pace" },
+      "lowPercent": 58, "highPercent": 81.5, "rule": "past-recent-pace", "mayHit": false },
     { "account": "4e5f6a7b-0000-4000-8000-000000000000", "window": "week",
-      "usedPercent": 12, "resetsAt": "2026-12-23T09:00:00Z", "why": "building" } ] }
+      "usedPercent": 12, "resetsAt": "2026-12-23T09:00:00Z", "why": "building",
+      "mayHit": false } ] }
 ```
 
 | Field | |
 | --- | --- |
 | `forecasts[]` | One for each limit in `/v1/limits`, in the order of `/v1/accounts` and then by `window`. None for an amount that several share, which nothing gives back. |
 | `account`, `window`, `usedPercent`, `resetsAt` | As in `/v1/limits`: whose, its `identity`, how full it is now and when it resets. |
-| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. Only where what was said of this limit near this share of a window so far missed less than the average pace; `why` says where it did not. |
+| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. Only where what was said of this limit near this share of a window so far missed less than the average pace, and where 100 only with `mayHit` or once it is reached; `why` says which it is not. |
 | `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. Neither is under `usedPercent`, and `atResetPercent` is between them. |
 | `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
-| `why` | There instead of `atResetPercent`, `lowPercent`, `highPercent` and `rule`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. `noBetterThanPace`: near this share of a window, what it said of this limit so far missed no less than the average pace, carried on to the reset, by a tenth of what that missed, or too little of it is over to tell, two or three windows: a line at the average pace says as much. There can be new ones. |
+| `why` | There instead of `atResetPercent`, `lowPercent`, `highPercent` and `rule`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. `noBetterThanPace`: near this share of a window, what it said of this limit so far missed no less than the average pace, carried on to the reset, by a tenth of what that missed, or too little of it is over to tell, two or three windows: a line at the average pace says as much. `unsure`: it would be 100 at a tenth, of a limit not reached yet, which says that the limit will be reached: such a claim is made only with `mayHit`, and was not right often enough so far. There can be new ones. |
+| `mayHit` | `true` where the limit may be reached before `resetsAt`: what is said of it is 100 at a tenth, and of the claims that it would be, of this limit near this share of a window, at least two in three were right so far, with at least six claims' worth. Right is where a reading of that window said afterwards that the limit was reached: 100% used, or requests refused. Each claim counts half as much for every 24 windows of the limit that ended after it. It can be `true` with `why` `noBetterThanPace`: the claim has a record of its own. `false` says nothing either way, also of a limit that is reached already. |
+| `mayHitInSeconds` | With `mayHit`, of a limit shorter than a day: in how long, at the pace of the last tenth of its window. Only where, of the claims that were right, two in three were reached within a quarter of the time said, or ten minutes. Absent otherwise; a limit of a day or longer never has it. |
 
 Once the engine has taken in what was stored, a forecast depends only on those readings and
 the time asked, never on when anybody asked before: it is what one worked out then from all

@@ -634,7 +634,10 @@ fn outlook(said: Forecast) -> Outlook {
         rule: word(said.by.name()),
         withheld: said.withheld.map(|why| match why {
             Withheld::NoBetterThanPace => Unsaid::NoBetterThanPace,
+            Withheld::Unsure => Unsaid::Unsure,
         }),
+        may_hit: said.may_hit,
+        hits_at: said.hits_at,
     })
 }
 

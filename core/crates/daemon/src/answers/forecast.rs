@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{ForecastOfOne, LimitForecasts, Moment, public_id, tenth};
-use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId};
+use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_ports::{Ask, Holder, Kind, Outlook, StoreResult};
+use pacer_ports::{Ask, Holder, Kind, Outlook, StoreResult, Unsaid};
 
 use super::accounts::in_order;
 use super::cycles::shown_as;
@@ -65,7 +65,7 @@ impl Answers<'_> {
                 let (rows, asks): (Vec<usize>, Vec<Ask>) = rows.into_iter().unzip();
                 let outlooks = forecaster.at_reset(&kinds[key], &asks, from, self.zone, self.now);
                 for (row, outlook) in rows.into_iter().zip(outlooks) {
-                    say(&mut forecasts[row], outlook);
+                    say(&mut forecasts[row], outlook, self.now);
                 }
             }
         }
@@ -127,8 +127,10 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
 /// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
 /// the nearest tenth of what is a little over it is under it.
 ///
-/// Nor is it given where its record says it is not to be shown.
-fn say(row: &mut ForecastOfOne, outlook: Outlook) {
+/// A point shown as 100 of a limit not reached yet is itself a warning that it may be: where
+/// the forecaster did not back that claim, the point is not given, whatever it was raised to
+/// here. Nor is "may hit" said of a limit that is reached already.
+fn say(row: &mut ForecastOfOne, outlook: Outlook, now: UtcMs) {
     // The least tenth that is not under what is used.
     let least = {
         let used = row.used_percent;
@@ -139,7 +141,16 @@ fn say(row: &mut ForecastOfOne, outlook: Outlook) {
     let shown = |percent: f64| tenth(percent).max(least);
     match outlook {
         Outlook::Said(said) => {
-            if let Some(why) = said.withheld {
+            let reached = row.used_percent >= 100.0;
+            row.may_hit = said.may_hit && !reached;
+            row.may_hit_in_seconds = said
+                .hits_at
+                .filter(|_| row.may_hit)
+                .map(|at| (at.0 - now.0).div_euclid(1000))
+                .filter(|seconds| *seconds > 0);
+            let warns = shown(said.percent) >= 100.0 && !reached;
+            let unsure = (warns && !row.may_hit).then_some(Unsaid::Unsure);
+            if let Some(why) = said.withheld.or(unsure) {
                 row.why = Some(why.word());
                 return;
             }
@@ -161,7 +172,7 @@ fn say(row: &mut ForecastOfOne, outlook: Outlook) {
 #[cfg(test)]
 mod tests {
     use pacer_domain::UtcMs;
-    use pacer_ports::{AtReset, Unsaid};
+    use pacer_ports::AtReset;
 
     use super::*;
 
@@ -188,8 +199,10 @@ mod tests {
                 range: Some(range),
                 rule: "average-pace".into(),
                 withheld: None,
+                may_hit: false,
+                hits_at: None,
             });
-            say(&mut row, outlook);
+            say(&mut row, outlook, UtcMs(0));
             let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
             assert_eq!(shown, (Some(at_reset), Some(low), Some(high)), "of {used}");
             let at = row.at_reset_percent.unwrap();
@@ -217,8 +230,10 @@ mod tests {
                 range: Some(range),
                 rule: "average-pace".into(),
                 withheld: None,
+                may_hit: false,
+                hits_at: None,
             });
-            say(&mut row, outlook);
+            say(&mut row, outlook, UtcMs(0));
             let (low, at, high) = (row.low_percent, row.at_reset_percent, row.high_percent);
             assert!(
                 low <= at && at <= high,
@@ -227,24 +242,63 @@ mod tests {
         }
     }
 
-    /// What its record says not to show is not shown, nor its range or rule.
+    /// What its record says not to show is not shown, and a point shown as 100 of a limit not
+    /// reached yet is a warning: given only where "may hit" is backed.
     #[test]
-    fn what_is_withheld_is_not_shown() {
-        let mut row = ForecastOfOne {
-            used_percent: 50.0,
-            ..ForecastOfOne::default()
+    fn what_is_withheld_is_not_shown_and_a_full_point_only_with_may_hit() {
+        const NOW: i64 = 1_000_000_000;
+        let ask = |used: f64, percent: f64, withheld, may_hit: bool, hits_at: Option<i64>| {
+            let mut row = ForecastOfOne {
+                used_percent: used,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent,
+                resets: UtcMs(NOW + 3_600_000),
+                range: Some((percent - 5.0, percent)),
+                rule: "past-recent-pace".into(),
+                withheld,
+                may_hit,
+                hits_at: hits_at.map(UtcMs),
+            });
+            say(&mut row, outlook, UtcMs(NOW));
+            row
         };
-        let outlook = Outlook::Said(AtReset {
-            percent: 70.0,
-            resets: UtcMs(3_600_000),
-            range: Some((65.0, 70.0)),
-            rule: "past-recent-pace".into(),
-            withheld: Some(Unsaid::NoBetterThanPace),
-        });
-        say(&mut row, outlook);
-        let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
-        assert_eq!(shown, (None, None, None));
-        assert!(row.rule.is_none());
-        assert_eq!(row.why, Some("noBetterThanPace"));
+        let nothing_shown = |row: &ForecastOfOne| {
+            row.at_reset_percent.is_none()
+                && row.low_percent.is_none()
+                && row.high_percent.is_none()
+                && row.rule.is_none()
+        };
+        // No better than the pace: nothing but why. "May hit" is its own, and can be said.
+        let paced = ask(50.0, 70.0, Some(Unsaid::NoBetterThanPace), false, None);
+        assert!(nothing_shown(&paced) && !paced.may_hit);
+        assert_eq!(paced.why, Some("noBetterThanPace"));
+        let paced = ask(50.0, 100.0, Some(Unsaid::NoBetterThanPace), true, None);
+        assert!(nothing_shown(&paced) && paced.may_hit);
+        // Backed: shown, with the time to it, in whole seconds.
+        let backed = ask(50.0, 100.0, None, true, Some(NOW + 5_400_500));
+        assert_eq!(backed.at_reset_percent, Some(100.0));
+        assert!(backed.may_hit && backed.why.is_none());
+        assert_eq!(backed.may_hit_in_seconds, Some(5_400));
+        // 99.96 is 100.0 at a tenth, and 99.0 of what is used now at 99.97 is raised to it:
+        // neither is backed.
+        for (used, percent) in [(50.0, 99.96), (99.97, 99.0)] {
+            let unsure = ask(used, percent, None, false, None);
+            assert!(nothing_shown(&unsure), "{used} {percent}");
+            assert_eq!(unsure.why, Some("unsure"));
+        }
+        // 99.94 is 99.9.
+        assert_eq!(
+            ask(50.0, 99.94, None, false, None).at_reset_percent,
+            Some(99.9)
+        );
+        // Reached already: no warning, and its level is what it is.
+        let reached = ask(100.0, 100.0, None, true, Some(NOW + 60_000));
+        assert_eq!(reached.at_reset_percent, Some(100.0));
+        assert!(!reached.may_hit && reached.may_hit_in_seconds.is_none());
+        // A time that has gone by is said no more.
+        let gone = ask(50.0, 100.0, None, true, Some(NOW - 1));
+        assert!(gone.may_hit && gone.may_hit_in_seconds.is_none());
     }
 }

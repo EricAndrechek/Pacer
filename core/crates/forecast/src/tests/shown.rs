@@ -44,27 +44,89 @@ fn speeding_up(top: f64) -> impl Fn(f64) -> f64 {
 }
 
 #[test]
-fn the_pace_beaten_by_a_tenth_with_enough_moments() {
-    let score = |moments, missed, pace_missed| Score {
+fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three() {
+    let score = |moments, missed, pace_missed, claims, right| Score {
         moments,
         missed,
         pace_missed,
+        claims,
+        right,
+        timed: 0.0,
     };
     // 8.9 is less than nine tenths of 10; 9 is not, nor is anything of a pace that missed
     // nothing, nor are 11.9 moments enough.
-    assert!(score(12.0, 8.9, 10.0).beats_pace());
-    assert!(!score(12.0, 9.0, 10.0).beats_pace());
-    assert!(!score(12.0, 0.0, 0.0).beats_pace());
-    assert!(!score(11.9, 0.0, 10.0).beats_pace());
+    assert!(score(12.0, 8.9, 10.0, 0.0, 0.0).beats_pace());
+    assert!(!score(12.0, 9.0, 10.0, 0.0, 0.0).beats_pace());
+    assert!(!score(12.0, 0.0, 0.0, 0.0, 0.0).beats_pace());
+    assert!(!score(11.9, 0.0, 10.0, 0.0, 0.0).beats_pace());
+    // 4 of 6 right; not 3.9, nor 5.9 of 5.9.
+    assert!(score(12.0, 0.0, 0.0, 6.0, 4.0).backs_claims());
+    assert!(!score(12.0, 0.0, 0.0, 6.0, 3.9).backs_claims());
+    assert!(!score(12.0, 0.0, 0.0, 5.9, 5.9).backs_claims());
+    // And the times: 4 of 6 that were right crossed near when said.
+    let times = |right, timed| Score {
+        right,
+        timed,
+        ..score(12.0, 0.0, 0.0, right, right)
+    };
+    assert!(times(6.0, 4.0).backs_times());
+    assert!(!times(6.0, 3.9).backs_times());
+    assert!(!times(5.9, 5.9).backs_times());
 }
 
-/// Every window used up at six tenths: the pace says so as well as anything does, so no number.
 #[test]
-fn one_who_uses_up_every_window_evenly_is_told_nothing_the_pace_does_not() {
+fn a_window_is_reached_once_a_reading_says_so_or_requests_are_refused() {
+    let at = |minutes: i64| T0 + minutes * MINUTE;
+    let resets = Some(T0 + LENGTH);
+    let mut refused = reading("acme", at(30), 97.0, resets, LENGTH);
+    refused.refusing = Some(true);
+    let readings = vec![
+        reading("acme", at(0), 90.0, resets, LENGTH),
+        refused,
+        reading("acme", at(60), 99.0, resets, LENGTH),
+        // All of it, then given back: lower for ten minutes and more.
+        reading("acme", at(90), 100.0, resets, LENGTH),
+        reading("acme", at(100), 5.0, resets, LENGTH),
+        reading("acme", at(110), 6.0, resets, LENGTH),
+        reading("acme", at(150), 100.0, resets, LENGTH),
+    ];
+    let one = series(&readings);
+    let window = &one.windows()[0];
+    assert_eq!(window.fell, Some(at(110)));
+    // Refused at 30 minutes, then given back, and all of it used again at 150.
+    assert_eq!(window.reached_after(at(0)), Some(at(30)));
+    assert_eq!(window.reached_after(at(30)), Some(at(150)));
+    assert_eq!(window.reached_after(at(120)), Some(at(150)));
+    assert_eq!(window.reached_after(at(150)), None);
+    // 99 is not all of it.
+    let short = series(&[
+        reading("acme", at(0), 50.0, resets, LENGTH),
+        reading("acme", at(60), 99.0, resets, LENGTH),
+    ]);
+    assert_eq!(short.windows()[0].reached_after(at(0)), None);
+}
+
+/// Every window used up at six tenths: the pace says so as well as anything does, so no number;
+/// but each claim that it would be was right, and the time to it is said.
+#[test]
+fn one_who_uses_up_every_window_may_hit_it_in_so_long_and_the_pace_says_as_much() {
     let readings = windows(15, used_up);
-    let now = T0 + 14 * DAY + 90 * MINUTE;
+    // At three tenths of the last, 90 minutes in: at 50, up 16.7 in the last half hour, and
+    // so all of it in 90 minutes more, at six tenths, as every window before.
+    let start = T0 + 14 * DAY;
+    let now = start + 90 * MINUTE;
     let said = forecast(&series(&readings), &[], &Zone::utc(), UtcMs(now)).unwrap();
     assert!((said.at_reset - 100.0).abs() < 1e-9, "{}", said.at_reset);
+    assert!(said.answer.said.claims);
+    assert!(said.answer.score.claims >= 6.0);
+    assert!((said.answer.score.right - said.answer.score.claims).abs() < 1e-9);
+    assert!(said.may_hit);
+    let hits = said.hits_at.unwrap().0;
+    assert!(
+        (hits - (start + 180 * MINUTE)).abs() < 1000,
+        "{}",
+        hits - start
+    );
     // The pace says 100 at every moment before six tenths, where every window ended: nothing
     // misses less than that.
     let score = said.answer.score;
@@ -75,16 +137,35 @@ fn one_who_uses_up_every_window_evenly_is_told_nothing_the_pace_does_not() {
     assert_eq!(said.withheld, Some(Withheld::NoBetterThanPace));
 }
 
-/// Every window left at 60: what is said there is shown.
+/// Every window left at 99.96: what is said rounds to 100 at a tenth, and the limit was never
+/// reached, so the claim is never made, and the point is not shown.
 #[test]
-fn where_it_missed_less_than_the_pace_the_point_is_shown() {
+fn one_who_stops_just_short_is_not_warned_and_the_point_that_would_is_held_back() {
+    let readings = windows(31, speeding_up(99.96));
+    let now = T0 + 30 * DAY + 90 * MINUTE;
+    let said = forecast(&series(&readings), &[], &Zone::utc(), UtcMs(now)).unwrap();
+    // Where every window ended.
+    assert!((said.at_reset - 99.96).abs() < 1e-9, "{}", said.at_reset);
+    assert!(said.answer.said.claims);
+    let score = said.answer.score;
+    assert!(score.claims >= 6.0 && score.right < 1e-9, "{score:?}");
+    assert!(!said.may_hit && said.hits_at.is_none());
+    // At a quarter of the way at three tenths, the pace says half of it: what was said
+    // missed less.
+    assert!(score.beats_pace(), "{score:?}");
+    assert_eq!(said.withheld, Some(Withheld::Unsure));
+}
+
+/// Every window left at 60: what is said there is shown, and no warning is.
+#[test]
+fn where_it_missed_less_than_the_pace_and_warns_of_nothing_the_point_is_shown() {
     let readings = windows(31, speeding_up(60.0));
     let now = T0 + 30 * DAY + 90 * MINUTE;
     let said = forecast(&series(&readings), &[], &Zone::utc(), UtcMs(now)).unwrap();
     assert!((said.at_reset - 60.0).abs() < 1e-9, "{}", said.at_reset);
     // A quarter of 60 at three tenths: the pace says 50.
     assert!((said.answer.of(crate::Rule::Pace) - 50.0).abs() < 1e-9);
-    assert!(said.answer.score.beats_pace());
+    assert!(!said.answer.said.claims && !said.may_hit);
     assert_eq!(said.withheld, None);
     // And with nothing over yet, nothing is backed: the pace is all there is.
     let first = forecast(
@@ -94,6 +175,6 @@ fn where_it_missed_less_than_the_pace_the_point_is_shown() {
         UtcMs(T0 + HOUR),
     );
     let first = first.unwrap();
-    assert!(first.answer.day_one);
+    assert!(first.answer.day_one && first.answer.said.claims && !first.may_hit);
     assert_eq!(first.withheld, Some(Withheld::NoBetterThanPace));
 }

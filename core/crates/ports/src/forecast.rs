@@ -63,8 +63,15 @@ pub struct AtReset {
     /// The rule that said it, in a word of the implementation's (`average-pace`). Which rule
     /// is chosen, and how, is the implementation's too.
     pub rule: String,
-    /// Why `percent` is not to be shown, where its record says so: [`Unsaid::NoBetterThanPace`].
+    /// Why `percent` is not to be shown, where its record says so: [`Unsaid::NoBetterThanPace`]
+    /// or [`Unsaid::Unsure`].
     pub withheld: Option<Unsaid>,
+    /// It says the limit will be reached before it resets, and such a claim near this share of
+    /// a window was right often enough on record to be made.
+    pub may_hit: bool,
+    /// When, where [`Self::may_hit`] and the times said of such claims were near enough on
+    /// record. Only of limits shorter than a day.
+    pub hits_at: Option<UtcMs>,
 }
 
 /// Why nothing is said.
@@ -86,6 +93,9 @@ pub enum Unsaid {
     /// What it says missed no less than the average pace near this share of a window so far,
     /// which a pace line shows already.
     NoBetterThanPace,
+    /// It says the limit will be reached by the reset, and such a claim near this share of a
+    /// window was not right often enough on record to be made.
+    Unsure,
 }
 
 impl Unsaid {
@@ -99,6 +109,7 @@ impl Unsaid {
             Self::NoReset => "noReset",
             Self::Failed => "failed",
             Self::NoBetterThanPace => "noBetterThanPace",
+            Self::Unsure => "unsure",
         }
     }
 }
