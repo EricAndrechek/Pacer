@@ -12,7 +12,7 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 14] = [
+pub const FROM_THE_STORE: [&str; 15] = [
     "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
@@ -21,6 +21,7 @@ pub const FROM_THE_STORE: [&str; 14] = [
     "/v1/limits",
     "/v1/limits/history",
     "/v1/limits/cycles",
+    "/v1/limits/forecast",
     "/v1/usage/daily",
     "/v1/usage/models",
     "/v1/usage/compared",
@@ -157,6 +158,7 @@ fn answer(
             Reply::json(&answers.limit_history(number("hours"), bucket, whose()?.as_ref())?)
         }
         "/v1/limits/cycles" => Reply::json(&answers.limit_cycles(whose()?.as_ref())?),
+        "/v1/limits/forecast" => Reply::json(&answers.limit_forecasts(whose()?.as_ref())?),
         "/v1/usage/daily" => Reply::json(&answers.daily(number("days"), whose()?.as_ref())?),
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
         "/v1/usage/compared" => Reply::json(&answers.compared(whose()?.as_ref())?),

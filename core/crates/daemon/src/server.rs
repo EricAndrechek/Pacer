@@ -320,7 +320,9 @@ fn changes(
         if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
             changes.topics.push(Changed::Settings);
         }
-        if times.online != told.online && !changes.topics.contains(&Changed::Limits) {
+        let foreseen = times.forecasts != told.forecasts;
+        if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits)
+        {
             changes.topics.push(Changed::Limits);
         }
         if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {

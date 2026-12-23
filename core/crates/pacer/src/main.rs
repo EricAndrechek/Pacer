@@ -22,6 +22,7 @@ mod prices;
 mod progress;
 mod projects;
 mod replay;
+mod foresight;
 #[cfg(feature = "online")]
 mod reports;
 #[cfg(not(feature = "online"))]

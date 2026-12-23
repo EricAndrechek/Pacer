@@ -4,15 +4,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    Cost, FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId,
-    TokenTotals, UtcMs, WriterId,
+    AccountId, Cost, FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request,
+    SourceId, TokenTotals, UtcMs, WriterId, Zone,
 };
 
 use super::lock;
 use crate::{
-    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Keychain, KeychainItem,
-    Notice, Notifier, OnChange, OnPressed, Pass, Permission, PlatformError, Pressed, Secret,
-    SourceError, Stop, UsageSource, Wake, WatchGuard, Watcher,
+    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
+    KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
+    PlatformError, Pressed, Revision, Secret, SourceError, Stop, Unsaid, UsageSource, Wake,
+    WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -358,6 +359,66 @@ impl Watcher for ManualWatcher {
         Ok(WatchGuard::new(move || {
             lock(&all).remove(&id);
         }))
+    }
+}
+
+/// Forecasts as a test sets them, of a kind's account by the kind's name, and
+/// [`Unsaid::Building`] of all others. Every ask is written down.
+#[derive(Default)]
+pub struct SetForecasts {
+    said: Mutex<BTreeMap<(String, Option<AccountId>), Outlook>>,
+    asked: Mutex<Vec<Asked>>,
+}
+
+/// One ask of a [`SetForecasts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Asked {
+    pub kind: Kind,
+    pub asked: Vec<usize>,
+    pub limits: Revision,
+    pub now: UtcMs,
+}
+
+impl SetForecasts {
+    /// From now on, that is said of `account`'s limit of the kind named `kind`.
+    pub fn set(&self, kind: &str, account: Option<&str>, outlook: Outlook) {
+        let account = account.map(AccountId::new);
+        lock(&self.said).insert((kind.to_owned(), account), outlook);
+    }
+
+    pub fn asked(&self) -> Vec<Asked> {
+        lock(&self.asked).clone()
+    }
+}
+
+impl Forecasts for SetForecasts {
+    fn at_reset(
+        &self,
+        kind: &Kind,
+        asked: &[usize],
+        limits: Revision,
+        _zone: &Zone,
+        now: UtcMs,
+    ) -> Vec<Outlook> {
+        lock(&self.asked).push(Asked {
+            kind: kind.clone(),
+            asked: asked.to_vec(),
+            limits,
+            now,
+        });
+        let said = lock(&self.said);
+        let of = |place: &usize| {
+            let account = kind.accounts.get(*place).map(|it| it.account.clone());
+            let outlook = account.and_then(|account| said.get(&(kind.name.clone(), account)));
+            outlook
+                .cloned()
+                .unwrap_or(Outlook::Unsaid(Unsaid::Building))
+        };
+        asked.iter().map(of).collect()
+    }
+
+    fn bytes(&self) -> usize {
+        0
     }
 }
 

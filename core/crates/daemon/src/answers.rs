@@ -7,6 +7,7 @@ mod asked;
 mod compared;
 mod cycles;
 mod early;
+mod forecast;
 mod limits;
 mod metrics;
 pub(crate) mod question;
