@@ -65,6 +65,21 @@ pub fn say(sentence: &str) {
 /// How long the time that starts a line is, with the space after it.
 pub const TIME_LEN: usize = "2026-12-23T17:49:10.073Z ".len();
 
+/// A line of the log without the time that starts it, for what reads the log for what it says
+/// (`setup::trouble`). A line of a log from before there were times, or of the journal, stays as
+/// it is.
+pub fn untimed(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let is_time = bytes.len() >= TIME_LEN
+        && bytes[4] == b'-'
+        && bytes[10] == b'T'
+        && bytes[23] == b'Z'
+        && bytes[24] == b' '
+        && bytes[..4].iter().all(u8::is_ascii_digit);
+    let rest = line.get(TIME_LEN..).filter(|_| is_time);
+    rest.unwrap_or(line)
+}
+
 /// `2026-12-23T17:49:10.073Z`
 fn utc(at: UtcMs) -> String {
     let day = Zone::utc().day_of(at);
@@ -83,6 +98,22 @@ mod tests {
         assert_eq!(utc(UtcMs(0)), "1970-01-01T00:00:00.000Z");
         assert_eq!(utc(UtcMs(1_798_160_523_004)), "2026-12-25T01:02:03.004Z");
         assert_eq!(utc(UtcMs(0)).len() + 1, TIME_LEN);
+    }
+
+    #[test]
+    fn what_a_line_says_is_after_its_time() {
+        assert_eq!(
+            untimed("2026-12-23T18:31:00.002Z Answering at x."),
+            "Answering at x."
+        );
+        assert_eq!(
+            untimed(&format!("{} pacer: Gone.", utc(UtcMs(0)))),
+            "pacer: Gone."
+        );
+        // Of a log from before there were times, or the journal's.
+        assert_eq!(untimed("Answering at x."), "Answering at x.");
+        assert_eq!(untimed("2026-12-23 was a day"), "2026-12-23 was a day");
+        assert_eq!(untimed("é"), "é");
     }
 
     #[test]

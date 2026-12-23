@@ -4,6 +4,7 @@ use pacer_platform_native::services::{Service, User};
 
 use super::Here;
 use super::service::{NAME, NO_PROGRAM};
+use crate::daemon::log::untimed;
 
 /// How its last run ended, as far as what started it or its own last words say. Like a part of a
 /// sentence, without a full stop.
@@ -27,7 +28,8 @@ pub fn has_no_program(service: &Service) -> bool {
 /// The last sentence of its last run that says why it ended. Of a panic only where it was: the
 /// rest of it can hold anything.
 fn last_words(log: &str) -> Option<String> {
-    let lines = log.lines().rev();
+    // A log of launchd's has the daemon's times at the start of its lines (`daemon::log`).
+    let lines = log.lines().rev().map(untimed);
     // As systemd says that a run begins. launchd says nothing, but a run that answered did not
     // end for what is said before that.
     let is_start = |line: &&str| line.starts_with("Started ") || line.starts_with("Answering at ");
@@ -68,6 +70,13 @@ mod tests {
         // launchd writes nothing of its own between two runs.
         let log = "pacer: Pacer could not start.\nAnswering at x.\n";
         assert_eq!(last_words(log), None);
+        // And there the daemon's lines start with the time.
+        let log = "2026-12-23T18:30:00.001Z Answering at x.\n\
+                   2026-12-23T18:31:00.002Z pacer: A daemon runs already for /Users/sam/data.\n";
+        let already = "A daemon runs already for /Users/sam/data";
+        assert_eq!(last_words(log).as_deref(), Some(already));
+        let log = format!("{log}2026-12-23T18:32:00.003Z Answering at x.\n");
+        assert_eq!(last_words(&log), None);
         let log = format!("{log}pacer: A daemon runs already for x.\n");
         assert_eq!(
             last_words(&log).as_deref(),
