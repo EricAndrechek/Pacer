@@ -123,15 +123,65 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
     }
 }
 
-/// As the forecaster says it: of the window open now, and never under what is used.
+/// As the forecaster says it: of the window open now, and never under what is used, also once
+/// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
+/// the nearest tenth of what is a little over it is under it.
 fn say(row: &mut ForecastOfOne, outlook: Outlook) {
+    // The least tenth that is not under what is used.
+    let least = {
+        let used = row.used_percent;
+        let near = tenth(used);
+        if near < used { tenth(near + 0.1) } else { near }
+    };
+    // Rounded and then raised, both in order: the point stays within its range.
+    let shown = |percent: f64| tenth(percent).max(least);
     match outlook {
         Outlook::Said(said) => {
-            row.at_reset_percent = Some(tenth(said.percent));
-            row.low_percent = said.range.map(|(low, _)| tenth(low));
-            row.high_percent = said.range.map(|(_, high)| tenth(high));
+            row.at_reset_percent = Some(shown(said.percent));
+            row.low_percent = said.range.map(|(low, _)| shown(low));
+            row.high_percent = said.range.map(|(_, high)| shown(high));
             row.rule = Some(said.rule);
         }
         Outlook::Unsaid(why) => row.why = Some(why.word()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_domain::UtcMs;
+    use pacer_ports::AtReset;
+
+    use super::*;
+
+    /// Of what is used to a hundredth, and a forecast a little over it: what is shown is not
+    /// under it, nor is its range, and the point is within the range still.
+    #[test]
+    fn nothing_is_shown_under_what_is_used_however_it_is_rounded() {
+        let cases = [
+            // Used, said, its range; shown, its range.
+            (40.04, 40.04, (39.2, 40.06), 40.1, (40.1, 40.1)),
+            (40.06, 40.07, (40.06, 52.0), 40.1, (40.1, 52.0)),
+            (39.7, 67.24, (58.0, 81.46), 67.2, (58.0, 81.5)),
+            (0.3, 0.3, (0.3, 0.34), 0.3, (0.3, 0.3)),
+            (100.0, 100.0, (100.0, 100.0), 100.0, (100.0, 100.0)),
+        ];
+        for (used, said, range, at_reset, (low, high)) in cases {
+            let mut row = ForecastOfOne {
+                used_percent: used,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent: said,
+                resets: UtcMs(0),
+                range: Some(range),
+                rule: "average-pace".into(),
+            });
+            say(&mut row, outlook);
+            let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
+            assert_eq!(shown, (Some(at_reset), Some(low), Some(high)), "of {used}");
+            let at = row.at_reset_percent.unwrap();
+            assert!(at >= used && row.low_percent.unwrap() <= at);
+            assert!(at <= row.high_percent.unwrap() && row.low_percent.unwrap() >= used);
+        }
     }
 }

@@ -358,14 +358,17 @@ them. Nothing shows it yet.
 | --- | --- |
 | `forecasts[]` | One for each limit in `/v1/limits`, in the order of `/v1/accounts` and then by `window`. None for an amount that several share, which nothing gives back. |
 | `account`, `window`, `usedPercent`, `resetsAt` | As in `/v1/limits`: whose, its `identity`, how full it is now and when it resets. |
-| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, and not over 100 unless it is there already. |
-| `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. |
+| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. |
+| `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. Neither is under `usedPercent`, and `atResetPercent` is between them. |
 | `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
 | `why` | There instead of `atResetPercent`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. There can be new ones. |
 
-A forecast is worked out from all of history the first time it is asked for, and taken on with
-what was read since when the limits change, both where nobody waits. Meanwhile the one from
-before is answered where it still holds: of the window that is open now, and not under
+What a forecast says depends on the readings and on when it is asked, and on nothing else: it
+is what one worked out then from all the readings there are would say, however often, or
+seldom, anybody asked before. It is worked out from all of history the first time it is asked
+for, and taken on with what was read since when the limits change, both where nobody waits; a
+reading stored more than an hour after it was heard has all of it worked out again. Meanwhile
+the one from before is answered where it still holds: of the window that is open now, and not under
 `usedPercent`. Where it does not, it is `building`, and whoever heard that hears a change of
 `limits` once it is there. Nobody else does: a forecast that is merely newer is no change.
 
