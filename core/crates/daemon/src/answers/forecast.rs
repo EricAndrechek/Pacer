@@ -3,9 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{ForecastOfOne, LimitForecasts, Moment, public_id, tenth};
-use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId, same_cycle};
+use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId};
 use pacer_engine::limits::LimitNow;
-use pacer_ports::{Holder, Kind, Outlook, StoreResult, Unsaid};
+use pacer_ports::{Ask, Holder, Kind, Outlook, StoreResult};
 
 use super::accounts::in_order;
 use super::cycles::shown_as;
@@ -35,9 +35,11 @@ impl Answers<'_> {
             && !shown.is_empty()
         {
             let kinds = self.kinds(&limits)?;
+            let names: Vec<&str> = kinds.values().map(|kind| kind.name.as_str()).collect();
+            forecaster.kinds_now(&names);
             let from = self.keep.limits_from(self.store)?;
             // Of each kind once, for all of its accounts that are asked for.
-            let mut asked: BTreeMap<&(ProviderId, String), Vec<(usize, usize)>> = BTreeMap::new();
+            let mut asked: BTreeMap<&(ProviderId, String), Vec<(usize, Ask)>> = BTreeMap::new();
             for (row, limit) in shown.iter().enumerate() {
                 let reading = &limit.reading;
                 let key = (reading.provider.clone(), reading.identity());
@@ -50,14 +52,20 @@ impl Answers<'_> {
                     .iter()
                     .position(|it| it.account.as_ref() == account);
                 if let Some(holder) = holder {
-                    asked.entry(key).or_default().push((row, holder));
+                    let ask = Ask {
+                        holder,
+                        percent: limit.window.percent,
+                        resets: reading.resets,
+                        length_ms: limit.window.length_ms,
+                    };
+                    asked.entry(key).or_default().push((row, ask));
                 }
             }
             for (key, rows) in asked {
-                let places: Vec<usize> = rows.iter().map(|(_, holder)| *holder).collect();
-                let outlooks = forecaster.at_reset(&kinds[key], &places, from, self.zone, self.now);
-                for ((row, _), outlook) in rows.into_iter().zip(outlooks) {
-                    say(&mut forecasts[row], outlook, shown[row]);
+                let (rows, asks): (Vec<usize>, Vec<Ask>) = rows.into_iter().unzip();
+                let outlooks = forecaster.at_reset(&kinds[key], &asks, from, self.zone, self.now);
+                for (row, outlook) in rows.into_iter().zip(outlooks) {
+                    say(&mut forecasts[row], outlook);
                 }
             }
         }
@@ -115,14 +123,9 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
     }
 }
 
-fn say(row: &mut ForecastOfOne, outlook: Outlook, limit: &LimitNow) {
+/// As the forecaster says it: of the window open now, and never under what is used.
+fn say(row: &mut ForecastOfOne, outlook: Outlook) {
     match outlook {
-        // Of a window that is over by now: what was read since is still being taken in.
-        Outlook::Said(said)
-            if !same_cycle(limit.reading.resets, said.resets, limit.window.length_ms) =>
-        {
-            row.why = Some(Unsaid::Building.word());
-        }
         Outlook::Said(said) => {
             row.at_reset_percent = Some(tenth(said.percent));
             row.low_percent = said.range.map(|(low, _)| tenth(low));

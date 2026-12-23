@@ -373,26 +373,6 @@ fn a_window_reset_early_says_when_it_was_first_read_low() {
     assert_eq!(early(minutes(17))["\"acme\""], Value::Null);
 }
 
-/// The forecasts that a test sets, given to a [`Keep`] and still the test's.
-struct Shared(std::sync::Arc<pacer_ports::testing::SetForecasts>);
-
-impl pacer_ports::Forecasts for Shared {
-    fn at_reset(
-        &self,
-        kind: &pacer_ports::Kind,
-        asked: &[usize],
-        limits: pacer_ports::Revision,
-        zone: &Zone,
-        now: UtcMs,
-    ) -> Vec<pacer_ports::Outlook> {
-        self.0.at_reset(kind, asked, limits, zone, now)
-    }
-
-    fn bytes(&self) -> usize {
-        0
-    }
-}
-
 #[test]
 fn each_limit_is_forecast_as_its_forecaster_says_it() {
     use pacer_ports::testing::SetForecasts;
@@ -436,7 +416,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
     ];
     let set = std::sync::Arc::new(SetForecasts::default());
     let keep = Keep::default();
-    keep.forecast_with(Box::new(Shared(std::sync::Arc::clone(&set))));
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
     let said = |percent, range| {
         Outlook::Said(AtReset {
             percent,
@@ -515,7 +495,13 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         holders,
         [account("acme"), account("globex"), account("initech")]
     );
-    assert_eq!(week.asked, [1, 0]);
+    let holders: Vec<usize> = week.asked.iter().map(|it| it.holder).collect();
+    assert_eq!(holders, [1, 0]);
+    // As `/v1/limits` has them now.
+    let acme_now = &week.asked[1];
+    assert_eq!(acme_now.percent, 41.0);
+    assert_eq!(acme_now.resets, Some(UtcMs(open)));
+    assert_eq!(acme_now.length_ms, WEEK);
     let model = asked
         .iter()
         .find(|it| it.kind.name.contains("Saga"))
@@ -524,27 +510,17 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
     assert_eq!(model.kind.accounts[0].limits.len(), 2);
     assert!(!asked.iter().any(|it| it.kind.name.contains("team")));
 
-    // Of a window that is over by now, it is still taking in what was read since.
-    set.set(
-        "agent-a|week",
-        Some("maker/acme"),
-        Outlook::Said(AtReset {
-            resets: UtcMs(open - WEEK),
-            ..match said(70.0, None) {
-                Outlook::Said(it) => it,
-                Outlook::Unsaid(_) => unreachable!(),
-            }
-        }),
-    );
-    set.set(
-        "agent-a|week",
-        Some("maker/globex"),
-        Outlook::Unsaid(Unsaid::Early),
-    );
-    let all = of(None);
-    assert_eq!(all["forecasts"][0]["why"], "early");
-    assert_eq!(all["forecasts"][1]["why"], "building");
-    assert!(all["forecasts"][1].get("atResetPercent").is_none());
+    // Each why in its word.
+    for (why, word) in [
+        (Unsaid::Early, "early"),
+        (Unsaid::NoReset, "noReset"),
+        (Unsaid::Failed, "failed"),
+    ] {
+        set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(why));
+        let all = of(None);
+        assert_eq!(all["forecasts"][0]["why"], word);
+        assert!(all["forecasts"][0].get("atResetPercent").is_none());
+    }
 }
 
 #[test]

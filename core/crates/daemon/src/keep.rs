@@ -174,6 +174,16 @@ impl Keep {
             kept.past = None;
             kept.filled.clear();
         }
+        drop(kept);
+        // Readings can find another account at any time of their history, and what another
+        // program wrote can be anything.
+        let anything = others || news.topics.contains(&Topic::Accounts);
+        let read = news.read.filter(|_| !anything);
+        if let Some(forecasts) = self.forecasts()
+            && (anything || read.is_some())
+        {
+            forecasts.heard(read.unwrap_or(UtcMs(i64::MIN)));
+        }
         others
     }
 

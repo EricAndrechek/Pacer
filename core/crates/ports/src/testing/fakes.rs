@@ -10,7 +10,7 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
+    Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
     KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
     PlatformError, Pressed, Revision, Secret, SourceError, Stop, Unsaid, UsageSource, Wake,
     WatchGuard, Watcher,
@@ -363,18 +363,19 @@ impl Watcher for ManualWatcher {
 }
 
 /// Forecasts as a test sets them, of a kind's account by the kind's name, and
-/// [`Unsaid::Building`] of all others. Every ask is written down.
+/// [`Unsaid::Building`] of all others. Every ask is written down, and what it heard.
 #[derive(Default)]
 pub struct SetForecasts {
     said: Mutex<BTreeMap<(String, Option<AccountId>), Outlook>>,
     asked: Mutex<Vec<Asked>>,
+    heard: Mutex<Vec<UtcMs>>,
 }
 
 /// One ask of a [`SetForecasts`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Asked {
     pub kind: Kind,
-    pub asked: Vec<usize>,
+    pub asked: Vec<Ask>,
     pub limits: Revision,
     pub now: UtcMs,
 }
@@ -389,13 +390,18 @@ impl SetForecasts {
     pub fn asked(&self) -> Vec<Asked> {
         lock(&self.asked).clone()
     }
+
+    /// What [`Forecasts::heard`] was told, in order.
+    pub fn heard_of(&self) -> Vec<UtcMs> {
+        lock(&self.heard).clone()
+    }
 }
 
 impl Forecasts for SetForecasts {
     fn at_reset(
         &self,
         kind: &Kind,
-        asked: &[usize],
+        asked: &[Ask],
         limits: Revision,
         _zone: &Zone,
         now: UtcMs,
@@ -407,14 +413,18 @@ impl Forecasts for SetForecasts {
             now,
         });
         let said = lock(&self.said);
-        let of = |place: &usize| {
-            let account = kind.accounts.get(*place).map(|it| it.account.clone());
+        let of = |ask: &Ask| {
+            let account = kind.accounts.get(ask.holder).map(|it| it.account.clone());
             let outlook = account.and_then(|account| said.get(&(kind.name.clone(), account)));
             outlook
                 .cloned()
                 .unwrap_or(Outlook::Unsaid(Unsaid::Building))
         };
         asked.iter().map(of).collect()
+    }
+
+    fn heard(&self, read: UtcMs) {
+        lock(&self.heard).push(read);
     }
 
     fn bytes(&self) -> usize {

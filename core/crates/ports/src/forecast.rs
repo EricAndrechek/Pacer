@@ -4,7 +4,9 @@
 //! [`crate::testing`]. Whoever asks gives the limits, in the words of the domain; what a
 //! forecast goes by, and how it is kept, is the implementation's. An answer never waits for
 //! what takes long: a forecast that has to be worked out from all of history first is
-//! [`Unsaid::Building`] until it is there.
+//! [`Unsaid::Building`] until it is there, and whoever was told so is told again once it is.
+//! Nothing it does may hold up any other answer: what goes wrong in it is
+//! [`Unsaid::Failed`] of that kind, and no more.
 
 use pacer_domain::{AccountId, LimitId, UtcMs, Zone};
 
@@ -30,6 +32,18 @@ pub struct Holder {
     pub limits: Vec<LimitId>,
 }
 
+/// One limit that is asked about, as `/v1/limits` has it now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    /// Its account's place among those of its [`Kind`].
+    pub holder: usize,
+    /// How full it is now, in percent.
+    pub percent: f64,
+    /// When its window resets, and how long that is.
+    pub resets: Option<UtcMs>,
+    pub length_ms: i64,
+}
+
 /// What is said of where one limit will stand at its reset.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outlook {
@@ -39,9 +53,9 @@ pub enum Outlook {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AtReset {
-    /// In percent of the limit, never under the level now.
+    /// In percent of the limit, never under [`Ask::percent`].
     pub percent: f64,
-    /// When the window it is of resets.
+    /// When the window it is of resets: the one of [`Ask::resets`].
     pub resets: UtcMs,
     /// Low and high, in percent: as wide as held so many of the earlier misses at this share
     /// of the window. Once there are enough of them.
@@ -54,8 +68,8 @@ pub struct AtReset {
 /// Why nothing is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unsaid {
-    /// Being worked out from all of history, which can take seconds. It is there when asked
-    /// again later, and whoever asks is told so with a change of limits.
+    /// Being worked out, from all of history or from what was read since: it can take
+    /// seconds. Whoever asks is told once it is there, with a change of limits.
     Building,
     /// Nothing was read of a window of it that is open now.
     NotRead,
@@ -63,6 +77,10 @@ pub enum Unsaid {
     Early,
     /// No window of it or of its kind is over yet, to go by: all there is is the pace so far.
     FirstWindow,
+    /// It has no moment of reset to stand at.
+    NoReset,
+    /// Working it out went wrong. It is tried again once the limits change.
+    Failed,
 }
 
 impl Unsaid {
@@ -73,27 +91,65 @@ impl Unsaid {
             Self::NotRead => "notRead",
             Self::Early => "early",
             Self::FirstWindow => "firstWindow",
+            Self::NoReset => "noReset",
+            Self::Failed => "failed",
         }
     }
 }
 
 pub trait Forecasts: Send + Sync {
-    /// Of each account of `kind` at the places in `asked`, in that order, where its window
-    /// that is open at `now` will likely stand when it resets. From every reading of the
-    /// kind's limits that the store had at `limits`, the revision at which they last changed.
+    /// Of each limit in `asked`, in that order, where its window that is open at `now` will
+    /// likely stand when it resets. From every reading of the kind's limits that the store
+    /// had at `limits`, the revision at which they last changed.
     ///
-    /// Takes about a millisecond. What takes longer, reading all of history again and
-    /// working out what the forecasts go by, is done where nobody waits: until then, what it
-    /// had before is answered, and [`Unsaid::Building`] where it had nothing.
+    /// Takes about a millisecond. What takes longer, reading history again and working out
+    /// what the forecasts go by, is done where nobody waits: until then, what it had before is
+    /// answered where it still holds, and [`Unsaid::Building`] where it does not.
     fn at_reset(
         &self,
         kind: &Kind,
-        asked: &[usize],
+        asked: &[Ask],
         limits: Revision,
         zone: &Zone,
         now: UtcMs,
     ) -> Vec<Outlook>;
 
+    /// Readings of limits were stored that were heard at `read` or later: whoever stores them
+    /// says so each time, and says the earliest moment there is when it cannot tell (another
+    /// program wrote, or readings found other accounts). A forecast that read only what is new
+    /// since it last read reads it all again where that was earlier. Never waits.
+    fn heard(&self, _read: UtcMs) {}
+
+    /// The kinds there are, by name, said with each ask: what is kept of any other is let go.
+    /// A limit can come to be named anew.
+    fn kinds_now(&self, _names: &[&str]) {}
+
     /// What it holds, in bytes, as far as it knows.
     fn bytes(&self) -> usize;
+}
+
+/// One that is shared: whoever gave it away can still look at it.
+impl<T: Forecasts + ?Sized> Forecasts for std::sync::Arc<T> {
+    fn at_reset(
+        &self,
+        kind: &Kind,
+        asked: &[Ask],
+        limits: Revision,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> Vec<Outlook> {
+        (**self).at_reset(kind, asked, limits, zone, now)
+    }
+
+    fn heard(&self, read: UtcMs) {
+        (**self).heard(read);
+    }
+
+    fn kinds_now(&self, names: &[&str]) {
+        (**self).kinds_now(names);
+    }
+
+    fn bytes(&self) -> usize {
+        (**self).bytes()
+    }
 }

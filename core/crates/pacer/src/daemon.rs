@@ -82,7 +82,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
 
     let readings = Arc::clone(&pacer.store);
     hub.forecast_with(|told| {
-        let read = move |limit: &LimitId| Ok(readings.limit_history(limit, UtcMs(0))?.value);
+        let read = move |limit: &LimitId, since| Ok(readings.limit_history(limit, since)?.value);
         Box::new(Foresight::new(Box::new(read), clock, told, Box::new(say)))
     });
 

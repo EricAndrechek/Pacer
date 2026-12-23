@@ -32,7 +32,7 @@ use std::fmt;
 pub mod testing;
 
 pub use folder::Folders;
-pub use forecast::{AtReset, Forecasts, Holder, Kind, Outlook, Unsaid};
+pub use forecast::{Ask, AtReset, Forecasts, Holder, Kind, Outlook, Unsaid};
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
