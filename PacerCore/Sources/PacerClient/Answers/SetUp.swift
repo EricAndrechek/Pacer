@@ -53,6 +53,13 @@ public struct SettingName: Hashable, Sendable {
     /// What the person calls it. `account` is its id, as `Accounts` has it.
     public static func accountName(_ account: String) -> Self { .init("account.name", about: [account]) }
 
+    /// What the menu bar shows, for every computer of the person's (`MenuBarSetting` reads it).
+    public static let menuBar = Self("menubar")
+    /// The two switches of Settings → Privacy, for every computer of the person's: `true` or
+    /// `false`, and nothing where nobody said.
+    public static let telemetryCrashes = Self("telemetry.crashes")
+    public static let telemetryUsage = Self("telemetry.usage")
+
     var path: String {
         // Everything else quoted, also a `/`, which would begin the next part.
         let plain = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:")

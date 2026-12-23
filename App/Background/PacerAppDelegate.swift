@@ -66,6 +66,8 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Task { await Engine.keepCounting() }
         Engine.lookAfter()
         CoreFeed.shared.start()
+        // The menu bar's look and the switches of Privacy are the engine's.
+        AppSettingsFollower.shared.start()
         WidgetExtensionRelauncher.bounceIfBundleReplaced()
         widgets.start()
 
@@ -79,7 +81,6 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         MainThreadStallWatchdog.shared.start()
         ClickLatencyProbe.shared.start()
         CrashReportForwardingService.shared.start()
-        EngineSwitches.shared.bring()
         CheckInSender.shared.start()
         AppLaunch.record()
         AnalyticsUsage.shared.appLaunched(AppLaunch.origin)

@@ -12,7 +12,7 @@ sees: that it runs and quits, its hangs and crashes, updates, and what people op
 The engine in it (`pacerd`) sends what only it knows, with the code that Linux has ("Linux" below):
 its crashes, what went wrong with the store or a transcript, and a day's use and commands. Nothing is
 passed from one to the other, and nothing is counted by both. So an engine that falls over while the
-app is closed is heard of. The two toggles are the app's and hold for both ("The engine's switches").
+app is closed is heard of. The two toggles are the engine's settings and hold for both ("The engine's switches").
 "The check-in" has every field of `daily_checkin` as it is now. Where an older section says that the
 app reports the scan, the store, the archive, polling, forecasts, the local API or the command line,
 it is the record of 0.9.
@@ -22,12 +22,16 @@ request for the appcast alone ("Feed requests").
 ## Two toggles
 
 Settings → Privacy, card "Sharing with Pacer", both on by default, both read on
-every send (`TelemetryConsent.state`):
+every send (`TelemetryConsent.state`). Since 1.0 they are the engine's settings, and the key is
+the app's copy of what the engine said last ("The engine's switches"):
 
-| Toggle | Key | Tool | Covers |
-| --- | --- | --- | --- |
-| Crash reports and performance | `pacer.telemetry.crashReports` | Sentry | crashes, hangs, MetricKit, problem reports, performance metrics and spans, forecast accuracy, release-health sessions, the minimal check-in |
-| Usage data | `pacer.telemetry.usageData` | PostHog | every event in "PostHog" |
+| Toggle | Setting | Key | Tool | Covers |
+| --- | --- | --- | --- | --- |
+| Crash reports and performance | `telemetry.crashes` | `pacer.telemetry.crashes` | Sentry | crashes, hangs, MetricKit, problem reports, performance metrics and spans, forecast accuracy, release-health sessions, the minimal check-in |
+| Usage data | `telemetry.usage` | `pacer.telemetry.usage` | PostHog | every event in "PostHog" |
+
+Until 1.0 the keys were `pacer.telemetry.crashReports` and `pacer.telemetry.usageData`, which the
+app kept itself; they are read once more, to carry them to the engine, and by the migration below.
 
 "Performance" inside the first toggle is `TelemetryConsent.State.performance`:
 the crash toggle, unless the migration hold is set.
@@ -62,14 +66,28 @@ counters (`data.*`, `oauth.*`, `cred.*`, `telemetry.*`, `main_thread.*`,
 
 ## The engine's switches (since 1.0)
 
-The app says to its engine what its two toggles are, with `pacerd telemetry crashes|usage on|off`: at
-each launch, and at each click (`EngineSwitches`). What is off is said first. The command also deletes
-what the engine has not sent yet. If it fails, Settings shows why under the toggles, and the app says
-it again every minute until it is heard.
+The two toggles are settings of the engine, `telemetry.crashes` and `telemetry.usage`
+([`core/docs/settings.md`](../core/docs/settings.md)), as every other setting of the person's: for
+every computer of theirs, in their settings file if they keep one, and changed by any door. The
+Privacy card changes the settings; `pacer telemetry off` at a terminal, or a line of the file, turns
+them off in the app too. What is sent, and under which toggle, is unchanged.
 
-Nothing depends on that being in time: in an app, the engine sends and notes nothing until it has been
-told once (`core/docs/reports.md`, "In the Mac app"). That covers the first launch, an update from 0.9
-with a toggle off, and an engine that macOS starts before the app. `PACER_TELEMETRY=off` is both off.
+The app follows them (`AppSettingsFollower`): it reads the engine's settings at launch, whenever
+they change (the `settings` topic of `/v1/changes`) and whenever the engine answers again, also
+while every display sleeps or the screen is locked. It keeps a copy in the App Group store
+(`pacer.telemetry.crashes`, `.usage`), written only when it changes, and every send reads the copy
+(`TelemetryConsent.current`). **Until the app has read them once, nothing is sent:** a no may have
+been said on another computer or at a terminal, which only the engine knows. A crash from before that
+moment is not sent later. Sentry starts unless the copy says both are off, so a crash at the first
+launch of a new version is caught and waits for the engine's word. A switch turned off in the card
+holds at once, before the engine answers; one turned on waits for the engine.
+
+Where nobody has said them, both are off in an app (`core/docs/reports.md`, "In the Mac app"). The
+first start of 1.0 carries the toggles of the app before it to the engine (on where missing), and
+only where the engine has nothing said yet; after that the old keys are not read. The engine itself
+sends and notes nothing until they are said, which covers the first launch, an update from 0.9 with
+a toggle off, and an engine that macOS starts before the app. `PACER_TELEMETRY=off` and
+`DO_NOT_TRACK=1` are both off for the process they are set for.
 Only the release workflow builds an engine that has anywhere to send to (`bin/build-pacerd.sh both
 release`).
 
@@ -142,8 +160,8 @@ kept, cleaned and sent is in [`core/docs/reports.md`](../core/docs/reports.md); 
 Mac's names and defaults, and a release without addresses sends nothing. `pacer telemetry show`
 prints the real messages. Nothing else of this document is about Linux.
 
-In the Mac app the two toggles are the app's, and the program sends nothing until the app has said
-once what they are. Its messages are told from the app's by `$lib` (`pacer-core`, not `pacer-macos`)
+In the Mac app the two toggles are the engine's settings, and the program sends nothing until the
+app has said once what they are. Its messages are told from the app's by `$lib` (`pacer-core`, not `pacer-macos`)
 and the release (`pacer-core@…`), from a Linux machine's by `distribution` (`macos`), and have a
 random id of their own: the same Mac is another one to each of the two.
 
@@ -319,7 +337,7 @@ frame or forecast):
 | `chart_image_shared` | the system share picker (Share…) finished: a service was chosen and shared or failed, or the picker was dismissed | `service`: `messages`, `mail`, `airdrop`, `notes`, `reminders`, `photos`, `copy_link`, `x`, `slack`, `discord`, `linkedin`, `other` (matched on the service's English title; any unlisted or localized title is `other`, the title never leaves the Mac); `outcome`: `shared`, `failed`, `cancelled`; `chart`: as above. Nothing about the image or the recipient. The card's footer is the fixed text `pacer.andrechek.com`; no other data about the image is recorded |
 | `report_problem_opened` | Send Feedback window opened (named for its old title, "Report a Problem", so the series carries on) | `from`: `help_menu`, `status_menu`, `settings`, `sidebar` |
 | `feedback_sent` | Send Feedback window: accepted by the site's endpoint, or handed to Open GitHub Issue | `kind`: `idea`, `problem`, `other`; `via`: `site`, `github`. Never the text, the email or the files |
-| `setting_changed` | `AnalyticsSettings` watch list, and the switches of Settings (`SettingEdits.ofTheApp`) | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); tokens, hosts and paths are not watched. Also, sent by the switch itself with `true`/`false`: `open_at_login` (a login item, not a defaults key) and the settings that the engine has, `notifications`, `notifications_daily_cost`, `notifications_reset`, `notifications_global_reset`, `notifications_daily_summary`, `api_server`, `online_limits`, `online_keychain`, `online_prices`. Their amounts, levels, hours and the port are not sent |
+| `setting_changed` | `AnalyticsSettings` watch list (the menu bar's four under their old names, from the copy of the engine's `menubar` the label draws; the two toggles from their copy), and the switches of Settings (`SettingEdits.ofTheApp`) | `setting`; `value` only for bools and fixed sets (icon style, alert source, cost mode, time range, chips summary, icon driver as window kind); tokens, hosts and paths are not watched. Also, sent by the switch itself with `true`/`false`: `open_at_login` (a login item, not a defaults key) and the settings that the engine has, `notifications`, `notifications_daily_cost`, `notifications_reset`, `notifications_global_reset`, `notifications_daily_summary`, `api_server`, `online_limits`, `online_keychain`, `online_prices`. Their amounts, levels, hours and the port are not sent |
 | `menubar_opened` | `menuWillOpen` | — |
 | `menubar_item_clicked` | status menu items | `item`: `open_pacer`, `settings`, `report_problem` (Send Feedback…), `install_update` (Update to … — Restart), `quit` |
 | `menubar_context_action` | defined, not fired: the status item has no right-click menu today | `item` |

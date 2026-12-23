@@ -10,11 +10,17 @@ struct TelemetryConsentTests {
         defaultsBag.make(prefix: "consent")
     }
 
-    /// nil = key absent (never touched), else the stored old value.
+    /// nil = key absent (never touched), else the stored old value. The engine then says what
+    /// was carried to it (`AppSettingsFollower`), and the copy is what it said.
     private func seeded(crash: Bool?, usage: Bool?) throws -> UserDefaults {
         let s = try store()
         if let crash { s.set(crash, forKey: PacerPreferenceKeys.telemetryCrashReports) }
         if let usage { s.set(usage, forKey: PacerPreferenceKeys.telemetryUsageData) }
+        // Set here, not through `follow`: that notes the write for the whole process, which the
+        // main-actor tests of it in `QuietDefaultsTests` check.
+        let carried = PacerPreferences.telemetryBefore(from: s)
+        s.set(carried.crashes, forKey: PacerPreferenceKeys.telemetryCrashes)
+        s.set(carried.usage, forKey: PacerPreferenceKeys.telemetryUsage)
         return s
     }
 
@@ -50,7 +56,7 @@ struct TelemetryConsentTests {
     func onlyOnce() throws {
         let s = try seeded(crash: true, usage: true)
         TelemetryConsent.migrate(store: s)
-        s.set(false, forKey: PacerPreferenceKeys.telemetryUsageData)
+        s.set(false, forKey: PacerPreferenceKeys.telemetryUsage)
         TelemetryConsent.migrate(store: s)
         #expect(TelemetryConsent.state(store: s) == .init(crashes: true, performance: true, usage: false))
     }
@@ -61,7 +67,7 @@ struct TelemetryConsentTests {
         TelemetryConsent.migrate(store: s)
         #expect(!TelemetryConsent.state(store: s).performance)
         // They turn usage data back on: both follow their own toggles now.
-        s.set(true, forKey: PacerPreferenceKeys.telemetryUsageData)
+        s.set(true, forKey: PacerPreferenceKeys.telemetryUsage)
         TelemetryConsent.userChangedToggle(store: s)
         #expect(TelemetryConsent.state(store: s) == .init(crashes: true, performance: true, usage: true))
     }
@@ -70,7 +76,7 @@ struct TelemetryConsentTests {
     func holdLiftsCrashOff() throws {
         let s = try seeded(crash: true, usage: false)
         TelemetryConsent.migrate(store: s)
-        s.set(false, forKey: PacerPreferenceKeys.telemetryCrashReports)
+        s.set(false, forKey: PacerPreferenceKeys.telemetryCrashes)
         TelemetryConsent.userChangedToggle(store: s)
         #expect(TelemetryConsent.state(store: s) == .init(crashes: false, performance: false, usage: false))
     }

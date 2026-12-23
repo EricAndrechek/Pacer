@@ -45,6 +45,8 @@ public final class CoreFeed {
     /// What nobody was told yet.
     @ObservationIgnored private(set) var pending: Set<Topic> = []
     @ObservationIgnored private var listeners: [UUID: (topics: Set<Topic>, wake: AsyncStream<Void>.Continuation)] = [:]
+    /// Those of the data path, which nothing holds (`changesNow`).
+    @ObservationIgnored private var heedless: [UUID: (topics: Set<Topic>, wake: AsyncStream<Void>.Continuation)] = [:]
     @ObservationIgnored private var listening: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?
 
@@ -95,10 +97,27 @@ public final class CoreFeed {
         return wakes
     }
 
+    /// For the data path, which must not wait for somebody to see: yields once now, whenever answers
+    /// about `topics` can be others, and each time a daemon answers again, also while every display
+    /// sleeps or the screen is locked. What a switch of Privacy says is read through this.
+    public func changesNow(of topics: Set<Topic>) -> AsyncStream<Void> {
+        let (wakes, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        heedless[id] = (topics, wake)
+        wake.onTermination = { [weak self] _ in
+            Task { @MainActor in self?.heedless[id] = nil }
+        }
+        wake.yield()
+        return wakes
+    }
+
     /// Returns at once while somebody can see, else when somebody can again.
     func untilSeen() async { await gate.untilAwake() }
 
     private func changed(_ topics: Set<Topic>) {
+        for listener in heedless.values where !listener.topics.isDisjoint(with: topics) {
+            listener.wake.yield()
+        }
         pending.formUnion(topics)
         publish()
     }
@@ -106,6 +125,8 @@ public final class CoreFeed {
     private func hear(_ engine: Engine) {
         silence?.cancel()
         silence = nil
+        // What changed while it was away nobody was told.
+        if case .answering = engine { for listener in heedless.values { listener.wake.yield() } }
         heard = engine
         publish()
     }

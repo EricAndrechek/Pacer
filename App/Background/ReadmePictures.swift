@@ -202,8 +202,11 @@ enum ReadmePictures {
         let limits = try await ShownLimits(CoreFeed.shared.client, .init(account: nil, pinned: []))
         let fixed = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay]
         let others = limits.windows.map(\.key).filter { !fixed.contains($0) }
-        PacerSettings.setMenuBarChipItems([.fixed(.icon), .fixed(.fiveHourPct), .fixed(.sevenDayPct)]
+        // Drawn, and kept nowhere: the menu bar's settings are the engine's.
+        var look = MenuBarLabelSettings.shared.values
+        look.chips = MenuBarChipItem.serializeList([.fixed(.icon), .fixed(.fiveHourPct), .fixed(.sevenDayPct)]
             + others.map { .scoped(identity: $0) })
+        MenuBarLabelSettings.shared.apply(look)
     }
 
     /// The clock in the menu bar is macOS's and shows 9:41 for these. Before there is an item in the

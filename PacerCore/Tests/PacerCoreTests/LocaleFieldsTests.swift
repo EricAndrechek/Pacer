@@ -55,7 +55,7 @@ import Testing
     @Test func usageDataOffMeansNothingIsAllowedToLeave() {
         let bag = TestDefaultsBag()
         let s = bag.make(prefix: "locale-consent")
-        s.set(false, forKey: PacerPreferenceKeys.telemetryUsageData)
+        s.set(false, forKey: PacerPreferenceKeys.telemetryUsage)
         #expect(TelemetryConsent.state(store: s).usage == false)
     }
 }

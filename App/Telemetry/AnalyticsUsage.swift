@@ -68,7 +68,8 @@ final class AnalyticsUsage {
         // What sends see (`current`), so the `toggles.*` it reports cannot
         // lag a toggle just written on macOS 15 (#505).
         let consent = TelemetryConsent.current(store: store)
-        let chips = store.string(forKey: PacerPreferenceKeys.menuBarChips) ?? ""
+        let menuBar = MenuBarLabelSettings.Values.atLaunch(copy: PacerPreferences.privateStore, before: store)
+        let chips = menuBar.chips
         return [
             "version": .string(AnalyticsController.appVersion),
             "build.config": .string(TelemetryController.buildConfig),
@@ -78,10 +79,9 @@ final class AnalyticsUsage {
             "menu_bar.shown": .bool(!chips.split(separator: ",").isEmpty),
             "menu_bar.chips": .string(AnalyticsSettings.chipsSummary(chips)),
             "menu_bar.icon_style": .string(AnalyticsSettings.sendable(
-                store.string(forKey: PacerPreferenceKeys.menuBarIconStyle),
-                policy: .fixed(AnalyticsSettings.iconStyles)) ?? "default"),
+                menuBar.iconStyle, policy: .fixed(AnalyticsSettings.iconStyles)) ?? "default"),
             "menu_bar.icon_driver": .string(AnalyticsSettings.sendable(
-                store.string(forKey: PacerPreferenceKeys.menuBarIconDriver), policy: .window) ?? "five_hour"),
+                menuBar.iconDriver, policy: .window) ?? "five_hour"),
             "toggles.crash_reports": .bool(consent.crashes),
             "toggles.performance": .bool(consent.performance),
             "toggles.usage_data": .bool(consent.usage),
@@ -131,13 +131,13 @@ final class AnalyticsUsage {
     private func startSettingsWatch() {
         guard settingsObserver == nil else { return }
         let store = PacerPreferences.store
-        settingsSnapshot = AnalyticsSettings.snapshot(store)
+        settingsSnapshot = AnalyticsSettings.snapshot(store, menuBar: Self.menuBar())
         settingsUsage = TelemetryController.analyticsAllowed
         // UserDefaults is documented thread-safe; it just isn't marked Sendable.
         nonisolated(unsafe) let readStore = store
         // The toggle is read with the keys, so a diff knows whether Usage
         // data was on at both ends of it.
-        let read = CoalescedRead(read: { (AnalyticsSettings.snapshot(readStore), TelemetryController.analyticsAllowed) },
+        let read = CoalescedRead(read: { (AnalyticsSettings.snapshot(readStore, menuBar: Self.menuBar()), TelemetryController.analyticsAllowed) },
                                  apply: { [weak self] read in self?.settingsDidChange(read.0, usage: read.1) })
         settingsRead = read
         // No queue, and a hop (#456): defaults post this on the writer's
@@ -151,6 +151,17 @@ final class AnalyticsUsage {
                 read.request()
             }
         }
+    }
+
+    /// The menu bar's look as the label has it: a copy of the engine's, or until there is one, what
+    /// this Mac had before.
+    nonisolated private static func menuBar() -> MenuBarLabelSettings.Values {
+        MenuBarLabelSettings.Values.atLaunch(copy: PacerPreferences.privateStore, before: PacerPreferences.store)
+    }
+
+    /// The menu bar's setting changed in the engine: its copy is in a store that nobody watches.
+    func menuBarMayHaveChanged() {
+        settingsRead?.request()
     }
 
     private func settingsDidChange(_ now: [String: String], usage: Bool) {

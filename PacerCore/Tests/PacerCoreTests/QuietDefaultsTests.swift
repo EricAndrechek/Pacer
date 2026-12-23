@@ -23,13 +23,13 @@ struct QuietDefaultsTests {
     // MARK: - The label's settings
 
     @Test func anUnchangedValuePublishesNothingAndEachChangePublishesOnce() {
-        let initial = MenuBarLabelSettings.Values.fallback
+        let initial = MenuBarLabelSettings.Values.unsaid
         let settings = MenuBarLabelSettings(values: initial)
         let observed = Counter()
         withObservationTracking { _ = settings.values } onChange: { observed.bump() }
 
         #expect(!settings.apply(initial))
-        #expect(!settings.apply(MenuBarLabelSettings.Values.fallback))
+        #expect(!settings.apply(MenuBarLabelSettings.Values.unsaid))
         #expect(settings.publishes == 0)
         // Nothing a view observes moved.
         #expect(observed.n == 0)
@@ -44,70 +44,43 @@ struct QuietDefaultsTests {
         #expect(settings.values == changed)
     }
 
-    /// The writer's own path, as Settings takes it: write, then say so. The
-    /// keys are read at once, on this thread, from the store just written, so
-    /// the assertions follow synchronously: no off-main read, no waiting.
-    @Test func aWriterThatSaysSoPublishesOnlyARealChange() {
-        let store = defaultsBag.make(prefix: "label-settings")
-        store.set("icon,five_hour_pct", forKey: PacerPreferenceKeys.menuBarChips)
-        let settings = MenuBarLabelSettings(values: .read(store))
-        settings.watch(store)
+    /// The label draws at launch what the engine said last, from the copy, and before there is one,
+    /// what this Mac had chosen itself: never the default for a moment.
+    @Test func atLaunchTheCopyIsDrawnAndBeforeItWhatThisMacHad() {
+        let mine = defaultsBag.make(prefix: "label-copy")
+        let shared = defaultsBag.make(prefix: "label-before")
+        #expect(MenuBarLabelSettings.Values.atLaunch(copy: mine, before: shared) == .unsaid)
 
-        store.set(["day": 1, "counts": ["metric": 3]], forKey: "pacer.telemetry.budget")
-        store.set("org-x", forKey: "pacer.unrelated.key")
-        settings.noteChanged()
-        #expect(settings.publishes == 0)
+        shared.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
+        shared.set("ring_fill", forKey: PacerPreferenceKeys.menuBarIconStyle)
+        // The old "Auto" and an empty ring list are what holds without them.
+        shared.set("", forKey: PacerPreferenceKeys.menuBarIconDriver)
+        shared.set("", forKey: PacerPreferenceKeys.menuBarRingWindows)
+        let before = MenuBarLabelSettings.Values.atLaunch(copy: mine, before: shared)
+        #expect(before == .init(chips: "icon,seven_day_pct", iconStyle: "ring_fill",
+                                iconDriver: MenuBarLabelSettings.Values.unsaid.iconDriver,
+                                ringWindows: MenuBarLabelSettings.Values.unsaid.ringWindows))
 
-        store.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
-        settings.noteChanged()
-        #expect(settings.values.chips == "icon,seven_day_pct")
-        #expect(settings.publishes == 1)
-
-        // The same value written again is no change.
-        store.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
-        settings.noteChanged()
-        #expect(settings.publishes == 1)
-    }
-
-    /// The fallback for any other writer: the store's notification starts an
-    /// off-main read after a hop through the main actor. What that read finds
-    /// is stood in for here, so the check is the handling, not whether a
-    /// read on another thread sees the write yet (on macOS 15 it may not).
-    @Test func theStoresNotificationStartsTheFallbackRead() async {
-        let store = defaultsBag.make(prefix: "label-settings")
-        let start = MenuBarLabelSettings.Values.fallback
-        var next = start
-        next.iconStyle = "ring_fill"
-        let found = Mutex(start)
-        let settings = MenuBarLabelSettings(values: start)
-        settings.watch(store, offMainRead: { found.withLock { $0 } })
-
-        // A write that changes nothing this reads: nothing published.
-        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store)
-        await Task { @MainActor in }.value
-        await settings.settled()
-        #expect(settings.publishes == 0)
-
-        found.withLock { $0 = next }
-        NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: store)
-        // The handler's hop is a main-actor job queued before this one.
-        await Task { @MainActor in }.value
-        await settings.settled()
-        #expect(settings.values == next)
-        #expect(settings.publishes == 1)
+        var engine = MenuBarLabelSettings.Values.unsaid
+        engine.chips = "today_cost"
+        engine.save(in: mine)
+        #expect(MenuBarLabelSettings.Values.saved(in: mine) == engine)
+        #expect(MenuBarLabelSettings.Values.atLaunch(copy: mine, before: shared) == engine)
+        // Nothing of it is in the store that other processes and views watch.
+        #expect(shared.object(forKey: PacerPreferenceKeys.menuBarCopy) == nil)
     }
 
     // MARK: - Toggles
 
-    /// Consent errs on privacy: a send needs the store AND, once Settings has
-    /// written the toggles, what it wrote. Off in either is off.
+    /// Consent errs on privacy: a send needs the store AND, once the app has
+    /// written the copy, what it wrote. Off in either is off.
     @Test func aSendNeedsTheStoreAndTheWrittenToggle() {
         TelemetryConsent.resetWritten()
         defer { TelemetryConsent.resetWritten() }
         func store(usage: Bool) -> UserDefaults {
             let s = defaultsBag.make(prefix: "consent")
-            s.set(usage, forKey: PacerPreferenceKeys.telemetryUsageData)
-            s.set(true, forKey: PacerPreferenceKeys.telemetryCrashReports)
+            s.set(usage, forKey: PacerPreferenceKeys.telemetryUsage)
+            s.set(true, forKey: PacerPreferenceKeys.telemetryCrashes)
             return s
         }
         // Nothing written yet: the store decides.
@@ -125,6 +98,30 @@ struct QuietDefaultsTests {
         #expect(!TelemetryConsent.current(store: store(usage: true)).usage)
         // The other toggle is untouched.
         #expect(TelemetryConsent.current(store: store(usage: true)).crashes)
+    }
+
+    /// Before the engine's switches were read once nothing is allowed. Here, beside the test
+    /// above, as both note a write for the whole process: on the main actor, one at a time.
+    @Test func nothingIsAllowedBeforeTheEnginesSwitchesWereRead() {
+        TelemetryConsent.resetWritten()
+        defer { TelemetryConsent.resetWritten() }
+        let s = defaultsBag.make(prefix: "consent")
+        // A Mac whose app had both on: they are what is carried, not what is sent.
+        s.set(true, forKey: PacerPreferenceKeys.telemetryCrashReports)
+        s.set(true, forKey: PacerPreferenceKeys.telemetryUsageData)
+        TelemetryConsent.migrate(store: s)
+        #expect(TelemetryConsent.current(store: s) == .init(crashes: false, performance: false, usage: false))
+        // Not known is not off: the SDK starts, and waits for the engine's word.
+        #expect(!TelemetryConsent.isAllOff(store: s))
+
+        #expect(TelemetryConsent.follow(crashes: true, usage: false, store: s))
+        #expect(TelemetryConsent.current(store: s) == .init(crashes: true, performance: true, usage: false))
+        // The same again changes nothing.
+        #expect(!TelemetryConsent.follow(crashes: true, usage: false, store: s))
+        // A no said at a terminal holds at once.
+        #expect(TelemetryConsent.follow(crashes: false, usage: false, store: s))
+        #expect(TelemetryConsent.current(store: s) == .init(crashes: false, performance: false, usage: false))
+        #expect(TelemetryConsent.isAllOff(store: s))
     }
 
     // MARK: - The send budget
