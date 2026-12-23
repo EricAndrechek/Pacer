@@ -133,13 +133,16 @@ it is missed; no model comparison and no "is today normal". A forecast is shown 
 better than the plain pace on the person's own history, and "may hit the limit" only where that
 claim was right at least two times in three, always as "may", and without a clock time for a week.
 
-- **Where a limit will be at its reset** (`/v1/limits/forecast`): on the pace card a chip,
-  "≈67% at reset", with the calibrated range and how it was worked out in its tooltip, and the
-  chart's line going on, dotted and in its own colour, to a ring at the reset (`PaceCard.AtReset`,
-  `PaceChartView.Data.projection`). In the menu, after the reset it names: "· ≈67% by then", or
-  in orange "· 5-hour may hit the limit in 45 min" (`MenuBlock.ahead`). A limit not read any more,
-  or full already, has none; a forecast of a full limit that the daemon does not back as a claim is
-  shown nowhere. What was learned is in
+- **Where a limit will be at its reset** (`/v1/limits/forecast`): on the pace card 0.9's chip, in
+  its words and its one colour rule, the colour saying where the limit ends up (`UsageBand`):
+  "≈67% at reset" in yellow, "may hit limit in 45 min" in red, "holds until reset" in grey where it
+  ends at the number already shown; the calibrated range and how it was worked out are in its
+  tooltip (`PaceCard.AtReset.Chip`). The chart has 0.9's forecast line: faint and dashed from now
+  to the reset, red with a dot where it reaches the limit (`PaceChartView.Data.projection`). The
+  even pace stays as it has always been drawn, solid and blue. In the menu, after the reset it
+  names: "· ≈67% by then", or in red "· 5-hour may hit limit in 45 min" (`MenuBlock.ahead`). A
+  limit not read any more, or full already, has none; a forecast of a full limit that the daemon
+  does not back as a claim is shown nowhere. What was learned is in
 [`research/intelligence-engine.md`](research/intelligence-engine.md),
 [`research/forecast-ensemble.md`](research/forecast-ensemble.md),
 [`research/predictions-redesign.md`](research/predictions-redesign.md) and

@@ -479,7 +479,8 @@ import Testing
         let acme = card.accounts[0].limits
         let week = try #require(acme[1].atReset(at: Self.now))
         #expect(acme[0].atReset(at: Self.now) == nil)
-        #expect(week.chip(at: Self.now) == "≈67% at reset")
+        #expect(week.chip(at: Self.now, used: 40) == PaceCard.AtReset.Chip(text: "≈67% at reset", band: .yellow))
+        #expect(week.chip(at: Self.now, used: 67.4) == PaceCard.AtReset.Chip(text: "holds until reset", band: nil))
         #expect(week.help.hasPrefix("Likely 58%–82% at reset"))
         #expect(week.how == "By how your earlier windows went on from moments like this one." && !week.mayHit)
         #expect(PaceCard.AtReset.how("stays").hasPrefix("Little more"))
@@ -500,9 +501,9 @@ import Testing
         }
         #expect(try await said(#""atResetPercent":100"#) == nil)
         let backed = try #require(try await said(#""atResetPercent":100,"mayHit":true,"mayHitInSeconds":2700"#))
-        #expect(backed.chip(at: Self.now) == "may hit the limit in 45 min.")
+        #expect(backed.chip(at: Self.now, used: 70) == PaceCard.AtReset.Chip(text: "may hit limit in 45 min", band: .red))
         let weekly = try #require(try await said(#""atResetPercent":100,"mayHit":true"#))
-        #expect(weekly.chip(at: Self.now) == "may hit the limit")
+        #expect(weekly.chip(at: Self.now, used: 70) == PaceCard.AtReset.Chip(text: "may hit limit", band: .red))
     }
 
     /// Of a limit that is not read any more, nothing is said ahead, as of one that is full now.

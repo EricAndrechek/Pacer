@@ -101,7 +101,7 @@ private struct BlockRows: View {
     private static func line(_ caption: String, _ ahead: MenuBlock.Ahead?) -> Text {
         guard let ahead else { return Text(caption) }
         let more = Text(ahead.words)
-        return Text(caption + " · ") + (ahead.isWarning ? more.foregroundStyle(UsageBand.orange.color) : more)
+        return Text(caption + " · ") + (ahead.isWarning ? more.foregroundStyle(UsageBand.red.color) : more)
     }
 
     /// "work • signed in", "work • Desktop", "work · not signed in", or just the name, as 0.9. The

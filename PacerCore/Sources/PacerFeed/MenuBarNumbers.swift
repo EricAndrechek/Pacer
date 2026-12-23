@@ -108,7 +108,7 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
         public let isWarning: Bool
     }
 
-    /// "5-hour may hit the limit in 45 min", of the one that may be reached first where such a claim
+    /// "5-hour may hit limit in 45 min", of the one that may be reached first where such a claim
     /// was right often enough before; else "≈85% by then", of the limit whose reset the caption
     /// says. Nil where the caption says nothing, or of a limit that is full already.
     public func ahead(now: Date) -> Ahead? {
@@ -123,7 +123,7 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
             let when = first.at.flatMap { at in
                 at > now ? " in \(MenuBarWindows.roughly(at.timeIntervalSince(now)))" : nil
             } ?? ""
-            return Ahead(words: "\(first.window.captionName) may hit the limit\(when)", isWarning: true)
+            return Ahead(words: "\(first.window.captionName) may hit limit\(when)", isWarning: true)
         }
         guard let named = facts.last?.item, let filled = named.fuelRow(now: now).filled, filled < 100,
               let said = forecasts[named.key], said.isNews(beside: filled) else { return nil }

@@ -49,7 +49,8 @@ public extension PaceChartView.Data {
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct,
-            earlyResets: earlyResets, projection: projection)
+            earlyResets: earlyResets, projection: projection,
+            projectionReachesFull: projectionReachesFull)
     }
 
     /// The same line with a ring at each of `falls` inside its cycle: where the meter fell from
@@ -60,17 +61,23 @@ public extension PaceChartView.Data {
         guard marks != earlyResets else { return self }
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: points, usedPct: usedPct, earlyResets: marks, projection: projection)
+            points: points, usedPct: usedPct, earlyResets: marks, projection: projection,
+            projectionReachesFull: projectionReachesFull)
     }
 
     /// The same line going on to `percent` at its reset, as the daemon's forecast says. Only the
     /// dashboard's chart has it, as with the rings.
-    func withProjection(_ percent: Double?) -> PaceChartView.Data {
-        let ahead = percent.map { Point(time: resetsAt, value: min(100, max(usedPct, $0))) }
-        guard ahead != projection else { return self }
+    func withProjection(_ percent: Double?, reachesFullAt: Date? = nil, reachesFull: Bool = false) -> PaceChartView.Data {
+        let ahead = percent.map { percent in
+            reachesFull
+                ? Point(time: min(reachesFullAt ?? resetsAt, resetsAt), value: 100)
+                : Point(time: resetsAt, value: min(100, max(usedPct, percent)))
+        }
+        guard ahead != projection || reachesFull != projectionReachesFull else { return self }
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: points, usedPct: usedPct, earlyResets: earlyResets, projection: ahead)
+            points: points, usedPct: usedPct, earlyResets: earlyResets, projection: ahead,
+            projectionReachesFull: reachesFull)
     }
 
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line

@@ -279,10 +279,10 @@ import Testing
             "five_hour": try #require(Self.said(session, 100, mayHit: true, in: 2700)),
             "seven_day": try #require(Self.said(week, 100, mayHit: true)),
         ])
-        #expect(block.ahead(now: Self.at) == MenuBlock.Ahead(words: "5-hour may hit the limit in 45 min", isWarning: true))
+        #expect(block.ahead(now: Self.at) == MenuBlock.Ahead(words: "5-hour may hit limit in 45 min", isWarning: true))
         let weekly = MenuBlock(id: "a", name: nil, signedIn: nil, clients: [], windows: [session, week],
                                forecasts: ["seven_day": try #require(Self.said(week, 100, mayHit: true))])
-        #expect(weekly.ahead(now: Self.at) == MenuBlock.Ahead(words: "weekly may hit the limit", isWarning: true))
+        #expect(weekly.ahead(now: Self.at) == MenuBlock.Ahead(words: "weekly may hit limit", isWarning: true))
         // Unbacked, a full one is no forecast at all.
         #expect(Self.said(week, 100) == nil)
     }

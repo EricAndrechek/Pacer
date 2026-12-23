@@ -87,7 +87,8 @@ public struct PaceCard: Equatable, Sendable {
         public func chart(at now: Date) -> PaceChartView.Data? {
             line(at: now).map { line in
                 let ringed = earlyReset.map { line.withEarlyResets([$0]) } ?? line
-                return ringed.withProjection(atReset(at: now)?.drawnPercent)
+                let ahead = atReset(at: now)
+                return ringed.withProjection(ahead?.percent, reachesFullAt: ahead?.mayHitAt, reachesFull: ahead?.mayHit ?? false)
             }
         }
 
@@ -156,22 +157,36 @@ public struct PaceCard: Equatable, Sendable {
         }
 
         /// Whether it says anything beside `used`: not where it rounds to the number already shown,
-        /// as one number is never written twice. The dotted line still says that it stays.
+        /// as one number is never written twice. The chip says "holds until reset" instead.
         public func isNews(beside used: Double?) -> Bool {
             guard !mayHit, let used else { return true }
             return SafeInt.value(percent, rounding: .toNearestOrAwayFromZero)
                 != SafeInt.value(used, rounding: .toNearestOrAwayFromZero)
         }
 
-        /// Where the chart's dotted line ends.
-        var drawnPercent: Double { mayHit ? 100 : percent }
+        /// The chip, in 0.9's words and its one colour rule (`ForecastChip` there): the colour says
+        /// where the limit ends up, by `UsageBand`; how sure it is goes in the words ("may", the
+        /// tooltip's range), never in the colour.
+        ///
+        ///     ≈39% at reset            green     ends under 50%
+        ///     ≈65% at reset            yellow    50–75%
+        ///     ≈84% at reset            orange    75–90%
+        ///     may hit limit in 9 hr    red       may be reached first, as claims like it were
+        ///     holds until reset        grey      ends where it is: no number shown twice
+        public struct Chip: Equatable, Sendable {
+            public let text: String
+            /// Nil for grey.
+            public let band: UsageBand?
+        }
 
-        /// "≈67% at reset", or "may hit the limit in 2 hr.": an outcome, never a ratio. "May", as
-        /// it is a forecast however well it did.
-        public func chip(at now: Date) -> String {
-            guard mayHit else { return "≈\(SafeInt.value(percent, rounding: .toNearestOrAwayFromZero))% at reset" }
-            guard let mayHitAt, mayHitAt > now else { return "may hit the limit" }
-            return "may hit the limit \(pacerRelative(mayHitAt, style: .short, now: now))"
+        public func chip(at now: Date, used: Double?) -> Chip {
+            if mayHit {
+                guard let mayHitAt, mayHitAt > now else { return Chip(text: "may hit limit", band: .red) }
+                return Chip(text: "may hit limit in \(MenuBarWindows.roughly(mayHitAt.timeIntervalSince(now)))", band: .red)
+            }
+            guard isNews(beside: used) else { return Chip(text: "holds until reset", band: nil) }
+            let shown = SafeInt.value(percent, rounding: .toNearestOrAwayFromZero)
+            return Chip(text: "≈\(shown)% at reset", band: UsageBand(percentage: Double(shown)))
         }
 
         /// The range and how it was said, one step in.
