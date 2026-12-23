@@ -9,6 +9,9 @@ for name in ${TOOLKITS:-swiftui iced slint gpui tauri}; do
     swiftui) binary=$proto/swiftui/.build/release/pacer-swiftui-stripped ;;
     *) binary=$proto/$name/target/release/pacer-$name ;;
   esac
-  "$here/measure-mac.sh" "$name" -- "$binary" >"$RUN/measure-$name.out" 2>&1
+  # Only the web view's WebKit processes are the program's.
+  webkit=0
+  [ "$name" = tauri ] && webkit=1
+  MACSTATS_WEBKIT=$webkit "$here/measure-mac.sh" "$name" -- "$binary" >"$RUN/measure-$name.out" 2>&1
 done
 echo done >"$RUN/all-done"

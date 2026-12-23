@@ -1,8 +1,9 @@
-# One screen in four Rust UI toolkits
+# One screen in four Rust UI toolkits, and in SwiftUI
 
 Which toolkit should draw Pacer's window on Linux (and later Windows)? The same small screen is
-built in four, run against the same invented engine on one Linux box, and measured the same way.
-Nothing here ships. Results: [RESULTS.md](RESULTS.md).
+built in four, run against the same invented engine on one Linux box and on one macOS box, and
+measured the same way. On macOS a SwiftUI version stands beside them as the native reference.
+Nothing here ships. Results: [RESULTS.md](RESULTS.md), pictures in `pictures/`.
 
 | Folder | Toolkit | Draws with |
 | --- | --- | --- |
@@ -10,6 +11,7 @@ Nothing here ships. Results: [RESULTS.md](RESULTS.md).
 | `slint/` | [Slint](https://slint.dev) 1.19, `.slint` markup | FemtoVG on OpenGL (or its software renderer) |
 | `gpui/` | [GPUI](https://github.com/zed-industries/gpui) 0.3, from crates.io | wgpu |
 | `tauri/` | [Tauri](https://tauri.app) 2.13 | WebKitGTK, a web view |
+| `swiftui/` | SwiftUI with Swift Charts and `MenuBarExtra` (macOS only) | Core Animation |
 | `shared/` | `pacer-ui-proto`: asking the engine, the words and colours, the tray | |
 
 The screen: the "Rate-limit pace" card with one column per limit of the signed-in account (the
@@ -29,8 +31,8 @@ it back; Quit ends it.
   once a minute for the clock (the even line moves with time). Each toolkit only hands the new
   screen to its own thread.
 - **The tray** of iced, Slint and GPUI is the same StatusNotifierItem (`ksni`, pure Rust over
-  D-Bus): none of the three has a tray on Linux. Tauri uses its own (`tray-icon`, which on Linux is
-  libayatana-appindicator over GTK).
+  D-Bus) on Linux and the same `tray-icon` menu bar item on macOS: none of the three has one of
+  its own. Tauri uses its own (`tray-icon`, which on Linux is libayatana-appindicator over GTK).
 - Release builds with the same profile (`strip`, thin LTO), the toolchain of `core/` (1.100.1),
   Inter as the font, the same 900 × 560 window.
 
@@ -74,3 +76,18 @@ CPU, inside the program's own process. On a machine with a GPU, CPU and memory a
 (usually lower CPU, and driver memory that is shared or on the card), so the numbers rank the
 toolkits under software rendering, which is also what a Linux VM or a machine without working
 drivers gets.
+
+## On macOS
+
+Only on a disposable macOS box with nobody at it (never someone's own Mac):
+- `tools/mac/ui.swift` closes windows and opens menus through Accessibility;
+- `tools/mac/measure-mac.sh` runs the same protocol.
+
+Both need an ssh session that may record the screen and use Accessibility. On the office Mac
+mini's boxes that is the box's own sshd (`ssh localhost`), not `coder ssh`.
+
+`tools/mac/run-all-mac.sh` runs the five, one after another.
+
+- **Memory** is `phys_footprint` from `proc_pid_rusage`, as `tools/mac/macstats.py` reads it.
+- **Cold launches** come after `purge`.
+- **SwiftUI** is built with `swift build -c release` and measured stripped.

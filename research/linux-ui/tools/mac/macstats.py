@@ -2,7 +2,8 @@
 """Memory and CPU of one program on macOS, with its children and the WebKit processes started
 for it, from proc_pid_rusage. A web view's WebKit processes are launchd's children, and their
 responsible process is the ssh session's, not the program's: they are counted as the program's
-when they started after it, which holds on a box where nothing else uses WebKit.
+when they started after it and MACSTATS_WEBKIT=1 says the program has a web view: the
+system's own apps start WebKit processes now and then too (one did during a Slint run).
 
   macstats.py mem PID           phys_footprint (what Activity Monitor calls Memory) and RSS
   macstats.py cpu PID SECONDS   CPU over that stretch, as a percent of one core
@@ -12,6 +13,7 @@ macOS has no PSS: phys_footprint is the nearest, the memory the process is charg
 """
 import ctypes
 import json
+import os
 import subprocess
 import sys
 import time
@@ -60,8 +62,9 @@ def tree(root):
     table = names()
     found = {root}
     began = usage(root).proc_start_abstime if usage(root) else 0
+    web_view = os.environ.get("MACSTATS_WEBKIT") == "1"
     for pid, (_, name) in table.items():
-        info = usage(pid) if name.startswith("com.apple.WebKit.") else None
+        info = usage(pid) if web_view and name.startswith("com.apple.WebKit.") else None
         if info and info.proc_start_abstime >= began:
             found.add(pid)
     grew = True
