@@ -7,9 +7,9 @@ use pacer_domain::{UtcMs, Zone};
 use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
-    BAND, CHOOSER_BAND, DAY_MS, FIRST, GRID, HOURS_APART, LAST, LEVEL_POINTS, MOST_MISSES,
-    OTHER_ACCOUNT, PICK_HALF_LIFE, PICK_MASS, RANGE_MISSES, RECENT, RECENT_FROM, RECORD,
-    RISE_POINTS, STEPS, WANTED, WIDER,
+    BAND, CHOOSER_BAND, DAY_MS, FIRST, GRID, HOURS_APART, LEVEL_POINTS, MOST_MISSES, OTHER_ACCOUNT,
+    PICK_HALF_LIFE, PICK_MASS, RANGE_MISSES, RECENT, RECENT_FROM, RECORD, RISE_POINTS, STEPS,
+    WANTED, WIDER,
 };
 
 /// The ways of saying where a limit ends.
@@ -285,11 +285,7 @@ fn middle(values: &mut [(f64, f64)]) -> Option<f64> {
 
 /// "Ends where my last eight ended": the middle of them.
 fn last_ends(table: &Table, series: usize) -> Option<f64> {
-    let ends = table.ends(series);
-    let mut last: Vec<_> = ends[ends.len().saturating_sub(LAST)..]
-        .iter()
-        .map(|end| (*end, 1.0))
-        .collect();
+    let mut last: Vec<_> = table.ends(series).map(|end| (end, 1.0)).collect();
     middle(&mut last)
 }
 
@@ -306,12 +302,14 @@ fn with_recent(now: &Now, past: f64) -> f64 {
 /// What the last window of this limit added after its moments, against what past moments
 /// said it would.
 fn scaled(table: &Table, series: usize, now: &Now, past: f64) -> f64 {
-    let mut records = table.of_series(series).rev().peekable();
-    let Some(window) = records.peek().map(|record| record.window) else {
+    let records = table.last_window(series);
+    if records.is_empty() {
         return past;
-    };
+    }
     let (mut added, mut said) = (0.0, 0.0);
-    for record in records.take_while(|record| record.window == window) {
+    // The newest first, as the sums were always made: in another order they differ in the
+    // last bit.
+    for record in records.iter().rev() {
         added += record.truth - record.level;
         said += record.values[Rule::Past.index()] - record.level;
     }
