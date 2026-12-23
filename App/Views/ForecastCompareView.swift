@@ -67,7 +67,7 @@ private struct ComparedModels: View {
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 if let chart = comparison.chart(at: now, drawing: drawn.ids) {
-                    PaceChartView(data: chart, style: .detailed).frame(height: 240)
+                    ProjectionChart(chart).frame(height: 240)
                 }
                 if let why = comparison.whyNoneShown {
                     Text(why)

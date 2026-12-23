@@ -145,9 +145,14 @@ claim was right at least two times in three, always as "may", and without a cloc
   limit not read any more, or full already, has none; a forecast of a full limit that the daemon
   does not back as a claim is shown nowhere.
 - **Every way of saying it** (`/v1/limits/forecast/compare`): a click on the chip opens 0.9's
-  "Compare models" sheet (`ForecastCompareView`, `ForecastComparison`). The card's line, each drawn
-  model dashed from now to where it has the limit at the reset in its identity colour, the
-  dashboard's on top and stronger; below, every model in one list, best first, those without a
+  "Compare models" sheet (`ForecastCompareView`, `ForecastComparison`). Its chart is its own, drawn
+  as 0.9's was (`ProjectionChart`): zoomed from a quarter of the stretch ahead before now to where
+  the lines end, the even pace grey and dashed across it, a dashed line at now, the card's line
+  coloured by pace, and each drawn model dashed from now to where it has the limit at the reset in
+  its identity colour, the dashboard's on top and stronger. The first port drew these on the
+  dashboard's whole-window chart, where they lay on top of each other; the dashboard's chart is
+  untouched. "Chosen by record" has no row of its own, as it is always one of the others: the one
+  it took carries "on the dashboard". Below, every model in one list, best first, those without a
   record last, each with its number at the reset, its range and how far it was typically off at this
   point of a window. A click on a row draws or hides its line, ten at most; it opens with the
   dashboard's and the best three. Its whole job is the uncertainty, so the ranges stand there

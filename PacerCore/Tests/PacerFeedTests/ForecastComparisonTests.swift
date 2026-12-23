@@ -78,7 +78,7 @@ import Testing
         #expect(said.missHelp.hasSuffix("From 6 finished cycles of this limit and 12 of the same limit on other accounts, its own counting most."))
         #expect(said.whyNoneShown == nil)
         #expect(said.legend.contains("the highlighted model drives the dashboard"))
-        #expect(said.legend.contains("blue — even pace to the reset"))
+        #expect(said.legend.contains("grey dashed — even pace to the reset"))
     }
 
     /// However the daemon says them, those without a record come last, each in its order.
@@ -167,28 +167,49 @@ import Testing
         let said = try await sheet(Self.compare(Self.four)).value
         let card = try #require(said.limit?.line(at: Self.now))
         let chart = try #require(said.chart(at: Self.now, drawing: ["past-recent-pace", "stays", "average-pace"]))
-        #expect(chart.points == card.points && chart.resetsAt == Say.at("19 15:00"))
-        // No line of the card's own: the shown model's is among these.
-        #expect(chart.projection == nil)
-        #expect(chart.projections.map(\.id) == ["past-recent-pace", "average-pace", "stays"])
-        #expect(chart.projections.map(\.end.value) == [85.2, 71, 62])
-        #expect(chart.projections.allSatisfy { $0.end.time == Say.at("19 15:00") })
-        #expect(chart.projections.map(\.isHighlighted) == [true, false, false])
-        #expect(said.chart(at: Self.now, drawing: [])?.projections.isEmpty == true)
+        #expect(chart.data == card)
+        #expect(chart.lines.map(\.id) == ["past-recent-pace", "average-pace", "stays"])
+        #expect(chart.lines.map(\.end.value) == [85.2, 71, 62])
+        #expect(chart.lines.allSatisfy { $0.end.time == Say.at("19 15:00") })
+        #expect(chart.lines.map(\.isHighlighted) == [true, false, false])
+        #expect(said.chart(at: Self.now, drawing: [])?.lines.isEmpty == true)
     }
 
-    /// A chart that none of this is drawn on is as it was.
-    @Test func otherChartsHaveNoneOfIt() {
-        let line = PaceChartView.Data(
+    /// 0.9's zoom, worked out by hand: a quarter of the stretch ahead before now, to the reset; up
+    /// to the highest value with room, down from a little under the lowest once all is above 30.
+    @Test func theChartIsZoomedAs09DidIt() {
+        let points: [PaceChartView.Data.Point] = [
+            .init(time: Say.at("12 18:00"), value: 10), .init(time: Say.at("14 12:00"), value: 40),
+            .init(time: Say.at("15 19:55"), value: 62), .init(time: Self.now, value: 62),
+        ]
+        let data = PaceChartView.Data(
             cycleStart: Say.at("12 15:00"), resetsAt: Say.at("19 15:00"), durationSeconds: 7 * 86_400,
-            points: [.init(time: Self.now, value: 40)], usedPct: 40)
-        #expect(line.projections.isEmpty)
-        #expect(line.reaching(Self.now + 60).projections.isEmpty)
-        #expect(line.withProjection(60).projections.isEmpty && line.withProjections([]) == line)
-        let one = PaceChartView.Data.Projection(id: "a", end: .init(time: Say.at("19 15:00"), value: 60), color: .red)
-        // Carried along the ways it is built again.
-        #expect(line.withProjections([one]).reaching(Self.now + 60).projections == [one])
-        #expect(line.withProjections([one]).withProjection(70).projections == [one])
+            points: points, usedPct: 62)
+        let ends = [("past-recent-pace", 85.2, true), ("stays", 62.0, false)].map { id, value, shown in
+            ProjectionChart.Line(id: id, end: .init(time: Say.at("19 15:00"), value: value), color: .green,
+                                 isHighlighted: shown)
+        }
+        let frame = ProjectionChart.Frame(.init(data: data, lines: ends))
+        // 91 hours from now to the reset: the 8% of room is past the reset, so it ends there.
+        #expect(frame.now == Self.now && frame.end == Say.at("19 15:00"))
+        #expect(frame.start == Self.now.addingTimeInterval(-91 * 3600 / 4))
+        // The reading before the start comes in from the left edge.
+        #expect(frame.actual.map(\.value) == [40, 62, 62])
+        // Up: 85.2 + 12. Down: 40 less a tenth of 45.2, to the 5 under it.
+        #expect(abs(frame.high - 97.2) < 1e-9 && frame.low == 35)
+        // The one on the dashboard is drawn last.
+        #expect(frame.lines.map(\.id) == ["stays", "past-recent-pace"])
+        // Without lines, the whole window.
+        let bare = ProjectionChart.Frame(.init(data: data, lines: []))
+        #expect(bare.now == nil && bare.start == Say.at("12 15:00") && bare.end == Say.at("19 15:00"))
+    }
+
+    /// Each way the engine has its own colour, as 0.9 gave its models: no two alike.
+    @Test func eachWayHasAColourOfItsOwn() {
+        let ways = ["past-moments", "past-recent-pace", "picked-by-likeness", "past-self-scaled", "average-pace",
+                    "last-eight", "stays"]
+        #expect(Set(ways.compactMap { ForecastComparison.Rule.palette[$0] }).count == ways.count)
+        #expect(ForecastComparison.Rule.palette["a-new-way"] == nil)
     }
 
     // MARK: - The words of a row

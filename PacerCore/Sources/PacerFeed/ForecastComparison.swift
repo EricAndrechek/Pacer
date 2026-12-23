@@ -77,9 +77,20 @@ public struct ForecastComparison: Equatable, Sendable {
         public var canDraw: Bool { atReset?.isFinite == true }
         public var hasRecord: Bool { typicalMiss?.isFinite == true }
 
-        /// The colour of its line and its swatch: the identity colour any name has
-        /// (`pacerGeneratedColor`), the same on every launch.
-        public var color: Color { pacerGeneratedColor(id) }
+        /// The colour of its line and its swatch: one of its own for each way the engine has, as
+        /// 0.9 gave each of its models, so that no two drawn lines look alike (hashed, two of the
+        /// seven came out the same green); a new way takes the identity colour its name has.
+        public var color: Color { Self.palette[id] ?? pacerGeneratedColor(id) }
+
+        static let palette: [String: Color] = [
+            "past-moments": .blue,
+            "past-recent-pace": .green,
+            "picked-by-likeness": .orange,
+            "past-self-scaled": .purple,
+            "average-pace": .pink,
+            "last-eight": .teal,
+            "stays": .brown,
+        ]
 
         /// In the rule's own words (`core/crates/forecast/src/rules.rs`). Unknown ones are named
         /// by their daemon name and say nothing more: there can be new ones.
@@ -263,7 +274,8 @@ public struct ForecastComparison: Equatable, Sendable {
     /// and blue, as the card has always drawn it.
     public var legend: String {
         let highlighted = shown == nil ? "" : " · the highlighted model drives the dashboard"
-        return "Solid — actual · blue — even pace to the reset · dashed — where each model has the limit at the reset"
+        // 0.9's words, as its chart is drawn again (`ProjectionChart`).
+        return "Solid — actual · dashed — projections from now · grey dashed — even pace to the reset"
             + highlighted + ". Click a model to draw or hide its line."
     }
 
@@ -298,18 +310,18 @@ public struct ForecastComparison: Equatable, Sendable {
 
     // MARK: - The chart
 
-    /// The limit's line up to `now`, as the card draws it, going on along the lines of `drawn`, the
-    /// shown one on top. Nil where the card has no line.
-    public func chart(at now: Date, drawing drawn: [String]) -> PaceChartView.Data? {
+    /// The limit's line up to `now`, as the card draws it, and the lines of `drawn` going on from
+    /// it, the shown one on top. Nil where the card has no line.
+    public func chart(at now: Date, drawing drawn: [String]) -> ProjectionChart.Model? {
         guard let line = limit?.line(at: now) else { return nil }
         let wanted = Set(drawn)
-        let projections = rules.filter { wanted.contains($0.id) && $0.canDraw }.map { rule in
-            PaceChartView.Data.Projection(
+        let lines = rules.filter { wanted.contains($0.id) && $0.canDraw }.map { rule in
+            ProjectionChart.Line(
                 id: rule.id,
                 end: .init(time: line.resetsAt, value: min(100, max(line.usedPct, rule.atReset ?? line.usedPct))),
                 color: rule.color, isHighlighted: rule.isShown)
         }
-        return line.withProjections(projections)
+        return ProjectionChart.Model(data: line, lines: lines)
     }
 
     // MARK: - Which lines are drawn

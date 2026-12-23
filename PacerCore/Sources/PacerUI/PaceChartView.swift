@@ -40,27 +40,6 @@ public struct PaceChartView: View {
         public let projection: Point?
         /// That `projection` is the limit reached: drawn red, with a dot.
         public let projectionReachesFull: Bool
-        /// Several forecasts side by side, each dashed from now to where it has the limit at the
-        /// reset: the compare sheet's, as 0.9 drew its models. Empty (the default) draws nothing,
-        /// so every other chart is as it was (`withProjections`).
-        public let projections: [Projection]
-
-        /// One line of `projections`, in its own colour.
-        public struct Projection: Equatable, Identifiable, Sendable {
-            public let id: String
-            /// Where it ends: at the reset, or where it reaches the limit.
-            public let end: Point
-            public let color: Color
-            /// Drawn on top, stronger: the one the dashboard shows.
-            public let isHighlighted: Bool
-
-            public init(id: String, end: Point, color: Color, isHighlighted: Bool = false) {
-                self.id = id
-                self.end = end
-                self.color = color
-                self.isHighlighted = isHighlighted
-            }
-        }
 
         public struct Point: Equatable, Identifiable, Sendable {
             public let time: Date
@@ -93,8 +72,7 @@ public struct PaceChartView: View {
             usedPct: Double,
             earlyResets: [Point] = [],
             projection: Point? = nil,
-            projectionReachesFull: Bool = false,
-            projections: [Projection] = []
+            projectionReachesFull: Bool = false
         ) {
             self.cycleStart = cycleStart
             self.resetsAt = resetsAt
@@ -104,7 +82,6 @@ public struct PaceChartView: View {
             self.earlyResets = earlyResets
             self.projection = projection
             self.projectionReachesFull = projection != nil && projectionReachesFull
-            self.projections = projections
         }
     }
 
@@ -217,7 +194,6 @@ public struct PaceChartView: View {
         // Colour the tail dot by the CURRENT point's band so it matches
         // the dashboard hero %, rather than the band the last run began in.
         let tailBand = tail.map { band(at: $0) } ?? .white
-        let compared = projectionRuns(from: tail)
 
         Chart {
             // The even pace: solid, in the chart's own blue, as it has been drawn since May and as
@@ -295,21 +271,6 @@ public struct PaceChartView: View {
                 }
             }
 
-            // The compare sheet's lines, as 0.9 drew its models: each dashed from now to its end,
-            // in its own colour, and the one on the dashboard last, so on top, and stronger. Other
-            // charts have none.
-            ForEach(compared) { line in
-                ForEach(line.points) { point in
-                    LineMark(
-                        x: .value("time", point.time),
-                        y: .value("pct", point.value),
-                        series: .value("series", line.series)
-                    )
-                    .foregroundStyle(line.color)
-                    .lineStyle(line.stroke)
-                }
-            }
-
             if let tail {
                 PointMark(
                     x: .value("time", tail.time),
@@ -333,30 +294,6 @@ public struct PaceChartView: View {
         let id: Int
         let band: PaceBand
         let points: [Data.Point]
-    }
-
-    private struct ProjectionRun: Identifiable {
-        let id: String
-        let series: String
-        let points: [Data.Point]
-        let color: Color
-        let stroke: StrokeStyle
-    }
-
-    /// `data.projections` from where the line is now, styled as 0.9's compare sheet styled its
-    /// models: the highlighted one last, wider and whole, the others a little faint.
-    private func projectionRuns(from tail: Data.Point?) -> [ProjectionRun] {
-        guard let tail else { return [] }
-        let ahead = data.projections.filter { $0.end.time > tail.time }
-        let ordered = ahead.filter { !$0.isHighlighted } + ahead.filter(\.isHighlighted)
-        return ordered.map { line in
-            let width: CGFloat = style.lineWidth * (line.isHighlighted ? 1.3 : 0.9)
-            let dash: [CGFloat] = line.isHighlighted ? [6, 3] : [4, 4]
-            return ProjectionRun(
-                id: line.id, series: "compared-\(line.id)", points: [tail, line.end],
-                color: line.color.opacity(line.isHighlighted ? 1 : 0.75),
-                stroke: StrokeStyle(lineWidth: width, dash: dash))
-        }
     }
 }
 

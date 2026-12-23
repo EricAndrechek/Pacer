@@ -50,7 +50,7 @@ public extension PaceChartView.Data {
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct,
             earlyResets: earlyResets, projection: projection,
-            projectionReachesFull: projectionReachesFull, projections: projections)
+            projectionReachesFull: projectionReachesFull)
     }
 
     /// The same line with a ring at each of `falls` inside its cycle: where the meter fell from
@@ -62,7 +62,7 @@ public extension PaceChartView.Data {
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: points, usedPct: usedPct, earlyResets: marks, projection: projection,
-            projectionReachesFull: projectionReachesFull, projections: projections)
+            projectionReachesFull: projectionReachesFull)
     }
 
     /// The same line going on to `percent` at its reset, as the daemon's forecast says. Only the
@@ -77,17 +77,7 @@ public extension PaceChartView.Data {
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: points, usedPct: usedPct, earlyResets: earlyResets, projection: ahead,
-            projectionReachesFull: reachesFull, projections: projections)
-    }
-
-    /// The same line with `lines` going on from where it is now, each to its own end: the compare
-    /// sheet's, one for each way of saying where the limit ends. Only that sheet has them.
-    func withProjections(_ lines: [Projection]) -> PaceChartView.Data {
-        guard lines != projections else { return self }
-        return PaceChartView.Data(
-            cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
-            points: points, usedPct: usedPct, earlyResets: earlyResets, projection: projection,
-            projectionReachesFull: projectionReachesFull, projections: lines)
+            projectionReachesFull: reachesFull)
     }
 
     /// Clip to the cycle, sort ascending, and pin a tail at "now" so the line
