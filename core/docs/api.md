@@ -361,11 +361,13 @@ them. Nothing shows it yet.
 | `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, and not over 100 unless it is there already. |
 | `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. |
 | `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
-| `why` | There instead of `atResetPercent`. `building`: it is being worked out from all of history, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `firstWindow`: no window of it, or of the same limit of another account, is over yet. There can be new ones. |
+| `why` | There instead of `atResetPercent`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. There can be new ones. |
 
-A forecast is worked out the first time it is asked for, and then again when the limits change,
-both where nobody waits. Meanwhile the one from before is answered, and the change of `limits`
-that follows says to ask again.
+A forecast is worked out from all of history the first time it is asked for, and taken on with
+what was read since when the limits change, both where nobody waits. Meanwhile the one from
+before is answered where it still holds: of the window that is open now, and not under
+`usedPercent`. Where it does not, it is `building`, and whoever heard that hears a change of
+`limits` once it is there. Nobody else does: a forecast that is merely newer is no change.
 
 ### `/v1/usage/compared?account=`
 
@@ -439,7 +441,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was being worked out is there, which are in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
