@@ -103,6 +103,48 @@ import Testing
             == ["7-day": false, "Fable": true, "Opus": false, "Sonnet 5": false])
     }
 
+    // MARK: - The estimate between two readings
+
+    private static func at(_ text: String) -> Date { (try? Date(text, strategy: .iso8601)) ?? .distantPast }
+
+    /// As `core/docs/live-estimate.md` has the fields: each optional, `usedPercent` the reading.
+    @Test func aWindowCarriesTheDaemonsEstimate() async throws {
+        let five = #"""
+        {"identity":"five_hour","label":"5-hour","group":"session","usedPercent":42,
+        "sampledAt":"2026-10-15T19:57:00Z","resetsAt":"2026-10-15T22:00:00Z",
+        "livePercentage":42.6,"liveIsEstimate":true,"liveWholePercentage":42,"liveAsOf":"2026-10-15T20:00:00Z",
+        "liveAddedPoints":0.6,"liveBasis":"own","liveUntil":"2026-10-15T20:57:00Z","liveRule":"per-model",
+        "liveLowPercent":42,"liveHighPercent":44}
+        """#
+        let week = Self.window("seven_day", "7-day", "weekly", 61)
+        let snapshot = try await asking({ $0.answer(body: Self.snapshot(#""fiveHour":\#(five),"sevenDay":\#(week)"#)) }) {
+            try await $0.snapshot()
+        }.0
+        let window = try #require(snapshot.limits.fiveHour)
+        #expect(window.usedPercent == 42)
+        #expect(window.livePercentage == 42.6)
+        #expect(window.liveIsEstimate == true)
+        #expect(window.liveWholePercentage == 42)
+        #expect(window.liveAsOf == Self.at("2026-10-15T20:00:00Z"))
+        #expect(window.liveAddedPoints == 0.6)
+        #expect(window.liveBasis == "own")
+        #expect(window.liveUntil == Self.at("2026-10-15T20:57:00Z"))
+        #expect(window.liveRule == "per-model")
+        #expect(window.liveLowPercent == 42 && window.liveHighPercent == 44)
+        // And none of it where nothing was said.
+        let other = try #require(snapshot.limits.sevenDay)
+        #expect(other.livePercentage == nil && other.liveIsEstimate == nil && other.liveUntil == nil)
+
+        let items = snapshot.limits.items
+        #expect(items[0].usedPercentage == 42)
+        #expect(items[0].live == LiveEstimate(
+            percent: 42.6, isEstimate: true, until: Self.at("2026-10-15T20:57:00Z"), low: 42, high: 44))
+        #expect(items[1].live == nil)
+        let row = items[0].fuelRow(now: Self.at("2026-10-15T20:00:00Z"))
+        #expect(row.filled == 42 && row.estimate == 42.6)
+        #expect(row.readout?.likelyText == "likely 42–44%")
+    }
+
     // MARK: - Today
 
     private static func usage(_ rows: [String]) -> String {

@@ -192,11 +192,21 @@ public extension Snapshot.Limits {
                 displayName: isScoped ? pacerModelDisplayName(window.label) : MenuBarWindows.name(of: window.identity),
                 usedPercentage: window.usedPercent, sampledAt: window.sampledAt, resetsAt: window.resetsAt,
                 duration: window.lengthSeconds.map(TimeInterval.init) ?? MenuBarWindows.duration(group: window.group),
-                group: window.group, isScoped: isScoped, isActive: window.isActive == true)
+                group: window.group, isScoped: isScoped, isActive: window.isActive == true,
+                live: LiveEstimate(window))
         }
         // Every plan has a week, so one without it was not read yet. One with a week and no
         // session has no such limit, as Ultra.
         if sevenDay == nil { items += MenuBarWindows.unread.filter { $0.key == RateLimitWindowName.sevenDay } }
         return MenuBarWindows.ordered(items)
+    }
+}
+
+extension LiveEstimate {
+    /// What a window of `/v1/limits` says between two readings. Nil where it says nothing, as an
+    /// engine from before the estimates does.
+    init?(_ window: Snapshot.Window) {
+        self.init(percent: window.livePercentage, isEstimate: window.liveIsEstimate, until: window.liveUntil,
+                  low: window.liveLowPercent, high: window.liveHighPercent)
     }
 }
