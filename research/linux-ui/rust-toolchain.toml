@@ -1,0 +1,4 @@
+# The toolchain of core/, for all four: GPUI 0.3 needs a newer one than the box had.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

@@ -1,0 +1,20 @@
+[package]
+name = "pacer-gpui"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+gpui = "0.3"
+# Picks the platform; on Linux both of its windowing systems, as a release would have.
+gpui_platform = { version = "0.3", features = ["x11", "wayland"] }
+futures = "0.3"
+pacer-ui-proto = { path = "../shared", features = ["tray"] }
+
+# The same in all four prototypes.
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]

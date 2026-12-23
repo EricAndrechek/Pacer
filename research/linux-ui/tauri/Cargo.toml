@@ -1,0 +1,23 @@
+[package]
+name = "pacer-tauri"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# tray-icon: Tauri's own tray (libayatana-appindicator on Linux). custom-protocol: the page
+# comes from inside the program, as in a release built by the Tauri CLI.
+tauri = { version = "2", features = ["tray-icon", "custom-protocol"] }
+serde_json = "1"
+pacer-ui-proto = { path = "../shared" }
+
+# The same in all four prototypes.
+[profile.release]
+strip = true
+lto = "thin"
+
+[workspace]

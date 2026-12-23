@@ -1,5 +1,5 @@
 // The pace card and the Today tile. Charts are Paths with SVG commands made in Rust, in a
-// 1000 × 1000 box that is stretched over the chart.
+// 1000 × 1000 box that `fit: fill` stretches over the chart (the default keeps it square).
 
 export struct Limit {
     label: string,
@@ -39,6 +39,7 @@ component Chart inherits Rectangle {
         height: 100%;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        fit: fill;
         commands: grid;
         stroke: colors.grid;
         stroke-width: 1px;
@@ -48,6 +49,7 @@ component Chart inherits Rectangle {
         height: 100%;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        fit: fill;
         commands: even;
         stroke: colors.even;
         stroke-width: 1.5px;
@@ -57,6 +59,7 @@ component Chart inherits Rectangle {
         height: 100%;
         viewbox-width: 1000;
         viewbox-height: 1000;
+        fit: fill;
         commands: limit.used;
         stroke: limit.band;
         stroke-width: 2px;
