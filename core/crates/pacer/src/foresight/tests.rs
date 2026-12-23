@@ -430,13 +430,18 @@ fn of_months_only_what_is_new_is_read_again() {
     assert!(read <= 6, "{reads:?}");
     assert_eq!(world.built(), 1);
 
-    // Of one that came hours after it was heard, all of it is read again.
+    // Of one that came hours after it was heard, all of it is read again, a page at a time:
+    // each from the beginning, and every reading once.
     world.add("globex", reading("globex", NOW - 3 * HOUR, 30.0, OPEN));
     world.foresight.heard(UtcMs(NOW - 3 * HOUR));
     world.ask(&both, 3, NOW);
     world.until_done(&both, 3);
     let reads = world.reads();
-    assert!(reads.iter().all(|it| it.since == i64::MIN), "{reads:?}");
+    let first = reads.iter().filter(|it| it.since == i64::MIN);
+    assert_eq!(first.count(), 2, "{reads:?}");
+    assert!(reads.len() > 2, "{reads:?}");
+    let every: usize = lock(&world.readings).values().map(Vec::len).sum();
+    assert_eq!(reads.iter().map(|it| it.gave).sum::<usize>(), every);
 }
 
 /// What the model of `kind` says of each holder at `now`, to the bit, and what one made at
@@ -1586,23 +1591,8 @@ fn two_years_of_a_reading_a_minute() {
         })
     };
     let footprint = || memory().unwrap().0;
-    let base = footprint();
-    // What reading all of each account takes, one after the other, as a store gives it.
     let from = |most: &AtomicU64| most.store(footprint(), Atomic::Relaxed);
-    from(&most);
-    let watch = Instant::now();
-    let mut count = 0;
-    for limit in &limits {
-        let one = make(limit, UtcMs(i64::MIN)..UtcMs(i64::MAX), usize::MAX)
-            .unwrap()
-            .readings;
-        count = one.len();
-        drop(one);
-    }
-    let read_took = watch.elapsed() / ACCOUNTS as u32;
-    thread::sleep(Duration::from_millis(20));
-    let (read_most, after_read) = (most.load(Atomic::Relaxed), footprint());
-
+    let base = footprint();
     from(&most);
     let watch = Instant::now();
     let (_, said) = ask(1, NOW);
@@ -1656,20 +1646,35 @@ fn two_years_of_a_reading_a_minute() {
     drop(foresight);
     thread::sleep(Duration::from_millis(200));
     let without = footprint();
+    // What reading all of each account at once takes, one after the other, as a store gives it:
+    // last, as what the allocator keeps of it would hide what the forecasts took.
+    from(&most);
+    let watch = Instant::now();
+    let mut count = 0;
+    for limit in &limits {
+        let one = make(limit, UtcMs(i64::MIN)..UtcMs(i64::MAX), usize::MAX)
+            .unwrap()
+            .readings;
+        count = one.len();
+        drop(one);
+    }
+    let read_took = watch.elapsed() / ACCOUNTS as u32;
+    thread::sleep(Duration::from_millis(20));
+    let (read_most, after_read) = (most.load(Atomic::Relaxed), footprint());
     stop.store(true, Atomic::Relaxed);
     sampler.join().unwrap();
     println!(
-        "all of each account read one after the other, {count} readings each: {read_took:?} \
-         each, at most {read_most} MB meanwhile (from {base} MB), then {after_read} MB\n\
-         {ACCOUNTS} accounts, two years of a reading a minute: built in {built:?}, at most \
-         {built_most} MB meanwhile; then {kept_mb} MB, {} kB by bytes(); an ask of what is \
-         kept: {kept_ask:?}\n\
+        "{ACCOUNTS} accounts, two years of a reading a minute: built in {built:?}, at most \
+         {built_most} MB meanwhile (from {base} MB); then {kept_mb} MB, {} kB by bytes(); an \
+         ask of what is kept: {kept_ask:?}\n\
          one more reading each: the ask {first_ask:?}, the job {job:?}, at most {job_most} MB \
          meanwhile (from {before_job} MB)\n\
          after three hours: the ask {gap_ask:?}, the thread walked them in {walked:?}\n\
          all read again: the ask that queued it {queued:?}, an ask meanwhile {building_ask:?} \
          ({:?}), done in {again:?}, at most {again_most} MB meanwhile\n\
-         {with_it} MB, and {without} MB once it is gone",
+         {with_it} MB, and {without} MB once it is gone\n\
+         then all of each account read at once, one after the other, {count} readings each: \
+         {read_took:?} each, at most {read_most} MB meanwhile, then {after_read} MB",
         bytes / 1000,
         said.first()
     );

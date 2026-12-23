@@ -107,10 +107,13 @@ const ASK_WALKS_MS: i64 = 30 * 60 * 1000;
 
 /// All of a limit's history is read so many readings at a time, and let go of before the next
 /// page, as the history is taken on with each: two years of a reading a minute are half a
-/// gigabyte, and a few gigabytes while they are read, which the allocator then keeps. Some two
-/// weeks of a reading a minute, about 15 MB as they are read; fewer would make more steps of the
-/// walk and more questions of the store, each of which costs about as much whatever its size.
-const PAGE: usize = 20_000;
+/// gigabyte a holder, and a few gigabytes while they are read, which the allocator then keeps.
+/// This is about a day and a half of a reading a minute, a block of a megabyte. Whatever the
+/// page, a build takes as long; but where a page's block was large, the footprint kept what was
+/// freed. Measured with `two_years_of_a_reading_a_minute`: at most 14 MB at 2,000 a page, 25 MB
+/// at 8,000 (a block of 4.5 MB, room for 8,192 readings of 544 bytes), 390 MB at 11,000 (8.9 MB)
+/// and 706 MB at 20,000.
+const PAGE: usize = 2_000;
 
 /// A reading can be stored so long after it was heard, and is still read again with what is
 /// new: the hour that the daemon's answers wait for one. What comes later is told of
@@ -886,8 +889,9 @@ fn read_on(
     from: i64,
     settled: i64,
 ) -> StoreResult<bool> {
-    let (readings, next) = page_of(shared, holder, from)?;
+    let (pages, next) = page_of(shared, holder, from)?;
     one.next = next;
+    let readings = pages.iter().flatten();
     Ok(match one.series.as_mut() {
         Some(series) => series.again(UtcMs(from), readings),
         // What was heard from `settled` on is read again later. Before what can be placed
@@ -903,12 +907,16 @@ fn read_on(
 /// The page of what `holder` read from `from` on: of each of its limits a page, all of them up
 /// to where the first that stops short stops, so that none is read further than another. Where
 /// the next page begins, if anything is left.
+///
+/// Each limit's page is a block of its own, and not one of them all: a block past the size at
+/// which the allocator keeps what was freed (see [`PAGE`]) would be one again.
 fn page_of(
     shared: &Shared,
     holder: &Holder,
     from: i64,
-) -> StoreResult<(Vec<LimitReading>, Option<i64>)> {
-    let (mut all, mut until, mut more) = (Vec::new(), i64::MAX, false);
+) -> StoreResult<(Vec<Vec<LimitReading>>, Option<i64>)> {
+    let mut pages: Vec<Vec<LimitReading>> = Vec::with_capacity(holder.limits.len());
+    let (mut until, mut more) = (i64::MAX, false);
     for limit in &holder.limits {
         let page = (shared.page)(limit, UtcMs(from)..UtcMs(until), shared.most)?;
         if let Some(next) = page.more_from {
@@ -922,13 +930,15 @@ fn page_of(
             }
             if next < until {
                 until = next;
-                all.retain(|it: &LimitReading| it.at.0 < until);
+                for page in &mut pages {
+                    page.retain(|it| it.at.0 < until);
+                }
             }
             more = true;
         }
-        all.extend(page.readings);
+        pages.push(page.readings);
     }
-    Ok((all, more.then_some(until)))
+    Ok((pages, more.then_some(until)))
 }
 
 /// Takes `model` on with what was heard since it settled. False where that does not do, as a
