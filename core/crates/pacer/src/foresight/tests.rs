@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
-use pacer_domain::{AccountId, Fact, Switcher, WriterId};
+use pacer_domain::{AccountId, Amount, Fact, Switcher, WriterId};
 use pacer_forecast::forecast;
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
 use pacer_ports::{Batch, Store, Views, WriterRole};
@@ -406,45 +406,81 @@ fn of_months_only_what_is_new_is_read_again() {
     assert!(reads.iter().all(|it| it.since == i64::MIN), "{reads:?}");
 }
 
+/// What the model of `kind` says of each holder at `now`, to the bit, and what one made at
+/// once of every reading there is says.
+fn kept_and_made(world: &World, kind: &Kind, now: i64) -> (Vec<String>, Vec<String>) {
+    let zone = Zone::utc();
+    let kinds = lock(&world.foresight.shared.kinds);
+    let model = kinds[&kind.name].model.as_deref().unwrap();
+    let series = model.series();
+    let history = model.history.as_ref().unwrap();
+    let kept = (0..series.len())
+        .map(|asked| format!("{:?}", history.forecast(&series, asked, &zone, UtcMs(now))))
+        .collect();
+    drop(kinds);
+    let readings = lock(&world.readings);
+    let all: Vec<Series> = kind
+        .accounts
+        .iter()
+        .filter_map(|it| Series::of(&readings[&it.limits[0]]))
+        .collect();
+    let made = (0..all.len())
+        .map(|asked| {
+            let others: Vec<Series> = all
+                .iter()
+                .enumerate()
+                .filter(|(at, _)| *at != asked)
+                .map(|(_, it)| it.clone())
+                .collect();
+            format!("{:?}", forecast(&all[asked], &others, &zone, UtcMs(now)))
+        })
+        .collect();
+    (kept, made)
+}
+
 #[test]
 fn what_is_kept_of_readings_makes_the_same_series() {
-    let mut readings = history("acme", 40, OPEN, NOW);
-    // Of every kind of reading a series reads: one of no time, one of no reset, one of no
-    // length, one long ago, and two at the same moment.
-    let mut undated = reading("acme", NOW - HOUR, 55.0, OPEN);
+    let world = World::new();
+    world.put("acme", history("acme", 40, OPEN, NOW - 2 * HOUR));
+    world.add("acme", reading("acme", NOW - 45 * MINUTE, 50.0, OPEN));
+    let acme = kind(&["acme"]);
+    world.ask(&acme, 1, NOW);
+    world.worked_out(&acme, 1);
+    world.reads();
+    // Of every kind of reading a series reads, heard in the last hour: one of no time, one of
+    // no reset, one of no length, two at the same moment; and one read before that was
+    // stored again as a better copy, at another moment of its minute.
+    let mut undated = reading("acme", NOW - 50 * MINUTE, 55.0, OPEN);
     undated.undated = true;
-    let mut no_reset = reading("acme", NOW - 2 * HOUR, 20.0, OPEN);
+    let mut no_reset = reading("acme", NOW - 40 * MINUTE, 20.0, OPEN);
     no_reset.resets = None;
-    let mut no_length = reading("acme", NOW - 90 * MINUTE, 30.0, OPEN);
+    let mut no_length = reading("acme", NOW - 30 * MINUTE, 58.0, OPEN);
     no_length.length_ms = None;
-    let long_ago = reading("acme", -5 * DAY, 3.0, -5 * DAY + HOUR);
-    let twice = reading("acme", NOW - 3 * HOUR, 25.0, OPEN);
-    readings.extend([undated, no_reset, no_length, long_ago, twice.clone(), twice]);
-    let mut points: Vec<Point> = readings.iter().filter_map(Point::of).collect();
-    points.sort_by(Point::order);
-    let heard = Heard::of(points.iter().copied());
-    assert!(heard.points().eq(points.iter().copied()));
-    assert_eq!(heard.series(), Series::of(&readings));
-    // A few bytes each.
-    eprintln!("{} readings in {} bytes", points.len(), heard.bytes());
-    assert!(heard.gaps.len() < points.len() * 6);
-
-    // Taken on with what was read again since.
-    let since = NOW - 100 * MINUTE;
-    let new: Vec<Point> = points.iter().copied().filter(|it| it.at >= since).collect();
-    assert!(heard.and(since, &new).is_none());
-    let mut more = new.clone();
-    more.push(Point {
-        at: NOW,
-        said: Said {
-            fraction: 0.81,
-            ..more[0].said
-        },
-    });
-    let taken_on = heard.and(since, &more).unwrap();
-    assert_eq!(taken_on.points().count(), points.len() + 1);
-    let fewer = &new[1..];
-    assert_eq!(heard.and(since, fewer).unwrap().count, points.len() - 1);
+    let twice = reading("acme", NOW - 20 * MINUTE, 60.0, OPEN);
+    let copy = {
+        let mut readings = lock(&world.readings);
+        let all = readings.get_mut(&limit("acme")).unwrap();
+        let last = all.iter().rposition(|it| it.at.0 >= NOW - LATE_MS).unwrap();
+        let mut copy = all.remove(last);
+        copy.at = UtcMs(copy.at.0 + 7);
+        copy.amount = Amount::share(copy.amount.used_fraction().unwrap() + 0.005);
+        copy
+    };
+    for one in [undated, no_reset, no_length, twice.clone(), twice, copy] {
+        world.add("acme", one);
+    }
+    world.clock.set(UtcMs(NOW + MINUTE));
+    world.ask(&acme, 2, NOW + MINUTE);
+    world.until_done(&acme, 2);
+    let reads = world.reads();
+    assert!(
+        reads.iter().all(|it| it.since == NOW - LATE_MS),
+        "{reads:?}"
+    );
+    let (kept, made) = kept_and_made(&world, &acme, NOW + MINUTE);
+    assert_eq!(kept, made);
+    assert!(kept[0].starts_with("Some"), "{kept:?}");
+    assert_eq!(world.built(), 1);
 }
 
 #[test]
@@ -522,9 +558,13 @@ fn in_another_zone_it_is_worked_out_again() {
     world.told.recv_timeout(WAIT).unwrap();
     assert!(matches!(at(&zone)[0], Outlook::Said(_)));
     assert_eq!(world.built(), 2);
-    // Without reading it all again.
+    // All of it is read again, as every window is looked at anew: what the history walked
+    // past was forgotten.
     let reads = world.reads();
-    assert!(reads.last().is_some_and(|it| it.since == NOW - LATE_MS));
+    assert!(
+        reads.last().is_some_and(|it| it.since == i64::MIN),
+        "{reads:?}"
+    );
 }
 
 #[test]
@@ -868,5 +908,322 @@ fn where_the_forecasts_go_wrong_the_rest_still_answers() {
     assert!(
         limits["accounts"].as_array().unwrap().len() == 2,
         "{limits}"
+    );
+}
+
+/// A kind taken on job by job, with readings that come late (within the hour), out of order,
+/// two at one moment and one exactly at `settled`, says what a kind built once from the same
+/// readings says.
+#[test]
+fn a_kind_taken_on_job_by_job_says_what_one_built_at_once_says() {
+    let world = World::new();
+    world.put("acme", history("acme", 30, OPEN, NOW - 40 * MINUTE));
+    world.put("globex", history("globex", 20, OPEN, NOW - 40 * MINUTE));
+    let both = kind(&["acme", "globex"]);
+    world.ask(&both, 1, NOW);
+    world.worked_out(&both, 1);
+    let mut revision = 1;
+    let mut step = |world: &World, now: i64, add: Vec<(&str, LimitReading)>, heard: Option<i64>| {
+        for (account, reading) in add {
+            world.add(account, reading);
+        }
+        if let Some(heard) = heard {
+            world.foresight.heard(UtcMs(heard));
+        }
+        revision += 1;
+        world.clock.set(UtcMs(now));
+        world.ask(&both, revision, now);
+        let asks = world.asks(&both, now);
+        if asks.iter().all(|it| fixed(it, UtcMs(now)).is_some()) {
+            return revision;
+        }
+        world.until_done(&both, revision);
+        // The ask after the job walks the kept history to now.
+        world.ask(&both, revision, now);
+        revision
+    };
+    // Late within the hour, before the history was walked to.
+    let late = NOW - 50 * MINUTE;
+    let mut last;
+    step(
+        &world,
+        NOW + MINUTE,
+        vec![("acme", reading("acme", late, 41.0, OPEN))],
+        Some(late),
+    );
+    // Exactly at what the last job settled.
+    let settled = NOW + MINUTE - LATE_MS;
+    step(
+        &world,
+        NOW + 2 * MINUTE,
+        vec![("globex", reading("globex", settled, 39.0, OPEN))],
+        Some(settled),
+    );
+    // Two at one moment.
+    let twice = NOW + MINUTE;
+    last = step(
+        &world,
+        NOW + 3 * MINUTE,
+        vec![
+            ("acme", reading("acme", twice, 50.0, OPEN)),
+            ("acme", reading("acme", twice, 52.0, OPEN)),
+        ],
+        Some(twice),
+    );
+    // Then on through the end of the open window and well into the next, every 20 minutes,
+    // each reading heard ten minutes before it is stored, after the ask that walked past it.
+    let mut now = NOW + 3 * MINUTE;
+    let mut level = 52.0;
+    while now < OPEN + 2 * LENGTH + LENGTH / 2 {
+        now += 20 * MINUTE;
+        let resets = if now - 10 * MINUTE < OPEN {
+            OPEN
+        } else {
+            OPEN + LENGTH * ((now - 10 * MINUTE - OPEN) / LENGTH + 1)
+        };
+        level = if resets == OPEN {
+            (level + 2.0f64).min(95.0)
+        } else {
+            3.0 + ((now - (resets - LENGTH)) / MINUTE) as f64 / 8.0
+        };
+        let at = now - 10 * MINUTE;
+        world.clock.set(UtcMs(now));
+        // The ask first: it walks on without the reading that is still to come.
+        let rev = last;
+        world.ask(&both, rev, now);
+        last = step(
+            &world,
+            now,
+            vec![
+                ("acme", reading("acme", at, level, resets)),
+                ("globex", reading("globex", at + 7, level / 2.0, resets)),
+            ],
+            Some(at),
+        );
+    }
+    let kept = world.ask(&both, last, now);
+    assert!(world.built() <= 2, "built {} times", world.built());
+
+    // The same readings, in one go.
+    let fresh = World::new();
+    for account in ["acme", "globex"] {
+        let mut all = lock(&world.readings)[&limit(account)].clone();
+        all.sort_by_key(|it| it.at);
+        fresh.put(account, all);
+    }
+    fresh.clock.set(UtcMs(now));
+    fresh.ask(&both, 1, now);
+    fresh.told.recv_timeout(WAIT).unwrap();
+    let once = fresh.ask(&both, 1, now);
+    assert_eq!(kept, once);
+}
+
+/// For whoever weighs what a kind of limit takes: `cargo test --release -p pacer --bin pacer
+/// two_years_of_a_reading_a_minute -- --ignored --nocapture`. Six accounts that read a 5-hour
+/// limit every minute for two years, the moment of its reset said a few milliseconds
+/// differently each time, as servers do. Made when they are read: two years of them are half
+/// a gigabyte for each account, and while they are read the process takes a few gigabytes.
+/// What the allocator keeps of them once they are let go is in its footprint for a while,
+/// which the first line shows apart.
+#[test]
+#[ignore = "a measure, not a test"]
+fn two_years_of_a_reading_a_minute() {
+    use std::sync::atomic::{AtomicI64, AtomicU64};
+
+    use pacer_platform_native::process::memory;
+
+    const ACCOUNTS: usize = 6;
+    let first = (NOW - 2 * 365 * DAY).div_euclid(LENGTH) * LENGTH;
+    let names: Vec<String> = (0..ACCOUNTS).map(|it| format!("acme-{it}")).collect();
+    let templates: Vec<LimitReading> = names.iter().map(|it| reading(it, 0, 0.0, 1)).collect();
+    let limits: Vec<LimitId> = templates.iter().map(LimitReading::limit).collect();
+    // Where each account stands at `at`, and when that window resets.
+    #[allow(clippy::cast_precision_loss)]
+    let said = move |account: usize, at: i64| -> (f64, i64) {
+        let nth = (at - first).div_euclid(LENGTH);
+        let into = (at - first).rem_euclid(LENGTH) as f64 / LENGTH as f64;
+        let top = 30 + (nth * 37 + account as i64 * 11) % 70;
+        let jitter = (at / MINUTE * 7919) % 1000;
+        (
+            (top as f64 * into).floor(),
+            first + (nth + 1) * LENGTH + jitter,
+        )
+    };
+    let newest = Arc::new(AtomicI64::new(NOW));
+    let make = {
+        let (templates, limits, newest) = (templates.clone(), limits.clone(), Arc::clone(&newest));
+        move |limit: &LimitId, since: UtcMs| -> pacer_ports::StoreResult<Vec<LimitReading>> {
+            let Some(account) = limits.iter().position(|it| it == limit) else {
+                return Ok(vec![]);
+            };
+            let offset = account as i64 * 7_000;
+            let from = (since.0.max(first) - first).div_euclid(MINUTE);
+            let until = newest.load(Atomic::Relaxed);
+            let mut out = vec![];
+            let mut nth = from;
+            loop {
+                let at = first + nth * MINUTE + offset;
+                if at > until {
+                    break;
+                }
+                if at >= since.0 {
+                    let (percent, resets) = said(account, at);
+                    let mut one = templates[account].clone();
+                    one.at = UtcMs(at);
+                    one.amount = Amount::share(percent / 100.0);
+                    one.resets = Some(UtcMs(resets));
+                    out.push(one);
+                }
+                nth += 1;
+            }
+            Ok(out)
+        }
+    };
+    let make = Arc::new(make);
+    let read = {
+        let make = Arc::clone(&make);
+        move |limit: &LimitId, since: UtcMs| make(limit, since)
+    };
+    let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+    let (tell, told) = sync_channel(100);
+    let foresight = Foresight::new(
+        Box::new(read),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+        Box::new(move || _ = tell.try_send(())),
+        Box::new(|_| {}),
+    )
+    .restless();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let all = kind(&refs);
+    let asks = |now: i64| -> Vec<Ask> {
+        (0..ACCOUNTS)
+            .map(|holder| {
+                let (percent, resets) = said(holder, now.min(newest.load(Atomic::Relaxed)));
+                Ask {
+                    holder,
+                    percent,
+                    resets: Some(UtcMs(resets)),
+                    length_ms: LENGTH,
+                }
+            })
+            .collect()
+    };
+    let ask = |revision: u64, now: i64| {
+        let zone = Zone::utc();
+        let watch = Instant::now();
+        let said = foresight.at_reset(&all, &asks(now), Revision(revision), &zone, UtcMs(now));
+        (watch.elapsed(), said)
+    };
+    let until = |is_done: &dyn Fn(&Kept) -> bool| {
+        let start = Instant::now();
+        loop {
+            let kinds = lock(&foresight.shared.kinds);
+            if kinds.get(&all.name).is_some_and(is_done) {
+                return start.elapsed();
+            }
+            drop(kinds);
+            assert!(start.elapsed() < Duration::from_secs(900), "never done");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // The most this process took meanwhile, in megabytes.
+    let most = Arc::new(AtomicU64::new(0));
+    let stop = Arc::new(AtomicBool::new(false));
+    let sampler = {
+        let (most, stop) = (Arc::clone(&most), Arc::clone(&stop));
+        thread::spawn(move || {
+            while !stop.load(Atomic::Relaxed) {
+                if let Some((now, _)) = memory() {
+                    most.fetch_max(now, Atomic::Relaxed);
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        })
+    };
+    let footprint = || memory().unwrap().0;
+    let base = footprint();
+    // What reading all of each account takes, one after the other, as a store gives it.
+    let from = |most: &AtomicU64| most.store(footprint(), Atomic::Relaxed);
+    from(&most);
+    let watch = Instant::now();
+    let mut count = 0;
+    for limit in &limits {
+        let one = make(limit, UtcMs(i64::MIN)).unwrap();
+        count = one.len();
+        drop(one);
+    }
+    let read_took = watch.elapsed() / ACCOUNTS as u32;
+    thread::sleep(Duration::from_millis(20));
+    let (read_most, after_read) = (most.load(Atomic::Relaxed), footprint());
+
+    from(&most);
+    let watch = Instant::now();
+    let (_, said) = ask(1, NOW);
+    assert!(said.iter().all(|it| *it == BUILDING), "{said:?}");
+    told.recv_timeout(Duration::from_secs(900)).unwrap();
+    until(&|kept| kept.model.as_ref().is_some_and(|it| it.of == Revision(1)));
+    let built = watch.elapsed();
+    let built_most = most.load(Atomic::Relaxed);
+    let kept_mb = footprint();
+    let bytes = foresight.bytes();
+    let mut times: Vec<Duration> = (0..50).map(|_| ask(1, NOW).0).collect();
+    times.sort();
+    let (kept_ask, said) = (times[25], ask(1, NOW).1);
+    assert!(
+        said.iter().all(|it| matches!(it, Outlook::Said(_))),
+        "{said:?}"
+    );
+
+    // One more reading of each, a minute later.
+    newest.store(NOW + MINUTE, Atomic::Relaxed);
+    clock.set(UtcMs(NOW + MINUTE));
+    let before_job = footprint();
+    from(&most);
+    let (first_ask, _) = ask(2, NOW + MINUTE);
+    let job =
+        until(&|kept| !kept.away && kept.model.as_ref().is_some_and(|it| it.of == Revision(2)));
+    let job_most = most.load(Atomic::Relaxed);
+
+    // Three hours later, with nothing read since: what was said is said, the thread walks.
+    let later = NOW + 3 * HOUR;
+    clock.set(UtcMs(later));
+    let (gap_ask, _) = ask(2, later);
+    let walked = until(&|kept| {
+        !kept.away
+            && kept
+                .model
+                .as_ref()
+                .is_some_and(|it| it.walked == UtcMs(later))
+    });
+
+    // All of it read again, and an ask meanwhile.
+    foresight.heard(UtcMs(i64::MIN));
+    from(&most);
+    let (queued, _) = ask(3, later);
+    until(&|kept| kept.away);
+    let (building_ask, said) = ask(3, later);
+    let again =
+        until(&|kept| !kept.away && kept.model.as_ref().is_some_and(|it| it.of == Revision(3)));
+    let again_most = most.load(Atomic::Relaxed);
+    let with_it = footprint();
+    drop(foresight);
+    thread::sleep(Duration::from_millis(200));
+    let without = footprint();
+    stop.store(true, Atomic::Relaxed);
+    sampler.join().unwrap();
+    println!(
+        "all of each account read one after the other, {count} readings each: {read_took:?} \
+         each, at most {read_most} MB meanwhile (from {base} MB), then {after_read} MB\n\
+         {ACCOUNTS} accounts, two years of a reading a minute: built in {built:?}, at most \
+         {built_most} MB meanwhile; then {kept_mb} MB, {} kB by bytes(); an ask of what is \
+         kept: {kept_ask:?}\n\
+         one more reading each: the ask {first_ask:?}, the job {job:?}, at most {job_most} MB \
+         meanwhile (from {before_job} MB)\n\
+         after three hours: the ask {gap_ask:?}, the thread walked them in {walked:?}\n\
+         all read again: the ask that queued it {queued:?}, an ask meanwhile {building_ask:?} \
+         ({:?}), done in {again:?}, at most {again_most} MB meanwhile\n\
+         {with_it} MB, and {without} MB once it is gone",
+        bytes / 1000,
+        said.first()
     );
 }

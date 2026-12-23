@@ -14,11 +14,15 @@
 //! nobody can tell ([`Forecasts::heard`]). Meanwhile it answers from what it had, where that
 //! still holds, and "building" where it does not.
 //!
+//! It keeps no readings but those of that hour: of each limit, only the windows that were not
+//! over before it, and what tells the series apart ([`Series::forget`]). The history has walked
+//! past the rest, and needs no more of it. So what it holds is as much after years as after
+//! days, however the moment of a reset is said.
+//!
 //! Whoever heard "building" is told once it is worked out, and nobody else: readings come every
 //! few seconds while an agent works, and each says "limits" by itself. What goes wrong in here,
 //! a panic too, makes that kind "failed" until its readings change, and touches nothing else.
 
-use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
@@ -27,10 +31,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pacer_domain::{
-    AccountId, Amount, Extras, LimitId, LimitReading, LimitScope, ProviderId, SourceId, UtcMs,
-    WindowId, WindowKind, WriterId, Zone, same_cycle,
-};
+use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, Zone, same_cycle};
 use pacer_forecast::{Forecast, History, Series};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
@@ -64,10 +65,6 @@ const ASK_WALKS_MS: i64 = 30 * 60 * 1000;
 /// new: the hour that the daemon's answers wait for one. What comes later is told of
 /// ([`Forecasts::heard`]), and everything is read again.
 const LATE_MS: i64 = 60 * 60 * 1000;
-
-/// What a series takes for each run of readings that said the same, at most: a level, and a
-/// window where it began one. A [`Series`] does not say what it takes.
-const SERIES_PER_RUN: usize = 96;
 
 const WENT_WRONG: &str =
     "The forecasts of a limit went wrong: nothing is said of it until its readings change.";
@@ -133,9 +130,8 @@ struct Model {
     holders: Vec<Holder>,
     of: Revision,
     zone: Zone,
-    /// Of each holder, what it read, and the series made of that: none where nothing it read
-    /// can be placed in a window.
-    heard: Vec<Heard>,
+    /// Of each holder, the series of what it read: none where nothing it read can be placed in
+    /// a window. Each keeps what was heard from `settled` on, to read again.
     series: Vec<Option<Series>>,
     /// None where no holder has a series.
     history: Option<History>,
@@ -362,8 +358,8 @@ impl Shared {
 
 impl Model {
     fn bytes(&self) -> usize {
-        let heard: usize = self.heard.iter().map(Heard::bytes).sum();
-        heard + self.history.as_ref().map_or(0, History::bytes)
+        let series: usize = self.series.iter().flatten().map(Series::bytes).sum();
+        series + self.history.as_ref().map_or(0, History::bytes)
     }
 
     fn series(&self) -> Vec<&Series> {
@@ -629,67 +625,38 @@ fn work_on(shared: &Shared, job: &Job) -> bool {
 fn take_in(
     shared: &Shared,
     job: &Job,
-    mut model: Option<Box<Model>>,
+    model: Option<Box<Model>>,
     late: i64,
     now: UtcMs,
 ) -> Result<Box<Model>, Option<Box<Model>>> {
-    // Of each holder, where it had read up to, if only what came since needs reading.
-    let had = |holder: &Holder| {
-        let model = model
-            .as_ref()
-            .filter(|it| !job.again && late >= it.settled)?;
-        let at = model.holders.iter().position(|it| it == holder)?;
-        Some((at, model.settled))
-    };
-    let mut read = Vec::with_capacity(job.kind.accounts.len());
+    let settled = settled_at(now);
+    let mut model = model;
+    // Of the same holders in the same zone, where nothing came in late, only what was heard
+    // since it settled is read.
+    if let Some(was) = model.as_mut().filter(|it| {
+        !job.again && late >= it.settled && it.holders == job.kind.accounts && it.zone == job.zone
+    }) {
+        match taken_on(shared, job, was, now, settled) {
+            Ok(true) => return model.ok_or(None),
+            Ok(false) => {}
+            Err(_) => return Err(model),
+        }
+    }
+    // All of it.
+    let mut series = Vec::with_capacity(job.kind.accounts.len());
     for holder in &job.kind.accounts {
-        let had = had(holder);
-        let since = had.map_or(i64::MIN, |(_, since)| since);
-        match read_points(&shared.read, holder, UtcMs(since)) {
-            Ok(points) => read.push((had, points)),
+        match whole_series(&shared.read, holder, UtcMs(settled)) {
+            Ok(one) => series.push(one),
             Err(_) => return Err(model),
         }
     }
     let shape =
         |series: &[Option<Series>]| -> Vec<bool> { series.iter().map(Option::is_some).collect() };
-    let was = model.as_ref().map(|it| shape(&it.series));
-    let (mut heard_of, mut series_of): (Vec<Option<Heard>>, Vec<Option<Option<Series>>>) =
-        match model.as_mut() {
-            Some(model) => (
-                model.heard.drain(..).map(Some).collect(),
-                model.series.drain(..).map(Some).collect(),
-            ),
-            None => (vec![], vec![]),
-        };
-    let (mut heard, mut series) = (vec![], vec![]);
-    for (had, points) in read {
-        let before = had.and_then(|(at, since)| {
-            let before = heard_of.get_mut(at)?.take()?;
-            Some((before, series_of.get_mut(at)?.take()?, since))
-        });
-        // Of a holder whose readings are as they were, the series it had.
-        let (now, made) = match before {
-            Some((before, made, since)) => match before.and(since, &points) {
-                None => (before, made),
-                Some(now) => {
-                    let made = now.series();
-                    (now, made)
-                }
-            },
-            None => {
-                let now = Heard::of(points);
-                let made = now.series();
-                (now, made)
-            }
-        };
-        heard.push(now);
-        series.push(made);
-    }
     let holds = model
         .as_ref()
         .is_some_and(|it| !job.again && it.holders == job.kind.accounts && it.zone == job.zone);
-    // Of the same series in the same order, it is taken on, where nothing came in late.
-    let holds = holds && was == Some(shape(&series));
+    // Of the same series in the same order, it is taken on.
+    let holds = holds && model.as_ref().map(|it| shape(&it.series)) == Some(shape(&series));
     // An ask that took the time just before is as of then; a clock set back is not.
     let walked = match &model {
         Some(model) if holds => UtcMs(now.0.max(model.walked.0)),
@@ -709,230 +676,105 @@ fn take_in(
         }
     }
     drop(refs);
+    forget(&mut series, history.as_ref(), settled);
     Ok(Box::new(Model {
         holders: job.kind.accounts.clone(),
         of: job.of,
         zone: job.zone.clone(),
-        heard,
         series,
         history,
         walked,
-        settled: now.0.saturating_sub(LATE_MS),
+        settled,
     }))
 }
 
-/// What `holder` read from `since` on, in the order a series sorts it.
-fn read_points(read: &Read, holder: &Holder, since: UtcMs) -> StoreResult<Vec<Point>> {
-    let mut points = vec![];
+/// Takes `model` on with what was heard since it settled. False where that does not do, as a
+/// holder has a series now that had none, or a window the history walked past is another
+/// now: then all of it is read again.
+fn taken_on(
+    shared: &Shared,
+    job: &Job,
+    model: &mut Model,
+    now: UtcMs,
+    settled: i64,
+) -> StoreResult<bool> {
+    let since = UtcMs(model.settled);
+    let mut read = Vec::with_capacity(job.kind.accounts.len());
+    for holder in &job.kind.accounts {
+        read.push(read_since(&shared.read, holder, since)?);
+    }
+    let mut series = model.series.clone();
+    for (one, readings) in series.iter_mut().zip(&read) {
+        let goes_on = match one {
+            Some(one) => one.again(since, readings),
+            // Nothing heard before could be placed: what can be now begins a series.
+            None => Series::of_keeping(readings, since).is_none(),
+        };
+        if !goes_on {
+            return Ok(false);
+        }
+    }
+    drop(read);
+    // An ask that took the time just before is as of then.
+    let walked = UtcMs(now.0.max(model.walked.0));
+    let refs: Vec<&Series> = series.iter().flatten().collect();
+    let goes_on = match model.history.as_mut() {
+        Some(history) => history.update(&refs, &job.zone, walked),
+        None => refs.is_empty(),
+    };
+    drop(refs);
+    if !goes_on {
+        return Ok(false);
+    }
+    forget(&mut series, model.history.as_ref(), settled);
+    model.series = series;
+    model.of = job.of;
+    model.walked = walked;
+    model.settled = settled;
+    Ok(true)
+}
+
+/// What was heard before this is not read again, and what a history walked past by then is
+/// forgotten.
+fn forget(series: &mut [Option<Series>], history: Option<&History>, settled: i64) {
+    let until = history.map_or(settled, |it| it.at().0.min(settled));
+    for one in series.iter_mut().flatten() {
+        one.forget(UtcMs(until));
+    }
+}
+
+/// An hour ago.
+fn settled_at(now: UtcMs) -> i64 {
+    now.0.saturating_sub(LATE_MS)
+}
+
+/// What `holder` read from `since` on.
+fn read_since(read: &Read, holder: &Holder, since: UtcMs) -> StoreResult<Vec<LimitReading>> {
+    let mut all = vec![];
     for limit in &holder.limits {
         let readings = read(limit, since)?;
-        let new = readings.iter().filter(|it| it.at >= since);
-        points.extend(new.filter_map(Point::of));
+        all.extend(readings.into_iter().filter(|it| it.at >= since));
     }
-    points.sort_by(Point::order);
-    Ok(points)
+    Ok(all)
 }
 
-/// Of one reading, what a series is made of.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Point {
-    at: i64,
-    said: Said,
-}
-
-/// What a reading says of its window.
-#[derive(Debug, Clone, Copy)]
-struct Said {
-    resets: Option<i64>,
-    undated: bool,
-    length_ms: Option<i64>,
-    fraction: f64,
-}
-
-/// To the bit: what was read again is what was read before, or it is not.
-impl PartialEq for Said {
-    fn eq(&self, other: &Self) -> bool {
-        (
-            self.resets,
-            self.undated,
-            self.length_ms,
-            self.fraction.to_bits(),
-        ) == (
-            other.resets,
-            other.undated,
-            other.length_ms,
-            other.fraction.to_bits(),
-        )
-    }
-}
-
-impl Point {
-    /// Nothing of a reading that a series leaves out: of a limit with no reset, or of no
-    /// share.
-    fn of(reading: &LimitReading) -> Option<Self> {
-        if matches!(reading.kind, WindowKind::Continuous | WindowKind::None) {
-            return None;
-        }
-        Some(Self {
-            at: reading.at.0,
-            said: Said {
-                resets: reading.resets.map(|resets| resets.0),
-                undated: reading.undated,
-                length_ms: reading.length_ms,
-                fraction: reading.amount.used_fraction()?,
-            },
-        })
-    }
-
-    /// As a series sorts them.
-    fn order(&self, other: &Self) -> Ordering {
-        let (one, two) = (&self.said, &other.said);
-        let order = (self.at, one.resets, one.undated, one.length_ms).cmp(&(
-            other.at,
-            two.resets,
-            two.undated,
-            two.length_ms,
-        ));
-        order.then_with(|| one.fraction.total_cmp(&two.fraction))
-    }
-
-    /// The reading again, as far as a series reads it.
-    fn reading(&self, like: &LimitReading) -> LimitReading {
-        LimitReading {
-            at: UtcMs(self.at),
-            undated: self.said.undated,
-            kind: WindowKind::Fixed,
-            length_ms: self.said.length_ms,
-            resets: self.said.resets.map(UtcMs),
-            amount: Amount::share(self.said.fraction),
-            ..like.clone()
-        }
-    }
-}
-
-/// A reading that says nothing but what [`Point::reading`] puts in it, and takes nothing more
-/// than itself.
-fn slim() -> LimitReading {
-    LimitReading {
-        provider: ProviderId::new(""),
-        writer: WriterId::new(""),
-        other_writers: vec![],
-        at: UtcMs(0),
-        undated: false,
-        source: SourceId::new(""),
-        account: None,
-        linked: false,
-        session: None,
-        unheard: false,
-        login: None,
-        window: WindowId::new(""),
-        label: None,
-        kind: WindowKind::Fixed,
-        length_ms: None,
-        scope: LimitScope::Account,
-        scope_of: None,
-        scope_is_number: false,
-        amount: Amount::default(),
-        step: None,
-        low_by: None,
-        starts: None,
-        resets: None,
-        at_end: vec![],
-        refusing: None,
-        binding: None,
-        severity: None,
-        extras: Extras::default(),
-    }
-}
-
-/// One holder's readings, as a series takes them and in its order: kept so that only what is
-/// new has to be read again. In a few bytes each, as a reading mostly says what the one before
-/// said, a minute later.
-#[derive(Debug, Default)]
-struct Heard {
-    /// How long after the one before each was heard (the first: after nought), in
-    /// milliseconds, zigzagged, seven bits to a byte.
-    gaps: Vec<u8>,
-    /// What they said: of each run that said the same, from which one on.
-    said: Vec<(usize, Said)>,
-    count: usize,
-    last: i64,
-}
-
-impl Heard {
-    fn of(points: impl IntoIterator<Item = Point>) -> Self {
-        let mut heard = Self::default();
-        for point in points {
-            heard.push(point);
-        }
-        heard.gaps.shrink_to_fit();
-        heard.said.shrink_to_fit();
-        heard
-    }
-
-    fn push(&mut self, point: Point) {
-        let gap = point.at.wrapping_sub(self.last);
-        let mut zigzag = ((gap << 1) ^ (gap >> 63)).cast_unsigned();
-        while zigzag >= 0x80 {
-            self.gaps.push((zigzag & 0x7f) as u8 | 0x80);
-            zigzag >>= 7;
-        }
-        self.gaps.push(zigzag as u8);
-        if self.said.last().is_none_or(|(_, said)| *said != point.said) {
-            self.said.push((self.count, point.said));
-        }
-        self.count += 1;
-        self.last = point.at;
-    }
-
-    fn points(&self) -> impl Iterator<Item = Point> + '_ {
-        let mut bytes = self.gaps.iter();
-        let (mut at, mut run) = (0_i64, 0);
-        (0..self.count).map(move |nth| {
-            let (mut zigzag, mut shift) = (0_u64, 0);
-            for byte in bytes.by_ref() {
-                zigzag |= u64::from(byte & 0x7f) << shift;
-                shift += 7;
-                if byte & 0x80 == 0 {
-                    break;
-                }
+/// The series of all that `holder` read, keeping what was heard from `settled` on. One limit's
+/// readings after the other, and each let go of once it is in: two years of a reading a minute
+/// are half a gigabyte for as long as they are read.
+fn whole_series(read: &Read, holder: &Holder, settled: UtcMs) -> StoreResult<Option<Series>> {
+    let mut failed = None;
+    let readings = holder
+        .limits
+        .iter()
+        .flat_map(|limit| match read(limit, UtcMs(i64::MIN)) {
+            Ok(readings) => readings,
+            Err(error) => {
+                failed.get_or_insert(error);
+                vec![]
             }
-            let gap = (zigzag >> 1).cast_signed() ^ (zigzag & 1).cast_signed().wrapping_neg();
-            at = at.wrapping_add(gap);
-            while self.said.get(run + 1).is_some_and(|(from, _)| *from <= nth) {
-                run += 1;
-            }
-            Point {
-                at,
-                said: self.said[run].1,
-            }
-        })
-    }
-
-    /// With what was read again from `since` on in place of what it had of then: none where
-    /// that is what it had.
-    fn and(&self, since: i64, new: &[Point]) -> Option<Self> {
-        let had = self.points().skip_while(|it| it.at < since);
-        if had.eq(new.iter().copied()) {
-            return None;
-        }
-        let before = self.points().take_while(|it| it.at < since);
-        Some(Self::of(before.chain(new.iter().copied())))
-    }
-
-    /// The series of it. For that each of its readings is made again for a moment, with
-    /// nothing in it that a series does not read.
-    fn series(&self) -> Option<Series> {
-        let like = slim();
-        let readings: Vec<LimitReading> = self.points().map(|it| it.reading(&like)).collect();
-        Series::of(&readings)
-    }
-
-    /// What it takes, with the series made of it.
-    fn bytes(&self) -> usize {
-        let said = self.said.capacity() * size_of::<(usize, Said)>();
-        self.gaps.capacity() + said + self.said.len() * SERIES_PER_RUN
-    }
+        });
+    let series = Series::of_keeping(readings, settled);
+    failed.map_or(Ok(series), Err)
 }
 
 #[cfg(test)]
