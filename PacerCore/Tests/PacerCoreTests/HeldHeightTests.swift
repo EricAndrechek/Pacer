@@ -12,7 +12,7 @@ import Testing
 struct HeldHeightTests {
     private let defaults = TestDefaultsBag()
 
-    @Test("heights are kept between runs, by name and width")
+    @Test("heights are kept between runs, by name")
     func keptBetweenRuns() {
         let store = defaults.make()
         let before = CardHeights(store: store)
@@ -20,11 +20,8 @@ struct HeldHeightTests {
         before.save()
 
         let after = CardHeights(store: store)
-        #expect(after.height(of: "weekly", width: 800) == 300)
-        // Before the first layout the width is not known yet: the window is mostly as wide as it was.
-        #expect(after.height(of: "weekly", width: nil) == 300)
-        #expect(after.height(of: "weekly", width: 600) == nil)
-        #expect(after.height(of: "month", width: 800) == nil)
+        #expect(after.height(of: "weekly") == 300)
+        #expect(after.height(of: "month") == nil)
     }
 
     @Test("a waiting card is as tall as it was, and one with its answer as tall as it is")
@@ -38,17 +35,20 @@ struct HeldHeightTests {
         let answered = Self.height(of: Self.card.holdsHeight("other", while: false, heights: heights), width: 400)
         #expect(answered < 150)
         // And what it then is, is what the next run waits at.
-        #expect(heights.height(of: "other", width: 400).map { abs($0 - answered) < 0.5 } == true)
+        #expect(heights.height(of: "other").map { abs($0 - answered) < 0.5 } == true)
     }
 
-    @Test("a height kept at another width is not held")
-    func anotherWidthIsNotHeld() {
+    /// A window's first layout comes at a passing width, 146 points for cards kept at 866 on
+    /// 2026-12-23: a height held only at its own width was dropped right then.
+    @Test("a height kept at another width is held all the same")
+    func anotherWidthIsHeld() {
         let heights = CardHeights(store: defaults.make())
-        heights.keep(300, of: "card", width: 600)
-        let natural = Self.height(of: Self.card, width: 400)
+        heights.keep(300, of: "card", width: 866)
+        let natural = Self.height(of: Self.card, width: 146)
+        #expect(natural < 300)
 
-        let waiting = Self.height(of: Self.card.holdsHeight("card", while: true, heights: heights), width: 400)
-        #expect(abs(waiting - natural) < 0.5)
+        let waiting = Self.height(of: Self.card.holdsHeight("card", while: true, heights: heights), width: 146)
+        #expect(abs(waiting - 300) < 0.5)
     }
 
     @Test("a card inside a waiting card does not take its height")

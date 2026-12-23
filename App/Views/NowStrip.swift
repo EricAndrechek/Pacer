@@ -46,6 +46,8 @@ private struct NowTile: View {
                 }
             }
         }
+        // The strip is above every card: the 29 points it grew by at each launch moved them all.
+        .holdsHeight("now-tile", while: shown == nil)
         // By what the value is about: the question changes each minute, as the hour moves on.
         .opacity(shown == nil || shown?.account == account ? 1 : 0.5)
         .unlessRefused(happening.refusal)
@@ -178,6 +180,8 @@ private struct TodayTile: View {
                 }
             }
         }
+        // Only this answer changes its height: the row of chips is always as high as one.
+        .holdsHeight("today-tile", while: shown == nil)
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
         // The budget is a setting.
@@ -244,6 +248,8 @@ private struct StripTile<Header: View, Content: View>: View {
     @ViewBuilder let header: () -> Header
     @ViewBuilder let content: () -> Content
     @State private var hovering = false
+    /// Set by `holdsHeight` while the tile waits for its first answer of a run.
+    @Environment(\.pacerCardHeldHeight) private var heldHeight
 
     init(
         label: String, onTap: (() -> Void)?, tapHelp: String,
@@ -291,8 +297,9 @@ private struct StripTile<Header: View, Content: View>: View {
             // So that both tiles are as high as the higher one.
             Spacer(minLength: 0)
         }
+        .environment(\.pacerCardHeldHeight, nil)
         .padding(PacerDesign.cardPadding)
-        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: max(116, heldHeight ?? 0), alignment: .topLeading)
         .background(shape.fill(PacerDesign.cardBackground))
         .overlay(shape.stroke(
             onTap != nil && hovering ? Color.accentColor.opacity(0.45) : PacerDesign.cardStroke, lineWidth: 1))

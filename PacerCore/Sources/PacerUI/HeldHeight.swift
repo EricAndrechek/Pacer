@@ -11,9 +11,11 @@ import SwiftUI
 /// again while the app runs has its last answers at once (`LastAnswers` in PacerFeed); this is for
 /// the first one of a run, so the heights are kept between runs.
 ///
-/// `PacerCard` takes the height into its own frame, so its background is whole and only its
-/// content fills in. Nothing changes where no height was kept, or at another width: the window was
-/// resized since, and an old height there would be a jump of its own.
+/// `PacerCard` takes the height as its least, so its background is whole and only its content
+/// fills in. It holds at any width. A window's first layout comes at a passing width (146 points
+/// for cards kept at 866 on 2026-12-23), and a height held only at the width it was kept at was
+/// dropped right then: five cards still fell to their titles and grew. One kept at another width,
+/// after the window was resized between runs, is still nearer than a title.
 public extension View {
     func holdsHeight(_ name: String, while holding: Bool, heights: CardHeights = .shared) -> some View {
         modifier(HeldCardHeight(name: name, holding: holding, heights: heights))
@@ -24,23 +26,20 @@ struct HeldCardHeight: ViewModifier {
     let name: String
     let holding: Bool
     let heights: CardHeights
-    /// Unknown until the first layout, when the kept height is taken as it is: the window is
-    /// mostly as wide as it was. A width that turns out to be another drops it.
-    @State private var width: CGFloat?
 
     func body(content: Content) -> some View {
-        let held = holding ? heights.height(of: name, width: width) : nil
+        let held = holding ? heights.height(of: name) : nil
         content
             .environment(\.pacerCardHeldHeight, held)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
-                if width == nil { heights.noteFirstLayout(of: name, size: size, holding: holding) }
-                width = size.width
+                heights.noteFirstLayout(of: name, size: size, holding: holding)
                 if !holding { heights.keep(size.height, of: name, width: size.width) }
             }
     }
 }
 
-/// The last height of each card that holds one, by name, with the width it had then. In the app's
+/// The last height of each card that holds one, by name, with the width it had then (only told,
+/// in the log line of its first layout). In the app's
 /// own defaults, which no view and no observer watches, so a write redraws nothing.
 @MainActor
 public final class CardHeights {
@@ -56,9 +55,8 @@ public final class CardHeights {
         kept = store.dictionary(forKey: Self.key) as? [String: [Double]] ?? [:]
     }
 
-    func height(of name: String, width: CGFloat?) -> CGFloat? {
+    func height(of name: String) -> CGFloat? {
         guard let pair = kept[name], pair.count == 2 else { return nil }
-        if let width, abs(pair[0] - width) >= 1 { return nil }
         return pair[1]
     }
 
@@ -79,17 +77,15 @@ public final class CardHeights {
     /// built again.
     private var told: Set<String> = []
 
-    /// Says once for each card of a run what it was first laid out at, against what was kept. On
-    /// 2026-12-23 five cards still grew at a launch with their heights kept at the width the window
-    /// had (866 points), which the tests, at one width from the start, cannot show: this says
-    /// whether the kept height was missing, dropped for another width, or not waited at at all.
+    /// Says once for each card of a run what it was first laid out at, against what was kept: what
+    /// the tests, laid out at one width from the start, cannot show of a real window. It found the
+    /// passing first width above.
     func noteFirstLayout(of name: String, size: CGSize, holding: Bool) {
         guard told.insert(name).inserted else { return }
         func points(_ value: Double) -> String { SafeInt.text(value, rounding: .toNearestOrAwayFromZero) }
         let pair = kept[name].flatMap { $0.count == 2 ? $0 : nil }
         let keptText = pair.map { "\(points($0[0]))×\(points($0[1]))" } ?? "nothing"
-        let atThisWidth = pair.map { abs($0[0] - size.width) < 1 } ?? false
-        let state = !holding ? "with its answer" : atThisWidth ? "waiting, held" : "waiting, not held"
+        let state = !holding ? "with its answer" : pair == nil ? "waiting, nothing kept" : "waiting, held"
         Log.write("HeldHeight", "\(name) first laid out \(points(size.width))×\(points(size.height)), \(state); kept \(keptText)")
     }
 
@@ -104,9 +100,10 @@ private struct PacerCardHeldHeightKey: EnvironmentKey {
     static let defaultValue: CGFloat? = nil
 }
 
-extension EnvironmentValues {
-    /// The height a `PacerCard` keeps while it waits (`holdsHeight`). Only for the card it is set
-    /// on: a card inside it starts without one.
+public extension EnvironmentValues {
+    /// The height a `PacerCard` keeps while it waits (`holdsHeight`), or a surface of the app's own
+    /// that reads it as the card does: as its least, and nil again for what is inside it. Only for
+    /// the card it is set on: a card inside it starts without one.
     var pacerCardHeldHeight: CGFloat? {
         get { self[PacerCardHeldHeightKey.self] }
         set { self[PacerCardHeldHeightKey.self] = newValue }
