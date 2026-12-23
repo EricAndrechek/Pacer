@@ -83,8 +83,8 @@ Only on a disposable macOS box with nobody at it (never someone's own Mac):
 - `tools/mac/ui.swift` closes windows and opens menus through Accessibility;
 - `tools/mac/measure-mac.sh` runs the same protocol.
 
-Both need an ssh session that may record the screen and use Accessibility. On the office Mac
-mini's boxes that is the box's own sshd (`ssh localhost`), not `coder ssh`.
+Both need an ssh session that may record the screen and use Accessibility. On the boxes used here that was
+the box's own sshd (`ssh localhost`), not the remote shell the box came with.
 
 `tools/mac/run-all-mac.sh` runs the five, one after another.
 
