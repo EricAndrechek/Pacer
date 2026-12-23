@@ -2,7 +2,7 @@
 //! somebody turns a switch, so whoever changes it holds a lock for that moment and nobody
 //! keeps a copy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +20,9 @@ use crate::id::{self, Random};
 use crate::notes::{self, Note};
 use crate::posthog::Told;
 use crate::problem::Noticed;
+use crate::problem::Problem;
 use crate::tally::Tally;
+use crate::words::ClaudeModel;
 
 const FILE: &str = "state.json";
 const LOCK: &str = "state.lock";
@@ -29,6 +31,8 @@ const LOCK: &str = "state.lock";
 /// number: each kind is told once, and there are seven.
 const MOST_CRASHES: u32 = 10;
 const MOST_EVENTS: u32 = 100;
+/// As many models as the Mac app (`UnpricedModelReport.capacity`) remembers.
+const MOST_UNPRICED: usize = 100;
 /// More than the Mac app's five: on a computer with many agents each can say something.
 const MOST_FEEDBACK: usize = 20;
 
@@ -56,6 +60,9 @@ pub struct State {
     today: Today,
     /// The last day each kind of problem was told.
     told: BTreeMap<String, Day>,
+    /// The models whose missing price was told, each only once, however long ago. Kept
+    /// across restarts: a model that still has no price is not worth a second message.
+    unpriced: BTreeSet<ClaudeModel>,
     pub tally: Tally,
     last: Option<Last>,
     pub waiting: Vec<Waiting>,
@@ -152,6 +159,7 @@ impl State {
         self.waiting.retain(|it| it.message.may_be_sent(consent));
         if !consent.crashes {
             self.told.clear();
+            self.unpriced.clear();
             self.tally.crashes = 0;
         }
         if !consent.usage {
@@ -185,6 +193,22 @@ impl State {
                 if self.today(now).crashes < MOST_CRASHES {
                     self.today(now).crashes += 1;
                     self.wait(crash.at, Message::Crash(crash), random);
+                }
+            }
+            Note::Problem(Noticed {
+                at,
+                version,
+                problem: Problem::UnpricedModel { model },
+            }) if consent.crashes => {
+                // Once for each model, not once a day for all of them.
+                if self.unpriced.len() < MOST_UNPRICED && self.unpriced.insert(model.clone()) {
+                    let problem = Problem::UnpricedModel { model };
+                    let noticed = Noticed {
+                        at,
+                        version,
+                        problem,
+                    };
+                    self.wait(at, Message::Problem(noticed), random);
                 }
             }
             Note::Problem(noticed) if consent.crashes => {

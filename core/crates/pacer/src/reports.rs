@@ -32,7 +32,7 @@ use pacer_reports::problem::{Noticed, Problem};
 use pacer_reports::reporter::{Teller, Where};
 use pacer_reports::sentry::Sentry;
 use pacer_reports::state::Kept;
-use pacer_reports::words::{Command, PauseEnd, Timed, Verdict, Version};
+use pacer_reports::words::{ClaudeModel, Command, PauseEnd, Timed, Verdict, Version};
 
 use crate::gate::Passed;
 use crate::open::{VERSION, trial};
@@ -167,6 +167,20 @@ fn problem(problem: Problem) {
         at,
         version,
         problem,
+    }));
+}
+
+/// A model that a fresh price list still does not have. Not once a day like the rest: each
+/// model is told once, and the one who sends keeps which (`State`), so this may be called
+/// again for the same one after a restart.
+pub fn unpriced_model(model: ClaudeModel) {
+    let Some(version) = version() else {
+        return;
+    };
+    note(&Note::Problem(Noticed {
+        at: SystemClock.now(),
+        version,
+        problem: Problem::UnpricedModel { model },
     }));
 }
 

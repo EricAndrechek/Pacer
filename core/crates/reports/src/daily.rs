@@ -56,6 +56,10 @@ pub struct Daily {
     pub sessions: usize,
     #[serde(serialize_with = "roughly")]
     pub projects: usize,
+    /// How many models were used on that day that have no price, counted by their names as
+    /// the list has them: Pacer 0.9's `data.unpriced_model`, which counts each model that
+    /// turns up without one. Exact, as it is a few at most, and no name is told.
+    pub unpriced_models: usize,
     /// In megabytes.
     #[serde(serialize_with = "as_power_of_two")]
     pub store_mb: u64,
@@ -231,6 +235,7 @@ mod tests {
         assert_eq!(all["distribution"], "debian");
         assert_eq!(all["sessions"], 20);
         assert_eq!(all["store_mb"], 128);
+        assert_eq!(all["unpriced_models"], 1);
         assert_eq!(all["parts"]["service"], true);
         assert_eq!(all["plans"], json!(["Ultra"]));
         let of_models = [&events[1].properties, &events[2].properties];

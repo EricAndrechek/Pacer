@@ -111,7 +111,7 @@ impl Daemon {
         let mut daemon = Self::start(command);
         let mut log = BufReader::new(daemon.0.stderr.take().unwrap());
         let mut line = String::new();
-        while !line.starts_with("Answering at ") {
+        while !super::untimed(&line).starts_with("Answering at ") {
             line.clear();
             assert_ne!(log.read_line(&mut line).unwrap(), 0);
         }

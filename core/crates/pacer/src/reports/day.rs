@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::sync::Arc;
 
-use pacer_domain::price::Prices;
+use pacer_domain::price::{Prices, claude_name};
 use pacer_domain::{AccountLink, Day, ModelId, UtcMs};
 use pacer_engine::missing::{Missing, missing};
 use pacer_engine::price_list;
@@ -65,6 +65,7 @@ impl Asked {
             }
         });
         let models: Vec<_> = models.collect();
+        let unpriced_models = unpriced_models(&by(Dim::Model)?);
         let accounts = named(&by(Dim::Account)?);
         Some(Daily {
             day,
@@ -75,6 +76,7 @@ impl Asked {
             accounts: accounts.len(),
             sessions: named(&by(Dim::Session)?).len(),
             projects: named(&by(Dim::Project)?).len(),
+            unpriced_models,
             store_mb: self.size() / 1_000_000,
             models,
         })
@@ -143,6 +145,17 @@ fn named(report: &Report) -> BTreeSet<String> {
     names.map(|name| name.id.clone()).collect()
 }
 
+/// How many models that something was used of on that day had no price, where one model
+/// by several names is one. Of a request that has no model nothing can be said.
+fn unpriced_models(report: &Report) -> usize {
+    let names = report.rows.iter().filter(|row| row.usage.unpriced > 0);
+    let names = names.filter_map(|row| row.by.first()?.as_ref());
+    // Never `<synthetic>`, which is not a model (correctness rule 2).
+    let names = names.filter(|name| name.id != "<synthetic>");
+    let names = names.map(|name| claude_name(&name.id).unwrap_or_else(|| name.id.clone()));
+    names.collect::<BTreeSet<_>>().len()
+}
+
 /// For a command, which has no store open.
 pub fn of_store(here: &Locations, day: Day) -> Option<Daily> {
     if !SqliteStore::is_in(&here.data) {
@@ -150,4 +163,52 @@ pub fn of_store(here: &Locations, day: Day) -> Option<Daily> {
     }
     let store = Arc::new(SqliteStore::open(&here.data).ok()?);
     Asked::new(store)?.day(day)
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_domain::{RequestId, Zone};
+    use pacer_engine::Rules;
+    use pacer_ports::testing::{MemoryStore, request};
+    use pacer_ports::{Batch, Store, WriterRole};
+
+    use super::*;
+
+    /// As Pacer 0.9 counts `data.unpriced_model`: each model without a price, once, by the
+    /// name the list would give it, and any model, not only a versioned Claude's.
+    #[test]
+    fn the_day_counts_the_models_that_have_no_price() {
+        let day = Day(20_900);
+        let at = day.0 * 86_400_000 + 3_600_000;
+        let store = MemoryStore::default();
+        let rules = Rules::new(&pacer_engine::price_list(None).0);
+        let models = [
+            "claude-opus-5-5", // priced
+            "claude-opus-9-9",
+            "claude-opus-9-9[1m]", // the same model
+            "claude-opus-9-9-20261221",
+            "acme-private-model-7", // not a Claude, and counted: nothing of it is told
+            "<synthetic>",
+        ];
+        for (number, model) in models.iter().enumerate() {
+            let id = RequestId::new(format!("r{number}"), None);
+            let mut request = request(at + number as i64, id, 10);
+            request.model = Some(pacer_domain::ModelId::new(*model));
+            let batch = Batch {
+                facts: vec![request.into()],
+                ..Batch::default()
+            };
+            let mut ledger = store.writer(WriterRole::Command).unwrap();
+            ledger.apply(batch, &rules).unwrap();
+        }
+        let question = Question {
+            days: Some((day, day)),
+            grain: Grain::Whole,
+            zone: Zone::utc(),
+            by: vec![Dim::Model],
+            only: vec![],
+        };
+        let report = usage(&store, &question).unwrap();
+        assert_eq!(unpriced_models(&report), 2);
+    }
 }

@@ -247,3 +247,11 @@ fn put(hash: &mut Sha256, timeline: &Timeline, regional: bool) {
         }
     }
 }
+
+/// One of Anthropic's models by the name every spelling of it comes to: `claude-opus-5-6`
+/// for `claude-opus-5-6[1m]`, a dated id, a Bedrock or a Vertex one. `None` for a name that
+/// is not a Claude's, such as a gateway's own.
+pub fn claude_name(name: &str) -> Option<String> {
+    let offer = Offer::parse(name);
+    (offer.cloud != Cloud::Other && offer.model.starts_with("claude-")).then_some(offer.model)
+}

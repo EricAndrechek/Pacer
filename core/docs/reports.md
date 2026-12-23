@@ -66,7 +66,9 @@ the computer's. Turning usage data off deletes it, and the next one is another.
 ## How often
 
 - It looks once a minute at its own files. That is all that happens on most days.
-- A crash at once, ten a day. A kind of problem once a day. A day's use once a day, for the last
+- A crash at once, ten a day. A kind of problem once a day, but for `Model has no price`:
+  once for each model, ever, and only after a price list fetched since the model's first request
+  still lacks it. A day's use once a day, for the last
   whole day, and not in the first ten minutes: whoever turns it off after setup has sent nothing.
   A hundred events and 20 times `pacer feedback` a day. Days are counted in UTC, also across restarts.
 - What was not taken waits: five minutes, then twice as long each time, up to an hour, and as long

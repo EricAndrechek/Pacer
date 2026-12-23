@@ -166,6 +166,7 @@ made for this alone.
 | `Taking in what is new is slow` | once a day | more than a minute, but for the first time; seconds as a power of two |
 | `An update failed` | once a day | which step (one of ten words), what was being done, the status or the system's code. Not when the server could not be reached |
 | `A forecast went wrong` | once a day; a panic in working out a forecast, which the daemon catches (whoever asked hears that it failed), so not a crash | which step (`ask`, `work`), the place in our code (file and line). Never what the panic says |
+| `Model has no price` | once for each model, ever (a Mac keeps up to 100), and only after a fresh fetch of the price list that began after the model's first unpriced request still lacks it (200; a fetch that failed, or a request made after the fetch began, waits for the next, which runs hourly while a request of the last two days has no price). The same sentence and fingerprint `["unpriced-model", <model>]` as Pacer 0.9, so a model is one Sentry issue for both | `model`, the canonical versioned Claude id (`claude-sonnet-5-6` for `claude-sonnet-5-6[1m]` or a dated, Bedrock or Vertex spelling). Never an alias without a version (`claude-sonnet-acme-prod`), another backend's name or `<synthetic>`. Nothing new leaves: 0.9 sends this today ("Unpriced models" above) |
 | what somebody says with `pacer feedback` | within a minute, 20 a day; as user feedback, not an error | their text as they wrote it, but for what `scrub` takes out (emails, home folders, keys, ids), at most 4,096 characters, and `last_verdict`: what their last `pacer gate` said (`go`, `paused`, `unknown`). Not with `--local` or `PACER_FEEDBACK=local`. The program in Pacer.app sends nothing itself: it marks the line in `feedback.jsonl`, and the app sends it under its own toggle |
 
 ### Usage data (PostHog)
@@ -183,6 +184,7 @@ Once a day, for the last whole day by the computer's clock.
 | `accounts`, `sessions`, `projects` | how many were used: exact up to 10, then bands |
 | `requests`, `tokens_*`, `cost_usd`, `requests_without_price` | as they are, by kind of token; the cost to the cent |
 | `models`, `store_mb` | how many models; the store's size as a power of two |
+| `unpriced_models` | how many models of that day had requests with no price, each once whatever its spellings, any model and not only a versioned Claude's, and not `<synthetic>`: Pacer 0.9's `data.unpriced_model` (which counts each model that turns up unpriced), as a day's number. Exact; no name is sent |
 | `commands` | how often each ran, by exit code |
 | `pauses` | how often `pacer gate` said to pause, and how those that were waited for ended (`reset`, `fell`, `accepted`, `switched`, `too-far`, `unconfirmed`, `unread`) |
 | `daemon_starts` | |
