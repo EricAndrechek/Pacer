@@ -62,6 +62,9 @@ struct Shared {
     told: Box<dyn Fn() + Send + Sync>,
     say: Box<dyn Fn(&str) + Send + Sync>,
     kinds: Mutex<BTreeMap<String, Kept>>,
+    /// Of each kind, what it was last asked to be worked out of, until that is done: so that
+    /// many who ask while it takes long make no more work.
+    sent: Mutex<BTreeMap<String, (Revision, bool)>>,
     /// How often a history was worked out from the beginning.
     built: AtomicUsize,
 }
@@ -115,6 +118,7 @@ impl Foresight {
                 told,
                 say,
                 kinds: Mutex::default(),
+                sent: Mutex::default(),
                 built: AtomicUsize::new(0),
             }),
             work: Mutex::default(),
@@ -123,6 +127,13 @@ impl Foresight {
 
     /// Has `kind` worked out again. Several of one kind that wait are one.
     fn queue(&self, kind: &Kind, of: Revision, zone: &Zone, again: bool) {
+        let mut sent = lock(&self.shared.sent);
+        let was = sent.get(&kind.name);
+        if was.is_some_and(|(was, was_again)| *was == of && (*was_again || !again)) {
+            return;
+        }
+        sent.insert(kind.name.clone(), (of, again));
+        drop(sent);
         let job = Job {
             kind: kind.clone(),
             of,
@@ -194,9 +205,9 @@ impl Forecasts for Foresight {
                 return Outlook::Unsaid(Unsaid::Building);
             };
             let (place, history) = (kept.places[at], kept.history.as_ref());
-            let said = place.zip(history).and_then(|(place, history)| {
-                history.forecast(&series, place, zone, now)
-            });
+            let said = place
+                .zip(history)
+                .and_then(|(place, history)| history.forecast(&series, place, zone, now));
             match said {
                 Some(said) => outlook(said),
                 None => Outlook::Unsaid(why_not(kept.newest[at], now)),
@@ -276,15 +287,21 @@ fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
             continue;
         };
         let kept = lock(&shared.kinds);
-        let is_done = kept.get(&name).is_some_and(|it| {
-            !job.again && it.of == job.of && it.holders == job.kind.accounts
-        });
+        let is_done = kept
+            .get(&name)
+            .is_some_and(|it| !job.again && it.of == job.of && it.holders == job.kind.accounts);
         drop(kept);
+        let took = Stopwatch::start();
+        let done = !is_done && take_in(shared, &job);
+        // Whoever asks from now on has it worked out again, if it is not so.
+        let mut sent = lock(&shared.sent);
+        if sent.get(&name).is_some_and(|(of, _)| *of == job.of) {
+            sent.remove(&name);
+        }
+        drop(sent);
         if is_done {
             continue;
         }
-        let took = Stopwatch::start();
-        let done = take_in(shared, &job);
         rested.insert(name, watch.time() + took.time() * RESTING);
         if done {
             (shared.told)();

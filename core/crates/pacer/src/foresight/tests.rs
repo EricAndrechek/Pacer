@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
-use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
 use pacer_daemon::answers::Answers;
@@ -37,7 +37,9 @@ fn window(account: &str, resets: i64, top: f64, until: i64) -> Vec<LimitReading>
     let times = times.take_while(|at| *at <= until);
     #[allow(clippy::cast_precision_loss)]
     let level = |at: i64| top * (at - start) as f64 / LENGTH as f64;
-    times.map(|at| reading(account, at, level(at), resets)).collect()
+    times
+        .map(|at| reading(account, at, level(at), resets))
+        .collect()
 }
 
 /// So many windows that are over, each a little fuller than the one before, and the one that
@@ -164,11 +166,23 @@ fn what_takes_long_is_worked_out_where_nobody_waits() {
     let acme = said(&outlooks[0]);
     let globex = said(&outlooks[1]);
     assert_eq!(acme.resets, UtcMs(OPEN));
-    assert!(!acme.rule.is_empty() && !acme.rule.contains(' '), "{}", acme.rule);
-    assert!(acme.percent >= 40.0 && globex.percent >= 40.0, "{outlooks:?}");
+    assert!(
+        !acme.rule.is_empty() && !acme.rule.contains(' '),
+        "{}",
+        acme.rule
+    );
+    assert!(
+        acme.percent >= 40.0 && globex.percent >= 40.0,
+        "{outlooks:?}"
+    );
     // As the forecast of the same series says.
     let series = |account| Series::of(&lock(&world.readings)[&limit(account)]).unwrap();
-    let alone = forecast(&series("acme"), &[series("globex")], &Zone::utc(), UtcMs(NOW));
+    let alone = forecast(
+        &series("acme"),
+        &[series("globex")],
+        &Zone::utc(),
+        UtcMs(NOW),
+    );
     assert_eq!(alone.unwrap().at_reset, acme.percent);
     assert_eq!(world.built(), 1);
 
@@ -199,7 +213,10 @@ fn what_is_read_since_is_taken_on_and_meanwhile_what_there_was_is_said() {
     world.put("acme", readings);
     assert_eq!(world.ask(&acme, 2, NOW), [Outlook::Said(before.clone())]);
     let after = said(&world.worked_out(&acme, 2)[0]).clone();
-    assert!(after.percent >= 70.0 && after.percent > before.percent, "{after:?}");
+    assert!(
+        after.percent >= 70.0 && after.percent > before.percent,
+        "{after:?}"
+    );
     // Taken on, and not worked out anew.
     assert_eq!(world.built(), 1);
     assert!(world.told.try_recv().is_err());
@@ -221,10 +238,18 @@ fn an_account_new_to_a_kind_has_it_worked_out_again() {
     let meanwhile = world.ask(&both, 2, NOW);
     assert_eq!(meanwhile, [BUILDING, Outlook::Said(alone)]);
     let outlooks = world.worked_out(&both, 2);
-    assert!(outlooks.iter().all(|it| matches!(it, Outlook::Said(_))), "{outlooks:?}");
+    assert!(
+        outlooks.iter().all(|it| matches!(it, Outlook::Said(_))),
+        "{outlooks:?}"
+    );
     assert_eq!(world.built(), 2);
     let series = |account| Series::of(&lock(&world.readings)[&limit(account)]).unwrap();
-    let with = forecast(&series("globex"), &[series("acme")], &Zone::utc(), UtcMs(NOW));
+    let with = forecast(
+        &series("globex"),
+        &[series("acme")],
+        &Zone::utc(),
+        UtcMs(NOW),
+    );
     assert_eq!(said(&outlooks[0]).percent, with.unwrap().at_reset);
 
     // And one that goes is as one that has a window no more.
@@ -243,7 +268,10 @@ fn a_clock_set_back_has_it_worked_out_again() {
     world.ask(&acme, 1, NOW);
     world.worked_out(&acme, 1);
     // A little: the ask that read the clock before it was taken on.
-    assert!(matches!(world.ask(&acme, 1, NOW - 1000)[0], Outlook::Said(_)));
+    assert!(matches!(
+        world.ask(&acme, 1, NOW - 1000)[0],
+        Outlook::Said(_)
+    ));
     let back = NOW - 2 * HOUR;
     world.clock.set(UtcMs(back));
     assert_eq!(world.ask(&acme, 1, back), [BUILDING]);
@@ -296,7 +324,11 @@ fn the_route_answers_from_the_forecasts_of_a_store() {
     let store = MemoryStore::with_id(WriterId::new("w1"));
     let mut facts: Vec<Fact> = vec![];
     for (account, over) in [("acme", 8), ("globex", 6)] {
-        facts.extend(history(account, over, OPEN, NOW).into_iter().map(Fact::Limit));
+        facts.extend(
+            history(account, over, OPEN, NOW)
+                .into_iter()
+                .map(Fact::Limit),
+        );
     }
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     let batch = Batch {
@@ -347,7 +379,10 @@ fn the_route_answers_from_the_forecasts_of_a_store() {
         assert_eq!(forecast["account"], account, "{answer}");
         assert_eq!(forecast["window"], "hours");
         assert_eq!(forecast["resetsAt"], "2026-03-07T14:30:00Z");
-        assert!(forecast["atResetPercent"].as_f64().unwrap() >= 40.0, "{answer}");
+        assert!(
+            forecast["atResetPercent"].as_f64().unwrap() >= 40.0,
+            "{answer}"
+        );
         assert!(forecast["rule"].is_string() && forecast.get("why").is_none());
     }
     let globex = ask("/v1/limits/forecast?account=glob");

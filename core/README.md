@@ -6,13 +6,13 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | Crate | Owns |
 | --- | --- |
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), [what people set up](docs/settings.md), the pure rules: which copy wins, whose request it was, cycles, days |
-| `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching); with the `testing` feature, an in-memory version of each and the tests every store must pass |
+| `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching, forecasts); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
 | `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one |
 | `crates/import-mac` | taking in what the Mac app's old store knows, once, and the check that all of it arrived ([the rules](docs/import-mac.md)) |
 | `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, showing a notice, and what git says about a folder |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
-| `crates/forecast` | where a limit will stand at its reset, from what this person's limits did before: a pure function of facts and the clock, which nothing shows yet. `pacer forecast-replay`, in no help, scores it on a store |
+| `crates/forecast` | where a limit will stand at its reset, from what this person's limits did before: a pure function of facts and the clock. The daemon answers it at [`/v1/limits/forecast`](docs/api.md#v1limitsforecastaccount), which nothing shows yet. `pacer forecast-replay`, in no help, scores it on a store |
 | `crates/alerts` | what there is to tell somebody: facts and [settings](docs/settings.md#alerts) go in, notices come out, and what was said is said once |
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them, and of the file that its [widgets](docs/widget-file.md) are drawn from |
 | `crates/daemon` | taking in what is new as it comes, also what Claude Code sends of itself ([telemetry](docs/telemetry.md)), answering the API, and having alerts shown |

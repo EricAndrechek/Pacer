@@ -495,13 +495,31 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
     // for, and what a source only numbers with what another names.
     let asked = set.asked();
     let limits = store.revision().unwrap();
-    assert!(asked.iter().all(|it| it.limits == limits && it.now == UtcMs(NOW)));
-    let week = asked.iter().find(|it| it.kind.name == "agent-a|week").unwrap();
-    let holders: Vec<_> = week.kind.accounts.iter().map(|it| it.account.clone()).collect();
+    assert!(
+        asked
+            .iter()
+            .all(|it| it.limits == limits && it.now == UtcMs(NOW))
+    );
+    let week = asked
+        .iter()
+        .find(|it| it.kind.name == "agent-a|week")
+        .unwrap();
+    let holders: Vec<_> = week
+        .kind
+        .accounts
+        .iter()
+        .map(|it| it.account.clone())
+        .collect();
     let account = |name: &str| Some(AccountId::new(format!("maker/{name}")));
-    assert_eq!(holders, [account("acme"), account("globex"), account("initech")]);
+    assert_eq!(
+        holders,
+        [account("acme"), account("globex"), account("initech")]
+    );
     assert_eq!(week.asked, [1, 0]);
-    let model = asked.iter().find(|it| it.kind.name.contains("Saga")).unwrap();
+    let model = asked
+        .iter()
+        .find(|it| it.kind.name.contains("Saga"))
+        .unwrap();
     assert_eq!(model.kind.accounts.len(), 1);
     assert_eq!(model.kind.accounts[0].limits.len(), 2);
     assert!(!asked.iter().any(|it| it.kind.name.contains("team")));
@@ -518,7 +536,11 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
             }
         }),
     );
-    set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(Unsaid::Early));
+    set.set(
+        "agent-a|week",
+        Some("maker/globex"),
+        Outlook::Unsaid(Unsaid::Early),
+    );
     let all = of(None);
     assert_eq!(all["forecasts"][0]["why"], "early");
     assert_eq!(all["forecasts"][1]["why"], "building");

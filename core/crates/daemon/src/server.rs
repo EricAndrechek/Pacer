@@ -321,8 +321,7 @@ fn changes(
             changes.topics.push(Changed::Settings);
         }
         let foreseen = times.forecasts != told.forecasts;
-        if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits)
-        {
+        if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits) {
             changes.topics.push(Changed::Limits);
         }
         if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {

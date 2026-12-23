@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pacer_domain::{
-    AccountId, Cost, FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request,
-    SourceId, TokenTotals, UtcMs, WriterId, Zone,
+    AccountId, Cost, FolderObservation, ModelId, NanoUsd, ProjectId, ProviderId, Request, SourceId,
+    TokenTotals, UtcMs, WriterId, Zone,
 };
 
 use super::lock;

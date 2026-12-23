@@ -45,7 +45,10 @@ impl Answers<'_> {
                     continue;
                 };
                 let account = reading.account.as_ref();
-                let holder = kind.accounts.iter().position(|it| it.account.as_ref() == account);
+                let holder = kind
+                    .accounts
+                    .iter()
+                    .position(|it| it.account.as_ref() == account);
                 if let Some(holder) = holder {
                     asked.entry(key).or_default().push((row, holder));
                 }
@@ -64,8 +67,10 @@ impl Answers<'_> {
     /// Every limit there ever was, by its provider and the identity that `/v1/limits` has for
     /// it: of each account, those that are one.
     fn kinds(&self, now: &[LimitNow]) -> StoreResult<BTreeMap<(ProviderId, String), Kind>> {
-        let mut all: BTreeMap<(ProviderId, String), BTreeMap<Option<AccountId>, BTreeSet<LimitId>>> =
-            BTreeMap::new();
+        let mut all: BTreeMap<
+            (ProviderId, String),
+            BTreeMap<Option<AccountId>, BTreeSet<LimitId>>,
+        > = BTreeMap::new();
         let ever = self.store.latest_limits(None, self.now)?.value;
         let shown = now.iter().map(|it| &it.reading);
         for reading in ever.iter().chain(shown) {
@@ -98,7 +103,11 @@ impl Answers<'_> {
 /// What `/v1/limits` says of it now, and nothing of where it ends.
 fn row(limit: &LimitNow) -> ForecastOfOne {
     ForecastOfOne {
-        account: limit.reading.account.as_ref().map(|id| public_id(id).to_owned()),
+        account: limit
+            .reading
+            .account
+            .as_ref()
+            .map(|id| public_id(id).to_owned()),
         window: limit.reading.identity(),
         used_percent: limit.window.percent,
         resets_at: limit.reading.resets.map(Moment),
@@ -109,7 +118,9 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
 fn say(row: &mut ForecastOfOne, outlook: Outlook, limit: &LimitNow) {
     match outlook {
         // Of a window that is over by now: what was read since is still being taken in.
-        Outlook::Said(said) if !same_cycle(limit.reading.resets, said.resets, limit.window.length_ms) => {
+        Outlook::Said(said)
+            if !same_cycle(limit.reading.resets, said.resets, limit.window.length_ms) =>
+        {
             row.why = Some(Unsaid::Building.word());
         }
         Outlook::Said(said) => {

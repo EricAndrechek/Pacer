@@ -12,6 +12,8 @@ use crate::hub::Parts;
 use crate::testing;
 use crate::token::TokenFile;
 
+type Tell = Box<dyn Fn() + Send + Sync>;
+
 /// What a connection was told, as it was.
 struct Told(Sender<Vec<u8>>);
 
@@ -60,7 +62,7 @@ fn whoever_follows_changes_hears_of_limits_once_a_forecast_is_worked_out() {
         switcher: Box::new(Switcher::default),
         say: Box::new(|_| {}),
     });
-    let worked_out: Arc<Mutex<Option<Box<dyn Fn() + Send + Sync>>>> = Arc::default();
+    let worked_out: Arc<Mutex<Option<Tell>>> = Arc::default();
     let keep = Arc::clone(&worked_out);
     hub.forecast_with(|told| {
         *keep.lock().unwrap() = Some(told);

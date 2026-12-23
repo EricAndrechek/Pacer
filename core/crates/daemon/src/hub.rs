@@ -13,9 +13,7 @@ use pacer_api::{
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
-use pacer_ports::{
-    Clock, Forecasts, Revision, Store, StoreError, StoreResult, Topic, WriterRole,
-};
+use pacer_ports::{Clock, Forecasts, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
 use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
