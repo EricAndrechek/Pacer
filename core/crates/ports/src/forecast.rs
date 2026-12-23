@@ -63,6 +63,8 @@ pub struct AtReset {
     /// The rule that said it, in a word of the implementation's (`average-pace`). Which rule
     /// is chosen, and how, is the implementation's too.
     pub rule: String,
+    /// Why `percent` is not to be shown, where its record says so: [`Unsaid::NoBetterThanPace`].
+    pub withheld: Option<Unsaid>,
 }
 
 /// Why nothing is said.
@@ -81,6 +83,9 @@ pub enum Unsaid {
     NoReset,
     /// Working it out went wrong. It is tried again once the limits change.
     Failed,
+    /// What it says missed no less than the average pace near this share of a window so far,
+    /// which a pace line shows already.
+    NoBetterThanPace,
 }
 
 impl Unsaid {
@@ -93,6 +98,7 @@ impl Unsaid {
             Self::FirstWindow => "firstWindow",
             Self::NoReset => "noReset",
             Self::Failed => "failed",
+            Self::NoBetterThanPace => "noBetterThanPace",
         }
     }
 }

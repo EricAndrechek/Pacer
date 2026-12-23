@@ -10,6 +10,7 @@ use std::collections::{HashMap, VecDeque};
 
 use pacer_domain::{UtcMs, Zone};
 
+use crate::claims::Tally;
 use crate::rules::{self, Answer, Now, Rule};
 use crate::windows::{Series, Window};
 use crate::{
@@ -113,6 +114,8 @@ pub(crate) struct Table {
     last_window: Vec<Vec<Record>>,
     /// Every rule's misses, by limit and by the moment of the grid.
     misses: Vec<Vec<Decayed>>,
+    /// How many moments' worth, the same way.
+    tallies: Vec<Vec<Tally>>,
     /// By rule: how much of its earlier misses its range holds, as it stands now.
     levels: [f64; Rule::ALL.len()],
     /// How many past moments the answers weighed, for a test that this grows as history does
@@ -131,6 +134,7 @@ impl Table {
             by_moment: vec![VecDeque::new(); GRID],
             last_window: vec![vec![]; series],
             misses: vec![vec![Decayed::default(); GRID]; series],
+            tallies: vec![vec![Tally::default(); GRID]; series],
             levels: [RANGE_HOLDS; Rule::ALL.len()],
             #[cfg(test)]
             weighed: Counted::default(),
@@ -190,6 +194,11 @@ impl Table {
         &self.misses[series][nth]
     }
 
+    /// How many moments' worth there are at one moment of the grid, of one limit.
+    pub fn tally_at(&self, series: usize, nth: usize) -> &Tally {
+        &self.tallies[series][nth]
+    }
+
     /// How much of a rule's earlier misses its range is to hold now: four in five at first,
     /// then more after each moment it did not hold, and less after each that it did, by
     /// [`RANGE_GAIN`] of how far that was from four in five. So four in five of the moments
@@ -213,7 +222,7 @@ impl Table {
             + records * size_of::<Record>()
             + ends * size_of::<f64>()
             + self.counts.len() * size_of::<u32>()
-            + self.misses.len() * GRID * size_of::<Decayed>()
+            + self.misses.len() * GRID * (size_of::<Decayed>() + size_of::<Tally>())
     }
 
     /// Of the moments, those that are scored: not those before a fall, as the level then
@@ -263,6 +272,7 @@ impl Table {
             }
             window.push(record);
             self.misses[series][one.grid].add(nth, &values.map(|value| (value - last).abs()));
+            self.tallies[series][one.grid].add(nth);
         }
         if !window.is_empty() {
             self.last_window[series] = window;

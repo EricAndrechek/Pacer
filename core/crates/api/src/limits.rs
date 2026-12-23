@@ -103,7 +103,8 @@ pub struct ForecastOfOne {
     /// Which rule said it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
-    /// Why nothing is said, where nothing is: `building`, `notRead`, `early`, `firstWindow`.
+    /// Why nothing is said, where nothing is: `building`, `notRead`, `early`, `firstWindow`,
+    /// `noBetterThanPace`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
 }

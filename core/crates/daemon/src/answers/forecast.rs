@@ -126,6 +126,8 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
 /// As the forecaster says it: of the window open now, and never under what is used, also once
 /// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
 /// the nearest tenth of what is a little over it is under it.
+///
+/// Nor is it given where its record says it is not to be shown.
 fn say(row: &mut ForecastOfOne, outlook: Outlook) {
     // The least tenth that is not under what is used.
     let least = {
@@ -137,6 +139,10 @@ fn say(row: &mut ForecastOfOne, outlook: Outlook) {
     let shown = |percent: f64| tenth(percent).max(least);
     match outlook {
         Outlook::Said(said) => {
+            if let Some(why) = said.withheld {
+                row.why = Some(why.word());
+                return;
+            }
             // The engine's range is the narrowest span of past misses, which skewed misses
             // leave without a miss of nothing: the point is then outside it. The API says
             // the point is between the two, so the range grows to take it in.
@@ -155,7 +161,7 @@ fn say(row: &mut ForecastOfOne, outlook: Outlook) {
 #[cfg(test)]
 mod tests {
     use pacer_domain::UtcMs;
-    use pacer_ports::AtReset;
+    use pacer_ports::{AtReset, Unsaid};
 
     use super::*;
 
@@ -181,6 +187,7 @@ mod tests {
                 resets: UtcMs(0),
                 range: Some(range),
                 rule: "average-pace".into(),
+                withheld: None,
             });
             say(&mut row, outlook);
             let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
@@ -209,6 +216,7 @@ mod tests {
                 resets: UtcMs(0),
                 range: Some(range),
                 rule: "average-pace".into(),
+                withheld: None,
             });
             say(&mut row, outlook);
             let (low, at, high) = (row.low_percent, row.at_reset_percent, row.high_percent);
@@ -217,5 +225,26 @@ mod tests {
                 "{said} in {range:?}: {low:?} {at:?} {high:?}"
             );
         }
+    }
+
+    /// What its record says not to show is not shown, nor its range or rule.
+    #[test]
+    fn what_is_withheld_is_not_shown() {
+        let mut row = ForecastOfOne {
+            used_percent: 50.0,
+            ..ForecastOfOne::default()
+        };
+        let outlook = Outlook::Said(AtReset {
+            percent: 70.0,
+            resets: UtcMs(3_600_000),
+            range: Some((65.0, 70.0)),
+            rule: "past-recent-pace".into(),
+            withheld: Some(Unsaid::NoBetterThanPace),
+        });
+        say(&mut row, outlook);
+        let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
+        assert_eq!(shown, (None, None, None));
+        assert!(row.rule.is_none());
+        assert_eq!(row.why, Some("noBetterThanPace"));
     }
 }

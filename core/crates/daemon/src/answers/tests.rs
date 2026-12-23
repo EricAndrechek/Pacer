@@ -423,6 +423,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
             resets: UtcMs(open + 412),
             range,
             rule: "past-recent-pace".into(),
+            withheld: None,
         })
     };
     set.set(
@@ -515,6 +516,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         (Unsaid::Early, "early"),
         (Unsaid::NoReset, "noReset"),
         (Unsaid::Failed, "failed"),
+        (Unsaid::NoBetterThanPace, "noBetterThanPace"),
     ] {
         set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(why));
         let all = of(None);

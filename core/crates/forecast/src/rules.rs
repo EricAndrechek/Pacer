@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 
 use pacer_domain::{UtcMs, Zone};
 
+use crate::claims;
 use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
@@ -152,6 +153,8 @@ pub struct Answer {
     /// most, so wide that four in five of its moments so far were within it: once there are
     /// enough of them. By [`Rule::index`].
     pub ranges: [Option<(f64, f64)>; Rule::ALL.len()],
+    /// How what it says did so far near this share of the window, against the average pace.
+    pub score: claims::Score,
 }
 
 impl Answer {
@@ -190,6 +193,7 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
     let all: u32 = (0..table.series()).map(|it| table.count(it)).sum();
     Answer {
         ranges: ranges(table, now, &values),
+        score: claims::score(table, series, now),
         values,
         day_one,
         own_windows,

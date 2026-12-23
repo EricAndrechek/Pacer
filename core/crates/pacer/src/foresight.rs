@@ -48,7 +48,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
-use pacer_forecast::{Forecast, History, Series};
+use pacer_forecast::{Forecast, History, Series, Withheld};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
     Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Readings, Revision, StoreError,
@@ -632,6 +632,9 @@ fn outlook(said: Forecast) -> Outlook {
         resets: said.resets,
         range: said.range,
         rule: word(said.by.name()),
+        withheld: said.withheld.map(|why| match why {
+            Withheld::NoBetterThanPace => Unsaid::NoBetterThanPace,
+        }),
     })
 }
 
