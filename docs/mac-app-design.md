@@ -129,7 +129,8 @@ Project colors have no picker (owner: colors that nobody has to look after;
 They were Swift in 0.9, and went with its views. They come back written in Rust, in the core, for
 every system, each with a view made for what it answers, in the order the owner chose (2026-12-23):
 where a limit will be at its reset first, then today's cost by midnight; the month's outlook only if
-it is missed; no model comparison and no "is today normal". A forecast is shown only where it did
+it is missed; no "is today normal". The model comparison came back on his word for parity with 0.9
+(2026-12-23), below. A forecast is shown only where it did
 better than the plain pace on the person's own history, and "may hit the limit" only where that
 claim was right at least two times in three, always as "may", and without a clock time for a week.
 
@@ -142,7 +143,16 @@ claim was right at least two times in three, always as "may", and without a cloc
   even pace stays as it has always been drawn, solid and blue. In the menu, after the reset it
   names: "· ≈67% by then", or in red "· 5-hour may hit limit in 45 min" (`MenuBlock.ahead`). A
   limit not read any more, or full already, has none; a forecast of a full limit that the daemon
-  does not back as a claim is shown nowhere. What was learned is in
+  does not back as a claim is shown nowhere.
+- **Every way of saying it** (`/v1/limits/forecast/compare`): a click on the chip opens 0.9's
+  "Compare models" sheet (`ForecastCompareView`, `ForecastComparison`). The card's line, each drawn
+  model dashed from now to where it has the limit at the reset in its identity colour, the
+  dashboard's on top and stronger; below, every model in one list, best first, those without a
+  record last, each with its number at the reset, its range and how far it was typically off at this
+  point of a window. A click on a row draws or hides its line, ten at most; it opens with the
+  dashboard's and the best three. Its whole job is the uncertainty, so the ranges stand there
+  directly. 0.9's "Well behind" fold is not there: the daemon gives no such verdict, and eight rows
+  need none. A row says instead where a model beat the average pace. What was learned is in
 [`research/intelligence-engine.md`](research/intelligence-engine.md),
 [`research/forecast-ensemble.md`](research/forecast-ensemble.md),
 [`research/predictions-redesign.md`](research/predictions-redesign.md) and

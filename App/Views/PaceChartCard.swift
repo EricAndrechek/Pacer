@@ -17,6 +17,8 @@ struct PaceChartCard: View {
     @State private var lines = PaceLines()
     @State private var used = Answer<AccountsUsed>()
     @State private var past = Answer<PastCycles>()
+    /// A click on a limit's forecast chip.
+    var onForecast: ((PaceCard.Limit) -> Void)? = nil
 
     var body: some View {
         let shown = card.value
@@ -31,7 +33,7 @@ struct PaceChartCard: View {
                     }
                 } cell: { limit, arrangement in
                     PaceColumn(limit: limit, owner: Self.owner(of: limit, in: shown, arrangement),
-                               past: cycles?.byLimit[limit.id])
+                               past: cycles?.byLimit[limit.id], onForecast: onForecast.map { open in { open(limit) } })
                 }
                 .modifier(RememberedHeight(scope: shown.scope))
             } else if shown != nil {

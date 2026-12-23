@@ -24,12 +24,17 @@ enum PacerModalDestination: Hashable, Identifiable {
     case project(id: String, name: String, range: TimeRange)
     /// With the name of its project, which the page has and which stands in the title at once.
     case session(id: String, project: String)
+    /// Every way of saying where a limit ends at its reset, beside the one the dashboard shows:
+    /// 0.9's "Compare models", opened from the limit's forecast chip. `account` is nil where nobody
+    /// knows whose the limit is.
+    case projection(account: String?, window: String)
 
     var id: String {
         switch self {
         case .day(let day): "day:\(day)"
         case .project(let id, _, _): "project:\(id)"
         case .session(let id, _): "session:\(id)"
+        case .projection(let account, let window): "projection:\(account ?? "")|\(window)"
         }
     }
 
@@ -39,6 +44,7 @@ enum PacerModalDestination: Hashable, Identifiable {
         case .day: .day
         case .project: .project
         case .session: .session
+        case .projection: .projection
         }
     }
 }
@@ -117,6 +123,7 @@ private struct PacerModalRouter: View {
         case .day(let day): DayDetailView(day: day)
         case .project(let id, let name, let range): ProjectDetailView(id: id, name: name, range: range)
         case .session(let id, let project): SessionDetailView(id: id, project: project)
+        case .projection(let account, let window): ForecastCompareView(account: account, window: window)
         }
     }
 }
