@@ -52,8 +52,20 @@ pub fn has_switch_on(_here: &Locations) -> bool {
     false
 }
 
-pub fn turn_off(_here: &Locations) -> io::Result<()> {
+pub fn turn_off(_here: &Locations) -> Result<(), Failure> {
     Ok(())
+}
+
+/// The settings say what they say, and nothing reads them here.
+#[derive(Debug, Default)]
+pub struct Told;
+
+pub fn follow_store(
+    _here: &Locations,
+    _store: &dyn pacer_ports::Store,
+    _told: &mut Told,
+    _set: pacer_daemon::Set<'_>,
+) {
 }
 
 /// What another build has left is not known here.

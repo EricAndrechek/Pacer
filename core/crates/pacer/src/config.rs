@@ -14,11 +14,11 @@ use pacer_domain::settings::SettingName;
 use pacer_platform_native::SystemClock;
 use serde_json::{Map, Value};
 
-use crate::Failure;
 use crate::args::misused;
 use crate::open::Pacer;
 use crate::projects::{known, one_called, with_projects};
 use crate::usage::plain;
+use crate::{Failure, settings_file};
 use port::Token;
 
 const HELP: &str = "\
@@ -29,6 +29,7 @@ pacer config [--json]: everything that is set, and what holds where nothing is.
   set NAME FIELD=VALUE ...
                        sets only these fields; `FIELD=` takes one out
   unset NAME           takes back what was set
+  path                 where the settings file is, which has all that is set
   token                whether there is a token for the API's port
   token make           makes one
   token set            sets the one that comes in, as from `< FILE`
@@ -47,6 +48,11 @@ VALUE is JSON, or on or off. These are all the names:
   api.port                     on port=7223 address=127.0.0.1
   desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude
                                Desktop with a folder of its own
+  menubar                      icon=rings, what the menu bar shows
+  telemetry.crashes, telemetry.usage, as `pacer telemetry` turns them
+
+What is set is in the settings file too, which you can keep with your dotfiles:
+what you change there is taken in, and a line you take out is unset.
 
 With `api.port` on, other programs can ask Pacer at that address. Without a
 token, whoever can reach it can read what you used, when, in which projects and
@@ -63,6 +69,7 @@ enum Task {
     Get(String),
     Set(String, Vec<String>),
     Unset(String),
+    Path,
     Token(Token),
 }
 
@@ -75,15 +82,24 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let (name, change) = match &task {
         Task::Help | Task::List => {
             let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
+            // First: what was changed in it is what holds.
+            let file = settings_file::follow(&pacer);
             let all = pacer.answers(|answers| answers.settings())?;
             let name = SettingName::ApiPort.word();
             let port = all.settings.iter().find(|it| it.name == name);
             let port = port::port(&pacer, port.and_then(|it| it.value.as_ref()));
-            let all = all.with_port(&port);
+            let all = all.with_port(&port).with_file(file);
             return Ok(if json {
                 to_json(&all) + "\n"
             } else {
                 list(&all)
+            });
+        }
+        Task::Path => {
+            let path = settings_file::path()?;
+            return Ok(match json {
+                true => to_json(&serde_json::json!({ "path": path })) + "\n",
+                false => format!("{}\n", plain(&path.display().to_string())),
             });
         }
         Task::Token(task) => return port::token(*task, json),
@@ -92,6 +108,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Unset(name) => (name, Some(&vec![])),
     };
     let (pacer, word, about) = named(name)?;
+    if change.is_none() {
+        settings_file::follow(&pacer);
+    }
     let is_new = change.is_some_and(|said| !said.is_empty());
     let value = match change.filter(|_| is_new) {
         Some(said) => Some(value(
@@ -255,6 +274,16 @@ fn list(all: &Settings) -> String {
     for setting in rest {
         out += &line(setting);
     }
+    if let Some(file) = &all.file {
+        let _ = write!(
+            out,
+            "\nAll that is set is kept in {} too.\n",
+            plain(&file.path)
+        );
+        for problem in settings_file::problems(file) {
+            let _ = writeln!(out, "    {}", plain(&problem));
+        }
+    }
     out
 }
 
@@ -272,6 +301,7 @@ fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
     let words: Vec<_> = said.iter().map(String::as_str).collect();
     let task = match words[..] {
         [] | ["list"] => Task::List,
+        ["path"] => Task::Path,
         ["get", name] => Task::Get(name.to_owned()),
         ["unset", name] => Task::Unset(name.to_owned()),
         ["token"] => Task::Token(Token::Look),
@@ -288,8 +318,8 @@ fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
         ["set", name, _, ..] => Task::Set(name.to_owned(), said[2..].to_vec()),
         _ => {
             return Err(Failure::misused(
-                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE`, `unset NAME` or \
-                 `token`.",
+                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE`, `unset NAME`, `path` \
+                 or `token`.",
             ));
         }
     };

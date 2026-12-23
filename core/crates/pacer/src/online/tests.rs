@@ -96,6 +96,7 @@ fn the_keychain_is_not_read_until_somebody_turns_it_on() {
         data: "/nonexistent/data".into(),
         usual_data: "/nonexistent/data".into(),
         config: "/nonexistent/config".into(),
+        settings: "/nonexistent/config/pacer/settings.toml".into(),
     };
     let is_mac = cfg!(target_os = "macos");
     for store in [None, Some(&store as &dyn Store)] {

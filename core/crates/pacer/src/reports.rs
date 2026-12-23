@@ -10,6 +10,7 @@ mod command;
 mod day;
 mod hook;
 mod running;
+mod switches;
 #[cfg(feature = "self-update")]
 mod update;
 
@@ -39,6 +40,7 @@ use crate::open::{VERSION, trial};
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
+pub use switches::{Told, follow_store};
 #[cfg(feature = "self-update")]
 pub use update::update_failed;
 

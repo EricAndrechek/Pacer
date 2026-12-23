@@ -317,7 +317,8 @@ fn changes(
         if times.widgets != told.widgets {
             changes.topics.push(Changed::Widgets);
         }
-        if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
+        let is_set_up = times.port != told.port || times.file != told.file;
+        if is_set_up && !changes.topics.contains(&Changed::Settings) {
             changes.topics.push(Changed::Settings);
         }
         let foreseen = times.forecasts != told.forecasts;

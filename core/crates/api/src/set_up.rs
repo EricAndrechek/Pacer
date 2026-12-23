@@ -40,6 +40,35 @@ pub struct Settings {
     pub generated_at: Moment,
     pub revision: u64,
     pub settings: Vec<Setting>,
+    /// Where they are kept in a file too. Absent where none is, as when nobody knows where.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<SettingsFile>,
+}
+
+/// The settings file, `core/docs/settings.md` has it: where it is, and what in it Pacer cannot
+/// use. What it can use holds, and the rest is left in the file as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsFile {
+    pub path: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<FileProblem>,
+    /// Why it cannot be read or written at all, in a sentence.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
+}
+
+/// A line of the file that cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProblem {
+    /// Counted from 1.
+    pub line: u64,
+    /// The setting it would be, as `pacer config` takes its name, where that can be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Why not, in a sentence.
+    pub problem: String,
 }
 
 /// `/v1/settings/<name>/<about>…`
@@ -54,6 +83,11 @@ pub struct OneSetting {
 }
 
 impl Settings {
+    pub fn with_file(mut self, file: Option<SettingsFile>) -> Self {
+        self.file = file;
+        self
+    }
+
     pub fn with_port(mut self, port: &Port) -> Self {
         let mut settings = self.settings.iter_mut();
         if let Some(setting) = settings.find(|it| it.name == PORT) {

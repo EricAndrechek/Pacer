@@ -37,6 +37,7 @@ pacer-store-sqlite.workspace = true
 pacer-update.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml_edit.workspace = true
 
 [dev-dependencies]
 pacer-import-mac = { workspace = true, features = ["testing"] }

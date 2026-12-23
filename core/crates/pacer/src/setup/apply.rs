@@ -88,7 +88,7 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     moment("record");
     // Before there is a service that would tell.
     if plan.telemetry_off.is_some() {
-        reports::turn_off(&here.places).map_err(cannot)?;
+        reports::turn_off(&here.places)?;
         moment("telemetry");
     }
     // Before Claude Code is told to send there.
