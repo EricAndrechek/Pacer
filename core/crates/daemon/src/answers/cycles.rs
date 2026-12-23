@@ -63,7 +63,7 @@ impl Answers<'_> {
 
 /// The identity that `/v1/limits` has for it, if it is still there. What a number is of is the
 /// same for every account, so of one that is gone another's says it.
-fn shown_as(limit: &LimitId, now: &[LimitNow]) -> String {
+pub(super) fn shown_as(limit: &LimitId, now: &[LimitNow]) -> String {
     let identity = limit.identity();
     let is_it = |it: &&LimitNow| it.reading.provider == limit.provider && it.is_also(&identity);
     let is_its = |it: &&LimitNow| is_it(it) && it.reading.account == limit.account;

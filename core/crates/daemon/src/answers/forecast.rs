@@ -1,0 +1,221 @@
+//! Where each limit will likely stand when it resets. Nothing shows it yet.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pacer_api::{ForecastOfOne, LimitForecasts, Moment, public_id, tenth};
+use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId};
+use pacer_engine::limits::LimitNow;
+use pacer_ports::{Ask, Holder, Kind, Outlook, StoreResult};
+
+use super::accounts::in_order;
+use super::cycles::shown_as;
+use super::{Answers, Whose};
+
+impl Answers<'_> {
+    /// `/v1/limits/forecast`: of everybody, unless somebody is asked for. Of each limit of
+    /// `/v1/limits`, from the windows of the same limit of every account there ever was.
+    pub fn limit_forecasts(&self, whose: Option<&Whose>) -> StoreResult<LimitForecasts> {
+        let revision = self.store.revision()?.0;
+        let limits = self.keep.limits(self.store, self.now)?;
+        let known = self.keep.accounts(self.store, self.now)?;
+        let listed = in_order(&known, &(self.switcher)());
+        let place = |account: Option<&AccountId>| {
+            let place = listed.iter().position(|(id, _)| Some(*id) == account);
+            place.unwrap_or(listed.len())
+        };
+        let is_asked_for = |limit: &&LimitNow| match whose {
+            None => true,
+            Some(Whose::Account(whose)) => limit.reading.account.as_ref() == Some(whose),
+            Some(Whose::Nobody) => limit.reading.account.is_none(),
+        };
+        let mut shown: Vec<&LimitNow> = limits.iter().filter(is_asked_for).collect();
+        shown.sort_by_cached_key(|it| (place(it.reading.account.as_ref()), it.reading.identity()));
+        let mut forecasts: Vec<ForecastOfOne> = shown.iter().map(|it| row(it)).collect();
+        if let Some(forecaster) = self.keep.forecasts()
+            && !shown.is_empty()
+        {
+            let kinds = self.kinds(&limits)?;
+            let names: Vec<&str> = kinds.values().map(|kind| kind.name.as_str()).collect();
+            forecaster.kinds_now(&names);
+            let from = self.keep.limits_from(self.store)?;
+            // Of each kind once, for all of its accounts that are asked for.
+            let mut asked: BTreeMap<&(ProviderId, String), Vec<(usize, Ask)>> = BTreeMap::new();
+            for (row, limit) in shown.iter().enumerate() {
+                let reading = &limit.reading;
+                let key = (reading.provider.clone(), reading.identity());
+                let Some((key, kind)) = kinds.get_key_value(&key) else {
+                    continue;
+                };
+                let account = reading.account.as_ref();
+                let holder = kind
+                    .accounts
+                    .iter()
+                    .position(|it| it.account.as_ref() == account);
+                if let Some(holder) = holder {
+                    let ask = Ask {
+                        holder,
+                        percent: limit.window.percent,
+                        resets: reading.resets,
+                        length_ms: limit.window.length_ms,
+                    };
+                    asked.entry(key).or_default().push((row, ask));
+                }
+            }
+            for (key, rows) in asked {
+                let (rows, asks): (Vec<usize>, Vec<Ask>) = rows.into_iter().unzip();
+                let outlooks = forecaster.at_reset(&kinds[key], &asks, from, self.zone, self.now);
+                for (row, outlook) in rows.into_iter().zip(outlooks) {
+                    say(&mut forecasts[row], outlook);
+                }
+            }
+        }
+        Ok(LimitForecasts::new(Moment(self.now), revision, forecasts))
+    }
+
+    /// Every limit there ever was, by its provider and the identity that `/v1/limits` has for
+    /// it: of each account, those that are one.
+    fn kinds(&self, now: &[LimitNow]) -> StoreResult<BTreeMap<(ProviderId, String), Kind>> {
+        let mut all: BTreeMap<
+            (ProviderId, String),
+            BTreeMap<Option<AccountId>, BTreeSet<LimitId>>,
+        > = BTreeMap::new();
+        let ever = self.store.latest_limits(None, self.now)?.value;
+        let shown = now.iter().map(|it| &it.reading);
+        for reading in ever.iter().chain(shown) {
+            // Nothing gives a pool back, so it has no reset to stand at.
+            if reading.scope == LimitScope::Pool {
+                continue;
+            }
+            let limit = reading.limit();
+            let key = (limit.provider.clone(), shown_as(&limit, now));
+            let of = all.entry(key).or_default();
+            of.entry(limit.account.clone()).or_default().insert(limit);
+        }
+        let kinds = all.into_iter().map(|((provider, identity), accounts)| {
+            let kind = Kind {
+                name: format!("{provider}|{identity}"),
+                accounts: accounts
+                    .into_iter()
+                    .map(|(account, limits)| Holder {
+                        account,
+                        limits: limits.into_iter().collect(),
+                    })
+                    .collect(),
+            };
+            ((provider, identity), kind)
+        });
+        Ok(kinds.collect())
+    }
+}
+
+/// What `/v1/limits` says of it now, and nothing of where it ends.
+fn row(limit: &LimitNow) -> ForecastOfOne {
+    ForecastOfOne {
+        account: limit
+            .reading
+            .account
+            .as_ref()
+            .map(|id| public_id(id).to_owned()),
+        window: limit.reading.identity(),
+        used_percent: limit.window.percent,
+        resets_at: limit.reading.resets.map(Moment),
+        ..ForecastOfOne::default()
+    }
+}
+
+/// As the forecaster says it: of the window open now, and never under what is used, also once
+/// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
+/// the nearest tenth of what is a little over it is under it.
+fn say(row: &mut ForecastOfOne, outlook: Outlook) {
+    // The least tenth that is not under what is used.
+    let least = {
+        let used = row.used_percent;
+        let near = tenth(used);
+        if near < used { tenth(near + 0.1) } else { near }
+    };
+    // Rounded and then raised, both in order: the point stays within its range.
+    let shown = |percent: f64| tenth(percent).max(least);
+    match outlook {
+        Outlook::Said(said) => {
+            // The engine's range is the narrowest span of past misses, which skewed misses
+            // leave without a miss of nothing: the point is then outside it. The API says
+            // the point is between the two, so the range grows to take it in.
+            let range = said
+                .range
+                .map(|(low, high)| (low.min(said.percent), high.max(said.percent)));
+            row.at_reset_percent = Some(shown(said.percent));
+            row.low_percent = range.map(|(low, _)| shown(low));
+            row.high_percent = range.map(|(_, high)| shown(high));
+            row.rule = Some(said.rule);
+        }
+        Outlook::Unsaid(why) => row.why = Some(why.word()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pacer_domain::UtcMs;
+    use pacer_ports::AtReset;
+
+    use super::*;
+
+    /// Of what is used to a hundredth, and a forecast a little over it: what is shown is not
+    /// under it, nor is its range, and the point is within the range still.
+    #[test]
+    fn nothing_is_shown_under_what_is_used_however_it_is_rounded() {
+        let cases = [
+            // Used, said, its range; shown, its range.
+            (40.04, 40.04, (39.2, 40.06), 40.1, (40.1, 40.1)),
+            (40.06, 40.07, (40.06, 52.0), 40.1, (40.1, 52.0)),
+            (39.7, 67.24, (58.0, 81.46), 67.2, (58.0, 81.5)),
+            (0.3, 0.3, (0.3, 0.34), 0.3, (0.3, 0.3)),
+            (100.0, 100.0, (100.0, 100.0), 100.0, (100.0, 100.0)),
+        ];
+        for (used, said, range, at_reset, (low, high)) in cases {
+            let mut row = ForecastOfOne {
+                used_percent: used,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent: said,
+                resets: UtcMs(0),
+                range: Some(range),
+                rule: "average-pace".into(),
+            });
+            say(&mut row, outlook);
+            let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
+            assert_eq!(shown, (Some(at_reset), Some(low), Some(high)), "of {used}");
+            let at = row.at_reset_percent.unwrap();
+            assert!(at >= used && row.low_percent.unwrap() <= at);
+            assert!(at <= row.high_percent.unwrap() && row.low_percent.unwrap() >= used);
+        }
+    }
+
+    /// A range of skewed misses can leave the point out (60.0 with (62.0, 62.0)): it is said
+    /// within the range all the same.
+    #[test]
+    fn the_point_is_within_a_range_that_left_it_out() {
+        for (said, range) in [
+            (60.0, (62.0, 62.0)),
+            (60.0, (50.0, 58.0)),
+            (60.0, (61.0, 70.0)),
+        ] {
+            let mut row = ForecastOfOne {
+                used_percent: 10.0,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent: said,
+                resets: UtcMs(0),
+                range: Some(range),
+                rule: "average-pace".into(),
+            });
+            say(&mut row, outlook);
+            let (low, at, high) = (row.low_percent, row.at_reset_percent, row.high_percent);
+            assert!(
+                low <= at && at <= high,
+                "{said} in {range:?}: {low:?} {at:?} {high:?}"
+            );
+        }
+    }
+}

@@ -16,6 +16,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use common::limits::{HOUR, MINUTE, World};
 use common::makers::{Daemon, Makers};
 use common::{Home, OPUS, line, wait_for};
 use pacer_online::testing::Reply;
@@ -527,6 +528,63 @@ fn a_crash_in_any_part_of_the_daemon_ends_it_and_the_next_one_tells() {
         );
         thread::sleep(Duration::from_millis(200));
         assert_eq!(makers.crashes().len(), 1, "{place}");
+    }
+}
+
+#[test]
+fn a_forecast_that_goes_wrong_ends_nothing_and_is_told_once_a_day() {
+    const LENGTH: i64 = 5 * HOUR;
+    for (place, step) in [
+        ("forecast in forecasts", "work"),
+        ("outlook in guest", "ask"),
+    ] {
+        // The daemon goes by the clock of this computer.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = i64::try_from(now.unwrap().as_millis()).unwrap();
+        let (first, makers) = (now - 3 * LENGTH - LENGTH / 2, Makers::new());
+        let mut world = World::at(first);
+        for nth in 0..3 {
+            world.pass(first + nth * LENGTH + 3 * HOUR - world.now);
+            world.answer("s1", "acme", 50, first + (nth + 1) * LENGTH, &json!({}));
+        }
+        let open = first + 4 * LENGTH;
+        world.pass(open - LENGTH + 2 * HOUR - world.now);
+        world.answer("s1", "acme", 40, open, &json!({}));
+        let mut command = makers.command(&world.home, "daemon");
+        command.env("PACER_TEST_PANIC", place);
+        let mut daemon = common::Daemon::telling(command, &world.home);
+        let has = |daemon: &common::Daemon, percent: f64| {
+            let all = daemon.json("/v1/limits");
+            let windows = all["accounts"][0]["limits"].as_object().unwrap();
+            windows.values().any(|it| it["usedPercent"] == percent)
+        };
+        let has_failed = |daemon: &common::Daemon| {
+            let asked = daemon.json("/v1/limits/forecast");
+            let rows = asked["forecasts"].as_array().unwrap().clone();
+            rows.iter().any(|it| it["why"] == "failed")
+        };
+        wait_for(place, || has(&daemon, 40.0));
+        wait_for(place, || has_failed(&daemon));
+        daemon.log_until("panicked at");
+        wait_for(place, || !makers.events().is_empty());
+        // Once more, with other readings: it goes wrong again, and is not told again today.
+        world.pass(10 * MINUTE);
+        world.answer("s1", "acme", 45, open, &json!({}));
+        wait_for(place, || has(&daemon, 45.0));
+        wait_for(place, || has_failed(&daemon));
+        daemon.log_until("panicked at");
+        thread::sleep(Duration::from_millis(300));
+        assert!(daemon.process.try_wait().unwrap().is_none(), "{place}");
+        let events = makers.events();
+        assert_eq!(events.len(), 1, "{place}: {events:?}");
+        assert_eq!(events[0]["level"], "warning", "{place}");
+        assert_eq!(events[0]["logentry"]["formatted"], "A forecast went wrong");
+        assert_eq!(events[0]["tags"]["step"], step, "{place}");
+        assert_eq!(events[0]["tags"]["file"], "crates/pacer/src/reports.rs");
+        // Not a crash: none of the ten a day, and nothing that looks like falling over.
+        let noted = fs::read_to_string(world.home.data().join("reports/noted.jsonl"));
+        assert!(!noted.unwrap_or_default().contains("\"crash\""), "{place}");
+        assert!(makers.crashes().is_empty(), "{place}");
     }
 }
 

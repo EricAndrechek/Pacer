@@ -371,6 +371,19 @@ pub trait Views: Send + Sync {
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>>;
 
+    /// [`Views::limit_history`] of what was heard in this stretch of time, in pages of about
+    /// `most`, so that nobody has to hold years of it. Copies of a reading are of one minute,
+    /// which a page never ends in the middle of: it holds all of them, settled as in one read,
+    /// and `more_from` is the beginning of the minute that the next page begins with. So pages
+    /// that follow each other give, one after the other, what one read of all of them gives,
+    /// where the stretch begins and ends with a minute ([`pacer_domain::LIMIT_BUCKET_MS`]).
+    fn limit_page(
+        &self,
+        limit: &LimitId,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>>;
+
     /// What was said in this stretch of time of every limit of `account`, or with `None` of
     /// those no account is known for: the oldest first. A long stretch comes in pages of
     /// about `most`, so that nobody has to hold all of it.
@@ -427,7 +440,7 @@ pub struct EndedLimit {
     pub highest: f64,
 }
 
-/// A page of [`Views::readings`].
+/// A page of [`Views::readings`] or [`Views::limit_page`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Readings {
     pub readings: Vec<LimitReading>,

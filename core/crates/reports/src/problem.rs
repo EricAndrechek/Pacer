@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::bands;
-use crate::words::{Doing, Field, Version};
+use crate::crash::Place;
+use crate::words::{Doing, Field, File, Version};
 
 /// Of names in one message.
 const MOST_NAMES: usize = 10;
@@ -54,6 +55,26 @@ pub enum Problem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<Version>,
     },
+    /// A forecast went wrong, a mistake of ours, and was caught where it did: whoever asked
+    /// heard that it failed, and nothing else stopped. Not a crash, as it can happen at every
+    /// question until the readings change. The place in our code, never what was said.
+    Forecast {
+        step: ForecastStep,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<File>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        line: Option<u32>,
+    },
+}
+
+/// Where a forecast went wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForecastStep {
+    /// Answering a question, with what was worked out before.
+    Ask,
+    /// Working it out, where nobody waits.
+    Work,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +151,12 @@ impl Problem {
         })
     }
 
+    /// `place` is where the panic was.
+    pub fn forecast(step: ForecastStep, place: Option<Place>) -> Self {
+        let (file, line) = place.map_or((None, None), |it| (Some(it.file), Some(it.line)));
+        Self::Forecast { step, file, line }
+    }
+
     pub fn unreadable(lines: u64, files: u64, client: Option<&str>) -> Option<Self> {
         let rough = |number: u64| bands::count(usize::try_from(number).unwrap_or(usize::MAX));
         (lines + files > 0).then(|| Self::Unreadable {
@@ -149,6 +176,7 @@ impl Problem {
             Self::Update { .. } => "update",
             Self::Fields { .. } => "fields",
             Self::Unreadable { .. } => "unreadable",
+            Self::Forecast { .. } => "forecast",
         }
     }
 
@@ -161,6 +189,7 @@ impl Problem {
             Self::Update { .. } => "An update failed",
             Self::Fields { .. } => "Claude Code writes fields this version does not know",
             Self::Unreadable { .. } => "Some lines of Claude Code's could not be read",
+            Self::Forecast { .. } => "A forecast went wrong",
         }
     }
 
@@ -175,7 +204,8 @@ impl Problem {
     /// Which of them are the same problem.
     pub fn fingerprint(&self) -> Vec<String> {
         let mut print = vec!["pacer-core".to_owned(), self.key().to_owned()];
-        let parts = ["why", "step", "doing", "code", "names"];
+        // Of a forecast the file, and not the line, which moves with every change above it.
+        let parts = ["why", "step", "doing", "code", "names", "file"];
         let details = self.details();
         let parts = parts.iter().filter_map(|part| details.get(*part));
         print.extend(parts.map(|part| match part {
@@ -220,6 +250,31 @@ mod tests {
     }
 
     #[test]
+    fn a_forecast_that_went_wrong_says_where_and_nothing_else() {
+        let place = Place::of("crates/forecast/src/table.rs", 312);
+        let problem = Problem::forecast(ForecastStep::Work, place);
+        assert_eq!(problem.key(), "forecast");
+        assert_eq!(problem.sentence(), "A forecast went wrong");
+        let expected =
+            json!({ "step": "work", "file": "crates/forecast/src/table.rs", "line": 312 });
+        assert_eq!(Value::Object(problem.details()), expected);
+        assert_eq!(
+            problem.fingerprint(),
+            [
+                "pacer-core",
+                "forecast",
+                "work",
+                "crates/forecast/src/table.rs"
+            ]
+        );
+        // Of somebody's own build, where the file is not known.
+        let elsewhere = Problem::forecast(ForecastStep::Ask, Place::of("/home/alice/table.rs", 9));
+        assert_eq!(Value::Object(elsewhere.details()), json!({ "step": "ask" }));
+        let text = serde_json::to_string(&problem).unwrap();
+        assert_eq!(serde_json::from_str::<Problem>(&text).unwrap(), problem);
+    }
+
+    #[test]
     fn names_are_those_of_fields_or_are_left_out() {
         let all = names(&[
             "limits.novel_window",
@@ -257,6 +312,7 @@ mod tests {
             },
             Problem::Fields { names: vec![] },
             Problem::unreadable(2_345, 0, None).unwrap(),
+            Problem::forecast(ForecastStep::Ask, None),
         ] {
             let noticed = Noticed {
                 at: UtcMs(1),

@@ -169,6 +169,29 @@ fn a_store_knows_when_another_lies_in_its_place() {
     assert!(!folder.path().exists());
 }
 
+/// For a reader that must not make one: the replay, given a folder.
+#[test]
+fn only_a_whole_store_is_one() {
+    let folder = Folder::new();
+    let path = file::path(folder.path());
+    assert!(!SqliteStore::is_whole_in(folder.path()));
+    File::create(&path).unwrap();
+    assert!(!SqliteStore::is_whole_in(folder.path()));
+    std::fs::write(&path, "SQLite format 3\0 and then nothing").unwrap();
+    assert!(!SqliteStore::is_whole_in(folder.path()));
+    // Another program's database.
+    std::fs::remove_file(&path).unwrap();
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("CREATE TABLE notes (text TEXT)")
+        .unwrap();
+    drop(other);
+    assert!(!SqliteStore::is_whole_in(folder.path()));
+    std::fs::remove_file(&path).unwrap();
+    drop(SqliteStore::open(folder.path()).unwrap());
+    assert!(SqliteStore::is_whole_in(folder.path()));
+}
+
 #[test]
 fn a_disk_with_room_is_not_full() {
     let folder = Folder::new();

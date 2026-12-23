@@ -329,8 +329,8 @@ lists, so the compiler keeps the walls up:
 
 - **Interfaces exist where there are two implementations now** (a test version
   counts) or certainly soon: store, usage source, notifications, credentials,
-  clock, client. Forecast engines become one at stage 4. Pipeline steps, prices
-  and transport are plain code.
+  clock, client, forecasts (`pacer_ports::Forecasts`, since stage 4). Pipeline
+  steps, prices and transport are plain code.
 - **They speak the domain**: "usage per day for this project", never a query.
 - **The store is local and synchronous on purpose.** A remote store would not
   give sync: sync merges histories written apart, while a shared store is one

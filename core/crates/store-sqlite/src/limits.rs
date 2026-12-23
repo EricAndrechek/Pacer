@@ -546,6 +546,81 @@ pub fn history(
     of_account(db, account, history)
 }
 
+/// See [`pacer_ports::Views::limit_page`]. Read as [`history`] reads, and settled as one read of
+/// whole minutes, so pages that follow each other are one read: a page ends with a minute.
+pub fn page(
+    db: &Connection,
+    readings: &mut Readings,
+    limit: &LimitId,
+    time: &Range<UtcMs>,
+    most: usize,
+) -> Result<pacer_ports::Readings> {
+    let mut page = pacer_ports::Readings::default();
+    let Some(limit) = texts::find(db, &limit_text(limit))? else {
+        return Ok(page);
+    };
+    let mut select = db.prepare_cached("SELECT id, account FROM series WHERE \"limit\" = ?1")?;
+    let series = select.query_map([limit], |row| Ok((row.get(0)?, row.get(1)?)));
+    let series: Vec<(i64, i64)> = series?.collect::<rusqlite::Result<_>>()?;
+    let ids: Vec<i64> = series.iter().map(|(id, _)| *id).collect();
+    let end = page_end(db, &ids, time, most)?;
+    let until = end.unwrap_or(time.end.0);
+    let (mut account, mut found) = (0, Vec::new());
+    for (id, of) in series {
+        account = of; // the same for all of one limit
+        let sql = select!("series = ?1 AND at >= ?2 AND at < ?3 ORDER BY at");
+        found.extend(readings.all(db, sql, &[&id, &time.start.0, &until])?);
+    }
+    page.readings = of_account(db, account, found)?;
+    page.more_from = end.map(UtcMs);
+    Ok(page)
+}
+
+/// Where a page of `most` stored readings of `series` from `time.start` on ends: the beginning
+/// of the minute after its last one. None where that is all there is in `time`. From the index
+/// alone, all of `series` at once in the order they were heard: a limit has a series for each
+/// source, and a page of one says nothing of where the others are.
+fn page_end(
+    db: &Connection,
+    series: &[i64],
+    time: &Range<UtcMs>,
+    most: usize,
+) -> Result<Option<i64>> {
+    let sql = "SELECT at FROM reading WHERE series = ?1 AND at >= ?2 AND at < ?3 ORDER BY at";
+    // One statement for each: they are stepped side by side.
+    let mut statements = Vec::with_capacity(series.len());
+    for _ in series {
+        statements.push(db.prepare(sql)?);
+    }
+    let mut each = Vec::with_capacity(series.len());
+    for (statement, id) in statements.iter_mut().zip(series) {
+        each.push(statement.query(params![id, time.start.0, time.end.0])?);
+    }
+    let mut heads = Vec::with_capacity(each.len());
+    for rows in &mut each {
+        heads.push(next(rows)?);
+    }
+    let (mut count, mut last) = (0, None);
+    loop {
+        let earliest = heads.iter().enumerate();
+        let earliest = earliest.filter_map(|(place, at)| Some((place, (*at)?)));
+        let Some((place, at)) = earliest.min_by_key(|(_, at)| *at) else {
+            return Ok(None);
+        };
+        let minute = at.div_euclid(LIMIT_BUCKET_MS);
+        if count >= most.max(1) && last != Some(minute) {
+            return Ok(Some(minute * LIMIT_BUCKET_MS));
+        }
+        (count, last) = (count + 1, Some(minute));
+        heads[place] = next(&mut each[place])?;
+    }
+}
+
+/// When the next of `rows` was heard.
+fn next(rows: &mut rusqlite::Rows) -> Result<Option<i64>> {
+    Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
+}
+
 /// See [`pacer_ports::Views::readings`].
 pub fn between(
     db: &Connection,

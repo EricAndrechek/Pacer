@@ -14,14 +14,15 @@ use pacer_daemon::{
     Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
     follow, keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
 };
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{LimitId, UtcMs, Zone};
 use pacer_platform_native::{
     SystemClock, SystemNotifier, SystemWatcher, background, files, hear_presses_during, open_app,
     signals,
 };
-use pacer_ports::{Clock, Store};
+use pacer_ports::{Clock, Store, Views};
 
 use crate::args::{DaemonArgs, IN_BACKGROUND};
+use crate::foresight::Foresight;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
@@ -71,12 +72,19 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     let hub = Hub::new(Parts {
         about,
         store,
-        clock,
+        clock: Arc::clone(&clock),
         zone: zone(),
         names: window_names(),
         token: TokenFile::of(&pacer.data),
         switcher: online::switcher(&places),
         say: Box::new(say),
+    });
+
+    let pages = Arc::clone(&pacer.store);
+    hub.forecast_with(|told| {
+        let page =
+            move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
+        Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));

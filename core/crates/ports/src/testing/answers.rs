@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use pacer_domain::{
-    AccountLink, LimitReading, MachineObservation, ModelId, ProjectId, ProviderError,
-    SettingChange, UtcMs, Zone, write_record,
+    AccountLink, LIMIT_BUCKET_MS, LimitId, LimitReading, MachineObservation, ModelId, ProjectId,
+    ProviderError, SettingChange, UtcMs, Zone, write_record,
 };
 
 use super::conformance::ok;
@@ -107,7 +107,13 @@ pub fn answers(store: &dyn Views) -> Answers {
     let mut history = Vec::new();
     for limit in &limits {
         for since in [UtcMs(0), second_noon] {
-            history.extend(ok(store.limit_history(limit, since)).value);
+            let whole = ok(store.limit_history(limit, since)).value;
+            assert_eq!(
+                pages(store, limit, since, 2),
+                whole,
+                "{limit:?} from {since:?}"
+            );
+            history.extend(whole);
         }
     }
 
@@ -148,5 +154,33 @@ pub fn answers(store: &dyn Views) -> Answers {
         settings,
         all_settings: ok(store.settings()).value,
         records,
+    }
+}
+
+/// Every reading of `limit` from `since` on, read in pages of about `most`, one after the other.
+pub(crate) fn pages(
+    store: &dyn Views,
+    limit: &LimitId,
+    since: UtcMs,
+    most: usize,
+) -> Vec<LimitReading> {
+    let (mut all, mut from) = (Vec::new(), since);
+    loop {
+        let page = ok(store.limit_page(limit, from..UtcMs(i64::MAX), most)).value;
+        assert!(
+            !page.readings.is_empty() || page.more_from.is_none(),
+            "{page:?}"
+        );
+        assert!(page.readings.iter().all(|it| it.at >= from), "{page:?}");
+        all.extend(page.readings);
+        let Some(next) = page.more_from else {
+            return all;
+        };
+        assert!(
+            next > from && next.0 % LIMIT_BUCKET_MS == 0,
+            "{next:?} after {from:?}"
+        );
+        assert!(all.iter().all(|it| it.at < next), "{next:?}");
+        from = next;
     }
 }

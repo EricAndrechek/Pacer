@@ -2,12 +2,12 @@
 //! whole history is behind some of it, and a stream is told after every few lines.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use pacer_domain::{Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs};
 use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
-use pacer_ports::{Revision, Store, StoreResult, Topic};
+use pacer_ports::{Forecasts, Revision, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
 
@@ -78,12 +78,20 @@ const AS_THEY_WERE_MS: i64 = 1000;
 pub const LATE_MS: i64 = 60 * 60 * 1000;
 
 #[derive(Default)]
-pub struct Keep(Mutex<Kept>);
+pub struct Keep {
+    kept: Mutex<Kept>,
+    /// Keeps what its forecasts go by itself, for as long as that holds. Where nobody gave one,
+    /// nothing is forecast.
+    forecasts: OnceLock<Box<dyn Forecasts>>,
+}
 
 #[derive(Default)]
 struct Kept {
     /// The store that all of this is of.
     revision: Revision,
+    /// Where the limits, or whose they are, last changed, as far as is known: else the
+    /// revision this is of.
+    limits_from: Revision,
     accounts: Option<Arc<KnownAccounts>>,
     projects: Option<Arc<KnownProjects>>,
     before: Option<Arc<Before>>,
@@ -100,7 +108,22 @@ struct Kept {
 
 impl Keep {
     fn lock(&self) -> MutexGuard<'_, Kept> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.kept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Who forecasts, from now on. Said once, before anybody asks.
+    pub fn forecast_with(&self, forecasts: Box<dyn Forecasts>) {
+        let _ = self.forecasts.set(forecasts);
+    }
+
+    pub fn forecasts(&self) -> Option<&dyn Forecasts> {
+        self.forecasts.get().map(AsRef::as_ref)
+    }
+
+    /// The revision at which the limits, or whose they are, last changed, as far as anyone can
+    /// tell: what a forecast has to have read.
+    pub fn limits_from(&self, store: &dyn Store) -> StoreResult<Revision> {
+        Ok(self.current(store)?.limits_from)
     }
 
     /// Drops what `news` makes wrong, and everything when another process wrote too.
@@ -114,9 +137,14 @@ impl Keep {
         kept.revision = news.to;
         // Or somebody gave one a name.
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
-        if accounts.iter().any(|topic| news.topics.contains(topic)) {
+        if others || accounts.iter().any(|topic| news.topics.contains(topic)) {
             kept.accounts = None;
             kept.limits = None;
+        }
+        // A name is no reading: no setting changes what a forecast reads.
+        let readings = [Topic::Accounts, Topic::Limits];
+        if others || readings.iter().any(|topic| news.topics.contains(topic)) {
+            kept.limits_from = news.to;
         }
         let names = [Topic::Machines, Topic::Settings];
         if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
@@ -146,6 +174,16 @@ impl Keep {
             kept.past = None;
             kept.filled.clear();
         }
+        drop(kept);
+        // Readings can find another account at any time of their history, and what another
+        // program wrote can be anything.
+        let anything = others || news.topics.contains(&Topic::Accounts);
+        let read = news.read.filter(|_| !anything);
+        if let Some(forecasts) = self.forecasts()
+            && (anything || read.is_some())
+        {
+            forecasts.heard(read.unwrap_or(UtcMs(i64::MIN)));
+        }
         others
     }
 
@@ -156,8 +194,14 @@ impl Keep {
         if kept.revision != revision {
             *kept = Kept {
                 revision,
+                limits_from: revision,
                 ..Kept::default()
             };
+            // Another process wrote, and nobody heard what: the next news follows on from this
+            // revision, and would not say so. It only notes how far back to read.
+            if let Some(forecasts) = self.forecasts() {
+                forecasts.heard(UtcMs(i64::MIN));
+            }
         }
         Ok(kept)
     }

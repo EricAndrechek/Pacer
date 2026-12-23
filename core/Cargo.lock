@@ -761,6 +761,7 @@ dependencies = [
  "pacer-daemon",
  "pacer-domain",
  "pacer-engine",
+ "pacer-forecast",
  "pacer-import-mac",
  "pacer-online",
  "pacer-platform-native",
@@ -832,6 +833,13 @@ dependencies = [
  "pacer-domain",
  "pacer-ports",
  "serde_json",
+]
+
+[[package]]
+name = "pacer-forecast"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
 ]
 
 [[package]]

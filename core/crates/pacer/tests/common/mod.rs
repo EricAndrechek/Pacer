@@ -182,17 +182,36 @@ impl Daemon {
     }
 
     /// With a command that has more to it.
-    pub fn started(mut command: Command, home: &Home) -> Self {
-        let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
-        let mut log = BufReader::new(process.stderr.take().unwrap());
-        let mut line = String::new();
-        log.read_line(&mut line).unwrap();
+    pub fn started(command: Command, home: &Home) -> Self {
+        let mut daemon = Self::spawned(command, home);
+        let line = daemon.line();
         assert!(line.starts_with("Answering at "), "{line}");
+        daemon
+    }
+
+    /// Of a command that tells Pacer's makers, which says so before it answers.
+    pub fn telling(command: Command, home: &Home) -> Self {
+        let mut daemon = Self::spawned(command, home);
+        while !daemon.line().starts_with("Answering at ") {}
+        daemon
+    }
+
+    fn spawned(mut command: Command, home: &Home) -> Self {
+        let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
+        let log = BufReader::new(process.stderr.take().unwrap());
         Self {
             process,
             socket: home.data().join("pacer.sock"),
             log: Some(log),
         }
+    }
+
+    /// The next line of its log, which must come.
+    fn line(&mut self) -> String {
+        let mut line = String::new();
+        let read = self.log.as_mut().unwrap().read_line(&mut line).unwrap();
+        assert_ne!(read, 0, "the log ended");
+        line
     }
 
     /// The body of the answer, which must be one.

@@ -337,6 +337,40 @@ them.
 | `finished` | How many of its windows are over. One that was given back early is over when it would have been. One in which nothing was read is not known of, and not counted. |
 | `over90`, `full` | In how many of them the highest that anybody read was 90% or more, and 100% or more. |
 
+### `/v1/limits/forecast?account=`
+
+Where each limit of `/v1/limits` will likely stand when it resets, from the windows of the same
+limit of every account there ever was, its own counting most. Without `account` it is of all of
+them. Nothing shows it yet.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
+  "forecasts": [
+    { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "week",
+      "usedPercent": 39.7, "resetsAt": "2026-12-21T17:00:00Z", "atResetPercent": 67.2,
+      "lowPercent": 58, "highPercent": 81.5, "rule": "past-recent-pace" },
+    { "account": "4e5f6a7b-0000-4000-8000-000000000000", "window": "week",
+      "usedPercent": 12, "resetsAt": "2026-12-23T09:00:00Z", "why": "building" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `forecasts[]` | One for each limit in `/v1/limits`, in the order of `/v1/accounts` and then by `window`. None for an amount that several share, which nothing gives back. |
+| `account`, `window`, `usedPercent`, `resetsAt` | As in `/v1/limits`: whose, its `identity`, how full it is now and when it resets. |
+| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. |
+| `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. Neither is under `usedPercent`, and `atResetPercent` is between them. |
+| `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
+| `why` | There instead of `atResetPercent`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. There can be new ones. |
+
+Once the engine has taken in what was stored, a forecast depends only on those readings and
+the time asked, never on when anybody asked before: it is what one worked out then from all
+the readings there are would say. Until then it says what it said last, or `building`. It is worked out from all of history the first time it is asked
+for, and taken on with what was read since when the limits change, both where nobody waits; a
+reading stored more than an hour after it was heard has all of it worked out again. Meanwhile
+the one from before is answered where it still holds: of the window that is open now, and not under
+`usedPercent`. Where it does not, it is `building`, and whoever heard that hears a change of
+`limits` once it is there. Nobody else does: a forecast that is merely newer is no change.
+
 ### `/v1/usage/compared?account=`
 
 Today and yesterday beside one's own days, in dollars. Each part is left out where too little is known
@@ -409,7 +443,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, which is in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |

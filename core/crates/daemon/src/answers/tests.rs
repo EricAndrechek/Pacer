@@ -372,3 +372,167 @@ fn a_window_reset_early_says_when_it_was_first_read_low() {
     // Before it stayed low long enough.
     assert_eq!(early(minutes(17))["\"acme\""], Value::Null);
 }
+
+#[test]
+fn each_limit_is_forecast_as_its_forecaster_says_it() {
+    use pacer_ports::testing::SetForecasts;
+    use pacer_ports::{AtReset, Outlook, Unsaid, Views};
+    const WEEK: i64 = 7 * DAY;
+    let open = NOW + DAY;
+    let of_model = |account, at, percent, number: bool| {
+        let Fact::Limit(whole) = reading(account, at, percent, open) else {
+            unreachable!()
+        };
+        // Its provider named it at first, and only numbers it since.
+        let scope_of = if number { "264d05" } else { "Saga" };
+        Fact::from(LimitReading {
+            scope: LimitScope::Model,
+            scope_of: Some(scope_of.into()),
+            scope_is_number: number,
+            label: Some("Saga".into()),
+            ..whole
+        })
+    };
+    let Fact::Limit(pool) = reading("acme", NOW - HOUR, 30, open) else {
+        unreachable!()
+    };
+    let pool = LimitReading {
+        scope: LimitScope::Pool,
+        scope_of: Some("team".into()),
+        ..pool
+    };
+    let facts = vec![
+        link("s1", "acme", NOW - 90 * DAY),
+        link("s2", "globex", NOW - 91 * DAY),
+        link("s3", "initech", NOW - 92 * DAY),
+        reading("acme", NOW - WEEK - DAY, 70, open - WEEK),
+        reading("acme", NOW - HOUR, 41, open),
+        reading("globex", NOW - HOUR, 12, open),
+        // Its last week is long over: it has no limit now, and its windows count all the same.
+        reading("initech", NOW - 30 * DAY, 90, open - 4 * WEEK),
+        of_model("acme", NOW - 2 * DAY, 5, false),
+        of_model("acme", NOW - HOUR, 9, true),
+        pool.into(),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let said = |percent, range| {
+        Outlook::Said(AtReset {
+            percent,
+            resets: UtcMs(open + 412),
+            range,
+            rule: "past-recent-pace".into(),
+        })
+    };
+    set.set(
+        "agent-a|week",
+        Some("maker/acme"),
+        said(87.25, Some((80.04, 95.96))),
+    );
+    set.set("agent-a|week|Saga|", Some("maker/acme"), said(30.0, None));
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let answers = Answers {
+        store: &store,
+        names: &names(),
+        keep: &keep,
+        zone: &Zone::utc(),
+        now: UtcMs(NOW),
+        lag: None,
+        online: &LimitsOnline::default(),
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let of = |whose: Option<Whose>| json(&answers.limit_forecasts(whose.as_ref()).unwrap());
+    let all = of(None);
+    let resets = "2026-03-08T12:00:00Z";
+    let globex = json!({ "account": "globex", "window": "week", "usedPercent": 12.0,
+        "resetsAt": resets, "why": "building" });
+    let acme = [
+        json!({ "account": "acme", "window": "week", "usedPercent": 41.0, "resetsAt": resets,
+            "atResetPercent": 87.3, "lowPercent": 80.0, "highPercent": 96.0,
+            "rule": "past-recent-pace" }),
+        json!({ "account": "acme", "window": "week|Saga|", "usedPercent": 9.0,
+            "resetsAt": resets, "atResetPercent": 30.0, "rule": "past-recent-pace" }),
+    ];
+    assert_eq!(all["schemaVersion"], 1);
+    assert_eq!(all["generatedAt"], "2026-03-07T12:00:00Z");
+    assert_eq!(all["revision"], store.revision().unwrap().0);
+    assert_eq!(all["forecasts"], json!([globex, acme[0], acme[1]]), "{all}");
+    let acme_only = of(Some(Whose::Account(AccountId::new("maker/acme"))));
+    assert_eq!(acme_only["forecasts"], json!(acme));
+    assert_eq!(of(Some(Whose::Nobody))["forecasts"], json!([]));
+
+    // What the forecaster was asked: every account of a kind, those with a limit now asked
+    // for, and what a source only numbers with what another names.
+    let asked = set.asked();
+    let limits = store.revision().unwrap();
+    assert!(
+        asked
+            .iter()
+            .all(|it| it.limits == limits && it.now == UtcMs(NOW))
+    );
+    let week = asked
+        .iter()
+        .find(|it| it.kind.name == "agent-a|week")
+        .unwrap();
+    let holders: Vec<_> = week
+        .kind
+        .accounts
+        .iter()
+        .map(|it| it.account.clone())
+        .collect();
+    let account = |name: &str| Some(AccountId::new(format!("maker/{name}")));
+    assert_eq!(
+        holders,
+        [account("acme"), account("globex"), account("initech")]
+    );
+    let holders: Vec<usize> = week.asked.iter().map(|it| it.holder).collect();
+    assert_eq!(holders, [1, 0]);
+    // As `/v1/limits` has them now.
+    let acme_now = &week.asked[1];
+    assert_eq!(acme_now.percent, 41.0);
+    assert_eq!(acme_now.resets, Some(UtcMs(open)));
+    assert_eq!(acme_now.length_ms, WEEK);
+    let model = asked
+        .iter()
+        .find(|it| it.kind.name.contains("Saga"))
+        .unwrap();
+    assert_eq!(model.kind.accounts.len(), 1);
+    assert_eq!(model.kind.accounts[0].limits.len(), 2);
+    assert!(!asked.iter().any(|it| it.kind.name.contains("team")));
+
+    // Each why in its word.
+    for (why, word) in [
+        (Unsaid::Early, "early"),
+        (Unsaid::NoReset, "noReset"),
+        (Unsaid::Failed, "failed"),
+    ] {
+        set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(why));
+        let all = of(None);
+        assert_eq!(all["forecasts"][0]["why"], word);
+        assert!(all["forecasts"][0].get("atResetPercent").is_none());
+    }
+}
+
+#[test]
+fn without_a_forecaster_nothing_is_said_of_where_limits_end() {
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        reading("acme", NOW - HOUR, 41, NOW + DAY),
+    ];
+    let all = ask(facts, &Switcher::default(), |answers| {
+        json(&answers.limit_forecasts(None).unwrap())
+    });
+    let row = json!({ "account": "acme", "window": "week", "usedPercent": 41.0,
+        "resetsAt": "2026-03-08T12:00:00Z" });
+    assert_eq!(all["forecasts"], json!([row]));
+}
