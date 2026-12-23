@@ -46,13 +46,21 @@ fn page(screen: Option<&Screen>) -> Value {
     json!({ "palette": palette, "account": screen.account, "today": screen.today(), "columns": columns })
 }
 
+/// The page's 560 points. On macOS Tauri's ordinary title bar lies over the page (a full-size
+/// content view, `tauri-runtime-wry`'s `TitleBarStyle::Visible`), and the web view moves the page
+/// down by the title bar's 32 points: the window is that much taller for the same page.
+#[cfg(target_os = "macos")]
+const HEIGHT: f64 = 592.0;
+#[cfg(not(target_os = "macos"))]
+const HEIGHT: f64 = 560.0;
+
 fn open(app: &AppHandle) {
     if app.get_webview_window("main").is_some() {
         return;
     }
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("Pacer")
-        .inner_size(900.0, 560.0)
+        .inner_size(900.0, HEIGHT)
         .build();
     if let Err(error) = window {
         eprintln!("proto: no window: {error}");

@@ -18,5 +18,10 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", optional = true, default-features = false, features = ["blocking", "async-io"] }
 
+# The menu bar item on macOS, and the main queue that AppKit wants it changed on.
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.29", optional = true }
+dispatch2 = { version = "0.3", optional = true }
+
 [features]
-tray = ["dep:ksni"]
+tray = ["dep:ksni", "dep:tray-icon", "dep:dispatch2"]

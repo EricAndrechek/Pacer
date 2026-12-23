@@ -73,7 +73,14 @@ fn open() -> Result<(), slint::PlatformError> {
         }
     });
     if let Err(error) = marking {
-        eprintln!("proto: no rendering notifier ({error:?}): the first frame is not timed");
+        // The software renderer has none: the first turn of the event loop after showing it,
+        // which comes just before the frame rather than after it.
+        eprintln!("proto: no rendering notifier ({error:?}): the first frame is timed from a timer");
+        slint::Timer::single_shot(Duration::ZERO, || {
+            if SCREEN.with_borrow(Option::is_some) {
+                proto::mark_first_frame();
+            }
+        });
     }
     window.show()?;
     WINDOW.set(Some(window));

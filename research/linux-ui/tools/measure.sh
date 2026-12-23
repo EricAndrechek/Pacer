@@ -54,7 +54,7 @@ daemon
 starts="1 2 3 4 5 6"
 [ "${QUICK:-0}" = 1 ] && starts="1 2 3"
 for nth in $starts; do
-  start light "$out/start-$nth.log"
+  start light "$out/start-$nth.log" || say "start $nth: no first frame marked within 60 s"
   sleep 2
   [ "$nth" = 1 ] && picture "$out/$name-light.png"
   stop
@@ -63,7 +63,7 @@ done
 start dark "$out/dark.log" && sleep 2 && picture "$out/$name-dark.png" && stop
 
 # Open and idle.
-start light "$out/idle.log"
+start light "$out/idle.log" || say "idle: no first frame marked within 60 s"
 began=$(date +%s)
 stats libs "$pid" >"$out/libs.txt"
 sleep $((began + 120 - $(date +%s)))
@@ -105,14 +105,16 @@ stop
 
 # Busy: an answer every two seconds and a reading every twenty, as the invented daemon's --busy.
 daemon --busy
-start light "$out/busy.log"
+start light "$out/busy.log" || say "busy: no first frame marked within 60 s"
 sleep 60
 daemon_pid=$(pgrep -f "pacerd daemon" | head -1)
 busy=300
 [ "${QUICK:-0}" = 1 ] && busy=120
 stats cpu "$daemon_pid" "$busy" >"$out/daemon-cpu.txt" &
+daemon_stats=$!
 say "busy cpu: $(stats cpu "$pid" "$busy")"
-wait
+# Only that one: a bare `wait` would wait for the program too.
+wait "$daemon_stats"
 say "busy daemon cpu: $(cat "$out/daemon-cpu.txt")"
 say "busy mem: $(stats mem "$pid")"
 stop

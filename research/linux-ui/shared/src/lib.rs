@@ -18,8 +18,11 @@ use serde_json::Value;
 
 #[cfg(all(feature = "tray", target_os = "linux"))]
 pub mod tray;
-/// Elsewhere there is no tray here: on Windows and macOS it would be `tray-icon`'s.
-#[cfg(all(feature = "tray", not(target_os = "linux")))]
+#[cfg(all(feature = "tray", target_os = "macos"))]
+#[path = "tray_mac.rs"]
+pub mod tray;
+/// Elsewhere there is no tray here: on Windows it would be `tray-icon`'s, as on macOS.
+#[cfg(all(feature = "tray", not(any(target_os = "linux", target_os = "macos"))))]
 pub mod tray {
     pub struct Tray;
     impl Tray {
