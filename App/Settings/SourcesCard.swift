@@ -34,6 +34,11 @@ struct SourcesCard: View {
                     Spacer(minLength: 8)
                     Button("Look Again", action: look).pacerDenseControl().disabled(isLooking)
                 }
+                DesktopFolderRows(value: edits.value(.desktopFolders, in: settings),
+                                  trouble: edits.trouble(of: "desktop.folders")) {
+                    edits.set(.desktopFolders, to: $0)
+                }
+                .disabled(settings == nil)
                 Divider().opacity(0.4)
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle("Ask Anthropic for your limits", isOn: switched(.onlineLimits, settings))
@@ -103,5 +108,70 @@ private struct SourceRow: View {
         case .note: .secondary
         case .todo, .unknown: .orange
         }
+    }
+}
+
+/// A Claude Desktop started with a data folder of its own is found only by being named here, as in
+/// 0.9: each one a row that can be taken out, and a field for another.
+private struct DesktopFolderRows: View {
+    let value: JSON?
+    let trouble: String?
+    let write: (JSON?) -> Void
+
+    @State private var isAdding = false
+    @State private var draft = ""
+    @State private var refused = false
+
+    var body: some View {
+        let folders = DesktopFolders.folders(value)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(folders, id: \.self) { folder in
+                HStack(spacing: 8) {
+                    Image(systemName: "desktopcomputer")
+                        .foregroundStyle(.secondary).font(.system(size: 11))
+                    Text(folder)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .help(folder)
+                    Spacer(minLength: 8)
+                    Button {
+                        write(DesktopFolders.removing(folder, from: value))
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Stop counting this folder")
+                }
+            }
+            if isAdding {
+                HStack(spacing: 8) {
+                    TextField("Desktop data folder, e.g. ~/ClaudeWork", text: $draft)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11))
+                        .onSubmit(add)
+                    Button("Add", action: add)
+                        .pacerDenseControl()
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Cancel") { isAdding = false; draft = ""; refused = false }
+                        .pacerDenseControl()
+                }
+                if refused { TroubleLine(text: "A whole path: one that starts with / or ~.") }
+            } else {
+                Button("Add a Desktop folder…") { isAdding = true }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                    .help("A Claude Desktop started with its own data folder is counted once that folder is named here.")
+            }
+            TroubleLine(text: trouble)
+        }
+    }
+
+    private func add() {
+        guard let path = DesktopFolders.path(typed: draft) else { refused = true; return }
+        write(DesktopFolders.adding(path, to: value))
+        draft = ""
+        refused = false
+        isAdding = false
     }
 }

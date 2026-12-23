@@ -41,6 +41,9 @@ public struct SettingName: Hashable, Sendable {
         .init("alerts.muted_until", about: [agent, account ?? "", limit])
     }
 
+    /// Of this computer: the folders of a Claude Desktop that keeps its sessions elsewhere.
+    public static let desktopFolders = Self("desktop.folders")
+
     public static let onlineLimits = Self("online.limits")
     public static let onlinePrices = Self("online.prices")
     public static let onlineKeychain = Self("online.keychain")
