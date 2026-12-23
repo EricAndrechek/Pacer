@@ -254,11 +254,7 @@ fn it_comes_runs_and_goes_and_every_byte_is_as_before() {
         assert_eq!(named, data_text);
         let log = data.join("daemon.log");
         assert_eq!(of_plist(&plist, "StandardErrorPath"), log.to_str().unwrap());
-        assert!(
-            fs::read_to_string(&log)
-                .unwrap()
-                .starts_with("Answering at ")
-        );
+        assert!(common::untimed(&fs::read_to_string(&log).unwrap()).starts_with("Answering at "));
         let settings = fs::read_to_string(mac.home.path(".claude/settings.json")).unwrap();
         assert!(
             settings.contains("OTEL_LOGS_EXPORTER"),
