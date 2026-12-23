@@ -184,7 +184,7 @@ struct PaceCommandTests {
         #expect(safe.status == 10)
         #expect(safe.out.contains("safe limit 98%"))
         let json = runPace(box, ["json"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
-        #expect(json.out.contains("\"safeLimit\": 97"))
+        #expect(json.out.contains("\"safeLimit\": 98"))
         let capped = runPace(box, ["gate", "--cap", "99.5"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(capped.status == 0)
         #expect(capped.out.contains("cap 99.5%"))
@@ -312,7 +312,7 @@ struct PaceCommandTests {
         let json = runPace(box, ["json"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(json.out.contains("\"usedPercent\": 90, \"livePercent\": 93.4, \"liveWholePercent\": 93, "
                                   + "\"liveIsEstimate\": true, \"liveAgeSeconds\": 4,"))
-        #expect(json.out.contains("\"safeLimit\": 98"))
+        #expect(json.out.contains("\"safeLimit\": 97"))
         // An estimate as every surface writes it: its decimal, marked, and
         // the reading it started from with that reading's age.
         let report = runPace(box, ["report"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
