@@ -11,9 +11,9 @@ use pacer_domain::{
 use super::lock;
 use crate::{
     Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
-    KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
-    PlatformError, Pressed, Revision, Secret, SourceError, Stop, Unsaid, UsageSource, Wake,
-    WatchGuard, Watcher,
+    KeychainItem, Kind, LiveAsk, LiveNow, Notice, Notifier, OnChange, OnPressed, Outlook, Pass,
+    Permission, PlatformError, Pressed, Revision, Secret, SourceError, Stop, Unsaid, UsageSource,
+    Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -367,6 +367,8 @@ impl Watcher for ManualWatcher {
 #[derive(Default)]
 pub struct SetForecasts {
     said: Mutex<BTreeMap<(String, Option<AccountId>), Outlook>>,
+    live: Mutex<BTreeMap<(String, Option<AccountId>), LiveNow>>,
+    asked_live: Mutex<Vec<(Kind, Vec<LiveAsk>)>>,
     asked: Mutex<Vec<Asked>>,
     heard: Mutex<Vec<UtcMs>>,
 }
@@ -389,6 +391,17 @@ impl SetForecasts {
 
     pub fn asked(&self) -> Vec<Asked> {
         lock(&self.asked).clone()
+    }
+
+    /// From now on, that is the live estimate of `account`'s limit of the kind named `kind`.
+    pub fn set_live(&self, kind: &str, account: Option<&str>, live: LiveNow) {
+        let account = account.map(AccountId::new);
+        lock(&self.live).insert((kind.to_owned(), account), live);
+    }
+
+    /// What live estimates were asked for, in order.
+    pub fn asked_live(&self) -> Vec<(Kind, Vec<LiveAsk>)> {
+        lock(&self.asked_live).clone()
     }
 
     /// What [`Forecasts::heard`] was told, in order.
@@ -425,6 +438,16 @@ impl Forecasts for SetForecasts {
 
     fn heard(&self, read: UtcMs) {
         lock(&self.heard).push(read);
+    }
+
+    fn live(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<Option<LiveNow>> {
+        lock(&self.asked_live).push((kind.clone(), asked.to_vec()));
+        let live = lock(&self.live);
+        let of = |ask: &LiveAsk| {
+            let account = kind.accounts.get(ask.holder)?.account.clone();
+            live.get(&(kind.name.clone(), account)).cloned()
+        };
+        asked.iter().map(of).collect()
     }
 
     fn bytes(&self) -> usize {

@@ -12,6 +12,9 @@ use pacer_ports::{Dim, StoreResult};
 
 use super::{Answers, accounts::label};
 
+/// The basis of a live estimate whose rates are another account's: no alert goes by it.
+const BORROWED: &str = "tier";
+
 /// For a limit whose length nobody said.
 const USUAL_LENGTH_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -26,17 +29,27 @@ impl Answers<'_> {
         let known = self.keep.accounts(self.store, self.now)?;
         let current = known.current().map(|current| &current.account);
         // Of several logins that nobody named, it is the one that was heard last.
-        let mut limits: BTreeMap<_, LimitNow> = BTreeMap::new();
-        for limit in limits_now(self.store, self.now)? {
+        let every = limits_now(self.store, self.now)?;
+        let mut limits: BTreeMap<_, &LimitNow> = BTreeMap::new();
+        for limit in &every {
             let reading = &limit.reading;
             let (agent, account) = (reading.provider.clone(), reading.account.clone());
             let key = (agent, account, reading.identity());
-            let is_newer = |other: &LimitNow| other.reading.at < limit.reading.at;
+            let is_newer = |other: &&LimitNow| other.reading.at < limit.reading.at;
             if limits.get(&key).is_none_or(is_newer) {
                 limits.insert(key, limit);
             }
         }
-        let to_judge = limits.iter().map(|((agent, account, identity), limit)| {
+        // Only where somebody asked for alerts by them.
+        let estimates = match wants.estimates() {
+            true => {
+                let shown: Vec<&LimitNow> = limits.values().copied().collect();
+                self.lives(&every, &shown)
+            }
+            false => vec![None; limits.len()],
+        };
+        let to_judge = limits.iter().zip(estimates);
+        let to_judge = to_judge.map(|(((agent, account, identity), limit), live)| {
             let is_own = |name: &str| {
                 let key = (agent.clone(), account.clone(), name.to_owned());
                 limit.is_also(name) && !limits.contains_key(&key)
@@ -65,6 +78,9 @@ impl Answers<'_> {
                     percent: window.percent,
                     resets: reading.resets,
                 },
+                estimate: live
+                    .filter(|live| live.is_estimate && live.basis != BORROWED)
+                    .map(|live| live.whole),
             }
         });
         Ok(to_judge.collect())

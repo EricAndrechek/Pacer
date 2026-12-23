@@ -32,6 +32,7 @@
 //! them. How much follows how often its ranges held so far, so that four in five did.
 
 mod claims;
+pub mod now;
 mod rules;
 mod table;
 mod windows;

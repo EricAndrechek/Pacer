@@ -1,0 +1,91 @@
+//! How full each limit likely is now, between its readings (`core/docs/live-estimate.md`):
+//! what the forecasts say of it, for `/v1/limits`.
+
+use std::collections::BTreeMap;
+
+use pacer_api::{Live, Moment};
+use pacer_domain::gate::Counts;
+use pacer_domain::{ProviderId, UtcMs};
+use pacer_engine::limits::LimitNow;
+use pacer_ports::{LiveAsk, LiveNow};
+
+use super::Answers;
+
+/// While a change waits so long to be taken in, what was spent is not all in: no estimate.
+pub(super) const LAG_MOST_SECONDS: i64 = 60;
+
+impl Answers<'_> {
+    /// Of each of `shown`, which are among `all`, its estimate: none where there is none.
+    pub(super) fn lives(&self, all: &[LimitNow], shown: &[&LimitNow]) -> Vec<Option<LiveNow>> {
+        let mut lives = vec![None; shown.len()];
+        let Some(forecaster) = self.keep.forecasts() else {
+            return lives;
+        };
+        if shown.is_empty() || self.lag.is_some_and(|lag| lag > LAG_MOST_SECONDS) {
+            return lives;
+        }
+        let (Ok(kinds), Ok(known)) = (self.kinds(all), self.keep.accounts(self.store, self.now))
+        else {
+            return lives;
+        };
+        // Of each kind once, for all of its accounts that are shown.
+        let mut asked: BTreeMap<&(ProviderId, String), Vec<(usize, LiveAsk)>> = BTreeMap::new();
+        for (row, limit) in shown.iter().enumerate() {
+            let reading = &limit.reading;
+            let models = match &limit.window.counts {
+                Counts::Everything => vec![],
+                Counts::Models(models) => models.clone(),
+                // Nobody knows which requests it counts.
+                Counts::SomeModel => continue,
+            };
+            let key = (reading.provider.clone(), reading.identity());
+            let Some((key, kind)) = kinds.get_key_value(&key) else {
+                continue;
+            };
+            let account = reading.account.as_ref();
+            let Some(holder) = kind
+                .accounts
+                .iter()
+                .position(|it| it.account.as_ref() == account)
+            else {
+                continue;
+            };
+            let plan = account.and_then(|account| known.described.get(account)?.plan.clone());
+            let ask = LiveAsk {
+                holder,
+                percent: limit.window.percent,
+                read_at: self.last_said(limit).at,
+                resets: reading.resets,
+                length_ms: limit.window.length_ms,
+                models,
+                plan,
+            };
+            asked.entry(key).or_default().push((row, ask));
+        }
+        for (key, rows) in asked {
+            let (rows, asks): (Vec<usize>, Vec<LiveAsk>) = rows.into_iter().unzip();
+            let said = forecaster.live(&kinds[key], &asks, self.now);
+            for (row, live) in rows.into_iter().zip(said) {
+                lives[row] = live;
+            }
+        }
+        lives
+    }
+}
+
+/// As `/v1/limits` has it, at `now`.
+pub(super) fn told(live: LiveNow, now: UtcMs) -> Live {
+    let (low, high) = live.range.unzip();
+    Live {
+        live_percentage: live.percent,
+        live_is_estimate: live.is_estimate,
+        live_whole_percentage: live.whole,
+        live_as_of: Moment(now),
+        live_added_points: live.added,
+        live_basis: live.basis,
+        live_until: Moment(live.until),
+        live_rule: live.rule,
+        live_low_percent: low,
+        live_high_percent: high,
+    }
+}

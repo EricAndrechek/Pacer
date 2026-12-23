@@ -42,8 +42,9 @@ fn every_recorded_case_comes_out_the_same() {
         }
         let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         for case in file["vectors"].as_array().unwrap() {
-            // The forecast and the live estimate are the Mac app's alone for now.
-            if case.get("needs").is_some() {
+            // The forecast is the Mac app's alone for now; the live estimate is the daemon's too.
+            let needs = case["needs"].as_array().into_iter().flatten();
+            if needs.into_iter().any(|need| need != "live") {
                 continue;
             }
             let name = case["name"].as_str().unwrap_or_default();

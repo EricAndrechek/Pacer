@@ -211,7 +211,7 @@ impl Names {
 
 /// Refuses to answer between a [`crate::file::Step`] that makes all totals wrong and the
 /// count that follows it. There can be none then, which is not to say that nothing was used.
-fn are_counted(db: &Connection) -> Result<()> {
+pub(crate) fn are_counted(db: &Connection) -> Result<()> {
     let mut select = db.prepare_cached("SELECT counting FROM meta")?;
     match select.query_row([], |row| row.get::<_, i64>(0))? {
         0 => Err(StoreError::Failed {

@@ -44,6 +44,10 @@ pub(crate) struct OfLimit {
     /// The percentages that were reached in this window, and when.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub said: BTreeMap<u8, UtcMs>,
+    /// Those that live estimates reached in it first, and when: apart from `said`, as an
+    /// estimate that the next reading puts lower is no fall. Either is told once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub estimated: BTreeMap<u8, UtcMs>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub showing: Option<Showing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,6 +174,7 @@ impl Memory {
                 false => (other, one),
             };
             newer.said.extend(older.said);
+            newer.estimated.extend(older.estimated);
             newer.showing = newer.showing.or(older.showing);
             newer.fell = newer.fell.or(older.fell);
             newer

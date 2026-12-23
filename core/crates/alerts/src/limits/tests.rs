@@ -438,3 +438,99 @@ fn a_limit_that_nobody_hears_of_any_more_is_forgotten() {
     told.judge(UtcMs(NOON.0 + 90 * DAY_MS), &[], None);
     assert!(told.memory.limits.is_empty());
 }
+
+fn estimated(minute: i64, percent: f64, estimate: f64) -> Limit {
+    Limit {
+        estimate: Some(estimate),
+        ..in_window(minute, percent)
+    }
+}
+
+fn by_estimates(on: bool) -> (SettingName, serde_json::Value) {
+    (SettingName::AlertEstimates, json!({ "on": on }))
+}
+
+fn estimate_of(percent: u8, threshold: u8) -> Vec<String> {
+    vec![format!(
+        "7-day usage is estimated at {percent}% (threshold {threshold}%)."
+    )]
+}
+
+/// What is said of `limit` a few minutes after it was read.
+fn later(told: &mut Told, limit: &Limit) -> Vec<String> {
+    let now = UtcMs(limit.level.at.0 + 3 * MINUTE_MS);
+    let say = told.judge(now, std::slice::from_ref(limit), None);
+    say.post.into_iter().map(|notice| notice.body).collect()
+}
+
+#[test]
+fn an_estimate_is_judged_only_where_somebody_asked() {
+    let mut told = Told::with(&[at_percent("week", &[75, 90])]);
+    told.hears(&in_window(0, 70.0));
+    assert!(later(&mut told, &estimated(0, 70.0, 80.0)).is_empty());
+
+    let mut told = Told::with(&[at_percent("week", &[75, 90]), by_estimates(false)]);
+    told.hears(&in_window(0, 70.0));
+    assert!(later(&mut told, &estimated(0, 70.0, 80.0)).is_empty());
+
+    let mut told = Told::with(&[at_percent("week", &[75, 90]), by_estimates(true)]);
+    told.hears(&in_window(0, 70.0));
+    assert_eq!(
+        later(&mut told, &estimated(0, 70.0, 80.0)),
+        estimate_of(80, 75)
+    );
+    // Of several, the highest, and once.
+    assert_eq!(
+        later(&mut told, &estimated(0, 70.0, 95.0)),
+        estimate_of(95, 90)
+    );
+    assert!(later(&mut told, &estimated(0, 70.0, 96.0)).is_empty());
+}
+
+#[test]
+fn a_line_is_said_once_whether_an_estimate_or_a_reading_crossed_it_first() {
+    let mut told = Told::with(&[at_percent("week", &[75, 90]), by_estimates(true)]);
+    told.hears(&in_window(0, 70.0));
+    assert_eq!(
+        later(&mut told, &estimated(0, 70.0, 76.0)),
+        estimate_of(76, 75)
+    );
+    assert!(told.hears(&in_window(5, 77.0)).is_empty(), "the reading");
+    // The other way round.
+    assert_eq!(told.hears(&in_window(10, 91.0)), hit(91, 90));
+    assert!(later(&mut told, &estimated(10, 91.0, 93.0)).is_empty());
+    // And after a restart.
+    told.restart();
+    assert!(told.hears(&in_window(15, 93.0)).is_empty());
+}
+
+#[test]
+fn an_estimate_that_the_next_reading_puts_lower_is_no_fall() {
+    let mut told = Told::with(&[at_percent("week", &[75, 90]), by_estimates(true)]);
+    told.hears(&in_window(0, 70.0));
+    assert_eq!(
+        later(&mut told, &estimated(0, 70.0, 92.0)),
+        estimate_of(92, 90)
+    );
+    // The reading says otherwise: nothing was reset, and nothing is said again.
+    assert!(told.hears(&in_window(5, 85.0)).is_empty());
+    assert!(told.hears(&in_window(10, 91.0)).is_empty());
+    // The next window is told of again.
+    assert!(told.hears(&week(level(20, 2.0, Some(NEXT)))).is_empty());
+    let next = |percent, estimate| Limit {
+        estimate: Some(estimate),
+        ..week(level(20, percent, Some(NEXT)))
+    };
+    assert_eq!(later(&mut told, &next(2.0, 76.0)), estimate_of(76, 75));
+}
+
+#[test]
+fn an_estimate_of_a_window_that_ended_waits_for_a_reading() {
+    let mut told = Told::with(&[at_percent("week", &[75]), by_estimates(true)]);
+    let ended = |percent, estimate| Limit {
+        estimate: Some(estimate),
+        ..week(level(0, percent, Some(minutes(2))))
+    };
+    told.hears(&ended(70.0, 70.0));
+    assert!(later(&mut told, &ended(70.0, 80.0)).is_empty());
+}

@@ -28,6 +28,7 @@ use pacer_store_sqlite::SqliteStore;
 use crate::args::misused;
 use crate::{Failure, open, usage};
 
+mod live;
 mod shown;
 
 const HELP: &str = "\
@@ -41,6 +42,9 @@ the store; it is only read.
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+  --live            the live estimate between readings instead: how far it and
+                    the reading alone missed the next reading, by its age, on
+                    the last 30 days of each limit
 
 Moments before a limit was given back early, and those of windows nobody read
 in their last tenth, are counted apart and not scored. What would be shown, and
@@ -56,6 +60,7 @@ struct Asked {
     until: Option<Day>,
     split: Day,
     halve_from: Option<Day>,
+    live: bool,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -79,6 +84,11 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         ));
     }
     let now = SystemClock.now();
+    if asked.live {
+        let (_, rules) = crate::prices::Saved::read(&here.data);
+        return live::run(&store, &rules, now)
+            .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")));
+    }
     let zone = usage::zone(now);
     let halve = asked.halve_from.map(|day| UtcMs(day.0 * DAY_MS));
     let kinds = kinds(&store, now, halve)
@@ -113,6 +123,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         from: day("2026-10-25")?,
         until: None,
         halve_from: None,
+        live: false,
         split: day("2026-12-21")?,
     };
     let mut words = lexopt::Parser::from_args(words);
@@ -136,6 +147,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .string()
                     .map_err(misused)?)?)
             }
+            Long("live") => asked.live = true,
             Long("split") => {
                 asked.split = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
             }
@@ -156,6 +168,38 @@ fn kinds(
     now: UtcMs,
     halve: Option<UtcMs>,
 ) -> pacer_ports::StoreResult<Vec<(String, Vec<Series>)>> {
+    let mut kinds: BTreeMap<String, Vec<Series>> = BTreeMap::new();
+    for one in ones(store, now)? {
+        let mut readings = vec![];
+        for part in &one.parts {
+            readings.extend(store.limit_history(part, UtcMs(0))?.value);
+        }
+        if let Some(from) = halve {
+            halved(&mut readings, from);
+        }
+        if let Some(series) = Series::of(&readings) {
+            let name = format!("{} ({})", one.kind, span(series.length_ms()));
+            kinds.entry(name).or_default().push(series);
+        }
+    }
+    Ok(kinds.into_iter().collect())
+}
+
+/// A limit of one account, as all its sources have it.
+struct One {
+    /// The name of its kind, which the same limit of other accounts shares.
+    kind: String,
+    /// What it is shown as.
+    limit: LimitId,
+    /// It is a model's, and nobody has said which model.
+    numbered: bool,
+    /// The limits that are it.
+    parts: Vec<LimitId>,
+}
+
+/// Every limit of every account, those that are one together: a model's limit that one source
+/// names and another only numbers is one.
+fn ones(store: &SqliteStore, now: UtcMs) -> pacer_ports::StoreResult<Vec<One>> {
     let mut limits: BTreeMap<LimitId, bool> = BTreeMap::new();
     for reading in store.latest_limits(None, now)?.value {
         let numbered = limits.entry(reading.limit()).or_default();
@@ -178,34 +222,31 @@ fn kinds(
         named.next().is_none().then(|| first.clone())
     };
     // By kind, then by account: the limits that are one.
-    let mut found: BTreeMap<(String, LimitId), Vec<&LimitId>> = BTreeMap::new();
+    let mut found: BTreeMap<(String, LimitId), (bool, Vec<LimitId>)> = BTreeMap::new();
     for (limit, numbered) in &limits {
-        let one = match numbered {
+        let named = match numbered {
             true if limit.scope == LimitScope::Model => named_as(limit),
             _ => None,
         };
-        let one = one.unwrap_or_else(|| limit.clone());
+        let is_numbered = *numbered && named.is_none();
+        let one = named.unwrap_or_else(|| limit.clone());
         let kind = LimitId {
             account: None,
             ..one.clone()
         };
-        found.entry((name_of(&kind), one)).or_default().push(limit);
+        let entry = found.entry((name_of(&kind), one)).or_default();
+        entry.0 |= is_numbered && limit.scope == LimitScope::Model;
+        entry.1.push(limit.clone());
     }
-    let mut kinds: BTreeMap<String, Vec<Series>> = BTreeMap::new();
-    for ((kind, _), parts) in found {
-        let mut readings = vec![];
-        for part in parts {
-            readings.extend(store.limit_history(part, UtcMs(0))?.value);
-        }
-        if let Some(from) = halve {
-            halved(&mut readings, from);
-        }
-        if let Some(series) = Series::of(&readings) {
-            let name = format!("{kind} ({})", span(series.length_ms()));
-            kinds.entry(name).or_default().push(series);
-        }
-    }
-    Ok(kinds.into_iter().collect())
+    let ones = found
+        .into_iter()
+        .map(|((kind, limit), (numbered, parts))| One {
+            kind,
+            limit,
+            numbered,
+            parts,
+        });
+    Ok(ones.collect())
 }
 
 /// What the readings would have said had every limit filled half as fast from `from` on: what

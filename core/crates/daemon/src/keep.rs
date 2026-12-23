@@ -184,6 +184,13 @@ impl Keep {
         {
             forecasts.heard(read.unwrap_or(UtcMs(i64::MIN)));
         }
+        // What was spent can be anyone's after a link, and anything another program wrote.
+        let used = news.oldest.filter(|_| !anything);
+        if let Some(forecasts) = self.forecasts()
+            && (anything || used.is_some())
+        {
+            forecasts.used(used.unwrap_or(UtcMs(i64::MIN)));
+        }
         others
     }
 
@@ -201,6 +208,7 @@ impl Keep {
             // revision, and would not say so. It only notes how far back to read.
             if let Some(forecasts) = self.forecasts() {
                 forecasts.heard(UtcMs(i64::MIN));
+                forecasts.used(UtcMs(i64::MIN));
             }
         }
         Ok(kept)

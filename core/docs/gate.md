@@ -92,7 +92,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
 | L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |
 | L4 | `--margin N` takes N off. `--cap N` replaces the limit; it is `safe` or a number, with or without a `%` at its end, and over 100 is 100. A word, a negative number or nothing is exit 1. With both, the lower counts. Percentages are the ratio × 100 rounded to six places, so 57% is not under `--cap 57`. | now |
-| L5 | A live estimate, on a reading at most 900 s old, is judged instead, in whole points. It keeps its own error: 1 point under 20%/h, 2 under 60, then 4 minutes of burn; 1 more when the rates are not the login's own (and from 60%/h at least L3's margin); and the climb since, past 60 s of age. | stage 4 |
+| L5 | A live estimate, on a reading at most 900 s old, is judged instead, in whole points. It keeps its own error: 1 point under 20%/h, 2 under 40, 3 under 60 (2 until the [live estimate's replay](live-estimate.md#the-replay) found it a point short there), then 4 minutes of burn; 1 more when the rates are not the login's own (and from 60%/h at least L3's margin); and the climb since, past 60 s of age. | now, on the daemon's estimate |
 | L6 | With no B1/B2, the forecast's slope stands in. | stage 4 |
 
 ### The verdict
@@ -151,7 +151,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | E1 | No answer (three tries, 1 s and 2 s apart; a 5xx answer counts as none) or no windows yet is exit 2, for `accounts`, `report` and `json` too. No signal is not no budget: work goes on ungated. | now |
 | E2 | A refusal (a 4xx answer) is exit 4, on stderr, at once. The verdict on file becomes `unknown`. | now |
 | E3 | A bad argument is exit 1, on stderr, and writes nothing. | now |
-| O1 | `report` prints a row per window; `json` the same for scripts. | now; estimates stage 4 |
+| O1 | `report` prints a row per window; `json` the same for scripts. An estimate is written `42.6% est · read 42% 3m ago`, and `json` adds `livePercent`, `liveWholePercent`, `liveIsEstimate` and `liveAgeSeconds`. | now |
 | O2 | Other logins are `with room` (A2's points, on every account-wide window), `near` or `spent`. With a switcher, room is among its targets. | now |
 | O3 | `accounts` lists every login with its plan, sessions and windows. | now |
 
@@ -174,7 +174,9 @@ and burns are rounded to six places. The other files run command lines:
 - `steps` run in turn on one state folder. `expect` is the exit code, the lines
   of stdout (`out`) and stderr (`err`), the seconds it `took`, how often `status`
   read the windows (`reads`), and the latest `verdict` on file.
-- `needs` names what the core lacks before stage 4 (`live`, `forecast`).
+- `needs` names what the core lacks before stage 4 (`forecast`; `live` it has).
+  A live value (`live`) is `used`, whether it is an `estimate`, its `basis` and
+  its `age` in seconds, as the Mac app served them.
 
 After a change to the Swift rules, `PACER_GATE_VECTORS=write make test
 FILTER=GateVectorTests` writes every `expect` again. Without the variable the

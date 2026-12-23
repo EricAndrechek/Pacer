@@ -184,7 +184,7 @@ struct PaceCommandTests {
         #expect(safe.status == 10)
         #expect(safe.out.contains("safe limit 98%"))
         let json = runPace(box, ["json"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
-        #expect(json.out.contains("\"safeLimit\": 98"))
+        #expect(json.out.contains("\"safeLimit\": 97"))
         let capped = runPace(box, ["gate", "--cap", "99.5"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(capped.status == 0)
         #expect(capped.out.contains("cap 99.5%"))
@@ -241,44 +241,44 @@ struct PaceCommandTests {
     }
 
     /// A live value on anything but the account's own mature fit (#613)
-    /// pads one point more: at 45/h, 97 rather than 98.
+    /// pads one point more: at 45/h, 96 rather than 97.
     @Test func aLiveValueOnATierRatePadsOnePointMore() throws {
-        let tier = try PaceSandbox(metrics: Self.liveMetrics(live: 97, basis: "tier"))
+        let tier = try PaceSandbox(metrics: Self.liveMetrics(live: 96, basis: "tier"))
         let pause = runPace(tier, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(pause.status == 10)
-        #expect(pause.out.contains("5h at 97% >= safe limit 97%"))
+        #expect(pause.out.contains("5h at 96% >= safe limit 96%"))
 
-        let own = try PaceSandbox(metrics: Self.liveMetrics(live: 97, basis: "own"))
+        let own = try PaceSandbox(metrics: Self.liveMetrics(live: 96, basis: "own"))
         let go = runPace(own, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(go.status == 0)
-        #expect(go.out.contains("safe limit 5h 98%"))
+        #expect(go.out.contains("safe limit 5h 97%"))
     }
 
     /// The reading alone at 45/h and 150 s old pads 45 × 450 s = 6 points:
     /// a safe limit of 94. Judged on the live value, the padding is the live
-    /// value's own error at that burn, 2 points: 98. Its 4 s of age is well
-    /// inside what that padding was measured with.
+    /// value's own error at that burn, 3 points from 40/h: 97. Its 4 s of age
+    /// is well inside what that padding was measured with.
     @Test func aLiveValueIsJudgedWithItsOwnPadding() throws {
-        let under = try PaceSandbox(metrics: Self.liveMetrics(live: 97))
+        let under = try PaceSandbox(metrics: Self.liveMetrics(live: 96))
         let go = runPace(under, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(go.status == 0)
-        #expect(go.out.contains("5h 97%"))
-        #expect(go.out.contains("safe limit 5h 98%"))
+        #expect(go.out.contains("5h 96%"))
+        #expect(go.out.contains("safe limit 5h 97%"))
 
-        let over = try PaceSandbox(metrics: Self.liveMetrics(live: 98))
+        let over = try PaceSandbox(metrics: Self.liveMetrics(live: 97))
         let pause = runPace(over, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(pause.status == 10)
-        #expect(pause.out.contains("5h at 98% >= safe limit 98%"))
-        #expect(over.stateText.contains("\"usedPercent\": 98"))
+        #expect(pause.out.contains("5h at 97% >= safe limit 97%"))
+        #expect(over.stateText.contains("\"usedPercent\": 97"))
     }
 
-    /// The gate judges an estimate's whole points: 97.9% shown is 97 counted,
-    /// under the 98 limit, as the padding was measured on whole points.
+    /// The gate judges an estimate's whole points: 96.9% shown is 96 counted,
+    /// under the 97 limit, as the padding was measured on whole points.
     @Test func aDecimalEstimateIsJudgedOnItsWholePoints() throws {
-        let box = try PaceSandbox(metrics: Self.liveMetrics(live: 97.9))
+        let box = try PaceSandbox(metrics: Self.liveMetrics(live: 96.9))
         let go = runPace(box, ["gate"], extra: ["CLAUDE_CODE_SESSION_ID": ""])
         #expect(go.status == 0)
-        #expect(go.out.contains("5h 97%"))
+        #expect(go.out.contains("5h 96%"))
     }
 
     /// The same reading with no live value: the old rule, as ever.
@@ -363,7 +363,9 @@ struct PaceCommandTests {
         #expect(PaceRules.safeLimit(row(burn: 0)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 19.9)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 20)) == 98)
-        #expect(PaceRules.safeLimit(row(burn: 59)) == 98)
+        #expect(PaceRules.safeLimit(row(burn: 39.9)) == 98)
+        #expect(PaceRules.safeLimit(row(burn: 40)) == 97)
+        #expect(PaceRules.safeLimit(row(burn: 59)) == 97)
         #expect(PaceRules.safeLimit(row(burn: 60)) == 96)
         #expect(PaceRules.safeLimit(row(burn: 150)) == 90)
         // Up to a minute old, the padding already covers it; a stalled
@@ -375,11 +377,11 @@ struct PaceCommandTests {
         #expect(PaceRules.safeLimit(row(burn: 60, liveAge: "121")) == 94)   // 5.02 → 6
 
         // #631: from 60/h the padding is max(3, ⌈burn × 4 min / 60⌉), plus
-        // one point for any basis but own; below 60 the bands stand. Each
-        // band edge, by hand:
+        // one point for any basis but own; below 60 the bands stand, 3 from
+        // 40/h since the core's replay (2026-12-23). Each band edge, by hand:
         //
         // Own (no basis point, no hold):
-        //   59/h   band 2                                 → 98
+        //   59/h   band 3                                 → 97
         //   60/h   max(3, ⌈60 × 4 / 60⌉ = 4) = 4          → 96
         //   75/h   ⌈75 × 4 / 60⌉ = 5                      → 95
         //   90/h   ⌈90 × 4 / 60⌉ = 6                      → 94
@@ -387,13 +389,13 @@ struct PaceCommandTests {
         //
         // Not own, on a reading 120 s old: the padding plus 1, and from 60/h
         // the reading rule, burn × (120 + 300) s / 3600, when that is more:
-        //   59/h   2 + 1 = 3, no hold below 60             → 97
+        //   59/h   3 + 1 = 4, no hold below 60             → 96
         //   60/h   4 + 1 = 5 against 60 × 420 / 3600 = 7   → 93
         //   75/h   5 + 1 = 6 against 8.75 → 9              → 91
         //   90/h   6 + 1 = 7 against 10.5 → 11             → 89
         //   150/h  10 + 1 = 11 against 17.5 → 18           → 82
         let edges: [(burn: Double, own: Int, notOwn: Int)] = [
-            (59, 98, 97), (60, 96, 93), (75, 95, 91), (90, 94, 89), (150, 90, 82),
+            (59, 97, 96), (60, 96, 93), (75, 95, 91), (90, 94, 89), (150, 90, 82),
         ]
         for edge in edges {
             #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "own")) == edge.own, "own at \(edge.burn)/h")
@@ -416,7 +418,9 @@ struct PaceCommandTests {
             #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "tier", sampleAge: "0")) == edge.notOwn,
                     "tier at \(edge.burn)/h, fresh")
         }
-        #expect(PaceRules.livePadding(burn: 59.9) == 2)
+        #expect(PaceRules.livePadding(burn: 39.9) == 2)
+        #expect(PaceRules.livePadding(burn: 40) == 3)
+        #expect(PaceRules.livePadding(burn: 59.9) == 3)
         #expect(PaceRules.livePadding(burn: 60) == 4)
         #expect(PaceRules.livePadding(burn: 75) == 5)
         #expect(PaceRules.livePadding(burn: 90) == 6)

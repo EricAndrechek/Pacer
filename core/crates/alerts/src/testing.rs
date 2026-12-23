@@ -38,6 +38,7 @@ pub fn week(level: Level) -> Limit {
         length_ms: WEEK_MS,
         is_in_front: true,
         level,
+        estimate: None,
     }
 }
 

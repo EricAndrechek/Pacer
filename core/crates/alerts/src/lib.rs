@@ -54,6 +54,10 @@ pub struct Limit {
     /// It is the account's that is used now, and counts everything.
     pub is_in_front: bool,
     pub level: Level,
+    /// The whole points that a live estimate of it reached since `level`, where there is one
+    /// that alerts may go by: not one on rates borrowed from another account
+    /// (`core/docs/live-estimate.md`).
+    pub estimate: Option<f64>,
 }
 
 /// The levels of one limit of another account.

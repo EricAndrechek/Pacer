@@ -24,6 +24,7 @@ use pacer_ports::{Clock, Store, Views};
 use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::Foresight;
+use crate::live::Live;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
@@ -85,11 +86,31 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
-    let pages = Arc::clone(&pacer.store);
+    let (pages, live_pages, counted) = (
+        Arc::clone(&pacer.store),
+        Arc::clone(&pacer.store),
+        Arc::clone(&pacer.store),
+    );
+    let prices = pacer.shared_rules();
     hub.forecast_with(|told| {
+        let told: Arc<dyn Fn() + Send + Sync> = Arc::from(told);
         let page =
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
-        Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
+        let live_page =
+            move |limit: &LimitId, time, most| Ok(live_pages.limit_page(limit, time, most)?.value);
+        let counted = move |time, most| Ok(counted.counted(time, most)?.value);
+        let live = Live::new(
+            Box::new(live_page),
+            Box::new(counted),
+            prices,
+            Arc::clone(&clock),
+            Arc::clone(&told),
+            Box::new(say),
+        );
+        let told = move || told();
+        Box::new(
+            Foresight::new(Box::new(page), clock, Box::new(told), Box::new(say)).with_live(live),
+        )
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));

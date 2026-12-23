@@ -1,0 +1,370 @@
+use super::*;
+
+const MIN: i64 = MINUTE_MS;
+const WEEK: i64 = 7 * 24 * HOUR_MS;
+/// Far from any reset.
+const RESETS: i64 = 400 * HOUR_MS;
+/// Points of the limit a dollar.
+const RATE: f64 = 0.25;
+
+/// What is spent in a minute of an hour: more in some hours than in others, as people work.
+fn per_minute(hour: i64) -> f64 {
+    [0.05, 0.1, 0.15][hour.rem_euclid(3) as usize]
+}
+
+/// A limit that rises a quarter point a dollar, spent each minute, read every 5 minutes in
+/// whole points, from `from` for `hours`: what it truly was is given back.
+fn steady(meters: &mut Meters<u8>, key: u8, from: i64, hours: i64, level: f64) -> f64 {
+    let mut level = level;
+    for minute in 0..hours * 60 {
+        let at = from + minute * MIN;
+        let spent = per_minute(at / HOUR_MS);
+        meters.spend(&key, UtcMs(at), "claude-opus", &opus(spent));
+        level += RATE * spent;
+        if minute % 5 == 4 {
+            meters.read(&key, &reading(at + 1, level.floor(), RESETS));
+        }
+    }
+    level
+}
+
+/// The last reading of [`steady`].
+fn last_of(from: i64, hours: i64) -> i64 {
+    from + (hours * 60 - 1) * MIN + 1
+}
+
+fn opus(dollars: f64) -> Parts {
+    [
+        dollars * 0.2,
+        dollars * 0.5,
+        dollars * 0.2,
+        dollars * 0.1,
+        0.0,
+    ]
+}
+
+fn reading(at: i64, percent: f64, resets: i64) -> Reading<'static> {
+    Reading {
+        at: UtcMs(at),
+        percent,
+        resets: Some(UtcMs(resets)),
+        source: "usage",
+        step: 1.0,
+    }
+}
+
+fn one(plan: Option<&str>) -> Meters<u8> {
+    let mut meters = Meters::default();
+    meters.add(0, "week", plan, WEEK);
+    meters
+}
+
+#[test]
+fn a_family_is_the_words_of_a_name() {
+    assert_eq!(family("claude-opus-4-5-20251101"), "claude-opus");
+    assert_eq!(family("claude-sonnet-4-5"), "claude-sonnet");
+    assert_eq!(family("Model A"), "model-a");
+    assert_eq!(family(""), "");
+}
+
+#[test]
+fn what_was_spent_since_the_reading_is_added_at_its_rate() {
+    let mut meters = one(None);
+    let level = steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    // Ten minutes more, a dime each, and no reading.
+    for minute in 0..10 {
+        meters.spend(&0, UtcMs(last + minute * MIN), "claude-opus", &opus(0.1));
+    }
+    let live = meters.estimate(&0, UtcMs(last + 10 * MIN)).unwrap();
+    assert!(live.is_estimate);
+    assert_eq!(live.basis, Basis::Own);
+    assert_eq!((live.read_at, live.reading), (UtcMs(last), level.floor()));
+    // A dollar at a quarter of a point, and the carry.
+    let added = live.exact - live.reading;
+    assert!((0.2..1.3).contains(&added), "{live:?}");
+    assert_eq!(live.whole, live.exact.floor());
+    assert!(live.shown >= live.whole && live.shown < live.whole + 1.0);
+    assert_eq!((live.shown * 10.0).round() / 10.0, live.shown);
+    assert_eq!(live.added, live.whole - live.reading);
+    assert_eq!(live.until, UtcMs(last + STANDS_MS));
+}
+
+#[test]
+fn with_nothing_spent_since_it_is_the_reading() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let live = meters
+        .estimate(&0, UtcMs(last_of(0, 30) + 2 * MIN))
+        .unwrap();
+    assert!(!live.is_estimate);
+    assert_eq!(
+        (live.shown, live.whole, live.added),
+        (live.reading, live.reading, 0.0)
+    );
+}
+
+#[test]
+fn it_stands_down_an_hour_after_its_reading() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    assert!(meters.estimate(&0, UtcMs(last + STANDS_MS)).is_ok());
+    assert_eq!(
+        meters.estimate(&0, UtcMs(last + STANDS_MS + 1)),
+        Err(Down::Stale)
+    );
+}
+
+#[test]
+fn it_is_never_under_the_reading_nor_over_100() {
+    let mut meters = one(None);
+    let level = steady(&mut meters, 0, 0, 30, 50.0);
+    assert!(level < 100.0);
+    let now = UtcMs(last_of(0, 30) + 30 * MIN);
+    meters.spend(&0, UtcMs(now.0 - 1), "claude-opus", &opus(5000.0));
+    let live = meters.estimate(&0, now).unwrap();
+    assert_eq!((live.whole, live.shown), (100.0, 100.0));
+    assert!(
+        live.range
+            .is_none_or(|(low, high)| low >= live.reading && high <= 100.0)
+    );
+    // A reading of a full limit is the reading.
+    let end = 30 * HOUR_MS + 31 * MIN;
+    meters.read(&0, &reading(end, 100.0, RESETS));
+    meters.spend(&0, UtcMs(end + 1), "claude-opus", &opus(1.0));
+    let live = meters.estimate(&0, UtcMs(end + MIN)).unwrap();
+    assert!(!live.is_estimate);
+    assert_eq!(live.shown, 100.0);
+}
+
+#[test]
+fn after_a_reset_it_starts_from_nothing_and_after_a_window_more_it_says_nothing() {
+    let mut meters = Meters::default();
+    let length = 5 * HOUR_MS;
+    meters.add(0u8, "short", None, length);
+    let resets = 30 * HOUR_MS;
+    let (mut level, mut end): (f64, i64) = (0.0, length);
+    for minute in 0..30 * 60 {
+        let at = minute * MIN;
+        if at >= end {
+            end += length;
+            level = 0.0;
+        }
+        let spent = per_minute(at / HOUR_MS) * 4.0;
+        meters.spend(&0, UtcMs(at), "claude-opus", &opus(spent));
+        level += RATE * spent;
+        if minute % 5 == 4 {
+            meters.read(&0, &reading(at + 1, level.floor(), end));
+        }
+    }
+    let before = meters.estimate(&0, UtcMs(resets - 1)).unwrap();
+    assert!(!before.restarted);
+    // $4 after the reset, at a quarter of a point.
+    meters.spend(&0, UtcMs(resets + MIN), "claude-opus", &opus(4.0));
+    let after = meters.estimate(&0, UtcMs(resets + 2 * MIN)).unwrap();
+    assert!(after.restarted && after.is_estimate);
+    assert!((after.exact - 1.0).abs() < 0.3, "{after:?}");
+    assert_eq!((after.added, after.range), (after.whole, None));
+    let over = UtcMs(resets + length);
+    assert_eq!(meters.estimate_at(&0, over, false), Err(Down::Over));
+}
+
+#[test]
+fn a_limit_that_rose_with_nothing_spent_here_has_none() {
+    let mut meters = one(None);
+    let mut level: f64 = 0.0;
+    for minute in 0..40 * 60 {
+        let at = minute * MIN;
+        // Something is spent here every other hour, and it rises all the time.
+        if (minute / 60) % 2 == 0 && minute % 20 == 0 {
+            meters.spend(&0, UtcMs(at), "claude-opus", &opus(0.5));
+        }
+        level += 0.03;
+        if minute % 5 == 4 {
+            meters.read(&0, &reading(at + 1, level.floor(), RESETS));
+        }
+    }
+    meters.spend(&0, UtcMs(40 * HOUR_MS), "claude-opus", &opus(1.0));
+    assert_eq!(
+        meters.estimate(&0, UtcMs(40 * HOUR_MS + MIN)),
+        Err(Down::Elsewhere)
+    );
+}
+
+#[test]
+fn no_rates_no_estimate() {
+    let mut meters = one(None);
+    meters.read(&0, &reading(0, 10.0, RESETS));
+    meters.spend(&0, UtcMs(MIN), "claude-opus", &opus(1.0));
+    assert_eq!(meters.estimate(&0, UtcMs(2 * MIN)), Err(Down::NoRates));
+    assert_eq!(
+        Meters::<u8>::default().estimate(&0, UtcMs(0)),
+        Err(Down::Unknown)
+    );
+    assert_eq!(one(None).estimate(&0, UtcMs(0)), Err(Down::Unread));
+}
+
+#[test]
+fn three_readings_well_under_it_stand_it_down_for_a_day_of_hours() {
+    let mut meters = one(None);
+    let level = steady(&mut meters, 0, 0, 30, 0.0).floor();
+    let from = 30 * HOUR_MS;
+    // Much is spent, and the limit does not move.
+    for nth in 0..3 {
+        let at = from + nth * 5 * MIN;
+        meters.spend(&0, UtcMs(at), "claude-opus", &opus(20.0));
+        assert!(meters.estimate(&0, UtcMs(at + MIN)).unwrap().whole >= level + 2.0);
+        meters.read(&0, &reading(at + 2 * MIN, level, RESETS));
+    }
+    let then = from + 15 * MIN;
+    meters.spend(&0, UtcMs(then), "claude-opus", &opus(1.0));
+    assert_eq!(meters.estimate(&0, UtcMs(then + MIN)), Err(Down::Runaway));
+    // Until 24 more hours were fitted.
+    let level = steady(&mut meters, 0, then + MIN, 22, level);
+    let later = then + MIN + 22 * HOUR_MS;
+    assert_eq!(meters.estimate(&0, UtcMs(later)), Err(Down::Runaway));
+    steady(&mut meters, 0, later, 3, level);
+    let after = later + 3 * HOUR_MS;
+    meters.spend(&0, UtcMs(after), "claude-opus", &opus(0.1));
+    assert_ne!(meters.estimate(&0, UtcMs(after + 1)), Err(Down::Runaway));
+}
+
+#[test]
+fn a_new_login_borrows_the_rates_of_the_same_limit_on_the_same_plan() {
+    let mut meters = Meters::default();
+    meters.add(0u8, "week", Some("max"), WEEK);
+    meters.add(1, "week", Some("max"), WEEK);
+    meters.add(2, "week", Some("pro"), WEEK);
+    meters.add(3, "short", Some("max"), 5 * HOUR_MS);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let at = 30 * HOUR_MS;
+    for key in [1, 2, 3] {
+        meters.read(&key, &reading(at, 4.0, RESETS));
+        meters.spend(&key, UtcMs(at + MIN), "claude-opus", &opus(2.0));
+    }
+    let now = UtcMs(at + 2 * MIN);
+    let borrowed = meters.estimate(&1, now).unwrap();
+    assert_eq!(
+        (borrowed.basis, borrowed.rule),
+        (Basis::Tier, Rule::PerModel)
+    );
+    // $2 at a quarter of a point, and a quarter of a point of carry.
+    assert!((borrowed.exact - 4.75).abs() < 0.15, "{borrowed:?}");
+    // Neither from another plan, nor from another limit.
+    assert_eq!(meters.estimate(&2, now), Err(Down::NoRates));
+    assert_eq!(meters.estimate(&3, now), Err(Down::NoRates));
+    // Nor where the plan is not known.
+    let mut unknown = Meters::default();
+    unknown.add(0u8, "week", None, WEEK);
+    unknown.add(1, "week", None, WEEK);
+    steady(&mut unknown, 0, 0, 30, 0.0);
+    unknown.read(&1, &reading(at, 4.0, RESETS));
+    unknown.spend(&1, UtcMs(at + MIN), "claude-opus", &opus(2.0));
+    assert_eq!(unknown.estimate(&1, now), Err(Down::NoRates));
+}
+
+#[test]
+fn young_rates_are_its_own_on_fewer_hours() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 12, 0.0);
+    let last = last_of(0, 12);
+    meters.spend(&0, UtcMs(last + 1), "claude-opus", &opus(1.0));
+    let live = meters.estimate(&0, UtcMs(last + MIN)).unwrap();
+    assert_eq!(live.basis, Basis::Young);
+}
+
+#[test]
+fn the_carry_is_a_quarter_up_where_the_level_can_be() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let carry = |meters: &Meters<u8>| {
+        let source = &meters.meters[&0].meter.sources[0];
+        let range = source.range[Rule::PerModel.at()];
+        (
+            range,
+            source.recent.back().unwrap().carry[Rule::PerModel.at()],
+        )
+    };
+    let at = 31 * HOUR_MS;
+    meters.read(&0, &reading(at, 10.0, RESETS));
+    assert_eq!(carry(&meters), ((10.0, 11.0), 0.25));
+    let rate = meters.meters[&0].meter.own.as_ref().unwrap().rates.models[0].1;
+    // Dollars that move the range on by so many points: half of what they add.
+    let moving = |points: f64| opus(2.0 * points / rate);
+    meters.spend(&0, UtcMs(at + MIN), "claude-opus", &moving(0.6));
+    meters.read(&0, &reading(at + 2 * MIN, 10.0, RESETS));
+    let ((from, to), at_carry) = carry(&meters);
+    assert!((from - 10.6).abs() < 1e-6 && to == 11.0, "{from} {to}");
+    assert!((at_carry - 0.7).abs() < 1e-6);
+    // More than the range has room for, and it did not move: it starts again.
+    meters.spend(&0, UtcMs(at + 3 * MIN), "claude-opus", &moving(0.6));
+    meters.read(&0, &reading(at + 4 * MIN, 10.0, RESETS));
+    assert_eq!(carry(&meters), ((10.0, 11.0), 0.25));
+    // A point up, after some of one: it is low in its point.
+    meters.spend(&0, UtcMs(at + 5 * MIN), "claude-opus", &moving(0.3));
+    meters.read(&0, &reading(at + 6 * MIN, 11.0, RESETS));
+    let ((from, to), at_carry) = carry(&meters);
+    assert!(from == 11.0 && (to - 11.3).abs() < 1e-6, "{from} {to}");
+    assert!((at_carry - 0.075).abs() < 1e-6);
+    // A fall starts it again.
+    meters.read(&0, &reading(at + 7 * MIN, 3.0, RESETS));
+    assert_eq!(carry(&meters).0, (3.0, 4.0));
+}
+
+#[test]
+fn the_range_comes_once_enough_misses_are_known_and_holds_the_estimate() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 40, 0.0);
+    let last = last_of(0, 40);
+    meters.spend(&0, UtcMs(last + MIN), "claude-opus", &opus(2.0));
+    let live = meters.estimate(&0, UtcMs(last + 5 * MIN)).unwrap();
+    let (low, high) = live.range.unwrap();
+    assert!(low <= live.whole && live.whole <= high, "{live:?}");
+    assert!(low >= live.reading.floor() && high <= 100.0);
+    // None at an age that it was never read at.
+    let mut sparse = one(None);
+    sparse.read(&0, &reading(0, 1.0, RESETS));
+    assert_eq!(sparse.meters[&0].meter.sources[0].misses[0].len(), 0);
+}
+
+#[test]
+fn each_rule_fits_what_it_can_tell_apart() {
+    let mut meters = one(None);
+    let mut level: f64 = 0.0;
+    // Output takes eight times what cache reads do, dollar for dollar.
+    for minute in 0..30 * 60 {
+        let at = minute * MIN;
+        let more = per_minute(minute / 60 / 2) * 10.0;
+        let (reads, output) = match (minute / 60) % 2 {
+            0 => (0.2 * more, 0.0),
+            _ => (0.0, 0.05 * more),
+        };
+        meters.spend(
+            &0,
+            UtcMs(at),
+            "claude-opus",
+            &[0.0, output, reads, 0.0, 0.0],
+        );
+        level += 0.1 * reads + 0.8 * output;
+        if minute % 5 == 4 {
+            meters.read(&0, &reading(at + 1, level.floor(), RESETS));
+        }
+    }
+    let own = meters.meters[&0].meter.own.clone().unwrap();
+    let [reads, _, output] = own.rates.kinds;
+    assert!(output > 4.0 * reads, "{own:?}");
+    assert!(own.share.unwrap() > 0.5, "{own:?}");
+}
+
+#[test]
+fn ages_are_matched_by_their_ratio() {
+    assert_eq!(age_place(0), 0);
+    assert_eq!(age_place(MIN), 0);
+    assert_eq!(age_place(3 * MIN), 1);
+    assert_eq!(age_place(4 * MIN), 2);
+    assert_eq!(age_place(7 * MIN), 2);
+    assert_eq!(age_place(8 * MIN), 3);
+    assert_eq!(age_place(50 * MIN), 6);
+    assert_eq!(age_place(5 * HOUR_MS), 6);
+}

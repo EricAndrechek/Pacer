@@ -146,7 +146,7 @@ pub struct Pacer {
     pub inbox: Arc<Inbox>,
     /// The same as one of the sources above, for what only it can say.
     pub transcripts: Arc<Transcripts>,
-    rules: Rules,
+    rules: Arc<Rules>,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
     host: ThisHost,
@@ -227,7 +227,7 @@ impl Pacer {
             agents: vec![claude],
             inbox,
             transcripts,
-            rules,
+            rules: Arc::new(rules),
             clock,
             folders: GitFolders::default(),
             host: ThisHost::new(VERSION),
@@ -249,7 +249,7 @@ impl Pacer {
     pub fn engine(&self) -> Engine<'_> {
         Engine::new(
             self.store.as_ref(),
-            &self.rules,
+            &*self.rules,
             self.clock.as_ref(),
             &self.folders,
         )
@@ -293,13 +293,18 @@ impl Pacer {
             }
             tries += 1;
         };
-        while ledger.rederive(&self.rules, usize::MAX)? == Rederive::More {}
+        while ledger.rederive(&*self.rules, usize::MAX)? == Rederive::More {}
         Ok(ledger)
     }
 
     /// What the totals follow.
     pub fn rules(&self) -> &Rules {
         &self.rules
+    }
+
+    /// The same, to be read by another thread.
+    pub fn shared_rules(&self) -> Arc<Rules> {
+        Arc::clone(&self.rules)
     }
 
     /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one

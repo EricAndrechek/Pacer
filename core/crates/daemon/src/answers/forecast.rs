@@ -132,7 +132,10 @@ impl Answers<'_> {
 
     /// Every limit there ever was, by its provider and the identity that `/v1/limits` has for
     /// it: of each account, those that are one.
-    fn kinds(&self, now: &[LimitNow]) -> StoreResult<BTreeMap<(ProviderId, String), Kind>> {
+    pub(super) fn kinds(
+        &self,
+        now: &[LimitNow],
+    ) -> StoreResult<BTreeMap<(ProviderId, String), Kind>> {
         let mut all: BTreeMap<
             (ProviderId, String),
             BTreeMap<Option<AccountId>, BTreeSet<LimitId>>,
