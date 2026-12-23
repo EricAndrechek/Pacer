@@ -151,25 +151,31 @@ private struct NoReadingYet: View {
 
 /// How high the columns were the last time, also before Pacer was started, so that the cards below
 /// do not jump down by a few hundred points when the answer is there.
+///
+/// A picture run (`make render-live`) reads it and keeps nothing: it is the same app with the same
+/// defaults, drawing at another width, often an invented history, and the next launch held the card
+/// at the picture's height (1108 or 1899 points where the person's is 1660).
 private struct RememberedHeight: ViewModifier {
     let scope: String?
     private static let key = "PaceChartCard.rememberedHeight"
     private static let scopedKey = "PaceChartCard.rememberedHadScoped"
+    private static var defaults: UserDefaults { PacerPreferences.privateStore }
 
     static func last(scope: String?) -> CGFloat? {
-        (UserDefaults.standard.dictionary(forKey: key)?[scope ?? "all"] as? Double).map { CGFloat($0) }
+        (defaults.dictionary(forKey: key)?[scope ?? "all"] as? Double).map { CGFloat($0) }
     }
 
     static func lastHadScoped(scope: String?) -> Bool {
-        UserDefaults.standard.dictionary(forKey: scopedKey)?[scope ?? "all"] as? Bool ?? false
+        defaults.dictionary(forKey: scopedKey)?[scope ?? "all"] as? Bool ?? false
     }
 
     static func storeHadScoped(_ value: Bool, scope: String?) { store(value, as: scopedKey, scope: scope) }
 
     private static func store(_ value: Any, as key: String, scope: String?) {
-        var all = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        guard !LaunchMode.isDiagnosticRun else { return }
+        var all = defaults.dictionary(forKey: key) ?? [:]
         all[scope ?? "all"] = value
-        UserDefaults.standard.set(all, forKey: key)
+        defaults.set(all, forKey: key)
     }
 
     func body(content: Content) -> some View {
