@@ -17,6 +17,7 @@ pacer-api = { path = "crates/api" }
 pacer-client = { path = "crates/client" }
 pacer-daemon = { path = "crates/daemon" }
 pacer-engine = { path = "crates/engine" }
+pacer-forecast = { path = "crates/forecast" }
 pacer-import-mac = { path = "crates/import-mac" }
 pacer-online = { path = "crates/online" }
 pacer-platform-native = { path = "crates/platform-native" }

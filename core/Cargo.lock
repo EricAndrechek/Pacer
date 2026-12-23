@@ -835,6 +835,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pacer-forecast"
+version = "0.1.0"
+dependencies = [
+ "pacer-domain",
+]
+
+[[package]]
 name = "pacer-import-mac"
 version = "0.1.0"
 dependencies = [
