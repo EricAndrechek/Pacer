@@ -80,6 +80,13 @@ impl SqliteStore {
         file::path(folder).exists()
     }
 
+    /// Whether what is in this folder is a store already, made whole: not an empty file, which
+    /// [`SqliteStore::open`] would make into a new one, nor another program's database. For
+    /// who only reads. Reads the file's first hundred bytes.
+    pub fn is_whole_in(folder: &Path) -> bool {
+        file::is_whole(&file::path(folder))
+    }
+
     /// Opens the store in this folder, and makes both when they are not there.
     ///
     /// Reads a few pages and checks no others: see [`SqliteStore::check`].

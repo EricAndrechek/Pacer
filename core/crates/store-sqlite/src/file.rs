@@ -373,6 +373,18 @@ fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     Ok(db)
 }
 
+/// Whether the file at `path` begins as a store does: SQLite's header, with Pacer's mark in
+/// it. A store is made under another name and only then given its own, so one that is
+/// there and begins so is whole.
+pub fn is_whole(path: &Path) -> bool {
+    let mut header = [0; 100];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut header));
+    read.is_ok()
+        && header.starts_with(b"SQLite format 3\0")
+        && header[68..72] == APPLICATION.to_be_bytes()
+}
+
 /// Refuses a file that is no store of any version.
 pub fn check_mark(db: &Connection) -> Result<()> {
     let mark: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
