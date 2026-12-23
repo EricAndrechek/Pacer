@@ -641,6 +641,29 @@ impl Views for MemoryStore {
         })
     }
 
+    fn limit_page(
+        &self,
+        limit: &LimitId,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>> {
+        self.answer(|state| {
+            let mut readings = state.readings(|at| time.contains(&at));
+            readings.retain(|reading| reading.limit() == *limit);
+            let minute = |reading: &LimitReading| reading.at.0.div_euclid(LIMIT_BUCKET_MS);
+            let full = readings.get(most.max(1) - 1).map(minute);
+            let end = readings
+                .iter()
+                .position(|it| full.is_some_and(|full| minute(it) > full));
+            let more_from = end.map(|end| UtcMs(minute(&readings[end]) * LIMIT_BUCKET_MS));
+            readings.truncate(end.unwrap_or(usize::MAX));
+            Readings {
+                readings,
+                more_from,
+            }
+        })
+    }
+
     fn readings(
         &self,
         account: Option<&AccountId>,

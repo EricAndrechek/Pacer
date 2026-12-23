@@ -72,6 +72,7 @@ pub fn check(open: Open) {
         limits::a_clock_that_was_ahead_hides_nothing_later,
         limits::a_clock_that_is_behind_changes_nothing,
         limits::a_session_that_is_unheard_has_no_account,
+        limits::a_long_history_comes_in_pages_that_are_one_read,
         writing::a_store_has_an_id_of_its_own,
         writing::a_batch_is_all_or_nothing,
         writing::one_writer_at_a_time,

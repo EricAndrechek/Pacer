@@ -273,6 +273,15 @@ impl Views for SqliteStore {
         self.limits(|db, readings| limits::history(db, readings, limit, since))
     }
 
+    fn limit_page(
+        &self,
+        limit: &LimitId,
+        time: Range<UtcMs>,
+        most: usize,
+    ) -> StoreResult<Answer<Readings>> {
+        self.limits(|db, readings| limits::page(db, readings, limit, &time, most))
+    }
+
     fn readings(
         &self,
         account: Option<&AccountId>,
