@@ -280,20 +280,80 @@ fn never_under_what_was_spent() {
     }
 }
 
-/// Of the moments at which a range was given, about four in five ended within it.
+/// Of the moments at which a forecast was said with a range, about four in five ended within it.
 #[test]
 fn the_range_holds_about_four_in_five() {
     let moments = day_replay(&eventful(11, 300));
     let ranged: Vec<_> = moments
         .iter()
-        .filter(|it| !it.answer.early)
+        .filter(|it| it.answer.shown)
         .filter_map(|it| Some((it.answer.range(DayRule::Picked)?, it.truth)))
         .collect();
-    assert!(ranged.len() > 5_000, "{}", ranged.len());
+    assert!(ranged.len() > 1_000, "{}", ranged.len());
     let held = ranged
         .iter()
         .filter(|((low, high), truth)| (low - 1e-9..=high + 1e-9).contains(truth))
         .count();
     let share = held as f64 / ranged.len() as f64;
     assert!((0.75..0.85).contains(&share), "{share}");
+}
+
+/// At a moment of the middle of the day, the moments of the grid that the chooser goes by.
+fn noon() -> rules::Now {
+    rules::Now {
+        share: 0.5,
+        level: 1.0,
+        rise: 0.0,
+        weekend: false,
+        usual: Some(1.0),
+    }
+}
+
+/// The pick is said where its record near this hour missed at least a fifth less than the
+/// pace's: a tenth less is not enough.
+#[test]
+fn the_pick_is_said_only_where_it_beat_the_pace_by_a_fifth() {
+    let beats = |picked: f64| {
+        let mut table = Table {
+            count: 1,
+            ..Table::default()
+        };
+        for nth in Table::moments_near(0.5, CHOOSER_BAND) {
+            table.misses[nth].misses[DayRule::Picked.index()] = picked;
+            table.misses[nth].misses[DayRule::Pace.index()] = 1.0;
+        }
+        rules::beats_pace(&table, &noon())
+    };
+    assert!(!beats(1.0));
+    assert!(!beats(0.9));
+    assert!(!beats(0.81));
+    assert!(beats(0.79));
+    assert!(beats(0.7));
+}
+
+/// A moment of the grid that no day was scored at lately counts as little as its age says,
+/// beside those that were scored at yesterday.
+#[test]
+fn a_moment_scored_long_ago_counts_as_little_as_its_age() {
+    let mut table = Table {
+        count: 91,
+        ..Table::default()
+    };
+    let near: Vec<usize> = Table::moments_near(0.5, CHOOSER_BAND).collect();
+    let others = (near.len() - 1) as f64;
+    for (nth, at) in near.iter().enumerate() {
+        let decayed = &mut table.misses[*at];
+        if nth == 0 {
+            // Three half-lives before the others: 8 then is 1 now.
+            decayed.nth = 0;
+            decayed.misses[DayRule::Picked.index()] = 8.0;
+            decayed.misses[DayRule::Pace.index()] = 8.0;
+        } else {
+            decayed.nth = 90;
+            decayed.misses[DayRule::Picked.index()] = 0.5 / others;
+            decayed.misses[DayRule::Pace.index()] = 1.0 / others;
+        }
+    }
+    // 1.5 against 2 is a quarter less; 8.5 against 9 would not be.
+    assert!(rules::beats_pace(&table, &noon()));
 }

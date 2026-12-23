@@ -27,6 +27,13 @@
 //! The range is the pick's own: the narrowest one that held four in five of its earlier misses
 //! near this hour, as for limits, by how many times what it said the day ended.
 //!
+//! **An earlier day is scored as it ended up**: its last copies of each request, prices found
+//! later and accounts told apart since, all of it at every one of its moments. Today is only
+//! what came so far. Where much of a day comes late, a transcript read hours after it was
+//! written or another computer's requests, its moments were easier for every rule than today's
+//! are, and the record and the range are a little better than what is seen live. Nothing
+//! better is open to it: the store keeps no time of when a fact came.
+//!
 //! A day on which some request has no known price cost more than its sum says. Such a day is
 //! neither scored nor looked at, and of such a today nothing is said: a price that is missing
 //! is not one of $0.
@@ -184,8 +191,8 @@ pub enum Silent {
     Early,
     /// Too few earlier days to go by, or to have a record near this hour.
     FirstDays,
-    /// Near this hour, picking has not missed a fifth less so far than the pace so far would
-    /// have.
+    /// Near this hour, the pick is the pace so far carried on to midnight, or its record did
+    /// not miss a fifth less so far than the pace would have.
     NoBetterThanPace,
 }
 
@@ -466,5 +473,14 @@ impl Decayed {
             *sum = *sum * kept + miss;
         }
         self.nth = nth;
+    }
+
+    /// The sums as they stand once `count` days were taken in: each moment is added to only on
+    /// the days it was scored at, so the sums of two moments are decayed to different days
+    /// until they are read.
+    fn after(&self, count: u32) -> [f64; DayRule::ALL.len()] {
+        let newest = count.saturating_sub(1).max(self.nth);
+        let kept = 0.5_f64.powf(f64::from(newest - self.nth) / HALF_LIFE);
+        self.misses.map(|sum| sum * kept)
     }
 }

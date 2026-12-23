@@ -313,10 +313,12 @@ fn pick(table: &Table, now: &Now) -> (DayRule, bool) {
 
 /// Whether, near this hour, what [`DayRule::Picked`] said missed a fifth less so far than the pace,
 /// the newest counting most.
-fn beats_pace(table: &Table, now: &Now) -> bool {
+pub(super) fn beats_pace(table: &Table, now: &Now) -> bool {
     let (mut picking, mut pace) = (0.0, 0.0);
     for nth in Table::moments_near(now.share, CHOOSER_BAND) {
-        let misses = &table.misses[nth].misses;
+        // Each moment's sums as they stand after the newest day: one that no day was scored at
+        // lately counts as little as its age says.
+        let misses = table.misses[nth].after(table.count);
         picking += misses[DayRule::Picked.index()];
         pace += misses[DayRule::Pace.index()];
     }
@@ -342,6 +344,11 @@ fn ranges(
     }
     let mut misses = Vec::with_capacity(newest.len());
     DayRule::ALL.map(|rule| {
+        // Only the pick's is said, and only the pick's is shown by the replay: the others'
+        // would each be a sort of hundreds of misses at every moment, for nothing.
+        if rule != DayRule::Picked {
+            return None;
+        }
         misses.clear();
         misses.extend(newest.iter().filter_map(|record| {
             let said = record.values[rule.index()];
