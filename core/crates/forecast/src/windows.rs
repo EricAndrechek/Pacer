@@ -7,6 +7,7 @@
 use pacer_domain::{LimitReading, UtcMs, WindowKind, same_cycle};
 
 use crate::MINUTE_MS;
+use crate::spend::Spend;
 
 /// Lower than the level by at most this, a reading only arrived late: a session's answer
 /// has the level from when its request was made. Two whole percents: the step that they are
@@ -39,6 +40,8 @@ pub struct Series {
     /// When the oldest and the newest readings were heard.
     first_heard: i64,
     last_heard: i64,
+    /// What was spent on what it counts, when that is known.
+    spend: Option<Spend>,
 }
 
 impl Series {
@@ -95,7 +98,24 @@ impl Series {
             first_heard: first.at,
             last_heard: last.at,
             windows: windows(&points),
+            spend: None,
         })
+    }
+
+    /// With what was spent on what it counts, for the rules that go by money: those of its
+    /// account, and of a limit of one model those of that model. Without it, those rules say
+    /// what the rules that go by points do.
+    ///
+    /// Like readings, it is taken to come in order: a quarter hour that was over before a
+    /// [`crate::History`] was made, and is spent more in after, wants a new one.
+    #[must_use]
+    pub fn with_spend(mut self, spend: Spend) -> Self {
+        self.spend = Some(spend);
+        self
+    }
+
+    pub(crate) fn spend(&self) -> Option<&Spend> {
+        self.spend.as_ref()
     }
 
     pub fn length_ms(&self) -> i64 {
@@ -118,6 +138,7 @@ impl Series {
             first_heard: self.first_heard,
             ended,
             last,
+            spent: self.spend.as_ref().map(|spend| spend.by(at).to_bits()),
         }
     }
 
@@ -142,10 +163,11 @@ impl Series {
         (window.end > now).then_some(window)
     }
 
-    /// What its windows take, for whoever weighs it.
+    /// What its windows and its spending take, for whoever weighs it.
     pub(crate) fn bytes(&self) -> usize {
         let levels: usize = self.windows.iter().map(|it| it.levels.len()).sum();
-        self.windows.len() * size_of::<Window>() + levels * size_of::<(i64, f64)>()
+        let spend = self.spend.as_ref().map_or(0, Spend::bytes);
+        self.windows.len() * size_of::<Window>() + levels * size_of::<(i64, f64)>() + spend
     }
 }
 
@@ -155,6 +177,8 @@ pub(crate) struct Mark {
     first_heard: i64,
     ended: usize,
     last: Option<(i64, i64, u64)>,
+    /// How much was spent by then.
+    spent: Option<u64>,
 }
 
 /// One window of one limit, as its readings told it.
@@ -197,6 +221,17 @@ impl Window {
     /// Where it ended.
     pub fn last(&self) -> f64 {
         self.levels.last().map_or(0.0, |(_, level)| *level)
+    }
+
+    /// What the level at `at` counts from, as known then: when it was last given back and
+    /// how full it was after that, or its start and nothing.
+    pub fn since(&self, at: i64) -> (i64, f64) {
+        let known = self.levels.partition_point(|(when, _)| *when <= at);
+        // Only a fall makes the level lower than it was.
+        let fell = (1..known)
+            .rev()
+            .find(|nth| self.levels[*nth].1 < self.levels[nth - 1].1);
+        fell.map_or((self.start, 0.0), |nth| self.levels[nth])
     }
 }
 

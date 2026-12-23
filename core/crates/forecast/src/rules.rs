@@ -4,12 +4,13 @@ use std::cmp::Reverse;
 
 use pacer_domain::{UtcMs, Zone};
 
+use crate::spend::{Spend, Spent};
 use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
-    BAND, CHOOSER_BAND, DAY_MS, FIRST, GRID, HOURS_APART, LEVEL_POINTS, MOST_MISSES, OTHER_ACCOUNT,
-    PICK_HALF_LIFE, PICK_MASS, RANGE_MISSES, RECENT, RECENT_FROM, RECORD, RISE_POINTS, STEPS,
-    WANTED, WIDER,
+    BAND, CHECK_POINTS, CHOOSER_BAND, DAY_MS, FIRST, GRID, HOURS_APART, JUMP, LEVEL_POINTS,
+    MOST_MISSES, OTHER_ACCOUNT, PICK_HALF_LIFE, PICK_MASS, PRIOR_POINTS, RANGE_MISSES, RECENT,
+    RECENT_FROM, RECORD, RISE_POINTS, STEPS, WANTED, WIDER,
 };
 
 /// The ways of saying where a limit ends.
@@ -29,6 +30,15 @@ pub enum Rule {
     /// added against what the rule said it would: a test of a rule that notices it has been
     /// missing one way, as when a limit is made larger for a while.
     PastScaled,
+    /// Past moments in money: what was still spent after moments that looked like now, in
+    /// what was spent so far, lately and at what hour, turned into points at the rate this
+    /// window paid so far. When a limit is made larger or smaller, that rate follows within
+    /// the window, and what a person spends does not change with it. Where spending says
+    /// nothing ([`Instead`]), what [`Rule::Past`] says.
+    Spend,
+    /// [`Rule::Spend`], and nearer the end more and more of the pace of the last tenth; where
+    /// spending says nothing, what [`Rule::PastAndRecent`] says.
+    SpendAndRecent,
     /// Of [`CHOSEN_FROM`], the one that missed least at the past moments that looked most like
     /// now, the newest counting most.
     Picked,
@@ -38,13 +48,15 @@ pub enum Rule {
 }
 
 impl Rule {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Stays,
         Self::Pace,
         Self::Last,
         Self::Past,
         Self::PastAndRecent,
         Self::PastScaled,
+        Self::Spend,
+        Self::SpendAndRecent,
         Self::Picked,
         Self::Chosen,
     ];
@@ -57,6 +69,8 @@ impl Rule {
             Self::Past => "past moments",
             Self::PastAndRecent => "past + recent pace",
             Self::PastScaled => "past, self-scaled",
+            Self::Spend => "spend moments",
+            Self::SpendAndRecent => "spend + recent pace",
             Self::Picked => "picked by likeness",
             Self::Chosen => "chosen by record",
         }
@@ -67,14 +81,46 @@ impl Rule {
     }
 }
 
-/// Those that [`Rule::Picked`] picks from.
-pub const CHOSEN_FROM: [Rule; 5] = [
+/// Those that [`Rule::Picked`] picks from. The spend rules since 2026-12-22: among them they
+/// change nothing on ordinary days by more than a tenth of a point, and alone they missed more
+/// than the rules that go by points, but less when a limit was made larger for a while.
+pub const CHOSEN_FROM: [Rule; 7] = [
     Rule::PastAndRecent,
     Rule::Past,
     Rule::Last,
     Rule::Stays,
     Rule::Pace,
+    Rule::SpendAndRecent,
+    Rule::Spend,
 ];
+
+/// Why the spend rules said what the rules that go by points say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Instead {
+    /// Nothing is known of what was spent on what the limit counts: no account, say.
+    NoSpend,
+    /// Too little rose and was spent in the window so far, and there is no window before it
+    /// that anything was spent in to go by.
+    NoRate,
+    /// The level rose with nothing spent here, or far faster or slower than spending went
+    /// before: what is used is not all seen here.
+    Unseen,
+    /// No window that is over had anything spent in it near this share of the window.
+    NoPast,
+}
+
+impl Instead {
+    pub const ALL: [Self; 4] = [Self::NoSpend, Self::NoRate, Self::Unseen, Self::NoPast];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoSpend => "nothing known of spending",
+            Self::NoRate => "no rate yet",
+            Self::Unseen => "used where it is not seen",
+            Self::NoPast => "no past spending",
+        }
+    }
+}
 
 /// A window at one moment, as it was known then.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -88,11 +134,19 @@ pub(crate) struct Now {
     pub rise: Option<f64>,
     /// What a clock on the wall showed, for windows shorter than a day.
     pub minute: Option<i64>,
+    /// When what was spent on the limit is known.
+    pub spent: Option<Spent>,
 }
 
 impl Now {
     /// Nothing before its first tenth, at or after its end, or before its first reading.
-    pub fn of(window: &Window, at: i64, length_ms: i64, zone: &Zone) -> Option<Self> {
+    pub fn of(
+        window: &Window,
+        spend: Option<&Spend>,
+        at: i64,
+        length_ms: i64,
+        zone: &Zone,
+    ) -> Option<Self> {
         if at >= window.end {
             return None;
         }
@@ -108,6 +162,7 @@ impl Now {
             level,
             rise: rise(window, at, length_ms, level),
             minute: (length_ms < DAY_MS).then(|| zone.minute_of_day(UtcMs(at))),
+            spent: spend.map(|spend| Spent::of(window, spend, at, length_ms)),
         })
     }
 
@@ -129,6 +184,18 @@ impl Now {
             + rise.map_or(0.0, |rise| squared(rise, RISE_POINTS))
             + hours.map_or(0.0, |hours| squared(hours, HOURS_APART))
     }
+
+    /// As [`Now::apart`], in what was spent so far and lately, as points at `rate`.
+    fn apart_in_money(&self, spent: &Spent, rate: f64, then: &Spent, minute: Option<i64>) -> f64 {
+        let squared = |apart: f64, scale: f64| (apart / scale).powi(2);
+        let hours = self.minute.zip(minute).map(|(a, b)| {
+            let apart = (a - b).rem_euclid(DAY_MS / 60_000);
+            apart.min(DAY_MS / 60_000 - apart) as f64 / 60.0
+        });
+        squared((spent.since - then.since) * rate, LEVEL_POINTS)
+            + squared((spent.recent - then.recent) * rate, RISE_POINTS)
+            + hours.map_or(0.0, |hours| squared(hours, HOURS_APART))
+    }
 }
 
 pub(crate) fn rise(window: &Window, at: i64, length_ms: i64, level: f64) -> Option<f64> {
@@ -148,6 +215,10 @@ pub struct Answer {
     pub other_windows: u32,
     /// What [`Rule::Chosen`] took, of [`CHOSEN_FROM`]: [`Rule::Pace`] on a day one.
     pub chosen: Rule,
+    /// The points a dollar bought that the spend rules went by, when they did.
+    pub rate: Option<f64>,
+    /// Why they did not, when they did not.
+    pub instead: Option<Instead>,
     /// From each rule's own earlier misses at this share of the window, the newest counting
     /// most, so wide that four in five of its moments so far were within it: once there are
     /// enough of them. By [`Rule::index`].
@@ -178,6 +249,18 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
     values[Rule::Past.index()] = past;
     values[Rule::PastAndRecent.index()] = with_recent(now, past);
     values[Rule::PastScaled.index()] = scaled(table, series, now, past);
+    let (rate, instead) = match spend_moments(table, series, now) {
+        Ok((spend, rate)) => {
+            values[Rule::Spend.index()] = spend;
+            values[Rule::SpendAndRecent.index()] = with_recent(now, spend);
+            (Some(rate), None)
+        }
+        Err(why) => {
+            values[Rule::Spend.index()] = past;
+            values[Rule::SpendAndRecent.index()] = values[Rule::PastAndRecent.index()];
+            (None, Some(why))
+        }
+    };
     let (picked, chosen) = if day_one {
         (Rule::Pace, Rule::Pace)
     } else {
@@ -195,6 +278,8 @@ pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
         own_windows,
         other_windows: all - own_windows,
         chosen,
+        rate,
+        instead,
     }
 }
 
@@ -242,6 +327,12 @@ fn past_moments(table: &Table, series: usize, now: &Now) -> Option<f64> {
             });
         }
     }
+    settle(&near, now)
+}
+
+/// The middle of what `near` said, in a net widened until about so many moments' worth are in
+/// it. Nothing when there is none.
+fn settle(near: &[Near], now: &Now) -> Option<f64> {
     if near.is_empty() {
         return None;
     }
@@ -259,6 +350,59 @@ fn past_moments(table: &Table, series: usize, now: &Now) -> Option<f64> {
         }
     }
     middle(&mut weighed).map(|value| now.clamp(value))
+}
+
+/// Past moments in money: what was still spent after the moments of finished windows that
+/// looked like now, turned into points at the rate this window paid so far. With that rate.
+fn spend_moments(table: &Table, series: usize, now: &Now) -> Result<(f64, f64), Instead> {
+    let spent = now.spent.ok_or(Instead::NoSpend)?;
+    let rate = rate(table, series, &spent)?;
+    let snaps: Vec<usize> = (0..GRID - 1)
+        .filter(|nth| (grid(nth + 1) - now.share).abs() < BAND)
+        .collect();
+    let mut near = vec![];
+    for done in table.done_near() {
+        let whose = if done.series == series {
+            1.0
+        } else {
+            OTHER_ACCOUNT
+        };
+        let weight = table.age_weight(done.series, done.nth) * whose;
+        for nth in &snaps {
+            let (Some(snap), Some(then)) = (&done.snaps[*nth], &done.spent[*nth]) else {
+                continue;
+            };
+            let apart = (grid(nth + 1) - now.share).abs();
+            near.push(Near {
+                value: now.level + rate * then.to_come,
+                weight: weight * (1.0 - apart / BAND),
+                apart: now.apart_in_money(&spent, rate, &then.spent, snap.minute),
+            });
+        }
+    }
+    let value = settle(&near, now).ok_or(Instead::NoPast)?;
+    Ok((value, rate))
+}
+
+/// The points a dollar buys in the window open now: what it paid so far, and that of the
+/// windows before it as so many points' worth more, so that early on it is mostly theirs.
+fn rate(table: &Table, series: usize, spent: &Spent) -> Result<f64, Instead> {
+    if spent.risen >= CHECK_POINTS && spent.since <= 0.0 {
+        return Err(Instead::Unseen);
+    }
+    let before = table.rate_before(series);
+    let now = spent.risen / spent.since;
+    if let Some(before) = before
+        && spent.risen >= CHECK_POINTS
+        && !(before / JUMP..=before * JUMP).contains(&now)
+    {
+        return Err(Instead::Unseen);
+    }
+    match before {
+        Some(before) => Ok((spent.risen + PRIOR_POINTS) / (spent.since + PRIOR_POINTS / before)),
+        None if spent.risen >= CHECK_POINTS => Ok(now),
+        None => Err(Instead::NoRate),
+    }
 }
 
 /// The share of the window at which snapshot `nth` of the grid is taken.

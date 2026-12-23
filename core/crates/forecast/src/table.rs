@@ -11,9 +11,11 @@ use std::collections::{HashMap, VecDeque};
 use pacer_domain::{UtcMs, Zone};
 
 use crate::rules::{self, Answer, Now, Rule};
+use crate::spend::{Spend, Spent, SpentThen};
 use crate::windows::{Series, Window};
 use crate::{
-    DAY_MS, GRID, HALF_LIFE, LAST, LOOKED_AT, MOST_MISSES, RANGE_GAIN, RANGE_HOLDS, RECENT,
+    DAY_MS, GRID, HALF_LIFE, LAST, LOOKED_AT, MOST_MISSES, RANGE_GAIN, RANGE_HOLDS, RATE_WINDOWS,
+    RECENT,
 };
 
 /// One finished window.
@@ -29,6 +31,10 @@ pub(crate) struct Done {
     /// At each share of the grid but its ends. Nothing where nobody had read it yet, or
     /// where it fell later: what came after says nothing of what was there before.
     pub snaps: [Option<Snap>; GRID - 1],
+    /// What was spent by each of them and after it, where what was spent is known.
+    pub spent: [Option<SpentThen>; GRID - 1],
+    /// How much it rose since it began, or was last given back, and what was spent on that.
+    pub paid: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,6 +191,18 @@ impl Table {
         self.levels[rule.index()]
     }
 
+    /// The points a dollar bought in the newest windows of a limit that anything was spent in:
+    /// all they rose over all that was spent in them.
+    pub fn rate_before(&self, series: usize) -> Option<f64> {
+        let (mut risen, mut spent) = (0.0, 0.0);
+        let paid = self.done[series].iter().rev().filter_map(|done| done.paid);
+        for (rose, paid) in paid.filter(|(_, paid)| *paid > 0.0).take(RATE_WINDOWS) {
+            risen += rose;
+            spent += paid;
+        }
+        (risen > 0.0 && spent > 0.0).then(|| risen / spent)
+    }
+
     /// Of one limit, the records of its newest window that has any, the oldest first.
     pub fn last_window(&self, series: usize) -> &[Record] {
         &self.last_window[series]
@@ -275,6 +293,14 @@ fn snapshot(window: &Window, at: i64, length_ms: i64, zone: &Zone) -> Option<Sna
     })
 }
 
+/// What was spent by `at` in a window that ended, and after it to its end.
+fn spent_then(window: &Window, spend: &Spend, at: i64, length_ms: i64) -> SpentThen {
+    SpentThen {
+        spent: Spent::of(window, spend, at, length_ms),
+        to_come: spend.between(at, window.end),
+    }
+}
+
 /// A moment of a window that is over, with what each rule said then.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Moment {
@@ -294,6 +320,10 @@ pub struct Moment {
     /// Nobody read its window in the last tenth of it: where it ended may be more than was
     /// known.
     pub unread_end: bool,
+    /// How much its window rose since it began, or was last given back, and the dollars spent
+    /// on that: by this moment, and by the end. When what was spent is known.
+    pub spent: Option<(f64, f64)>,
+    pub paid: Option<(f64, f64)>,
 }
 
 /// A moment answered, of a window not over yet.
@@ -367,7 +397,8 @@ impl Walk {
         for (at, kind, place, nth, grid) in events {
             let window = &series[place].windows()[nth];
             if kind == 1 {
-                if let Some(now) = Now::of(window, at, length_ms, zone) {
+                let spend = series[place].spend();
+                if let Some(now) = Now::of(window, spend, at, length_ms, zone) {
                     let answer = rules::answer(&self.table, place, &now);
                     self.waiting.entry((place, nth)).or_default().push(Waiting {
                         grid,
@@ -379,10 +410,20 @@ impl Walk {
                 continue;
             }
             let waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
-            let snaps = std::array::from_fn(|before| {
+            let snap_at = |before: usize| {
                 let share = (before + 1) as f64 / GRID as f64;
-                let at = window.start + (share * length_ms as f64) as i64;
-                snapshot(window, at, length_ms, zone)
+                window.start + (share * length_ms as f64) as i64
+            };
+            let snaps: [Option<Snap>; GRID - 1] =
+                std::array::from_fn(|before| snapshot(window, snap_at(before), length_ms, zone));
+            let spend = series[place].spend();
+            let spent = std::array::from_fn(|before| {
+                let (spend, _) = spend.zip(snaps[before].as_ref())?;
+                Some(spent_then(window, spend, snap_at(before), length_ms))
+            });
+            let paid = spend.map(|spend| {
+                let paid = Spent::of(window, spend, window.end, length_ms);
+                (paid.risen, paid.since)
             });
             let unread_end = window.end - window.heard > (RECENT * length_ms as f64) as i64;
             for one in &waits {
@@ -396,6 +437,8 @@ impl Walk {
                     answer: one.answer.clone(),
                     fell_later: one.fell_later,
                     unread_end,
+                    spent: one.now.spent.map(|it| (it.risen, it.since)),
+                    paid,
                 });
             }
             let done = Done {
@@ -404,6 +447,8 @@ impl Walk {
                 ended: window.end,
                 last: window.last(),
                 snaps,
+                spent,
+                paid,
             };
             self.table.add(done, waits);
         }

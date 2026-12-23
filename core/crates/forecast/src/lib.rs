@@ -12,14 +12,22 @@
 //! in, all of it at the end: what a window does near its end, the moments of other weeks say
 //! least well.
 //!
-//! **Chosen by record.** That, past moments alone, "ends where my last eight ended", "stays
-//! where it is" and the average pace are each scored at every moment of every window of the
-//! same length that is over. Of the moments near this share of the window, each weighed by
-//! how much it looked like now and the newest counting most, the rule that missed least is
-//! picked. The pick is said where picking has missed less so far than the first of them, near
-//! this share of the window; elsewhere, the first. One person uses up each login before the
-//! next, another never comes near the end of one: the record tells which, and nothing here
-//! names either.
+//! **Past moments in money**, when what was spent on what a limit counts is known
+//! ([`Series::with_spend`]): what was still spent after moments like now, turned into points
+//! at the rate the window open now paid so far, early on mostly that of the windows before.
+//! When a limit is made larger for a while, that rate follows within the window. Where it
+//! cannot be told ([`Instead`]: nothing known of spending, too little of it yet, or a level
+//! that rose far faster or slower than spending did before, as when it is used where this
+//! computer does not see), they say what the rules that go by points say.
+//!
+//! **Chosen by record.** That, past moments alone, the two in money, "ends where my last
+//! eight ended", "stays where it is" and the average pace are each scored at every moment of
+//! every window of the same length that is over. Of the moments near this share of the
+//! window, each weighed by how much it looked like now and the newest counting most, the rule
+//! that missed least is picked. The pick is said where picking has missed less so far than the
+//! first of them, near this share of the window; elsewhere, the first. One person uses up each
+//! login before the next, another never comes near the end of one: the record tells which,
+//! and nothing here names either.
 //!
 //! With nothing to go by, it is the pace so far, said as such. In the first tenth of a window
 //! nothing is said, as too little has happened to tell one window from another.
@@ -32,6 +40,7 @@
 //! them. How much follows how often its ranges held so far, so that four in five did.
 
 mod rules;
+mod spend;
 mod table;
 mod windows;
 
@@ -40,7 +49,8 @@ mod tests;
 
 use pacer_domain::{UtcMs, Zone};
 
-pub use rules::{Answer, CHOSEN_FROM, Rule};
+pub use rules::{Answer, CHOSEN_FROM, Instead, Rule};
+pub use spend::Spend;
 pub use table::Moment;
 pub use windows::Series;
 
@@ -109,6 +119,19 @@ const MOST_MISSES: usize = 200;
 /// 2026-12-22: 0.005 to 0.02 held 80–85% on every kind of limit in both stretches of history.
 const RANGE_GAIN: f64 = 0.01;
 
+/// The spend rules, chosen on 2026-12-22 while every limit of the history they were chosen on
+/// was doubled for a while (from 2026-12-21). The rate of the windows before counts for so
+/// many points' worth against what the window open now paid so far, and is of so many of the
+/// newest windows of the limit that anything was spent in.
+const PRIOR_POINTS: f64 = 10.0;
+const RATE_WINDOWS: usize = 4;
+/// Once the level rose so much, a rate more than so many times that of the windows before, or
+/// less than its share, says that what is used is not all seen here: another computer, the
+/// chat, or requests counted to another account. A plan made twice as large, or half, is not
+/// that.
+const CHECK_POINTS: f64 = 10.0;
+const JUMP: f64 = 3.0;
+
 /// What [`forecast`] answers with.
 pub const KEPT: Rule = Rule::Chosen;
 
@@ -133,7 +156,7 @@ pub struct Forecast {
 /// and windows that end later, are as if they were not there. Windows not as long as the
 /// open one are left out.
 ///
-/// It goes through the whole history each time: about a fifth of a second for a 5-hour limit
+/// It goes through the whole history each time: about a quarter of a second for a 5-hour limit
 /// of six accounts' last few months, some fifteen seconds for two years of six used day and
 /// night. Whoever asks more than once keeps a [`History`], and takes it on.
 pub fn forecast(asked: &Series, others: &[Series], zone: &Zone, now: UtcMs) -> Option<Forecast> {
@@ -220,7 +243,8 @@ impl History {
         if window.length_ms != length_ms {
             return None;
         }
-        let state = rules::Now::of(window, now.0, length_ms, zone)?;
+        let spend = series.get(asked)?.spend();
+        let state = rules::Now::of(window, spend, now.0, length_ms, zone)?;
         let answer = rules::answer(&self.walk.table, asked, &state);
         let kept = if answer.day_one { Rule::Pace } else { KEPT };
         Some(Forecast {

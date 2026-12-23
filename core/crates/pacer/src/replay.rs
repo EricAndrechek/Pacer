@@ -3,8 +3,9 @@
 //! with only what was known then, and its misses at the reset are counted.
 //!
 //! It opens the store to read and never writes to it, takes in nothing new, and neither
-//! starts a daemon nor asks one. What it prints is in percents of limits, added up: no
-//! account, no time and no level of any one window.
+//! starts a daemon nor asks one. What it prints is in percents of limits and in dollars,
+//! added up over every account of a kind: no account, and no time and no level of any one
+//! window. The spending is the store's, at the price in effect when each request was made.
 //!
 //! The bars a forecast is to meet are the study's (2026-12-20, "How to prove it"), and are
 //! not worked out here: a mean miss at the reset of at most 6.7 points for 5-hour limits, 8.8
@@ -18,11 +19,13 @@ use std::fmt::Write;
 
 use lexopt::prelude::{Long, Short, ValueExt};
 use pacer_domain::gate::names_match;
-use pacer_domain::{Amount, Day, LimitId, LimitReading, LimitScope, UtcMs, Zone, same_cycle};
-use pacer_forecast::{FROZEN, History, KEPT, Moment, Rule, Series, forecast, replay};
+use pacer_domain::{Amount, Day, LimitId, LimitReading, LimitScope, Slot, UtcMs, Zone, same_cycle};
+use pacer_forecast::{
+    FROZEN, History, Instead, KEPT, Moment, Rule, Series, Spend, forecast, replay,
+};
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::process::Stopwatch;
-use pacer_ports::{Clock, Views};
+use pacer_ports::{Bucket, Clock, Dim, Grain, UsageQuery, Views};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::args::misused;
@@ -37,8 +40,10 @@ the store; it is only read.
   --from DAY        only windows that reset on DAY or later; 2026-10-25 if not
                     given
   --until DAY       only windows that reset before DAY
-  --split DAY       also those that reset on DAY or later, apart; 2026-12-21
+  --split TIME      also those that reset at TIME or later, apart: a DAY, or one
+                    with THH:MMZ; 2026-12-21T16:00Z
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+  --no-spend        as if nothing were known of what was spent
 
 Moments before a limit was given back early, and those of windows nobody read
 in their last tenth, are counted apart and not scored.
@@ -50,8 +55,9 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 struct Asked {
     from: Day,
     until: Option<Day>,
-    split: Day,
+    split: UtcMs,
     halve_from: Option<Day>,
+    spend: bool,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -77,18 +83,37 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let now = SystemClock.now();
     let zone = usage::zone(now);
     let halve = asked.halve_from.map(|day| UtcMs(day.0 * DAY_MS));
-    let kinds = kinds(&store, now, halve)
-        .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))?;
+    let unreadable = |error| Failure::no_answer(format!("The store could not be read: {error}."));
+    let spending = match asked.spend {
+        true => Some(spending(&store).map_err(unreadable)?),
+        false => None,
+    };
+    let kinds = kinds(&store, now, halve, spending.as_ref()).map_err(unreadable)?;
     let mut out = String::new();
     let _ = writeln!(
         out,
         "Windows that reset from {} on; apart, from {}. Frozen {}. Answered by: {}.",
         asked.from,
-        asked.split,
+        moment_name(asked.split),
         Day(FROZEN.0.div_euclid(DAY_MS)),
         KEPT.name()
     );
-    for (name, series) in kinds {
+    if let Some(spending) = &spending {
+        let _ = writeln!(
+            out,
+            "Spending: {} accounts, ${:.0} in all; {:.1}% of requests had no price and are not in it.",
+            spending.dollars.len(),
+            spending.total,
+            100.0 * spending.unpriced as f64 / spending.requests.max(1) as f64
+        );
+    }
+    for Kind {
+        name,
+        series,
+        whose,
+        paid,
+    } in kinds
+    {
         let watch = Stopwatch::start();
         let (moments, bytes) = replay(&series, &zone);
         let walked = watch.time();
@@ -100,8 +125,21 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         };
         let length = series.first().map_or(0, Series::length_ms);
         write_kind(&mut out, &name, length, &moments, &asked, &timing);
+        if let Some(spending) = &spending {
+            write_rates(&mut out, &paid, asked.split);
+            write_mix(&mut out, &moments, &whose, spending, length, asked.split);
+        }
     }
     Ok(out)
+}
+
+/// Midnight of a day, or a moment of it.
+fn moment_name(at: UtcMs) -> String {
+    let day = Day(at.0.div_euclid(DAY_MS));
+    match at.0.rem_euclid(DAY_MS) {
+        0 => day.to_string(),
+        ms => format!("{day}T{:02}:{:02}Z", ms / HOUR_MS, ms % HOUR_MS / 60_000),
+    }
 }
 
 fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
@@ -109,7 +147,8 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         from: day("2026-10-25")?,
         until: None,
         halve_from: None,
-        split: day("2026-12-21")?,
+        split: time("2026-12-21T16:00Z")?,
+        spend: true,
     };
     let mut words = lexopt::Parser::from_args(words);
     while let Some(word) = words.next().map_err(misused)? {
@@ -133,8 +172,9 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .map_err(misused)?)?)
             }
             Long("split") => {
-                asked.split = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
+                asked.split = time(&words.value().map_err(misused)?.string().map_err(misused)?)?
             }
+            Long("no-spend") => asked.spend = false,
             other => return Err(misused(other.unexpected())),
         }
     }
@@ -145,13 +185,127 @@ fn day(text: &str) -> Result<Day, Failure> {
     Day::read(text).ok_or_else(|| Failure::misused(format!("“{text}” is no day: 2026-10-25 is.")))
 }
 
+/// A day, or a moment of it in UTC: `2026-12-21T16:00Z`.
+fn time(text: &str) -> Result<UtcMs, Failure> {
+    let no = || Failure::misused(format!("“{text}” is no time: 2026-12-21T16:00Z is."));
+    let (date, clock) = match text.split_once('T') {
+        Some((date, clock)) => (date, Some(clock)),
+        None => (text, None),
+    };
+    let midnight = Day::read(date).ok_or_else(no)?.0 * DAY_MS;
+    let Some(clock) = clock else {
+        return Ok(UtcMs(midnight));
+    };
+    let (hours, minutes) = clock
+        .strip_suffix('Z')
+        .and_then(|clock| clock.split_once(':'))
+        .ok_or_else(no)?;
+    let (hours, minutes) = (hours.parse::<i64>(), minutes.parse::<i64>());
+    let (Ok(hours @ 0..24), Ok(minutes @ 0..60)) = (hours, minutes) else {
+        return Err(no());
+    };
+    Ok(UtcMs(midnight + hours * HOUR_MS + minutes * 60_000))
+}
+
+/// What each account spent, by model and by quarter hour, in dollars.
+struct Spending {
+    dollars: BTreeMap<String, BTreeMap<String, Vec<(Slot, f64)>>>,
+    total: f64,
+    requests: u64,
+    unpriced: u64,
+}
+
+/// From the store's sums, at the price in effect when each request was made. Requests no
+/// account is known for are in no limit's spending.
+fn spending(store: &SqliteStore) -> pacer_ports::StoreResult<Spending> {
+    let query = UsageQuery {
+        grain: Grain::Slot,
+        by: vec![Dim::Account, Dim::Model],
+        ..UsageQuery::default()
+    };
+    let mut spending = Spending {
+        dollars: BTreeMap::new(),
+        total: 0.0,
+        requests: 0,
+        unpriced: 0,
+    };
+    for row in store.usage(&query)?.value {
+        let Bucket::Slot(slot) = row.bucket else {
+            continue;
+        };
+        let (Some(Some(account)), Some(model)) = (row.by.first(), row.by.get(1)) else {
+            continue;
+        };
+        let model = model.clone().unwrap_or_default();
+        // Not a request (rule 2): never counted, wherever it comes from.
+        if model == "<synthetic>" {
+            continue;
+        }
+        spending.requests += row.usage.requests;
+        spending.unpriced += row.usage.unpriced;
+        let dollars = row.usage.cost.all().0 as f64 / 1e9;
+        spending.total += dollars;
+        let of = spending.dollars.entry(account.clone()).or_default();
+        of.entry(model).or_default().push((slot, dollars));
+    }
+    Ok(spending)
+}
+
+/// Whose spending a series is paid in: its account, and of a limit of one model that model.
+#[derive(Debug, Clone, Default)]
+struct Whose {
+    account: Option<String>,
+    model: Option<String>,
+}
+
+impl Whose {
+    fn of(limit: &LimitId) -> Self {
+        Self {
+            account: limit.account.as_ref().map(|it| it.as_str().to_owned()),
+            model: match limit.scope {
+                LimitScope::Model => limit.scope_of.clone(),
+                _ => None,
+            },
+        }
+    }
+
+    /// What it was spent on, by model.
+    fn models<'a>(
+        &self,
+        spending: &'a Spending,
+    ) -> impl Iterator<Item = (&'a String, &'a Vec<(Slot, f64)>)> {
+        let of = self
+            .account
+            .as_ref()
+            .and_then(|it| spending.dollars.get(it));
+        let model = self.model.clone();
+        of.into_iter().flatten().filter(move |(name, _)| {
+            model
+                .as_deref()
+                .is_none_or(|wanted| names_match(name, wanted))
+        })
+    }
+
+    /// Dollars by quarter hour.
+    fn slots(&self, spending: &Spending) -> BTreeMap<i64, f64> {
+        let mut by: BTreeMap<i64, f64> = BTreeMap::new();
+        for (_, slots) in self.models(spending) {
+            for (slot, dollars) in slots {
+                *by.entry(slot.0).or_default() += dollars;
+            }
+        }
+        by
+    }
+}
+
 /// Each kind of limit, with one series for each account that has it: the same window, scope
 /// and length. A model's limit that one source names and another only numbers is one.
 fn kinds(
     store: &SqliteStore,
     now: UtcMs,
     halve: Option<UtcMs>,
-) -> pacer_ports::StoreResult<Vec<(String, Vec<Series>)>> {
+    spending: Option<&Spending>,
+) -> pacer_ports::StoreResult<Vec<Kind>> {
     let mut limits: BTreeMap<LimitId, bool> = BTreeMap::new();
     for reading in store.latest_limits(None, now)?.value {
         let numbered = limits.entry(reading.limit()).or_default();
@@ -187,8 +341,8 @@ fn kinds(
         };
         found.entry((name_of(&kind), one)).or_default().push(limit);
     }
-    let mut kinds: BTreeMap<String, Vec<Series>> = BTreeMap::new();
-    for ((kind, _), parts) in found {
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
+    for ((kind, one), parts) in found {
         let mut readings = vec![];
         for part in parts {
             readings.extend(store.limit_history(part, UtcMs(0))?.value);
@@ -196,12 +350,117 @@ fn kinds(
         if let Some(from) = halve {
             halved(&mut readings, from);
         }
-        if let Some(series) = Series::of(&readings) {
+        let whose = Whose::of(&one);
+        if let Some(mut series) = Series::of(&readings) {
+            let slots = spending.map(|spending| whose.slots(spending));
+            if let Some(slots) = &slots
+                && whose.account.is_some()
+            {
+                series =
+                    series.with_spend(Spend::of(slots.iter().map(|(at, it)| (Slot(*at), *it))));
+            }
             let name = format!("{kind} ({})", span(series.length_ms()));
-            kinds.entry(name).or_default().push(series);
+            let kind = kinds.entry(name.clone()).or_insert_with(|| Kind {
+                name,
+                ..Kind::default()
+            });
+            kind.series.push(series);
+            kind.paid.push(
+                slots
+                    .map(|slots| paid_by_day(&readings, &slots))
+                    .unwrap_or_default(),
+            );
+            kind.whose.push(whose);
         }
     }
-    Ok(kinds.into_iter().collect())
+    Ok(kinds.into_values().collect())
+}
+
+/// One kind of limit: a series of each account that has it, whose spending each is paid in,
+/// and what each rose by and was spent on it day by day.
+#[derive(Default)]
+struct Kind {
+    name: String,
+    series: Vec<Series>,
+    whose: Vec<Whose>,
+    paid: Vec<BTreeMap<Day, (f64, f64)>>,
+}
+
+/// What a limit rose by in each UTC day, and the dollars spent on what it counts then, from its
+/// readings alone: each window from when it began, or was given back, to its last reading.
+/// Of windows still open too.
+fn paid_by_day(readings: &[LimitReading], slots: &BTreeMap<i64, f64>) -> BTreeMap<Day, (f64, f64)> {
+    let mut dated: Vec<(i64, i64, i64, f64)> = readings
+        .iter()
+        .filter(|it| !it.undated)
+        .filter_map(|it| {
+            let percent = it.amount.used_fraction()? * 100.0;
+            Some((it.at.0, it.resets?.0, it.length_ms?, percent))
+        })
+        .collect();
+    dated.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then(a.3.total_cmp(&b.3)));
+    // Stretches: when each began and how full, when its window resets, and the level after
+    // each reading that raised it.
+    struct Stretch {
+        start: (i64, f64),
+        resets: i64,
+        length: i64,
+        levels: Vec<(i64, f64)>,
+    }
+    let mut stretches: Vec<Stretch> = vec![];
+    for (at, resets, length, percent) in dated {
+        if resets <= at {
+            continue;
+        }
+        let begins = match stretches.last_mut() {
+            Some(last) if same_cycle(Some(UtcMs(resets)), UtcMs(last.resets), last.length) => {
+                let level = last.levels.last().map_or(last.start.1, |it| it.1);
+                if percent > level {
+                    last.levels.push((at, percent));
+                }
+                // Given back: what it counts from is another.
+                (percent < level - 10.0).then_some((at, percent))
+            }
+            // Of a window before it, heard late.
+            Some(last) if resets < last.resets => None,
+            _ => Some((resets - length, 0.0)),
+        };
+        if let Some(start) = begins {
+            stretches.push(Stretch {
+                start,
+                resets,
+                length,
+                levels: vec![(at, percent)],
+            });
+        }
+    }
+    let mut days: BTreeMap<Day, (f64, f64)> = BTreeMap::new();
+    for stretch in &stretches {
+        let Some(&(end, _)) = stretch.levels.last() else {
+            continue;
+        };
+        let level = |at: i64| -> f64 {
+            let known = stretch.levels.partition_point(|(when, _)| *when <= at);
+            known
+                .checked_sub(1)
+                .map_or(stretch.start.1, |last| stretch.levels[last].1)
+        };
+        let start = stretch.start.0;
+        for day in start.div_euclid(DAY_MS)..=end.div_euclid(DAY_MS) {
+            let (from, to) = (start.max(day * DAY_MS), end.min((day + 1) * DAY_MS));
+            let points = level(to) - level(from);
+            let first = from.div_euclid(SLOT_MS_I64) + i64::from(from % SLOT_MS_I64 != 0);
+            let last = to.div_euclid(SLOT_MS_I64);
+            let dollars: f64 = match first < last {
+                true => slots.range(first..last).map(|(_, it)| it).sum(),
+                false => 0.0,
+            };
+            let sum = days.entry(Day(day)).or_default();
+            sum.0 += points;
+            sum.1 += dollars;
+        }
+    }
+    days
 }
 
 /// What the readings would have said had every limit filled half as fast from `from` on: what
@@ -388,7 +647,11 @@ fn write_kind(
     );
     // Mean miss by time left.
     let bins = bins(length_ms);
-    let _ = write!(out, "{:<20} {:>6}", "mean miss, points", "all");
+    let _ = write!(
+        out,
+        "{:<20} {:>6} {:>7}",
+        "mean miss, points", "all", "signed"
+    );
     for (label, _, _) in &bins {
         let _ = write!(out, " {label:>8}");
     }
@@ -399,7 +662,13 @@ fn write_kind(
         for moment in &fresh {
             all.add(moment.answer.of(rule), moment.truth);
         }
-        let _ = write!(out, "{:<20} {:>6}", rule.name(), all.mean());
+        let _ = write!(
+            out,
+            "{:<20} {:>6} {:>7}",
+            rule.name(),
+            all.mean(),
+            all.signed()
+        );
         for (_, from, to) in &bins {
             let mut sum = Sum::default();
             for moment in fresh.iter().filter(|it| (*from..*to).contains(&left(it))) {
@@ -409,7 +678,7 @@ fn write_kind(
         }
         let _ = writeln!(out);
     }
-    let _ = write!(out, "{:<20} {:>6}", "moments", fresh.len());
+    let _ = write!(out, "{:<20} {:>6} {:>7}", "moments", fresh.len(), "");
     for (_, from, to) in &bins {
         let count = fresh.iter().filter(|it| (*from..*to).contains(&left(it)));
         let _ = write!(out, " {:>8}", count.count());
@@ -418,7 +687,8 @@ fn write_kind(
     write_ranges(out, &fresh);
     write_history(out, &fresh);
     write_chosen(out, &fresh);
-    for (title, from) in [("apart", starts(asked.split)), ("after the freeze", FROZEN)] {
+    write_instead(out, &fresh);
+    for (title, from) in [("apart", asked.split), ("after the freeze", FROZEN)] {
         let late: Vec<&Moment> = moments
             .iter()
             .filter(|it| it.resets >= from)
@@ -572,6 +842,195 @@ fn write_chosen(out: &mut String, moments: &[&Moment]) {
     let _ = writeln!(out, "chosen: {}", chosen.join(", "));
 }
 
+/// How often the spend rules said what the points rules do, and why.
+fn write_instead(out: &mut String, moments: &[&Moment]) {
+    let mut why: BTreeMap<Instead, usize> = BTreeMap::new();
+    for moment in moments {
+        if let Some(instead) = moment.answer.instead {
+            *why.entry(instead).or_default() += 1;
+        }
+    }
+    let by: usize = why.values().sum();
+    let reasons: Vec<_> = why
+        .iter()
+        .map(|(why, count)| format!("{} {count}", why.name()))
+        .collect();
+    let _ = writeln!(
+        out,
+        "spend rules went by points at {by} of {} moments ({:.0}%): {}",
+        moments.len(),
+        100.0 * by as f64 / moments.len().max(1) as f64,
+        if reasons.is_empty() {
+            "-".to_owned()
+        } else {
+            reasons.join(", ")
+        }
+    );
+}
+
+/// The week a moment is in, by its Monday.
+fn week_of(at: UtcMs) -> Day {
+    let day = at.0.div_euclid(DAY_MS);
+    // 1970-01-01 was a Thursday.
+    Day(day - (day + 3).rem_euclid(7))
+}
+
+/// The points a dollar bought, week by week and lately day by day, of windows still open too:
+/// from what each limit rose by and what was spent on what it counts. Also against what each
+/// limit's dollar bought before `split`, so that limits of other plans count alike: 1.00 is
+/// as before, 0.50 is a limit made twice as large.
+fn write_rates(out: &mut String, paid: &[BTreeMap<Day, (f64, f64)>], split: UtcMs) {
+    let split_day = Day(split.0.div_euclid(DAY_MS));
+    // By week and by day: points, dollars, and dollars at each limit's rate before.
+    let mut weeks: BTreeMap<Day, (f64, f64, f64)> = BTreeMap::new();
+    let mut days: BTreeMap<Day, (f64, f64, f64)> = BTreeMap::new();
+    for days_of in paid {
+        let (points, dollars) = days_of
+            .range(..split_day)
+            .fold((0.0, 0.0), |sum, (_, it)| (sum.0 + it.0, sum.1 + it.1));
+        if points <= 0.0 || dollars <= 0.0 {
+            continue;
+        }
+        let rate = points / dollars;
+        for (day, (points, dollars)) in days_of {
+            let at = UtcMs(day.0 * DAY_MS);
+            for (key, sums) in [(week_of(at), &mut weeks), (*day, &mut days)] {
+                let sum = sums.entry(key).or_default();
+                sum.0 += points;
+                sum.1 += dollars;
+                sum.2 += dollars * rate;
+            }
+        }
+    }
+    let line = |(day, (points, dollars, expected)): (&Day, &(f64, f64, f64))| {
+        if *dollars <= 0.0 {
+            return format!("{day} -");
+        }
+        let against = if *expected > 0.0 {
+            format!("{:.2}", points / expected)
+        } else {
+            "-".to_owned()
+        };
+        format!("{day} {:.3}/$ {against} (${dollars:.0})", points / dollars)
+    };
+    let weekly: Vec<_> = weeks.iter().map(line).collect();
+    let _ = writeln!(
+        out,
+        "points a dollar bought, by week (Monday; against before {}): {}",
+        moment_name(split),
+        weekly.join("; ")
+    );
+    let recent = Day(split_day.0 - 7);
+    let daily: Vec<_> = days.range(recent..).map(line).collect();
+    let _ = writeln!(out, "and by day from {recent}: {}", daily.join("; "));
+}
+
+/// Whether the points a dollar buys depend on which models it was spent on: of windows that
+/// reset before `split` and rose at least 5 points, the points a dollar bought against the
+/// middle of their limit's, where a model had less of the spending than its middle, and more.
+fn write_mix(
+    out: &mut String,
+    moments: &[Moment],
+    whose: &[Whose],
+    spending: &Spending,
+    length_ms: i64,
+    split: UtcMs,
+) {
+    if whose.iter().any(|it| it.model.is_some()) {
+        let _ = writeln!(out, "models: one model's limit, so one model's spending");
+        return;
+    }
+    // Of each window: its limit, the points a dollar bought, and the dollars by model.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut windows: Vec<(usize, f64, BTreeMap<String, f64>)> = vec![];
+    for moment in moments {
+        let Some((points, dollars)) = moment.paid else {
+            continue;
+        };
+        let fresh = seen.insert((moment.series, moment.resets));
+        if !fresh || moment.resets >= split || points < 5.0 || dollars <= 0.0 {
+            continue;
+        }
+        let (from, to) = (
+            (moment.resets.0 - length_ms).div_euclid(SLOT_MS_I64),
+            moment.resets.0.div_euclid(SLOT_MS_I64),
+        );
+        let mut by: BTreeMap<String, f64> = BTreeMap::new();
+        for (model, slots) in whose[moment.series].models(spending) {
+            let spent: f64 = slots
+                .iter()
+                .filter(|(slot, _)| (from..to).contains(&slot.0))
+                .map(|(_, dollars)| dollars)
+                .sum();
+            *by.entry(family(model)).or_default() += spent;
+        }
+        windows.push((moment.series, points / dollars, by));
+    }
+    let middle = |values: &mut Vec<f64>| -> Option<f64> {
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied()
+    };
+    let mut of: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
+    for (series, rate, _) in &windows {
+        of.entry(*series).or_default().push(*rate);
+    }
+    let middles: BTreeMap<usize, f64> = of
+        .into_iter()
+        .filter_map(|(series, mut rates)| Some((series, middle(&mut rates)?)))
+        .collect();
+    let mut total: BTreeMap<String, f64> = BTreeMap::new();
+    for (_, _, by) in &windows {
+        for (family, dollars) in by {
+            *total.entry(family.clone()).or_default() += dollars;
+        }
+    }
+    let all: f64 = total.values().sum();
+    let mut parts = vec![];
+    for (family, dollars) in &total {
+        if *dollars < 0.05 * all {
+            continue;
+        }
+        let mut shares: Vec<(f64, f64)> = windows
+            .iter()
+            .filter_map(|(series, rate, by)| {
+                let spent: f64 = by.values().sum();
+                let share = by.get(family).copied().unwrap_or(0.0) / spent;
+                Some((share, rate / middles.get(series)?))
+            })
+            .collect();
+        shares.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let half = shares.len() / 2;
+        let mut less: Vec<f64> = shares[..half].iter().map(|it| it.1).collect();
+        let mut more: Vec<f64> = shares[half..].iter().map(|it| it.1).collect();
+        let (Some(less), Some(more)) = (middle(&mut less), middle(&mut more)) else {
+            continue;
+        };
+        parts.push(format!(
+            "{family} {:.0}% of dollars: less {less:.2}, more {more:.2}",
+            100.0 * dollars / all
+        ));
+    }
+    let _ = writeln!(
+        out,
+        "models ({} windows; a dollar's points against the middle of its limit's): {}",
+        windows.len(),
+        parts.join("; ")
+    );
+}
+
+const SLOT_MS_I64: i64 = pacer_domain::SLOT_MS;
+
+/// A model's family, by the words in its name that say it.
+fn family(model: &str) -> String {
+    let model = model.to_lowercase();
+    for name in ["opus", "sonnet", "haiku", "fable"] {
+        if model.contains(name) {
+            return name.to_owned();
+        }
+    }
+    "other".to_owned()
+}
+
 fn write_signed(out: &mut String, title: &str, moments: &[&Moment]) {
     let _ = write!(
         out,
@@ -605,7 +1064,19 @@ mod tests {
         assert_eq!(given.from, Day::read("2026-11-01").unwrap());
         assert_eq!(given.until, Day::read("2026-12-01"));
         assert_eq!(given.halve_from, Day::read("2026-11-15"));
-        assert_eq!(given.split, Day::read("2026-12-21").unwrap());
+        assert_eq!(moment_name(given.split), "2026-12-21T16:00Z");
+        assert!(given.spend);
+        let split = asked("--split 2026-12-21 --no-spend").unwrap().unwrap();
+        assert_eq!(
+            split.split,
+            UtcMs(Day::read("2026-12-21").unwrap().0 * DAY_MS)
+        );
+        assert!(!split.spend);
+        let split = asked("--split 2026-12-21T07:05Z").unwrap().unwrap();
+        assert_eq!(moment_name(split.split), "2026-12-21T07:05Z");
+        for wrong in ["2026-12-21T24:00Z", "2026-12-21T16:00", "2026-12-21T16"] {
+            assert!(asked(&format!("--split {wrong}")).is_err(), "{wrong}");
+        }
         assert!(asked("--help").unwrap().is_none());
         assert!(asked("--from yesterday").is_err());
         assert!(asked("--frob").is_err());

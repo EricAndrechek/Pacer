@@ -3,7 +3,9 @@ use pacer_domain::{
     WindowId, WindowKind, WriterId, Zone,
 };
 
-use crate::{CHOSEN_FROM, FIRST, Forecast, History, KEPT, Rule, Series, forecast, replay};
+use crate::{
+    CHOSEN_FROM, FIRST, Forecast, History, Instead, KEPT, Rule, Series, Spend, forecast, replay,
+};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -137,6 +139,33 @@ fn eventful(account: &str, seed: u64, from: i64, length: i64, windows: usize) ->
 
 fn series(readings: &[LimitReading]) -> Series {
     Series::of(readings).unwrap()
+}
+
+/// What paid for each rise of `readings`, of one account in the order they were read: so many
+/// dollars a point at the time, spent a minute before the reading that showed it.
+fn paid(readings: &[LimitReading], dollars_a_point: impl Fn(i64) -> f64) -> Vec<(i64, f64)> {
+    let mut level = 0.0;
+    let mut resets = None;
+    let mut out = vec![];
+    for reading in readings.iter().filter(|it| !it.undated) {
+        let percent = reading.amount.used_fraction().unwrap() * 100.0;
+        let new = resets.is_none_or(|resets: i64| reading.resets.unwrap().0 > resets + MINUTE);
+        if new {
+            (level, resets) = (0.0, reading.resets.map(|it| it.0));
+        }
+        if percent > level {
+            let at = reading.at.0 - MINUTE;
+            out.push((at, (percent - level) * dollars_a_point(at)));
+            level = percent;
+        }
+    }
+    out
+}
+
+/// What was spent by `now`, as far as anybody knew then.
+fn spent_by(paid: &[(i64, f64)], now: i64) -> Spend {
+    let known = paid.iter().filter(|(at, _)| *at <= now);
+    Spend::of(known.map(|(at, dollars)| (UtcMs(*at).slot(), *dollars)))
 }
 
 /// To the last bit: `Debug` writes every `f64` so that it reads back the same.
@@ -666,15 +695,25 @@ fn a_kept_history_answers_only_of_the_series_it_was_made_of() {
 
 #[test]
 fn a_history_taken_on_says_what_one_made_then_says() {
+    a_history_taken_on_says_the_same(false);
+    a_history_taken_on_says_the_same(true);
+}
+
+fn a_history_taken_on_says_the_same(with_spend: bool) {
     let length = 5 * HOUR;
     let (asked, other) = two_accounts();
     let zone = Zone::fixed(60);
-    // As a daemon has them: only what was read by then.
+    let (paid_asked, paid_other) = (paid(&asked, |_| 0.5), paid(&other, |_| 2.0));
+    // As a daemon has them: only what was read, and spent, by then.
     let by = |now: i64| -> [Series; 2] {
-        let before = |all: &[LimitReading]| -> Vec<LimitReading> {
-            all.iter().filter(|it| it.at.0 <= now).cloned().collect()
+        let before = |all: &[LimitReading], paid: &[(i64, f64)]| -> Series {
+            let read: Vec<LimitReading> = all.iter().filter(|it| it.at.0 <= now).cloned().collect();
+            match with_spend {
+                true => series(&read).with_spend(spent_by(paid, now)),
+                false => series(&read),
+            }
         };
-        [series(&before(&asked)), series(&before(&other))]
+        [before(&asked, &paid_asked), before(&other, &paid_other)]
     };
     let made = T0 + 20 * length;
     let then = by(made);
@@ -693,8 +732,165 @@ fn a_history_taken_on_says_what_one_made_then_says() {
         );
         assert_eq!(kept.bytes(), fresh.bytes());
         answered += usize::from(said.is_some());
+        if let (true, Some(said)) = (with_spend, &said) {
+            assert!(
+                said.answer.rate.is_some(),
+                "at {step}: {:?}",
+                said.answer.instead
+            );
+        }
     }
     assert!(answered >= 20, "{answered} answers");
+}
+
+#[test]
+fn spending_counts_once_its_quarter_hour_is_over() {
+    let slot = |minute: i64| UtcMs(T0 + minute * MINUTE).slot();
+    let spend = Spend::of([
+        (slot(20), 2.0),
+        (slot(1), 1.0),
+        (slot(14), 0.5),
+        (slot(40), f64::NAN),
+        (slot(41), -3.0),
+    ]);
+    // The same, given in another order.
+    assert_eq!(
+        spend,
+        Spend::of([(slot(14), 0.5), (slot(20), 2.0), (slot(1), 1.0)])
+    );
+    assert_eq!(spend.by(T0 + 14 * MINUTE), 0.0);
+    assert_eq!(spend.by(T0 + 15 * MINUTE), 1.5);
+    assert_eq!(spend.by(T0 + 29 * MINUTE), 1.5);
+    assert_eq!(spend.by(T0 + 30 * MINUTE), 3.5);
+    assert_eq!(spend.by(T0 + DAY), 3.5);
+    assert_eq!(spend.between(T0 + 15 * MINUTE, T0 + DAY), 2.0);
+}
+
+#[test]
+fn what_was_spent_after_a_moment_changes_nothing_of_its_answer() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    let (paid_asked, paid_other) = (paid(&asked, |_| 0.5), paid(&other, |_| 2.0));
+    let zone = Zone::fixed(-300);
+    let mut answered = 0;
+    for nth in [30_i64, 45, 61, 66] {
+        for share in [0.15, 0.5, 0.83, 0.97] {
+            let now = T0 + nth * length + (share * length as f64) as i64;
+            let with = |paid_asked: &[(i64, f64)], paid_other: &[(i64, f64)]| {
+                let asked = series(&asked).with_spend(spent_by(paid_asked, i64::MAX));
+                let other = series(&other).with_spend(spent_by(paid_other, i64::MAX));
+                forecast(&asked, &[other], &zone, UtcMs(now))
+            };
+            let full = with(&paid_asked, &paid_other);
+            // Only what was spent by then, and that followed by anything at all.
+            let before = |paid: &[(i64, f64)]| -> Vec<(i64, f64)> {
+                paid.iter().filter(|it| it.0 <= now).copied().collect()
+            };
+            let cut = with(&before(&paid_asked), &before(&paid_other));
+            let mut dice = Dice(nth as u64);
+            let mut changed = before(&paid_asked);
+            changed.extend((1..300).map(|step| (now + step * 3 * MINUTE, dice.next() * 50.0)));
+            let other_future = with(&changed, &before(&paid_other));
+            assert_eq!(bits(&full), bits(&cut), "at {now}");
+            assert_eq!(bits(&full), bits(&other_future), "at {now}");
+            answered += usize::from(full.is_some_and(|it| it.answer.rate.is_some()));
+        }
+    }
+    assert!(answered >= 12, "{answered} answers");
+}
+
+#[test]
+fn a_limit_made_twice_as_large_is_followed_by_what_was_spent() {
+    // What is spent in each window is as it always was; from window 80 on, a dollar buys half
+    // as many points.
+    let length = 5 * HOUR;
+    let change = T0 + 80 * length;
+    let points_a_dollar = |at: i64| if at < change { 1.0 } else { 0.5 };
+    let mut dice = Dice(21);
+    let (mut readings, mut paid) = (vec![], vec![]);
+    for nth in 0..100 {
+        let start = T0 + nth * length;
+        let busy = 0.3 + dice.next() * 0.7;
+        let (mut points, mut at) = (0.0, start + 5 * MINUTE);
+        while at < start + length {
+            if dice.next() < busy {
+                let dollars = dice.next() * 6.0;
+                paid.push((at - MINUTE, dollars));
+                points += dollars * points_a_dollar(at);
+            }
+            let percent = f64::min(points, 100.0).round();
+            readings.push(reading("acme", at, percent, Some(start + length), length));
+            at += 10 * MINUTE;
+        }
+    }
+    let spent = series(&readings).with_spend(spent_by(&paid, i64::MAX));
+    let (moments, _) = replay(&[spent], &Zone::utc());
+    let after: Vec<_> = moments
+        .iter()
+        .filter(|it| it.resets.0 > change + length && it.resets.0 <= change + 10 * length)
+        .collect();
+    assert!(after.len() > 60, "{}", after.len());
+    let signed = |rule: Rule| {
+        let sum: f64 = after.iter().map(|it| it.answer.of(rule) - it.truth).sum();
+        sum / after.len() as f64
+    };
+    let (points, spend) = (signed(Rule::PastAndRecent), signed(Rule::SpendAndRecent));
+    assert!(
+        points > 4.0 && spend.abs() < points / 3.0,
+        "{spend} {points}"
+    );
+    assert!(after.iter().all(|it| it.answer.instead.is_none()));
+}
+
+#[test]
+fn without_spending_the_spend_rules_say_what_the_points_rules_say() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    let now = UtcMs(T0 + 50 * length + length / 2);
+    let zone = Zone::utc();
+    let answer = forecast(&series(&asked), &[series(&other)], &zone, now)
+        .unwrap()
+        .answer;
+    assert_eq!(answer.instead, Some(Instead::NoSpend));
+    assert_eq!(answer.rate, None);
+    assert_eq!(answer.of(Rule::Spend), answer.of(Rule::Past));
+    assert_eq!(
+        answer.of(Rule::SpendAndRecent),
+        answer.of(Rule::PastAndRecent)
+    );
+    // A level that rose with nothing spent: used where it is not seen.
+    let nothing = series(&asked).with_spend(Spend::of([]));
+    let answers = (0..40).filter_map(|step| {
+        let at = UtcMs(T0 + 40 * length + step * 37 * MINUTE);
+        forecast(&nothing, &[series(&other)], &zone, at)
+    });
+    let unseen = answers
+        .filter(|it| it.answer.instead == Some(Instead::Unseen))
+        .inspect(|it| assert_eq!(it.answer.of(Rule::Spend), it.answer.of(Rule::Past)))
+        .count();
+    assert!(unseen > 10, "{unseen}");
+}
+
+#[test]
+fn spending_heard_late_wants_a_new_history() {
+    let length = 5 * HOUR;
+    let (asked, _) = two_accounts();
+    let paid = paid(&asked, |_| 1.0);
+    let zone = Zone::utc();
+    let now = T0 + 50 * length + length / 3;
+    let one = series(&asked).with_spend(spent_by(&paid, now));
+    let history = History::new(&[&one], length, &zone, UtcMs(now));
+    assert!(history.holds(&[&one], UtcMs(now)));
+    // In the quarter hour still going on: nothing that it went by changed.
+    let mut later = paid.clone();
+    later.push((now - 1, 5.0));
+    assert_ne!(now % (15 * MINUTE), 0);
+    let going_on = series(&asked).with_spend(spent_by(&later, now));
+    assert!(history.holds(&[&going_on], UtcMs(now)));
+    // In one that was over before it was made.
+    later.push((now - HOUR, 5.0));
+    let late = series(&asked).with_spend(spent_by(&later, now));
+    assert!(!history.holds(&[&late], UtcMs(now)));
 }
 
 #[test]
