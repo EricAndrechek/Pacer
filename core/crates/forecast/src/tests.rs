@@ -668,13 +668,22 @@ fn a_kept_history_answers_only_of_the_series_it_was_made_of() {
 fn a_history_taken_on_says_what_one_made_then_says() {
     let length = 5 * HOUR;
     let (asked, other) = two_accounts();
+    taken_on_and_made(&asked, &other);
+    // And of limits given back early, which is known only later.
+    let asked = eventful("acme", 3, T0, length, 80);
+    let other = eventful("globex", 4, T0 + 2 * HOUR, length, 80);
+    taken_on_and_made(&asked, &other);
+}
+
+fn taken_on_and_made(asked: &[LimitReading], other: &[LimitReading]) {
+    let length = 5 * HOUR;
     let zone = Zone::fixed(60);
     // As a daemon has them: only what was read by then.
     let by = |now: i64| -> [Series; 2] {
         let before = |all: &[LimitReading]| -> Vec<LimitReading> {
             all.iter().filter(|it| it.at.0 <= now).cloned().collect()
         };
-        [series(&before(&asked)), series(&before(&other))]
+        [series(&before(asked)), series(&before(other))]
     };
     let made = T0 + 20 * length;
     let then = by(made);

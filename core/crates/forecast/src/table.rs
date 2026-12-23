@@ -302,6 +302,7 @@ struct Waiting {
     grid: usize,
     now: Now,
     answer: Answer,
+    /// Said once its window is over.
     fell_later: bool,
 }
 
@@ -373,12 +374,17 @@ impl Walk {
                         grid,
                         now,
                         answer,
-                        fell_later: window.fell.is_some_and(|fell| fell > at),
+                        fell_later: false,
                     });
                 }
                 continue;
             }
-            let waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
+            let mut waits = self.waiting.remove(&(place, nth)).unwrap_or_default();
+            // Only once it is over: when this was walked, a fall later in the window may not
+            // have been heard yet, and a history taken on would say otherwise than one made.
+            for one in &mut waits {
+                one.fell_later = window.fell.is_some_and(|fell| fell > one.now.at);
+            }
             let snaps = std::array::from_fn(|before| {
                 let share = (before + 1) as f64 / GRID as f64;
                 let at = window.start + (share * length_ms as f64) as i64;
