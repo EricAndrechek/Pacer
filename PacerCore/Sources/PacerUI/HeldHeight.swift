@@ -33,6 +33,7 @@ struct HeldCardHeight: ViewModifier {
         content
             .environment(\.pacerCardHeldHeight, held)
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+                if width == nil { heights.noteFirstLayout(of: name, size: size, holding: holding) }
                 width = size.width
                 if !holding { heights.keep(size.height, of: name, width: size.width) }
             }
@@ -72,6 +73,24 @@ public final class CardHeights {
             guard !Task.isCancelled else { return }
             self?.save()
         }
+    }
+
+    /// The cards whose first layout of this run was told: each once, however often the page is
+    /// built again.
+    private var told: Set<String> = []
+
+    /// Says once for each card of a run what it was first laid out at, against what was kept. On
+    /// 2026-12-23 five cards still grew at a launch with their heights kept at the width the window
+    /// had (866 points), which the tests, at one width from the start, cannot show: this says
+    /// whether the kept height was missing, dropped for another width, or not waited at at all.
+    func noteFirstLayout(of name: String, size: CGSize, holding: Bool) {
+        guard told.insert(name).inserted else { return }
+        func points(_ value: Double) -> String { SafeInt.text(value, rounding: .toNearestOrAwayFromZero) }
+        let pair = kept[name].flatMap { $0.count == 2 ? $0 : nil }
+        let keptText = pair.map { "\(points($0[0]))×\(points($0[1]))" } ?? "nothing"
+        let atThisWidth = pair.map { abs($0[0] - size.width) < 1 } ?? false
+        let state = !holding ? "with its answer" : atThisWidth ? "waiting, held" : "waiting, not held"
+        Log.write("HeldHeight", "\(name) first laid out \(points(size.width))×\(points(size.height)), \(state); kept \(keptText)")
     }
 
     func save() {
