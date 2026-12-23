@@ -23,6 +23,7 @@ mod forecast;
 mod gaps;
 mod platform;
 mod source;
+mod spend;
 mod store;
 mod web;
 
@@ -39,6 +40,9 @@ pub use platform::{
     OnChange, OnPressed, Permission, PlatformError, Pressed, Secret, WatchGuard, Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
+pub use spend::{
+    AtMidnight, QUARTERS_OF_A_DAY, SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid, Spender,
+};
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,
     FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision, SessionPlace, SessionQuery,

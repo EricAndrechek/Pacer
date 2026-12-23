@@ -39,6 +39,8 @@ the store; it is only read.
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+  --spend           where each day's spend ended at midnight, instead of limits:
+                    its misses as a share of what the day cost, by the hour
 
 Moments before a limit was given back early, and those of windows nobody read
 in their last tenth, are counted apart and not scored.
@@ -47,11 +49,14 @@ in their last tenth, are counted apart and not scored.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+mod spend;
+
 struct Asked {
     from: Day,
     until: Option<Day>,
     split: Day,
     halve_from: Option<Day>,
+    spend: bool,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -76,6 +81,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     }
     let now = SystemClock.now();
     let zone = usage::zone(now);
+    if asked.spend {
+        return spend::run(&store, &zone, now, &asked);
+    }
     let halve = asked.halve_from.map(|day| UtcMs(day.0 * DAY_MS));
     let kinds = kinds(&store, now, halve)
         .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))?;
@@ -110,6 +118,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         until: None,
         halve_from: None,
         split: day("2026-12-21")?,
+        spend: false,
     };
     let mut words = lexopt::Parser::from_args(words);
     while let Some(word) = words.next().map_err(misused)? {
@@ -135,6 +144,7 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
             Long("split") => {
                 asked.split = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
             }
+            Long("spend") => asked.spend = true,
             other => return Err(misused(other.unexpected())),
         }
     }

@@ -1,0 +1,105 @@
+//! Where today's spend will likely stand at midnight, from what was spent on the days before.
+//!
+//! The one that `pacer` makes of `pacer-forecast` is the implementation. As with the limits'
+//! ([`crate::Forecasts`]), an answer never waits for what takes long: what the forecast goes
+//! by, every earlier day, is worked out where nobody waits, and until it is there the answer
+//! is [`SpendUnsaid::Building`], and whoever was told so is told again once it is.
+
+use pacer_domain::{AccountId, Day, NanoUsd, UtcMs, Zone};
+
+use crate::Revision;
+
+/// Quarters of an hour on the clock in a day.
+pub const QUARTERS_OF_A_DAY: usize = 96;
+
+/// Whose spend.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Spender {
+    Everybody,
+    Account(AccountId),
+    /// What no account is known for.
+    Nobody,
+}
+
+/// Today as far as it went: what it cost so far.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpendAsk {
+    pub whose: Spender,
+    pub today: Day,
+    /// By quarter of an hour on the clock, from midnight: one that the clocks go through twice
+    /// has both.
+    pub quarters: [NanoUsd; QUARTERS_OF_A_DAY],
+    /// Requests of today with no known price.
+    pub unpriced: u64,
+}
+
+/// What is said of where today's spend will stand at midnight.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SpendOutlook {
+    Said(AtMidnight),
+    Unsaid(SpendUnsaid),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtMidnight {
+    /// In dollars, never under what today cost so far.
+    pub usd: f64,
+    /// Low and high, in dollars: as wide as held so many of the earlier misses near this hour.
+    /// Once there are enough of them.
+    pub range: Option<(f64, f64)>,
+    /// The rule that said it, in a word of the implementation's (`past-moments`).
+    pub rule: String,
+}
+
+/// Why nothing is said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SpendUnsaid {
+    /// Being worked out from every earlier day: whoever asks is told once it is there, with a
+    /// change of usage.
+    Building,
+    /// Some of today's requests have no known price, so today cost more than anyone can say,
+    /// and a forecast would take them as free.
+    Unpriced,
+    /// Too little of today has been spent to tell it from another day.
+    Early,
+    /// Too few earlier days to go by, or to have a record near this hour.
+    FirstDays,
+    /// Near this hour, the forecast has missed no less so far than the pace so far carried on
+    /// to midnight would have: that simple rule is as good as it.
+    NoBetterThanPace,
+    /// Working it out went wrong. It is tried again once the days change.
+    Failed,
+}
+
+impl SpendUnsaid {
+    /// As the API has it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Building => "building",
+            Self::Unpriced => "unpriced",
+            Self::Early => "early",
+            Self::FirstDays => "firstDays",
+            Self::NoBetterThanPace => "noBetterThanPace",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+pub trait SpendForecasts: Send + Sync {
+    /// Where `asked.today` will likely end at midnight in `zone`, at `now`: from every day
+    /// before it as the store had them at `days`, the revision at which they last changed.
+    ///
+    /// Takes about a millisecond. What takes longer, reading every earlier day and working out
+    /// what the forecast goes by, is done where nobody waits: until then, what it had of the
+    /// same day is answered, and [`SpendUnsaid::Building`] where it has none.
+    fn at_midnight(
+        &self,
+        asked: &SpendAsk,
+        days: Revision,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> SpendOutlook;
+
+    /// What it holds, in bytes, as far as it knows.
+    fn bytes(&self) -> usize;
+}

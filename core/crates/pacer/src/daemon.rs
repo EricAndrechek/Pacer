@@ -27,6 +27,7 @@ use crate::foresight::Foresight;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
+use crate::spend_forecast::SpendSight;
 use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
 
@@ -90,6 +91,11 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         let page =
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
         Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
+    });
+    let used = Arc::clone(&pacer.store);
+    hub.forecast_spend_with(|told| {
+        let read = move |query: &_| Ok(used.usage(query)?.value);
+        Box::new(SpendSight::new(Box::new(read), told, Box::new(say)))
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));

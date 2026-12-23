@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use pacer_domain::{Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs};
 use pacer_engine::limits::{LimitNow, limits_now};
 use pacer_engine::{KnownAccounts, KnownProjects, News};
-use pacer_ports::{Forecasts, Revision, Store, StoreResult, Topic};
+use pacer_ports::{Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
 
@@ -83,6 +83,8 @@ pub struct Keep {
     /// Keeps what its forecasts go by itself, for as long as that holds. Where nobody gave one,
     /// nothing is forecast.
     forecasts: OnceLock<Box<dyn Forecasts>>,
+    /// The same of today's spend.
+    spend: OnceLock<Box<dyn SpendForecasts>>,
 }
 
 #[derive(Default)]
@@ -92,6 +94,9 @@ struct Kept {
     /// Where the limits, or whose they are, last changed, as far as is known: else the
     /// revision this is of.
     limits_from: Revision,
+    /// Where what was used before today, or whose it was, last changed, as far as is known:
+    /// what a forecast of today's spend has to have read.
+    days_from: Revision,
     accounts: Option<Arc<KnownAccounts>>,
     projects: Option<Arc<KnownProjects>>,
     before: Option<Arc<Before>>,
@@ -118,6 +123,21 @@ impl Keep {
 
     pub fn forecasts(&self) -> Option<&dyn Forecasts> {
         self.forecasts.get().map(AsRef::as_ref)
+    }
+
+    /// Who forecasts today's spend, from now on. Said once, before anybody asks.
+    pub fn forecast_spend_with(&self, forecasts: Box<dyn SpendForecasts>) {
+        let _ = self.spend.set(forecasts);
+    }
+
+    pub fn spend_forecasts(&self) -> Option<&dyn SpendForecasts> {
+        self.spend.get().map(AsRef::as_ref)
+    }
+
+    /// The revision at which what was used before today, or whose it was, last changed, as far
+    /// as anyone can tell: what a forecast of today's spend has to have read.
+    pub fn days_from(&self, store: &dyn Store) -> StoreResult<Revision> {
+        Ok(self.current(store)?.days_from)
     }
 
     /// The revision at which the limits, or whose they are, last changed, as far as anyone can
@@ -151,6 +171,7 @@ impl Keep {
             kept.projects = None;
         }
         if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
+            kept.days_from = news.to;
             kept.before = None;
             kept.hours = None;
             kept.past = None;
@@ -162,6 +183,9 @@ impl Keep {
         // And another computer what it read hours ago.
         if let Some(read) = news.read {
             forget_since(&mut kept.watched, read);
+        }
+        if others || news.topics.contains(&Topic::Accounts) {
+            kept.days_from = news.to;
         }
         if news.topics.contains(&Topic::Accounts) {
             kept.before = None;
@@ -195,6 +219,7 @@ impl Keep {
             *kept = Kept {
                 revision,
                 limits_from: revision,
+                days_from: revision,
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this

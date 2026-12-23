@@ -30,7 +30,13 @@
 //! The range is the rule's own: the narrowest one that would have held so much of its earlier
 //! misses at that share of the window, the newer counting more, once there are enough of
 //! them. How much follows how often its ranges held so far, so that four in five did.
+//!
+//! **A day's spend** ([`DayHistory`]) is the same method for where a calendar day's dollars
+//! end at midnight, with what makes that other than a limit: no cap, misses as a share of what
+//! the day cost, and a pick that is said only where it beat the pace so far on this person's
+//! own days near this hour.
 
+mod days;
 mod rules;
 mod table;
 mod windows;
@@ -40,6 +46,10 @@ mod tests;
 
 use pacer_domain::{UtcMs, Zone};
 
+pub use days::{
+    AtMidnight, DAY_CHOSEN_FROM, DAYS_FROZEN, DayAnswer, DayForecast, DayHistory, DayMoment,
+    DayRule, QUARTERS, Silent, SpentDay, day_replay,
+};
 pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use table::Moment;
 pub use windows::Series;
