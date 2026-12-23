@@ -458,6 +458,31 @@ fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
     assert!(meanwhile > 0);
 }
 
+/// Stops the daemon at a moment when it does not hold the writer, as a stop in the middle of a
+/// write is the case of its own that this test does not mean: it holds `writer.lock` until
+/// it is let go again. Under load the stop may land there, and the writer is then busy.
+fn stop_between_two_writes(home: &Home, daemon: &Daemon) {
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let start = Instant::now();
+    loop {
+        daemon.signal("-STOP");
+        match store.writer(WriterRole::Daemon) {
+            Ok(writer) => {
+                drop(writer);
+                return;
+            }
+            Err(error) => {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "the daemon was never between two writes in 10 s: {error:?}"
+                );
+                daemon.signal("-CONT");
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_daemon_that_hangs_keeps_no_gate_waiting() {
     let home = home();
@@ -468,7 +493,7 @@ fn a_daemon_that_hangs_keeps_no_gate_waiting() {
     gates(&home, 40);
 
     // Between two looks, so that others can write.
-    daemon.signal("-STOP");
+    stop_between_two_writes(&home, &daemon);
     plugin(&home, "2-acme-opus", "s1", 50, now() + 7_200);
     gates(&home, 50);
 

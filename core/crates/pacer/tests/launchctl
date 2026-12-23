@@ -74,17 +74,35 @@ keep)
     for key in $(of_plist EnvironmentVariables "$plist"); do
         set -- "$key=$(of_plist "EnvironmentVariables.$key" "$plist")" "$@"
     done
-    while [ ! -e "$one/ending" ]; do
+    # A service that nobody takes out ends with what it was made for: when its folder is gone
+    # (the home was removed), and when the test that made the home has ended (`<home>.pid` beside it,
+    # which only the tests' own homes have, and which a snapshot of the home does not see), however that test ended. A service that is
+    # restarted for ever in a home nobody uses is what this is for.
+    keeping() {
+        [ ! -e "$one/ending" ] && [ -d "$one" ] || return 1
+        owner=$(cat "$home.pid" 2> /dev/null) || return 0
+        [ -z "$owner" ] || kill -0 "$owner" 2> /dev/null
+    }
+    while keeping; do
         echo $(($(cat "$one/runs") + 1)) > "$one/runs"
         env -i HOME="$home" ALL_PROXY=http://127.0.0.1:1 "$@" > /dev/null 2>> "$(cat "$one/log")" &
-        echo $! > "$one/pid"
-        wait $!
+        started=$!
+        echo $started > "$one/pid"
+        # A daemon that runs for ever would keep this from looking, so another one does.
+        (
+            while keeping; do sleep 0.1; done
+            kill $started 2> /dev/null
+        ) &
+        watching=$!
+        wait $started
         code=$?
+        kill $watching 2> /dev/null
+        wait $watching 2> /dev/null
         rm -f "$one/pid" "$one/code" "$one/signal"
         if [ $code -gt 128 ]; then
-            echo "Killed: $((code - 128))" > "$one/signal"
+            echo "Killed: $((code - 128))" > "$one/signal" 2> /dev/null
         else
-            echo $code > "$one/code"
+            echo $code > "$one/code" 2> /dev/null
         fi
         sleep 0.2
     done
