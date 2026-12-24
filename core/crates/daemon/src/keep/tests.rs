@@ -314,6 +314,74 @@ fn where_the_days_before_last_changed_is_known() {
     assert_eq!(from(), DaysFrom::all(revision()));
 }
 
+/// What the daemon wrote and has not told yet is no other process's write: asked about between
+/// two of its commits, and after it told, the days before are as they were. Not written by it,
+/// the same is anything.
+#[test]
+fn an_ask_between_the_daemons_writes_and_its_news_finds_the_days_as_they_were() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let from = || world.keep.days_from(&world.store, midnights()).unwrap();
+    let revision = || world.store.revision().unwrap();
+    world.store([link("s1", "acme"), request("r0", 30, "s1")]);
+    let before = from();
+    let write = |role, facts: Vec<Fact>| {
+        let mut ledger = world.store.writer(role).unwrap();
+        let batch = Batch {
+            facts,
+            ..Batch::default()
+        };
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+    };
+    // A pass of two batches of today after its first hour, each a commit of its own.
+    let writing = world.keep.writes();
+    let was = revision();
+    write(WriterRole::Daemon, vec![request("r1", 3, "s1")]);
+    assert!(revision() > was);
+    assert_eq!(from(), before);
+    write(WriterRole::Daemon, vec![request("r2", 2, "s1")]);
+    let news = News {
+        from: was,
+        to: revision(),
+        topics: [Topic::Usage].into(),
+        oldest: Some(UtcMs(NOW - 3 * HOUR)),
+        ends: None,
+        read: None,
+        looked: 0,
+    };
+    assert!(!world.keep.hear(&news, midnights()));
+    drop(writing);
+    assert_eq!(from(), before);
+    // Nobody heard of this one.
+    write(WriterRole::Daemon, vec![request("r3", 1, "s1")]);
+    assert_eq!(from(), DaysFrom::all(revision()));
+}
+
+/// Midnight is not undone: an answer whose time was just before it can ask after the news that
+/// rolled, and a clock can be set back a little.
+#[test]
+fn what_was_rolled_at_midnight_stays_rolled() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), request("r0", 30, "s1")]);
+    world.keep.days_from(&world.store, midnights()).unwrap();
+    world.store([request("r1", 2, "s1")]);
+    let tomorrow = Midnights {
+        today: UtcMs(NOW + 17 * HOUR),
+        yesterday: midnights().today,
+    };
+    let next = world.keep.days_from(&world.store, tomorrow).unwrap();
+    assert_eq!(
+        world.keep.days_from(&world.store, midnights()).unwrap(),
+        next
+    );
+    assert_eq!(world.keep.days_from(&world.store, tomorrow).unwrap(), next);
+}
+
 /// At midnight what was before today is before yesterday, and all of the day that ended is
 /// new to what is before today.
 #[test]

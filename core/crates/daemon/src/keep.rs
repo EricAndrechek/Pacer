@@ -2,6 +2,7 @@
 //! whole history is behind some of it, and a stream is told after every few lines.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use pacer_domain::{Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone};
@@ -97,6 +98,8 @@ impl Midnights {
 #[derive(Default)]
 pub struct Keep {
     kept: Mutex<Kept>,
+    /// The daemon writes and has not told what yet ([`Keep::writes`]).
+    writing: AtomicBool,
     /// Keeps what its forecasts go by itself, for as long as that holds. Where nobody gave one,
     /// nothing is forecast.
     forecasts: OnceLock<Box<dyn Forecasts>>,
@@ -104,10 +107,22 @@ pub struct Keep {
     spend: OnceLock<Box<dyn SpendForecasts>>,
 }
 
+/// Held while the daemon writes, until it has told what it wrote: from [`Keep::writes`].
+pub struct Writing<'a>(&'a AtomicBool);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Default)]
 struct Kept {
     /// The store that all of this is of.
     revision: Revision,
+    /// Where the last news ended, or the store was when nobody had heard what changed it:
+    /// where the next news begins, unless another process wrote in between.
+    heard: Revision,
     /// Where the limits, or whose they are, last changed, as far as is known: else the
     /// revision this is of.
     limits_from: Revision,
@@ -137,7 +152,9 @@ impl Kept {
     /// the last midnight but that it changed: before today it is all new. What was before
     /// today is before yesterday now.
     fn roll(&mut self, midnights: Midnights) {
-        if self.days_of == Some(midnights.today) {
+        // Never back: an answer whose time was just before midnight can ask after the news
+        // that rolled, and a clock can be set back a little.
+        if self.days_of.is_some_and(|of| of >= midnights.today) {
             return;
         }
         let before_yesterday = match self.days_of == Some(midnights.yesterday) {
@@ -176,6 +193,14 @@ impl Keep {
         self.spend.get().map(AsRef::as_ref)
     }
 
+    /// The daemon writes, until what this returns is dropped, after it told what it wrote.
+    /// Each batch is a commit of its own, so the store moves on before the news comes; asked
+    /// meanwhile, that is no other process's write. Only one thread writes.
+    pub fn writes(&self) -> Writing<'_> {
+        self.writing.store(true, Ordering::Release);
+        Writing(&self.writing)
+    }
+
     /// The revisions at which what was used before today, and before yesterday, or whose it
     /// was, last changed, as far as anyone can tell: what a forecast of today's spend has to
     /// have read.
@@ -195,11 +220,12 @@ impl Keep {
     /// Says whether one did.
     pub fn hear(&self, news: &News, midnights: Midnights) -> bool {
         let mut kept = self.lock();
-        let others = kept.revision != news.from;
+        let others = kept.heard != news.from;
         if others {
             *kept = Kept::default();
         }
         kept.revision = news.to;
+        kept.heard = news.to;
         kept.roll(midnights);
         let midnight = midnights.today;
         // Or somebody gave one a name.
@@ -271,10 +297,20 @@ impl Keep {
         let revision = store.revision()?;
         let mut kept = self.lock();
         if kept.revision != revision {
+            // Where the daemon wrote that and has not told it yet, its news follows on from
+            // what was heard and says what changed: until then what was known of the days
+            // before stays, and a forecast of the same day answers from what it has. Taken for
+            // another process's write, both revisions would move now, and again with the news.
+            let (heard, days_from, days_of) = match self.writing.load(Ordering::Acquire) {
+                true => (kept.heard, kept.days_from, kept.days_of),
+                false => (revision, DaysFrom::all(revision), None),
+            };
             *kept = Kept {
                 revision,
+                heard,
                 limits_from: revision,
-                days_from: DaysFrom::all(revision),
+                days_from,
+                days_of,
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this

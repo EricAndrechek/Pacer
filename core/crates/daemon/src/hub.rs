@@ -20,7 +20,7 @@ use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
-use crate::keep::{Keep, Midnights};
+use crate::keep::{Keep, Midnights, Writing};
 use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
@@ -216,6 +216,11 @@ impl Hub {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whoever writes holds this until it told what it wrote: see [`Keep::writes`].
+    pub(crate) fn writes(&self) -> Writing<'_> {
+        self.keep.writes()
     }
 
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
