@@ -2,7 +2,8 @@
 
 `crates/pacer/tests/cost.rs` holds the engine to budgets of what it does: the statements it runs
 on its store, SQLite's steps for them, the tables it reads whole, the pages it writes, the bytes
-it reads and writes, the files it opens and the threads it has. Counts only, never a time: a time
+it reads and writes, the files it opens, the threads it has and what reading its history asks
+of the allocator. Counts only, never a time: a time
 changes with the load of the machine, and CI's runners have no counters of the processor. A
 count is the same on any computer, so a change that makes something a hundred times dearer fails
 a test, as the table scan of a take-in did not (it passed every test there was).
@@ -40,6 +41,12 @@ tests that compare.
 - **Plans**: `EXPLAIN QUERY PLAN` of each statement, and what it reads from one end.
 - **Pages written** are the frames in the store's log after it was emptied.
 - **Threads** come from `/proc/<pid>/status`, Linux only.
+- **Allocations** (`pacer_platform_native::memory::counted`, with that crate's feature `testing`).
+  The test program's allocator is the system's with a count beside it for each thread: how often
+  a piece of work asked for memory, how many bytes, and the most it held at one moment over what
+  it held when it began. Of the test's own thread, reading a store it opened itself: a program
+  that a test starts is not counted, and neither is what SQLite allocates. The same number on a
+  Mac and on Linux.
 - **Bytes and files** come from `strace` on Linux, where it is there; without it those tests say
   so and count nothing. The daemon keeps its memory private (`keep_memory_private`), so that its
   counters in `/proc/<pid>/io` are the system's to read, and no other program, `strace` included,
@@ -101,6 +108,23 @@ changed).
 links. Today it reads every link of the store, and with a daemon so does the daemon for it:
 492,957 steps in all against 59,388 with a tenth of the links; without a daemon 246,692 against
 30,505.
+
+### Reading the history
+
+What the daemon reads all of when it starts, and again when a fact comes late: every reading of
+every limit for the forecasts, and every counted request for the live estimate. Both a page at a
+time, as the daemon reads them.
+
+| What | Counted | Today | Budget |
+| --- | --- | --- | --- |
+| Every reading of every limit, pages of 2,000 | allocations for a hundred readings; bytes held at once | 238; 2,196,488 | 500; 4,400,000 |
+| Every counted request, pages of 5,000 | allocations for a hundred requests; bytes held at once | 545; 7,750,397 | 1,100; 16,000,000 |
+
+Before an id shared its text with its copies and a request what its provider added, a hundred
+readings took 1,037 allocations and a hundred requests 5,245: a copy of every text of each, twice
+for a request. On the largest history measured (1.9 million requests, a seventh of them with
+numbers that their provider added) the daemon's first minute asked the allocator 286 million
+times for 36 GB, and since then 51 million times for 17 GB, in half the processor's time.
 
 ### At rest
 

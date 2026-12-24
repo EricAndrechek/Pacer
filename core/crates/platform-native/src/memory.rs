@@ -1,5 +1,8 @@
 //! What the allocator keeps of the memory that was freed.
 
+#[cfg(feature = "testing")]
+pub mod counted;
+
 /// Gives the system back the pages that the allocator keeps after they were freed, as it does
 /// after a burst of long answers: on a Mac they would count in the footprint, and glibc keeps
 /// them in an arena for each thread that ran at the same time. Takes a millisecond or so, and
