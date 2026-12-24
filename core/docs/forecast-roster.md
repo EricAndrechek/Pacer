@@ -113,8 +113,9 @@ same windows:
 - **`g2-07-opus-limit`**, a block-bootstrap of the meter's own burn by time of day: next to be
   built. On per-model weekly limits it was 0.9's second best, and it is half of
   `g2-07-opus-pool`, the best.
-- **Timestral 5M on the meter** and **`g2-07-opus-pool`**: after it. They need the network
-  path; their values come in through `Foreign`, which the core has now and nothing fills yet.
+- **Timestral 5M on the meter** and **`g2-07-opus-pool`**: after it. The network is in
+  `crates/forecast-nets` now, held to PyTorch's numbers, and nothing runs it yet; its values
+  will come in through `Foreign`, which the core has now and nothing fills yet.
 - **`struct-timestral-209m`** (837 MB) and the spend-to-meter conversion it needs, with
   **`spend-decay-*`**: held until windows after the core's `FROZEN` mark show weekly misses the
   chooser leaves. What was spent is in the core now (`Spend`), per account, model family and
