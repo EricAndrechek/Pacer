@@ -321,6 +321,9 @@ final class TelemetryController {
                 (Self.performanceAllowed, Self.analyticsAllowed)
             }.value
             guard let self else { return }
+            // Both were off at launch, so the SDK never started: a switch turned on now starts it
+            // (`startIfAllowed` keeps to a normal launch and `PACER_TELEMETRY=off`).
+            if !self.isRunning, performance || usage { self.startIfAllowed() }
             self.syncSessionWithToggle(on: performance)
             self.syncPostHogLink(on: usage)
             let again = self.toggleRead.again
