@@ -228,7 +228,7 @@ own `PACE_RUN`; that still works.)
   When Pacer has a **live value** for a window (the last reading plus what
   the spend since it adds), the gate judges that, and the safe limit is 100%
   minus the live value's own error at the window's burn: 1 point under 20%/h,
-  3 up to 60%/h, and from 60%/h four minutes of the burn (4
+  2 up to 40%/h, 3 up to 60%/h, and from 60%/h four minutes of the burn (4
   points at 60%/h, 6 at 90, 10 at 150), since a faster climb leaves the
   estimate further behind; one more when the live value does not rest on
   the login's own mature fit (a new login's first fits, or the rate of the

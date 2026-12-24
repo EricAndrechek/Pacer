@@ -285,16 +285,17 @@ enum PaceRules {
     /// shorter `surgeMinutes` cannot take the padding under it. Below
     /// `unprovenBurn` nothing changed.
     ///
-    /// **3 points from 20/h (2026-12-23).** The core's estimate, replayed on
+    /// **3 points from 40/h (2026-12-23).** The core's estimate, replayed on
     /// the owner's store through 2026-12-23 (`core/docs/live-estimate.md`,
     /// "The replay"), was a point over this padding from 40 to 60%/h: the
     /// next reading was 3 points over it 95 times in 100, on 439 moments of
-    /// October's short window. The estimate that ships was a point over it
-    /// from 20 to 40%/h too (2,565 moments), so 3 from 20/h until it is as
-    /// near as the replayed prototype. The owner took both points.
+    /// October's short window. The owner took the point. From 20 to 40%/h
+    /// the estimate that ships stays within 2, 95 times in 100 (2,124
+    /// moments, 2026-12-24).
     static func livePadding(burn: Double) -> Int {
         if burn >= unprovenBurn { return max(3, Int((burn * surgeMinutes / 60).rounded(.up))) }
-        if burn >= 20 { return 3 }
+        if burn >= 40 { return 3 }
+        if burn >= 20 { return 2 }
         return 1
     }
 
