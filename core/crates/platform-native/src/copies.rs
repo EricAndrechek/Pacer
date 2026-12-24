@@ -5,7 +5,9 @@
 //! copies some hundred thousand times a second, three times in four less than 64 bytes (a cell
 //! or a column of SQLite's, a string of JSON, a value moved), and spent a quarter of its time
 //! in there, 5% with these (#850): what glibc does in a few moves without a loop. So do
-//! these, with SSE2, which every x86-64 has. On ARM musl's own are as good as any, and stay.
+//! these, with SSE2, which every x86-64 has. On aarch64 musl's own stay: its `memcpy` is ARM's,
+//! in assembly, and under one soak it has 10% of the daemon's time there where this one has 12%
+//! on x86-64, and `memmove` 0.01% (#860).
 //!
 //! One routine for both names: all of a copy of up to 64 bytes is read before any of it is
 //! written, and a longer one goes from the end that the two ranges do not share. The linker
