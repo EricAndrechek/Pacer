@@ -118,13 +118,14 @@ time, as the daemon reads them.
 | What | Counted | Today | Budget |
 | --- | --- | --- | --- |
 | Every reading of every limit, pages of 2,000 | allocations for a hundred readings; bytes held at once | 238; 2,196,488 | 500; 4,400,000 |
-| Every counted request, pages of 5,000 | allocations for a hundred requests; bytes held at once | 545; 7,750,397 | 1,100; 16,000,000 |
+| Every counted request, pages of 5,000 | allocations for a hundred requests; bytes held at once | 445; 3,948,078 | 900; 8,000,000 |
 
 Before an id shared its text with its copies and a request what its provider added, a hundred
 readings took 1,037 allocations and a hundred requests 5,245: a copy of every text of each, twice
-for a request. On the largest history measured (1.9 million requests, a seventh of them with
+for a request. A page of requests held 14.3 MB at its fullest: it grew as it filled and was
+sorted through a second list. On the largest history measured (1.9 million requests, a seventh of them with
 numbers that their provider added) the daemon's first minute asked the allocator 286 million
-times for 36 GB, and since then 51 million times for 17 GB, in half the processor's time.
+times for 36 GB, and since then 51 million times for 14 GB, in half the processor's time.
 
 ### At rest
 

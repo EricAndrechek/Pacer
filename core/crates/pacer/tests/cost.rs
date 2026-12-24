@@ -825,8 +825,8 @@ const READINGS: Reading = Reading {
 
 /// Every counted request, a page at a time, as the live estimate reads them when it starts.
 const COUNTED_REQUESTS: Reading = Reading {
-    calls_a_hundred: 1_100,
-    held: 16_000_000,
+    calls_a_hundred: 900,
+    held: 8_000_000,
 };
 
 /// A copy of the heavy store, opened, and when it ends.
@@ -886,8 +886,9 @@ fn what_reading_the_limits_allocates() {
 
 /// A request is some twenty texts and whatever its provider added, and two copies of all of
 /// it used to be allocated for every request read: 5,245 allocations for a hundred on
-/// 2026-12-24 (twice that in a history whose requests say more), and 545 since a copy shares
-/// them.
+/// 2026-12-24 (twice that in a history whose requests say more), and 445 since a copy shares
+/// them. A page held 14.3 MB at its fullest, and 3.9 MB since it has its room from the start
+/// and is sorted in place.
 #[test]
 fn what_reading_the_counted_requests_allocates() {
     let (_home, store, end) = opened();
