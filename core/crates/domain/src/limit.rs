@@ -16,6 +16,15 @@ use crate::{
 /// within one minute are the same reading, and the later one is kept.
 pub const LIMIT_BUCKET_MS: i64 = 60_000;
 
+/// The sources that ask a provider how full its limits are, by the names their readings are
+/// stored with: Claude's usage endpoint, as Pacer asks it with any login's token (Claude
+/// Code's, the Desktop app's, one added by hand), and what claude-swap wrote down of its own
+/// questions. Every other source hands on what came with a session's answer.
+///
+/// Only the name tells it of a reading stored before this was known, and a reading keeps its
+/// source in its key: a provider's new way of asking is added here, under a name of its own.
+pub const ASKING_SOURCES: [&str; 2] = ["usage-endpoint", "claude-swap"];
+
 open_enum! {
     /// When a limit gives its room back.
     WindowKind {
@@ -234,6 +243,22 @@ impl LimitReading {
         let says_so = self.unheard && self.account.is_none();
         let session = self.session.clone().filter(|_| says_so)?;
         Some((self.provider.clone(), session, self.at))
+    }
+
+    /// Somebody asked the provider for it: Pacer, an account switcher or another app, with a
+    /// login's token ([`ASKING_SOURCES`]). So it is the level as it was at `at`. What a
+    /// session's answer carried is the level from when its request was made, which can be
+    /// minutes earlier ([`crate::gate::believe`]), also where the session is not named: a
+    /// plugin that cannot tell its session, a statusline without one, the Mac app's old rows.
+    pub fn is_asked(&self) -> bool {
+        !self.undated && ASKING_SOURCES.contains(&self.source.as_str())
+    }
+
+    /// By how many points it can be under the level and say the same: the smallest difference
+    /// its source shows, and what it may read low by. The gate ([`crate::gate::believe`]) and
+    /// the forecasts' windows both go by this, of each reading.
+    pub fn by_at_most(&self) -> f64 {
+        (self.step.unwrap_or(0.0) + self.low_by.unwrap_or(0.0)) * 100.0
     }
 
     /// See [`crate::Request::writers`].
@@ -628,5 +653,43 @@ pub(crate) mod tests {
         assert_eq!(counts(Some(12.5), None, None).used_fraction(), None);
         assert_eq!(counts(Some(0.0), None, Some(0.0)).used_fraction(), None);
         assert_eq!(Amount::share(1.04).used_fraction(), Some(1.04));
+    }
+
+    /// A poll is known by its source, and only by that: what a session's answer carried can come
+    /// without the session, and an asking source never names one.
+    #[test]
+    fn who_asked_is_told_by_the_source() {
+        let from = |source: &str, session: Option<&str>| LimitReading {
+            source: SourceId::new(source),
+            session: session.map(SessionId::new),
+            ..reading(0, 50.0)
+        };
+        assert!(from("usage-endpoint", None).is_asked());
+        assert!(from("claude-swap", None).is_asked());
+        // A plugin that could not tell its session, a statusline without one, the Mac app's
+        // old rows of a statusline, the plugin where answers are kept from it.
+        for source in ["plugin", "statusline", "plugin-usage", "telemetry"] {
+            assert!(!from(source, None).is_asked(), "{source}");
+            assert!(!from(source, Some("s1")).is_asked(), "{source}");
+        }
+        // Heard, and said at any time before.
+        let undated = LimitReading {
+            undated: true,
+            ..from("usage-endpoint", None)
+        };
+        assert!(!undated.is_asked());
+    }
+
+    #[test]
+    fn a_reading_is_the_same_level_within_its_step_and_what_it_reads_low_by() {
+        let session = reading(0, 50.0);
+        assert!((session.by_at_most() - 2.0).abs() < 1e-9);
+        let poll = LimitReading {
+            low_by: None,
+            ..session.clone()
+        };
+        assert!((poll.by_at_most() - 1.0).abs() < 1e-9);
+        let exact = LimitReading { step: None, ..poll };
+        assert!(exact.by_at_most().abs() < 1e-9);
     }
 }

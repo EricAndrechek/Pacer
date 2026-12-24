@@ -85,6 +85,18 @@ fn what_is_no_reset_before_its_time() {
             vec![(0, 60.0, far), (5, 6.0, far), (10, 6.0, far)],
         ),
         (
+            // 2026-12-24: half of a week was given back. The limit is believed at once, and
+            // the burn goes on across the step: it is no new window.
+            "only some of it was given back",
+            WEEK_MS,
+            vec![
+                (0, 98.0, far),
+                (3, 50.0, far),
+                (6, 51.0, far),
+                (20, 52.0, far),
+            ],
+        ),
+        (
             "a reading from before came late",
             WEEK_MS,
             vec![(0, 60.0, far), (5, 0.0, far), (3, 0.0, far)],

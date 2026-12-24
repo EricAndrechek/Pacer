@@ -303,6 +303,119 @@ fn of_two_sessions_in_one_second_the_higher_level_counts() {
     }
 }
 
+/// 2026-12-24: half of a week was given back. A poll said so two minutes ago, and the sessions
+/// that answer since say what was asked before it, and then the same as the poll.
+#[test]
+fn a_limit_given_back_is_told_as_soon_as_a_poll_says_so() {
+    let polled = |ago, percent| LimitReading {
+        source: SourceId::new("usage-endpoint"),
+        session: None,
+        low_by: None,
+        ..of("one", week(ago, percent, ""))
+    };
+    let heard = |ago, percent| of("one", week(ago, percent, "s1"));
+    let shown = |told: &[LimitReading]| {
+        let world = World::new(told.iter().cloned().map(Fact::from));
+        world.levels()
+    };
+    let week = |percent: f64| [format!("one w {percent}")];
+    assert_eq!(shown(&[polled(5, 97.0), heard(3, 98.0)]), week(98.0));
+    assert_eq!(
+        shown(&[polled(5, 97.0), heard(3, 98.0), polled(2, 50.0)]),
+        week(50.0)
+    );
+    let after = [
+        polled(5, 97.0),
+        heard(3, 98.0),
+        polled(2, 50.0),
+        heard(1, 50.0),
+    ];
+    assert_eq!(shown(&after), week(50.0));
+    // A session's answer to a request from before the poll says the level of then.
+    let late = [polled(5, 97.0), polled(2, 50.0), heard(1, 98.0)];
+    assert_eq!(shown(&late), week(50.0));
+    // Without the poll, a session's lower answer may be one that took long, for ten minutes.
+    assert_eq!(
+        shown(&[polled(5, 97.0), heard(3, 98.0), heard(1, 50.0)]),
+        week(98.0)
+    );
+    // Nor is it one where its session is not named: what came with an answer is never a poll.
+    let unnamed = |ago, percent| LimitReading {
+        session: None,
+        ..heard(ago, percent)
+    };
+    assert_eq!(
+        shown(&[polled(5, 97.0), unnamed(3, 98.0), unnamed(1, 50.0)]),
+        week(98.0)
+    );
+}
+
+/// Believed in parts, each from where the one before stopped, the readings of a limit give
+/// what all of them at once do: whoever said them, polls or sessions, a point or two apart,
+/// late, with no date or no time of reset, of the window before or the next; over more than
+/// twenty minutes, so that the levels long before and the last fall that was asked for count;
+/// and over more than two windows, so that what each said of one long over is left out.
+#[test]
+fn a_limit_believed_on_from_before_is_believed_as_all_at_once() {
+    // A small generator of its own: the same cases every time.
+    let mut seed: u64 = 0x5eed_1e55;
+    let mut next = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for case in 0..800 {
+        // Of the week over some hours, or of the (short) day over several of its windows.
+        let is_day = case % 2 == 1;
+        let (length, most) = if is_day {
+            (5 * HOUR, 50)
+        } else {
+            (7 * 24 * HOUR, 4)
+        };
+        let count = 1 + next(60);
+        let mut ago = 120 + i64::try_from(most * 30).unwrap();
+        let mut readings = vec![];
+        for _ in 0..count {
+            ago -= i64::try_from(next(most)).unwrap();
+            let percent = 40.0 + next(60) as f64;
+            let session = ["s1", "s2", "s3"][usize::try_from(next(3)).unwrap()];
+            let window = if is_day { day } else { week };
+            let mut reading = of("one", window(ago, percent, session));
+            // The window open then: one resets every `length` from the time the first does.
+            let first = reading.resets.unwrap().0;
+            let open = first + ((reading.at.0 - first).div_euclid(length) + 1) * length;
+            reading.resets = Some(UtcMs(open));
+            match next(8) {
+                0 | 1 => {
+                    reading.source = SourceId::new("usage-endpoint");
+                    (reading.session, reading.low_by) = (None, None);
+                }
+                2 => reading.undated = true,
+                3 => reading.resets = Some(UtcMs(open + length)),
+                4 => reading.resets = Some(UtcMs(open - length)),
+                5 => reading.resets = None,
+                6 => (reading.undated, reading.resets) = (true, None),
+                _ => {}
+            }
+            readings.push(reading);
+        }
+        let all: Vec<&LimitReading> = readings.iter().collect();
+        let whole = levels_after(&mut Believed::default(), &all);
+        let (mut belief, mut parts, mut from) = (Believed::default(), vec![], 0);
+        let mut cuts: Vec<usize> = (0..next(4)).map(|_| next(count + 1) as usize).collect();
+        cuts.push(all.len());
+        cuts.sort_unstable();
+        for cut in cuts {
+            for heard in heard_after(&mut belief, &all[from..cut]) {
+                heard.onto(&mut parts);
+            }
+            from = cut;
+        }
+        assert_eq!(parts, whole, "{readings:#?}");
+    }
+}
+
 #[test]
 fn a_switcher_takes_the_sessions_along() {
     let world = World::new([
