@@ -453,19 +453,18 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
 }
 
 /// What a daemon that answered them may have in memory on Linux, where the system says it of
-/// another process: a test build, with its allocator's arenas (glibc's) given back. The same
-/// requests left 35.7 MB (main, three runs: 35.7, 36.3, 36.3) and 35.1 MB (this, 35.3, 35.1,
-/// 35.4) on a 16-core Linux box: a limit of twice that is not a measure of the saving, only of
-/// what an allocator left to itself would hold (the soak of an app's load kept 207 MB without
-/// the give-back, 88 MB with it).
+/// another process: a test build, once what it freed is given back.
 ///
-/// Each thread that allocates has an arena of glibc's to itself, and one at rest holds about 2 MB
-/// of it (an 8-core arm64 box: an idle daemon of 8 threads besides the first had 8 such regions,
-/// 16 MB of its 18 MB, and 1.9 MB with one arena only). The settings file brings two that stay,
-/// its keeper and its watch. On that box main left 62 to 65 MB after the burst (five runs), this
-/// 68 to 70 MB, and this without the keeper 63 to 66 MB: the limit is 5 MB above main's 70 MB, so
-/// that it has the room that main had.
-const RESIDENT_KB: u64 = 75_000;
+/// Each thread that allocates while another does gets an arena of glibc's to itself, and what
+/// it freed is kept there for it alone. The daemon keeps them to two
+/// (`pacer_platform_native::memory::keep_in_few_places`). On an 8-core arm64 Linux box, three
+/// runs each on 2026-12-24: with two arenas 32.6 to 33.2 MB before the burst, 34.6 MB at its
+/// fullest and 31.2 to 31.8 MB after; with as many as glibc makes by itself (main, and this
+/// with `MALLOC_ARENA_MAX=64`) 59.5 to 60.8 MB before, 71.7 MB at its fullest and 67.7 to
+/// 68.5 MB after. The burst took as long either way: 925 to 951 ms against 905 to 955 ms for
+/// its 10,000 asks. The limit is twice what is left with two, which a daemon that makes its
+/// arenas freely again does not stay under.
+const RESIDENT_KB: u64 = 64_000;
 
 /// What the daemon holds in memory, as the system says on Linux.
 fn resident_kb(daemon: &Daemon) -> u64 {
