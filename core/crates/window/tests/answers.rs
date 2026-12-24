@@ -221,15 +221,15 @@ fn a_long_silence_breaks_the_line() {
     let hour = 3600 * 1000;
     limit.line = vec![
         (UtcMs(start + hour), 10.0),
-        (UtcMs(start + 2 * hour), 20.0),
+        (UtcMs(start + hour + 600_000), 20.0),
         // A day and a half later: more than an eighth of the week.
         (UtcMs(start + 40 * hour), 30.0),
-        (UtcMs(start + 41 * hour), 60.0),
+        (UtcMs(start + 40 * hour + 600_000), 60.0),
     ];
     limit.read_at = None;
     let chart = screen::chart(limit, &at(then()));
     let bands: Vec<PaceBand> = chart.runs.iter().map(|(_, band)| *band).collect();
-    // One hour is 0.595 points of the even pace (100 / 168). The readings of hours 1 and 40:
+    // One hour is 0.595 points of the even pace (100 / 168). The readings of hour 1 and hour 40:
     // 10% at pace 0.6 is 9.4 above it (yellow, as it is under 15 above), and 30% at pace 23.8 is
     // 6.2 above (yellow). The stretches that start there have those colours, and the silence
     // between hours 2 and 40 is no stretch. The dot is the last reading, 60% at pace 24.4: red.
