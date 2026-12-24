@@ -18,8 +18,33 @@ code answered from, for the tests of whoever reads it.
 
 ## When
 
-- It is written when something in it changed, and never when nothing did: the daemon compares it
-  with the file that is there. At most every 15 s, as the app has no widget drawn again any sooner.
+- **It is written when a widget would show something else, and not before.** macOS draws a widget
+  some dozens of times a day and no more, and every time the file is written the app has widgets
+  drawn again. So the daemon works it out when it has news (at most every 15 s, as the app has no
+  widget drawn again any sooner) and compares what the widgets show of it with what they show of
+  the file it wrote last (`pacer_api::Widgets::shows_other_than`):
+
+  | In the file | Told apart by |
+  | --- | --- |
+  | `usedPercent`, `livePercentage`, also of `points[]` | the whole percent |
+  | `costUSD`, and each model's and project's part | the cent |
+  | `totalTokens` | three digits (15.3 million) |
+  | `resetsAt`, `firstActiveAt`, `lastActiveAt` | the minute |
+  | `points[].at` | the 120th of the window that it is in |
+  | `sampledAt` | not at all: no widget shows when a limit was read |
+  | `liveUntil` | see below |
+  | everything else (names, ids, which windows and days there are, `isActive`, `liveIsEstimate`, `afterGap`) | any change |
+
+  What is written is always the numbers as they are, never the rounded ones. Between two writes
+  the file is behind by less than a widget shows: half a percent, half a cent, a minute. A sum
+  that a widget adds up from it can be a cent off what the app says until the next one.
+- **`liveUntil` moves with every reading**, and no widget shows it: it is when a widget stops
+  showing the estimate if nothing new comes. A later one is written once the one in the file is
+  two minutes from passing, so that no widget drops an estimate that still stands, and an earlier
+  one at once. Whoever keeps a timeline with an entry at `liveUntil` builds it again when the file
+  is written.
+- Where nothing shows differently the daemon still looks whether its file is there, and puts back
+  the one it wrote last if somebody took it away.
 - It is a new file each time, which takes the place of the old one in one step. Whoever reads has
   a whole one, and opens it again for the next. After a power cut it can be empty until the daemon
   runs again: what cannot be read is as good as no file.
@@ -71,7 +96,7 @@ Laid out to be read; the file is one line:
 | `activeAccountId` | Who is logged in, as in `/v1/accounts`. Absent when nobody knows; the limits to show are those of `unattributed` then. |
 | `accounts[]` | The active one first, then by id. The last one is `unattributed`, for what no account is known for, and not there without any. **All accounts together are the sum of these**, and their last session is the one with the latest `lastActiveAt`. |
 | `id`, `label` | As in `/v1/accounts`. |
-| `windows[]` with `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `sampledAt` | As in `/v1/snapshot`, the two that every plan knows first. No `resetsAt` for one that has not begun. |
+| `windows[]` with `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `sampledAt` | As in `/v1/snapshot`, the two that every plan knows first. No `resetsAt` for one that has not begun. `sampledAt` is of the reading that the file was last written for: a later one that says the same is not written ("When"). |
 | `windows[].scoped` | There, and true, for one that is in `scoped` of `/v1/snapshot`: of one model, or of another part of what an account is used for. |
 | `windows[].isActive` | As in `/v1/snapshot`: whether this is the one of all of them that holds the account back. Absent when nobody said it. |
 | `windows[].lengthSeconds` | So one began that long before `resetsAt`. |

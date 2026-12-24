@@ -250,10 +250,9 @@ fn what_the_app_asks_every_few_seconds_is_answered_at_once() {
                 from,
                 to: store.revision().unwrap(),
                 topics: BTreeSet::from([Topic::Limits]),
-                oldest: None,
                 ends,
                 read: Some(UtcMs(now)),
-                looked: 0,
+                ..News::default()
             };
             let midnight = NOW - NOW.rem_euclid(DAY);
             let midnights = Midnights {

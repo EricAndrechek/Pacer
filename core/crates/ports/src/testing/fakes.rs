@@ -461,6 +461,7 @@ pub struct SetForecasts {
     asked_live: Mutex<Vec<(Kind, Vec<LiveAsk>)>>,
     asked: Mutex<Vec<Asked>>,
     heard: Mutex<Vec<UtcMs>>,
+    used: Mutex<Vec<UtcMs>>,
 }
 
 /// One ask of a [`SetForecasts`].
@@ -506,6 +507,11 @@ impl SetForecasts {
     pub fn heard_of(&self) -> Vec<UtcMs> {
         lock(&self.heard).clone()
     }
+
+    /// What [`Forecasts::used`] was told, in order.
+    pub fn used_of(&self) -> Vec<UtcMs> {
+        lock(&self.used).clone()
+    }
 }
 
 impl Forecasts for SetForecasts {
@@ -536,6 +542,10 @@ impl Forecasts for SetForecasts {
 
     fn heard(&self, read: UtcMs) {
         lock(&self.heard).push(read);
+    }
+
+    fn used(&self, made: UtcMs) {
+        lock(&self.used).push(made);
     }
 
     fn live(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<Option<LiveNow>> {

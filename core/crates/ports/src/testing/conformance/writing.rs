@@ -304,3 +304,39 @@ pub fn what_is_in_no_total_is_kept_by_what_it_is_in(open: Open) {
     assert_eq!(gone.topics, [Topic::Gaps]);
     assert_eq!(kept(), [missed(true, gap(7, Why::Unknown, 1))]);
 }
+
+/// [`crate::Reached`] is never later than what changed: whoever keeps something worked out
+/// from all of history reads again from there. A store may say an earlier moment than it
+/// has to, and none says anything of a batch that stored nothing.
+pub fn a_change_says_how_far_back_it_reaches(open: Open) {
+    const HOUR: i64 = 3_600_000;
+    let store = open();
+    let old = generate::request(START, id("r1"), 1);
+    let first = apply(&*store, batch([old.clone().into()]));
+    assert!(first.reach.stored.is_some_and(|at| at.0 <= START));
+    assert_eq!((first.reach.moved, first.reach.reread), (None, None));
+
+    // A session that is taken up again writes its old turn once more, beside the new one.
+    let new = generate::request(START + 5 * HOUR, id("r2"), 1);
+    let again = apply(&*store, batch([old.clone().into(), new.into()]));
+    assert_eq!((again.added, again.unchanged), (1, 1));
+    assert!(
+        again
+            .reach
+            .stored
+            .is_some_and(|at| at.0 <= START + 5 * HOUR)
+    );
+
+    let same = apply(&*store, batch([old.into()]));
+    assert_eq!(same.reach, crate::Reached::default());
+
+    // The session's first link counts for what it did before, too: both requests move.
+    let link = generate::link(
+        START + 6 * HOUR,
+        generate::account(0),
+        Some(generate::session(0)),
+    );
+    let linked = apply(&*store, batch([link.into()]));
+    assert!(linked.topics.contains(&crate::Topic::Accounts));
+    assert!(linked.reach.moved.is_some_and(|at| at.0 <= START));
+}
