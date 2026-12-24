@@ -157,7 +157,7 @@ reading.
 | `livePercentage` | The number to show. With `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, so its whole part is `liveWholePercentage`, at most 100. Without, the reading, whole: nothing counted was spent since |
 | `liveIsEstimate` | Whether it is an estimate rather than the reading |
 | `liveWholePercentage` | The whole points the estimate has reached: what the gate and the alerts judge |
-| `liveAsOf` | The moment it is of: when the answer was made |
+| `liveAsOf` | How far what was spent is in it: when the requests were taken in last, less how late they were read (`dataSource.ingestLagSeconds`), as the app had it. The gate's L5 pads from it. Before the review of 2026-12-23 it was when the answer was made, which made an estimate on spend not taken in yet look new |
 | `liveAddedPoints` | `liveWholePercentage` less the reading, or less 0 after a reset |
 | `liveBasis` | `own` (this account's rates, on 24 hours with a rise or spend or more), `young` (on fewer), `tier` (borrowed). 0.9's `early`, a fit made in the middle of a day, has no counterpart, as every hour is fitted. There can be new ones; the gate takes any other word as not `own` |
 | `liveUntil` | New: when it stops on its own, with nothing new: an hour after its reading, or the reset of the window that was read, whichever comes first; once that window has reset, the end of the new one |

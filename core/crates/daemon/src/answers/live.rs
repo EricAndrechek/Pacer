@@ -73,14 +73,18 @@ impl Answers<'_> {
     }
 }
 
-/// As `/v1/limits` has it, at `now`.
-pub(super) fn told(live: LiveNow, now: UtcMs) -> Live {
+/// As `/v1/limits` has it, at `now`, while the requests are read `lag` seconds late. It is of
+/// the moment up to which what was spent is in it: when the requests were taken in last, less
+/// how late they were read. The gate pads for the climb since (L5).
+pub(super) fn told(live: LiveNow, now: UtcMs, lag: Option<i64>) -> Live {
     let (low, high) = live.range.unzip();
+    let late_ms = lag.unwrap_or(0).max(0).saturating_mul(1000);
+    let as_of = UtcMs(live.fed.0.min(now.0).saturating_sub(late_ms));
     Live {
         live_percentage: live.percent,
         live_is_estimate: live.is_estimate,
         live_whole_percentage: live.whole,
-        live_as_of: Moment(now),
+        live_as_of: Moment(as_of),
         live_added_points: live.added,
         live_basis: live.basis,
         live_until: Moment(live.until),

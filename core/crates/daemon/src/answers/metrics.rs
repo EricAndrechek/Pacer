@@ -33,7 +33,7 @@ const LIVE_ESTIMATE: &str = "1 when live_used_ratio is an estimate, 0 when it is
 const LIVE_BASIS: &str = "What live_used_ratio's rates rest on; value is always 1. `basis` is own \
     (this login's fit on 24+ fitted hours), young (its fit on fewer) or tier (other logins' rates \
     on the same plan).";
-const LIVE_AGE: &str = "Age of live_used_ratio: seconds since it was worked out.";
+const LIVE_AGE: &str = "Age of live_used_ratio: seconds since the spend behind it was read.";
 const COST: &str = "Claude Code spend in USD by period.";
 const TOKENS: &str = "Today's token counts by kind.";
 const OVERAGE: &str = "Current max-plan overage in USD.";

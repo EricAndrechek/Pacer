@@ -80,6 +80,8 @@ pub struct LiveNow {
     pub until: UtcMs,
     /// Where the next reading will likely be, in whole points, once that can be told.
     pub range: Option<(f64, f64)>,
+    /// When what was spent was taken in last: what was stored since is not in it yet.
+    pub fed: UtcMs,
 }
 
 /// What is said of where one limit will stand at its reset.

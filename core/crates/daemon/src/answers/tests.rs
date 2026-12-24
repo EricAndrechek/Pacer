@@ -764,6 +764,8 @@ fn the_live_estimate_is_said_beside_the_reading() {
         rule: "per-kind".to_owned(),
         until: UtcMs(read + HOUR),
         range: Some((42.0, 44.0)),
+        // What was spent was taken in half a minute ago.
+        fed: UtcMs(NOW - 30_000),
     };
     set.set_live("agent-a|week", Some("maker/acme"), live);
     let store = MemoryStore::with_id(WriterId::new("w1"));
@@ -800,7 +802,7 @@ fn the_live_estimate_is_said_beside_the_reading() {
         ("livePercentage", json!(42.6)),
         ("liveIsEstimate", json!(true)),
         ("liveWholePercentage", json!(42.0)),
-        ("liveAsOf", json!("2026-03-07T12:00:00Z")),
+        ("liveAsOf", json!("2026-03-07T11:59:30Z")),
         ("liveAddedPoints", json!(1.0)),
         ("liveBasis", json!("own")),
         ("liveUntil", json!("2026-03-07T12:50:00Z")),
@@ -843,7 +845,7 @@ fn the_live_estimate_is_said_beside_the_reading() {
     assert!(acme_metric("pacer_rate_limit_live_used_ratio{").ends_with(" 0.426"));
     assert!(acme_metric("pacer_rate_limit_live_whole_ratio{").ends_with(" 0.42"));
     assert!(acme_metric("pacer_rate_limit_live_estimate{").ends_with(" 1"));
-    assert!(acme_metric("pacer_rate_limit_live_age_seconds{").ends_with(" 0"));
+    assert!(acme_metric("pacer_rate_limit_live_age_seconds{").ends_with(" 30"));
     assert!(acme_metric("pacer_rate_limit_live_basis_info{").contains("basis=\"own\""));
     assert!(!metrics.contains("pacer_rate_limit_live_used_ratio{account=\"globex\""));
 
@@ -859,6 +861,12 @@ fn the_live_estimate_is_said_beside_the_reading() {
     let globex = windows.iter().find(|it| it["usedPercent"] == 12.0).unwrap();
     assert!(globex.get("livePercentage").is_none(), "{globex}");
 
+    // It is as old as what it counts: requests read 20 s late make it 20 s older.
+    let late = json(&answers(Some(20)).all_limits().unwrap());
+    assert!(
+        late.to_string().contains("\"liveAsOf\":\"2026-03-07T11:59:10Z\""),
+        "{late}"
+    );
     // Spend still waiting to be read would leave it low.
     let late = json(&answers(Some(61)).all_limits().unwrap());
     assert!(!late.to_string().contains("livePercentage"), "{late}");

@@ -317,3 +317,19 @@ fn a_low_reading_first_in_what_is_taken_on_does_not_drop_the_level() {
     let last = fresh.meters.last_read(&key).unwrap();
     assert_eq!((last.0, last.1), (UtcMs(at - 10 * MINUTE), level));
 }
+
+/// An estimate is of when what was spent was taken in, which the gate pads from (L5), not of
+/// when it was asked.
+#[test]
+fn an_estimate_is_of_when_what_was_spent_was_taken_in() {
+    let mut world = World::new();
+    world.ask();
+    let live = until(|| world.ask());
+    assert_eq!(live.fed, UtcMs(NOW));
+    world.clock.set(UtcMs(NOW + 30_000));
+    assert_eq!(world.ask().unwrap().fed, UtcMs(NOW));
+    world.spend(NOW + 20_000, 1.0);
+    world.live.late(UtcMs(NOW + 20_000));
+    let live = until(|| world.ask().filter(|it| it.fed.0 > NOW));
+    assert_eq!(live.fed, UtcMs(NOW + 30_000));
+}

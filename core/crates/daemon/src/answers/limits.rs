@@ -66,7 +66,7 @@ impl Answers<'_> {
         let lives = self.lives(all, &shown);
         for (limit, live) in shown.into_iter().zip(lives) {
             let mut window = self.window(limit);
-            window.live = live.map(|live| super::live::told(live, self.now));
+            window.live = live.map(|live| super::live::told(live, self.now, self.lag));
             let fell = early.get(&limit.reading.limit()).copied();
             window.reset_early_at = fell.map(Moment);
             match self.names.own(&limit.reading) {

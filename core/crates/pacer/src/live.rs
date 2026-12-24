@@ -225,7 +225,7 @@ impl Live {
             let holder = kind.accounts.get(ask.holder)?;
             let key = (kind.name.clone(), holder.account.clone());
             let estimate = fresh.meters.estimate(&key, now.max(fresh.at)).ok()?;
-            said(&estimate, ask)
+            said(&estimate, ask, fresh.at.min(now))
         };
         asked.iter().map(answer).collect()
     }
@@ -278,11 +278,11 @@ impl Live {
     }
 }
 
-/// What is said of `estimate`, of a limit that `/v1/limits` has at `ask`. Where the meters have
-/// not read that level yet, nothing until they have: the next work does. After a reset with no
-/// reading since, `/v1/limits` still has the level of the window that ended, and the estimate
-/// starts from 0.
-fn said(estimate: &Estimate, ask: &LiveAsk) -> Option<LiveNow> {
+/// What is said of `estimate`, of a limit that `/v1/limits` has at `ask`, with what was spent
+/// by `fed`. Where the meters have not read that level yet, nothing until they have: the next
+/// work does. After a reset with no reading since, `/v1/limits` still has the level of the
+/// window that ended, and the estimate starts from 0.
+fn said(estimate: &Estimate, ask: &LiveAsk, fed: UtcMs) -> Option<LiveNow> {
     let is_its = estimate.restarted || (estimate.reading - ask.percent).abs() < 1e-9;
     if !is_its || ask.read_at > estimate.read_at {
         return None;
@@ -296,6 +296,7 @@ fn said(estimate: &Estimate, ask: &LiveAsk) -> Option<LiveNow> {
         rule: estimate.rule.word().to_owned(),
         until: estimate.until,
         range: estimate.range,
+        fed,
     })
 }
 
