@@ -283,7 +283,11 @@ fn an_off_that_the_store_refuses_holds_all_the_same() {
         mac.kept("switches.json"),
         r#"{"crashes":true,"usage":false}"#
     );
-    assert!(!mac.waiting().contains(&"usage".to_owned()), "{:?}", mac.waiting());
+    assert!(
+        !mac.waiting().contains(&"usage".to_owned()),
+        "{:?}",
+        mac.waiting()
+    );
     mac.is_silent();
     assert_eq!(mac.makers.days().len(), days);
     drop(writer);

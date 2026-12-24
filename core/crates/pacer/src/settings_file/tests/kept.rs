@@ -72,7 +72,10 @@ fn a_file_put_in_its_place_without_a_no_does_not_turn_it_back_on() {
     assert_eq!(said["alert.day_cost"], json!({ "on": true, "usd": 20.0 }));
     copy_is(&place, true, false);
     let text = place.text();
-    assert!(text.contains("usage = false") && text.contains("[alert.reset]"), "{text}");
+    assert!(
+        text.contains("usage = false") && text.contains("[alert.reset]"),
+        "{text}"
+    );
     // Again, for a Pacer that starts then.
     replace("[alert.day_cost]\non = true\nusd = 20.0\n");
     place.look(&mut place.keeping());
@@ -183,7 +186,11 @@ fn each_file_has_a_record_of_its_own() {
     let store = Arc::clone(&place.store) as Arc<dyn Store>;
     let mut other = Keeping::new(here, store).called(HERE).meanwhile(|| {});
     place.look(&mut other);
-    assert!(fs::read_to_string(&elsewhere).unwrap().contains("on = true"));
+    assert!(
+        fs::read_to_string(&elsewhere)
+            .unwrap()
+            .contains("on = true")
+    );
     // The daemon's file, by a daemon that starts now: it says what it said before the change.
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
@@ -198,11 +205,16 @@ fn what_is_being_written_is_taken_in_once_it_stays_as_it_is() {
     let place = Place::new();
     place.set(reset(), Some(json!({ "on": true })));
     place.look(&mut place.keeping());
-    let full = format!("{}\n[alert.day_cost]\non = true\nusd = 250.0\n", place.text());
+    let full = format!(
+        "{}\n[alert.day_cost]\non = true\nusd = 250.0\n",
+        place.text()
+    );
     let half = full.strip_suffix("50.0\n").unwrap();
     place.write(half);
     let (file, rest) = (place.file(), full.clone());
-    let mut keeping = place.keeping().meanwhile(move || fs::write(&file, &rest).unwrap());
+    let mut keeping = place
+        .keeping()
+        .meanwhile(move || fs::write(&file, &rest).unwrap());
     let (_, times) = place.look(&mut keeping);
     assert_eq!(place.said().get("alert.day_cost"), None);
     assert_eq!(times, 0);
@@ -237,7 +249,10 @@ fn a_store_made_anew_on_the_same_computer_takes_its_table() {
     assert_eq!(shown.problems.len(), 1, "{:?}", shown.problems);
     assert_eq!(shown.problems[0].line, 1);
     let problem = &shown.problems[0].problem;
-    assert!(problem.contains("[computer.\"Acme laptop (w1)\"]"), "{problem}");
+    assert!(
+        problem.contains("[computer.\"Acme laptop (w1)\"]"),
+        "{problem}"
+    );
     let text = place.text();
     assert!(text.starts_with(before), "{text}");
     assert!(
@@ -347,14 +362,38 @@ fn off_and_on_again_at_the_api_between_two_looks_is_on() {
     let place = Place::new();
     let (mut keeping, told) = shared(&place);
     place.look(&mut keeping);
-    at_the_api(&place, &told, SettingName::TelemetryUsage, json!(false), true);
+    at_the_api(
+        &place,
+        &told,
+        SettingName::TelemetryUsage,
+        json!(false),
+        true,
+    );
     copy_is(&place, true, false);
-    at_the_api(&place, &told, SettingName::TelemetryUsage, json!(true), true);
+    at_the_api(
+        &place,
+        &told,
+        SettingName::TelemetryUsage,
+        json!(true),
+        true,
+    );
     place.look(&mut keeping);
     copy_is(&place, true, true);
     // And the other way round.
-    at_the_api(&place, &told, SettingName::TelemetryUsage, json!(true), true);
-    at_the_api(&place, &told, SettingName::TelemetryUsage, json!(false), true);
+    at_the_api(
+        &place,
+        &told,
+        SettingName::TelemetryUsage,
+        json!(true),
+        true,
+    );
+    at_the_api(
+        &place,
+        &told,
+        SettingName::TelemetryUsage,
+        json!(false),
+        true,
+    );
     place.look(&mut keeping);
     copy_is(&place, true, false);
 }
@@ -370,7 +409,13 @@ fn an_off_that_the_store_does_not_take_is_off_beside_it_and_stays_off() {
     place.set(SettingName::TelemetryUsage, Some(json!(true)));
     place.look(&mut keeping);
     copy_is(&place, true, true);
-    at_the_api(&place, &told, SettingName::TelemetryUsage, json!(false), false);
+    at_the_api(
+        &place,
+        &told,
+        SettingName::TelemetryUsage,
+        json!(false),
+        false,
+    );
     copy_is(&place, true, false);
     place.look(&mut keeping);
     copy_is(&place, true, false);

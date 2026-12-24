@@ -62,7 +62,11 @@ fn what_is_typed_is_in_the_file_and_what_is_written_there_holds() {
     let said = listed["settings"].as_array().unwrap().iter();
     let reset = said.clone().find(|it| it["name"] == "alert.reset").unwrap();
     assert_eq!(reset["value"], json!({ "on": true }), "{reset}");
-    assert!(text(&home).contains("[alert.reset]\non = true\n"), "{}", text(&home));
+    assert!(
+        text(&home).contains("[alert.reset]\non = true\n"),
+        "{}",
+        text(&home)
+    );
     assert_eq!(listed["file"]["path"], file(&home).display().to_string());
     // Taking one back is what `unset` is for.
     home.text("config unset alert.reset");

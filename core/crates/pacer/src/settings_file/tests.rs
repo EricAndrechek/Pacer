@@ -63,7 +63,9 @@ impl Place {
 
     fn keeping(&self) -> Keeping {
         let store = Arc::clone(&self.store) as Arc<dyn Store>;
-        Keeping::new(self.here(), store).called(HERE).meanwhile(|| {})
+        Keeping::new(self.here(), store)
+            .called(HERE)
+            .meanwhile(|| {})
     }
 
     /// One look, and how many times it stored something.
@@ -719,7 +721,11 @@ fn a_file_without_this_computers_table_takes_none_of_its_settings_back() {
     let (_, times) = place.look(&mut keeping);
     assert_eq!(times, 0);
     assert_eq!(place.said()["online.prices"], json!(false));
-    assert!(place.text().contains("[computer.\"Acme laptop\".online]\nprices = false\n"));
+    assert!(
+        place
+            .text()
+            .contains("[computer.\"Acme laptop\".online]\nprices = false\n")
+    );
 }
 
 /// A link made or pointed elsewhere, as Stow or a new dotfiles repository does: another file,
@@ -762,8 +768,11 @@ fn a_file_that_a_link_leads_to_now_takes_nothing_back() {
     let text = fs::read_to_string(&other).unwrap();
     assert!(text.contains("[alert.reset]\non = false\n"), "{text}");
     // That one Pacer has seen now: what is changed in it is taken in.
-    fs::write(&other, text.replace("[alert.reset]\non = false\n", "[alert.reset]\non = true\n"))
-        .unwrap();
+    fs::write(
+        &other,
+        text.replace("[alert.reset]\non = false\n", "[alert.reset]\non = true\n"),
+    )
+    .unwrap();
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(times, 1);
     assert_eq!(place.said()["alert.reset"], json!({ "on": true }));

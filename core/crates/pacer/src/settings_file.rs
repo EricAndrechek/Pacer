@@ -31,9 +31,9 @@ use pacer_api::{FileProblem, SettingsFile};
 use pacer_daemon::Set;
 use pacer_domain::settings::SettingName;
 use pacer_engine::{NEVER, settings_here};
-use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder, put};
-use pacer_ports::{Store, StoreResult, WriterRole};
+use pacer_platform_native::{Locations, SystemClock};
+use pacer_ports::{Clock, Store, StoreResult, WriterRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::DocumentMut;
@@ -210,7 +210,7 @@ impl Keeping {
     /// something waits for that, as a tool that is writing it may have stopped half way, and
     /// what is not there yet would seem to be taken out.
     fn is_settled(&mut self, place: &OwnPlace) -> bool {
-        std::thread::sleep(self.settle);
+        SystemClock.sleep(self.settle);
         #[cfg(test)]
         if let Some(meanwhile) = self.meanwhile.as_mut() {
             meanwhile();
@@ -252,7 +252,12 @@ impl Keeping {
         // A store that has nothing of this computer yet, as one that was made anew, may take
         // the table of this computer's name as its own, whoever's store it was.
         let may_adopt = !stored.has_own;
-        let mine = form::mine(text.as_deref().unwrap_or_default(), &id, &computer, may_adopt);
+        let mine = form::mine(
+            text.as_deref().unwrap_or_default(),
+            &id,
+            &computer,
+            may_adopt,
+        );
         let is_as_last = last
             .as_ref()
             .is_some_and(|last| Some(&last.text) == text.as_ref() && last.computer == mine.called);
@@ -337,7 +342,9 @@ impl Keeping {
                 }
             },
         };
-        shown.problems.extend(form::taken(&kept, &id, &computer, &mine.called));
+        shown
+            .problems
+            .extend(form::taken(&kept, &id, &computer, &mine.called));
         // Where it is now that it is there: a folder that was made for it, or one that the name
         // only leads to, is named as the next look names it.
         let real = fs::canonicalize(&place.path).unwrap_or(place.path);
@@ -462,8 +469,13 @@ fn stored(store: &dyn Store) -> StoreResult<Stored> {
 /// records do.
 fn table_id(store: &dyn Store) -> String {
     let file = store.file();
-    let made = file.as_ref().and_then(|file| file.made).map(|made| made.0.to_string());
-    let inode = file.and_then(|file| file.inode).map(|inode| inode.to_string());
+    let made = file
+        .as_ref()
+        .and_then(|file| file.made)
+        .map(|made| made.0.to_string());
+    let inode = file
+        .and_then(|file| file.inode)
+        .map(|inode| inode.to_string());
     let parts = [Some(store.id().to_string()), made, inode];
     parts.into_iter().flatten().collect::<Vec<_>>().join(".")
 }

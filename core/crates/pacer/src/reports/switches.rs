@@ -103,7 +103,10 @@ impl Switch {
                 crashes: on,
                 ..consent
             },
-            Self::Usage => Consent { usage: on, ..consent },
+            Self::Usage => Consent {
+                usage: on,
+                ..consent
+            },
         }
     }
 }
