@@ -33,6 +33,8 @@ struct App {
     /// The settings as last given to the switches.
     switches: Vec<SettingKnown>,
     tray: Option<Tray>,
+    /// What the tray was last given: the same again is not given.
+    tray_given: Option<screen::TrayView>,
     minute: Timer,
     zone: clock::System,
     hour12: bool,
@@ -114,6 +116,7 @@ pub fn run(tray_only: bool) -> Result<(), String> {
         note: String::new(),
         switches: Vec::new(),
         tray,
+        tray_given: None,
         minute: Timer::default(),
         zone: clock::System,
         hour12: clock::hour12(),
@@ -149,9 +152,21 @@ impl App {
     }
 
     fn draw(&mut self) {
-        let time = self.time();
+        // Not `self.time()`: what was given is kept beside what it borrows.
+        let time = Time {
+            now: clock::now(),
+            zone: &self.zone,
+            hour12: self.hour12,
+        };
         if let Some(tray) = &self.tray {
-            tray.show(&screen::tray_view(&self.known, self.state, &time));
+            // Every answer and every minute comes by here, and most change nothing in the
+            // tray: giving it the same again has it draw its icons and build its menu to find
+            // that out.
+            let view = screen::tray_view(&self.known, self.state, &time);
+            if self.tray_given.as_ref() != Some(&view) {
+                tray.show(&view);
+                self.tray_given = Some(view);
+            }
         }
         let Some(window) = &self.window else {
             return;
