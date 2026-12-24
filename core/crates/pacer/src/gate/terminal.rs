@@ -15,7 +15,7 @@ use pacer_domain::{AccountLink, Fact, UtcMs, WriterId};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::{Locations, local_zone};
-use pacer_ports::{Clock, SourceError, Store, StoreResult, Views, WriterRole};
+use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
 use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, Trouble};
@@ -167,9 +167,10 @@ pub struct FromStore {
     last_read: Vec<LastRead>,
     /// Whose the limits are, at the moment that was asked about last.
     owners: Option<(UtcMs, Owners)>,
-    /// What the store says of who is signed in where, read once for the questions of a moment:
-    /// whose the limits are needs it, and which login the machine is on needs nothing else.
-    links: Option<(UtcMs, Vec<AccountLink>)>,
+    /// What the store says of who is signed in where, read once for as long as nothing is
+    /// written there: whose the limits are needs it, and which login the machine is on needs
+    /// nothing else. See [`links_now`].
+    links: Option<Links>,
     seen: Option<Marks>,
     /// A daemon answered at the last look. It takes what comes to the inbox, and stores what
     /// says something new.
@@ -259,7 +260,6 @@ impl FromStore {
         self.daemon_takes = daemon_takes;
         self.looked = Some(now);
         self.owners = None;
-        self.links = None;
         Ok(())
     }
 
@@ -288,20 +288,16 @@ impl FromStore {
         let known = self.owners.take();
         let known = known.filter(|(of, _)| is_one_moment(*of, now));
         let links = self.links.take();
-        let links = links.filter(|(of, _)| is_one_moment(*of, now));
         let waiting = self.waiting.clone(); // seldom any
         let pacer = self.open()?;
         let agent = &pacer.agents[0].id;
         let (of, owners, links) = match known {
             Some((of, owners)) => (of, owners, links),
             None => {
-                let (read, links) = match links {
-                    Some(links) => links,
-                    None => (now, pacer.store.account_links().map_err(unread)?.value),
-                };
                 let store = pacer.store.as_ref();
-                let owners = Owners::read_with(store, &links, &waiting, agent, now);
-                (now, owners.map_err(unread)?, Some((read, links)))
+                let links = links_now(store, links).map_err(unread)?;
+                let owners = Owners::read_with(store, &links.1, &waiting, agent, now);
+                (now, owners.map_err(unread)?, Some(links))
             }
         };
         let answer = question(&Asked {
@@ -319,25 +315,43 @@ impl FromStore {
     }
 
     /// Asks what the links to accounts alone tell: which login the machine or a folder is on.
-    /// It reads them, once for a moment, and nothing of the limits, which are thousands of
-    /// readings. `pacer status` asks only this, for every reader of a verdict on file.
+    /// It reads them, if something was written since it last did, and nothing of the limits,
+    /// which are thousands of readings. `pacer status` asks only this, for every reader of a
+    /// verdict on file.
     fn ask_of_logins<T>(
         &mut self,
         now: UtcMs,
         question: impl Fn(&Owners, &WriterId) -> Option<T>,
     ) -> Option<T> {
         let links = self.links.take();
-        let links = links.filter(|(of, _)| is_one_moment(*of, now));
         let waiting = self.waiting.clone(); // seldom any
         let pacer = self.open().ok()?;
-        let (read, links) = match links {
-            Some(links) => links,
-            None => (now, pacer.store.account_links().ok()?.value),
-        };
-        let logins = Owners::of_logins(&links, &waiting, &pacer.agents[0].id, now);
+        let links = links_now(pacer.store.as_ref(), links).ok()?;
+        let logins = Owners::of_logins(&links.1, &waiting, &pacer.agents[0].id, now);
         let answer = question(&logins, pacer.store.id());
-        self.links = Some((read, links));
+        self.links = Some(links);
         answer
+    }
+}
+
+/// Every link to an account that the store has, and the revision it had them at.
+type Links = (Revision, Vec<AccountLink>);
+
+/// The links as the store has them now: those that were `kept`, where nothing was written
+/// since they were read, which one small read tells. Only a write changes them, and no clock:
+/// [`Views::account_links`] gives all of them whatever their dates, and who asks leaves out
+/// those after the moment it asks about ([`Owners`]).
+///
+/// They were kept for the questions of one moment, a second. One verdict asks several, and on
+/// a busy machine more than a second passes between two of them: each then read every link
+/// again, hundreds of thousands of steps of a large store for each question.
+fn links_now(store: &dyn Store, kept: Option<Links>) -> StoreResult<Links> {
+    match kept {
+        Some(kept) if kept.0 == store.revision()? => Ok(kept),
+        _ => {
+            let read = store.account_links()?;
+            Ok((read.as_of, read.value))
+        }
     }
 }
 
