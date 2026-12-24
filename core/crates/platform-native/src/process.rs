@@ -117,6 +117,25 @@ pub fn make_way_on_this_thread() {
     }
 }
 
+/// For how long the calling thread has run on a processor so far: not while it waited, for a
+/// disk or for its turn. None where the system does not say.
+pub fn thread_time() -> Option<Duration> {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: it writes one `timespec`, to the one that is handed to it.
+        let is_read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+        let seconds = u64::try_from(time.tv_sec).ok()?;
+        let nanos = u32::try_from(time.tv_nsec).ok()?;
+        (is_read == 0).then(|| Duration::new(seconds, nanos))
+    }
+    #[cfg(not(unix))]
+    None
+}
+
 /// How nice a thread that makes way is: never less than it was.
 #[cfg(target_os = "linux")]
 const MADE_WAY: libc::c_int = 10;
@@ -147,6 +166,16 @@ mod tests {
     #[test]
     fn chance_is_different_each_time() {
         assert_ne!(random().unwrap(), random().unwrap());
+    }
+
+    #[test]
+    fn a_thread_that_works_has_run_for_longer() {
+        let before = thread_time().unwrap();
+        let mut sum = 0_u64;
+        while thread_time().unwrap() < before + Duration::from_millis(2) {
+            sum = std::hint::black_box(sum.wrapping_add(1));
+        }
+        assert!(sum > 0);
     }
 
     /// Pacer goes by both of these, and needs to still.

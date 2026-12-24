@@ -273,6 +273,10 @@ t "EDF1 earliest reset: move to the week that resets first" 'WOULD SWITCH → 3 
   1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS" 'WEEK_EDF=1'
 t "EDF1' without WEEK_EDF: stays" '^[0-9:]{8} no switch: 1 at 0%' \
   1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS"
+AUTO=1 BURN7=1 t "EDF7 no early move onto a sliver of a week" '^[0-9:]{8} no switch: 2 at 0%' \
+  2 "2:null:-:52:ok:8040 1:null:-:95:ok:5460" 'WEEK_EDF=1'
+AUTO=1 BURN7=1 t "EDF8 past a sliver to the next soonest with room" 'WOULD SWITCH → 3 .*\[earliest reset: 3' \
+  2 "2:null:-:52:ok:8040 1:null:-:95:ok:5460 3:null:-:20:ok:6900" 'WEEK_EDF=1'
 t "EDF2 a reset under EDF_MARGIN sooner is no reason to move" '^[0-9:]{8} no switch: 1 at 0%' \
   1 "1:null:-:50:ok:1500 3:null:-:40:ok:1470 $WS" 'WEEK_EDF=1'
 t "EDF3 no stagger onto an account that resets later" '^[0-9:]{8} no switch: 6 at 50%' \
@@ -679,6 +683,17 @@ if [ "$nu" = "stopped:before stopped:quit woke:timer " ]; then
   pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "nudge: who was working when the hold began" "$nu"
 else
   fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "nudge: who was working when the hold began" "${nu:-<none>}"
+fi
+
+# The weekly burn from when a hold began stays the floor until it ends.
+fl=$(sed -n '/^  if \[ "$hold_said" = 1 \] && \[ -n "$hold_burn7" \]/,/^  fi/p' "$ROT")
+fb=$(for c in "1 36.3 2.1" "1 36.3 40" "0 36.3 2.1" "1 36.3 ''" "1 '' 2.1"; do
+  bash -c "set -- $c; hold_said=\$1; hold_burn7=\$2; burn7=\$3; $fl
+  printf '%s ' \"\${burn7:-none}\""; done)
+if [ "$fb" = "36.3 40 2.1 36.3 2.1 " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "hold: the weekly burn keeps its floor" "$fb"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "hold: the weekly burn keeps its floor" "$fb"
 fi
 
 # The loop that switches: its targets were judged before the switch, so they

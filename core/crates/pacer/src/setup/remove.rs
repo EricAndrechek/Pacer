@@ -15,7 +15,7 @@ use super::claude::change;
 use super::record::{Record, leave, only_one};
 use super::service::{self, Found, LOG_FILE, NAME, Unit, manager, own_path, remove_if_there};
 use super::{Here, carried, listed, moment};
-use crate::{Failure, prices, reports};
+use crate::{Failure, prices, reports, settings_file};
 
 /// One settings file with something of Pacer's in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +269,7 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
         // The tokens go with Pacer. When each was asked with stays, as history does.
         done.tokens = forget_tokens(here);
+        settings_file::remove_if_untouched(&here.places);
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
         leave(data, only);

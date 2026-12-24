@@ -37,6 +37,7 @@ mod setup;
 mod span;
 mod spend_forecast;
 mod tokens;
+mod turns;
 mod update;
 mod usage;
 

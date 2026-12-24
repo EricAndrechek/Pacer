@@ -271,6 +271,26 @@ fn a_file_that_is_not_there_is_written_from_the_store() {
 }
 
 #[test]
+fn leaving_takes_away_a_file_nobody_set_anything_in_and_keeps_any_other() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.look(&mut keeping);
+    assert_eq!(place.text(), form::HEADER);
+    super::remove_if_untouched(&place.here());
+    assert!(!place.file().exists());
+    assert!(!place.file().parent().unwrap().exists());
+
+    place.set(reset(), Some(json!({ "on": false })));
+    let mut keeping = place.keeping();
+    place.look(&mut keeping);
+    super::remove_if_untouched(&place.here());
+    assert!(place.text().contains("[alert.reset]"));
+    place.write("# mine\n");
+    super::remove_if_untouched(&place.here());
+    assert_eq!(place.text(), "# mine\n");
+}
+
+#[test]
 fn an_empty_file_or_one_of_comments_takes_nothing_back_and_is_written_anew() {
     let place = Place::new();
     let mut keeping = place.keeping();

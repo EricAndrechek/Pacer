@@ -12,10 +12,16 @@
 //! taken on a copy of them, which answers. What comes later than that hour has all of it read
 //! again. Nothing is stored: all of it is worked out from facts.
 //!
+//! Reading all of it is seconds of a core, so it is never done at one go nor often: the thread
+//! makes way for what the person works with, works in its turn with the daemon's other threads
+//! that read all of history ([`crate::turns`]), a moment at a time with rests between, and
+//! after all was read it is not read again for some times as long as that took. What is asked
+//! or stored meanwhile that needs it goes on from what there is until then.
+//!
 //! The topic `limits` of `/v1/changes` is said when an estimate starts or stops or reaches a
 //! new whole point, and when only its tenth moved, at most every 15 s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -27,10 +33,11 @@ use pacer_domain::gate::{self, names_match};
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs};
 use pacer_engine::limits::levels_after;
 use pacer_forecast::now::{self, Down, HORIZON_MS, Live as Estimate, Meters, Reading};
-use pacer_platform_native::process::Stopwatch;
+use pacer_platform_native::process::{Stopwatch, make_way_on_this_thread};
 use pacer_ports::{Clock, CountedPage, Deriver, Kind, LiveAsk, LiveNow, Readings, StoreResult};
 
 use crate::foresight::{Catching, Page, caught};
+use crate::turns;
 
 /// A page of the requests counted in that stretch of time, as
 /// [`pacer_ports::Views::counted`] has them.
@@ -47,12 +54,17 @@ const STEP_MS: i64 = 15 * 60 * 1000;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Only the tenth moved: said at most so often.
 const TENTHS_MS: i64 = 15 * 1000;
-/// The work takes at most a tenth of the time, in rests of at most a few seconds: what is new is
-/// some milliseconds of work, reading all of it some seconds.
+/// The work takes at most a tenth of the time: what is new is some milliseconds of work, with
+/// a rest of at most some seconds after it, and reading all of it some seconds, with as long a
+/// rest as that comes to before all of it is read again.
 const RESTING: u32 = 9;
 const REST_MOST: Duration = Duration::from_secs(15);
-const REST_AFTER_ALL: Duration = Duration::from_secs(2);
+/// The thread looks whether all of it may be read again at least so often.
+const REST_LONGEST: Duration = Duration::from_secs(3600);
+/// So many readings of a limit are read at once.
 const PAGE: usize = 5_000;
+/// And so many requests: some milliseconds of work, after which others get their turn.
+const REQUESTS: usize = 1_000;
 
 const ENDED: &str = "The live estimates stopped: there are none until the daemon starts again.";
 const WENT_WRONG: &str =
@@ -96,6 +108,10 @@ struct Shared {
     say: Box<dyn Fn(&str) + Send + Sync>,
     state: Mutex<State>,
     resting: u32,
+    /// The same after all of it was read, before it is again, but in tests.
+    resting_all: u32,
+    /// [`turns::RESTS`], but in tests.
+    rests: u32,
 }
 
 #[derive(Default)]
@@ -152,6 +168,8 @@ impl Live {
                 say,
                 state: Mutex::default(),
                 resting: RESTING,
+                resting_all: RESTING,
+                rests: turns::RESTS,
             }),
             work: Mutex::default(),
             asked: AtomicBool::new(false),
@@ -163,6 +181,19 @@ impl Live {
     fn restless(mut self) -> Self {
         if let Some(shared) = Arc::get_mut(&mut self.shared) {
             shared.resting = 0;
+            shared.resting_all = 0;
+            shared.rests = 0;
+        }
+        self
+    }
+
+    /// With so long a rest after all was read that it is never read again.
+    #[cfg(test)]
+    fn rested_for_good(mut self) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.resting = 0;
+            shared.resting_all = u32::MAX;
+            shared.rests = 0;
         }
         self
     }
@@ -341,56 +372,92 @@ struct Settled {
 }
 
 fn work_out(shared: &Shared, wake: &Receiver<()>) {
+    make_way_on_this_thread();
+    let watch = Stopwatch::start();
     let mut settled: Option<Settled> = None;
     // When to tell again of an estimate that moved or stops, if ever.
     let mut next: Option<i64> = None;
+    // All of it is to be read again, once it may be: the earliest that something was stored
+    // of which the settled meters did not read, if that is why.
+    let mut owed: Option<Option<i64>> = None;
+    // From when all of it may be read again, on `watch`.
+    let mut all_from = Duration::ZERO;
     loop {
-        if !lock(&shared.state).changed {
+        let is_due = owed.is_some() && watch.time() >= all_from;
+        if !lock(&shared.state).changed && !is_due {
             let now = shared.clock.now();
-            let came = match next {
-                Some(at) => wake.recv_timeout(Duration::from_millis(
-                    u64::try_from((at - now.0).clamp(0, 60_000)).unwrap_or_default(),
-                )),
+            let tell = next.map(|at| {
+                Duration::from_millis(u64::try_from((at - now.0).clamp(0, 60_000)).unwrap_or(0))
+            });
+            let read = owed.map(|_| all_from.saturating_sub(watch.time()).min(REST_LONGEST));
+            let came = match tell.into_iter().chain(read).min() {
+                Some(time) => wake.recv_timeout(time),
                 None => wake.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             if came == Err(RecvTimeoutError::Disconnected) {
                 return;
             }
         }
+        let is_due = owed.is_some() && watch.time() >= all_from;
         let mut state = lock(&shared.state);
-        let (changed, late) = (state.changed, state.late.take());
+        let (changed, late) = (state.changed || is_due, state.late.take());
         state.changed = false;
         let (asked, said_again) = (state.asked.clone(), state.said_again.clone());
         drop(state);
         let mut rest = Duration::ZERO;
         if changed {
-            let took = Stopwatch::start();
-            let again = settled.as_ref().is_none_or(|settled| {
+            let late = [late, owed.take().flatten()].into_iter().flatten().min();
+            let stale = settled.as_ref().is_none_or(|settled| {
                 settled.asked != asked || late.is_some_and(|late| late < settled.until.0)
             });
-            if again {
-                settled = None;
-            }
+            // All of it is read once per change, and not again while the rest after the last
+            // time lasts: until then what there is goes on, as it was asked and without what
+            // came late.
+            let again = stale && watch.time() >= all_from;
+            let from = if again { None } else { settled.take() };
             let now = shared.clock.now();
-            let work = || catch_up(shared, settled.take(), &asked, &said_again, now);
-            match caught(Catching::Work, work) {
-                Ok(Ok((kept, fresh))) => {
+            let before = turns::worked();
+            let work = || match (again, from) {
+                (false, None) => Ok(Caught::Nothing),
+                (_, from) => turns::working(shared.rests, || {
+                    let asked = from
+                        .as_ref()
+                        .map_or(&asked, |settled| &settled.asked)
+                        .clone();
+                    catch_up(shared, from, &asked, &said_again, now)
+                }),
+            };
+            let worked = caught(Catching::Work, work);
+            let took = turns::worked().saturating_sub(before);
+            if again {
+                let rest = took.max(Duration::from_millis(1));
+                all_from = watch
+                    .time()
+                    .saturating_add(rest.saturating_mul(shared.resting_all));
+            }
+            match worked {
+                Ok(Ok(Caught::Up(kept, fresh))) => {
                     settled = Some(kept);
                     lock(&shared.state).fresh = Some(Arc::new(fresh));
+                    owed = (stale && !again).then_some(late);
                 }
+                // Asked otherwise meanwhile: what there was still answers.
+                Ok(Ok(Caught::Nothing)) => owed = Some(late),
                 Ok(Err(_)) => {
                     (shared.say)(NOT_READ);
+                    settled = None;
                     lock(&shared.state).fresh = None;
                 }
                 // Until something changes: then all of it is read again.
                 Err(_) => {
                     (shared.say)(WENT_WRONG);
+                    settled = None;
                     lock(&shared.state).fresh = None;
                 }
             }
-            // After all of it was read, what came meanwhile is taken on soon.
-            let most = if again { REST_AFTER_ALL } else { REST_MOST };
-            rest = (took.time() * shared.resting).min(most);
+            if !again {
+                rest = took.saturating_mul(shared.resting).min(REST_MOST);
+            }
         }
         next = tell(shared);
         if !rest.is_zero() {
@@ -455,6 +522,14 @@ fn tell(shared: &Shared) -> Option<i64> {
     soonest
 }
 
+/// What catching up gave.
+enum Caught {
+    Up(Settled, Fresh),
+    /// While all of it was read, the limits were asked about otherwise: it would be read for
+    /// nothing.
+    Nothing,
+}
+
 /// The meters taken on to `now`: those settled, unless there are none, taken on to an hour
 /// before, and a copy of them taken on to now.
 fn catch_up(
@@ -463,7 +538,8 @@ fn catch_up(
     asked: &BTreeMap<Key, Asked>,
     said_again: &[LimitReading],
     now: UtcMs,
-) -> StoreResult<(Settled, Fresh)> {
+) -> StoreResult<Caught> {
+    let anew = settled.is_none();
     let mut settled = match settled {
         Some(settled) => settled,
         None => {
@@ -482,6 +558,9 @@ fn catch_up(
     let until = UtcMs(now.0 - LATE_MS);
     // The settled meters are taken on a day at a time, the last part of an hour ago at most.
     while until.0 - settled.until.0 >= STEP_MS {
+        if anew && lock(&shared.state).asked != *asked {
+            return Ok(Caught::Nothing);
+        }
         let to = UtcMs((settled.until.0 + DAY_MS).min(until.0));
         let from = settled.until;
         feed(shared, &mut settled.meters, asked, from..to, &[])?;
@@ -497,7 +576,7 @@ fn catch_up(
         said_again,
     )?;
     fresh.advance(now);
-    Ok((
+    Ok(Caught::Up(
         settled,
         Fresh {
             meters: fresh,
@@ -538,6 +617,7 @@ fn feed(
                     more_from,
                 } = (shared.page)(limit, from..time.end, PAGE)?;
                 history.extend(readings);
+                turns::breathe();
                 match more_from {
                     Some(more) => from = more,
                     None => break,
@@ -583,8 +663,13 @@ fn feed(
     }
     let mut reads = reads.into_iter().peekable();
     let mut from = time.start;
+    // Of each model, its family and which of the limits asked about count it: worked out once
+    // for a model and not for each of its requests, which are all of a history and of few
+    // models.
+    let mut models: HashMap<String, (String, Vec<bool>)> = HashMap::new();
     loop {
-        let page = (shared.counted)(from..time.end, PAGE)?;
+        turns::breathe();
+        let page = (shared.counted)(from..time.end, REQUESTS)?;
         for one in &page.requests {
             let at = one.request.at;
             while let Some(read) = reads.next_if(|it| it.at <= at) {
@@ -600,16 +685,19 @@ fn feed(
                 continue;
             };
             let parts = cost.parts().map(|part| part.0 as f64 / 1e9);
-            let family = now::family(model.as_str());
+            let model = model.as_str();
+            if !models.contains_key(model) {
+                let counts = keys.iter().map(|(_, asked)| {
+                    asked.models.is_empty() || asked.models.iter().any(|it| names_match(it, model))
+                });
+                models.insert(model.to_owned(), (now::family(model), counts.collect()));
+            }
+            let Some((family, counts)) = models.get(model) else {
+                continue;
+            };
             for place in places {
-                let (key, asked) = keys[*place];
-                let counts = asked.models.is_empty()
-                    || asked
-                        .models
-                        .iter()
-                        .any(|it| names_match(it, model.as_str()));
-                if counts {
-                    meters.spend(key, at, &family, &parts);
+                if counts.get(*place) == Some(&true) {
+                    meters.spend(keys[*place].0, at, family, &parts);
                 }
             }
         }
