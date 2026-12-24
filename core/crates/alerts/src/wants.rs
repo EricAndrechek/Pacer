@@ -20,6 +20,7 @@ pub struct Wants {
     pub(crate) reset: bool,
     pub(crate) early_reset: bool,
     pub(crate) day_summary: DaySummary,
+    pub(crate) estimates: bool,
 }
 
 /// What was said last, which can be that it is taken back.
@@ -89,7 +90,13 @@ impl Wants {
             DaySummary::read(&holds(SettingName::AlertDaySummary)).unwrap_or_default();
         wants.reset = is_on(SettingName::AlertReset);
         wants.early_reset = is_on(SettingName::AlertEarlyReset);
+        wants.estimates = is_on(SettingName::AlertEstimates);
         wants
+    }
+
+    /// Whether the thresholds of limits are judged on live estimates too.
+    pub fn estimates(&self) -> bool {
+        self.on && self.estimates
     }
 
     /// Whether this computer says anything.

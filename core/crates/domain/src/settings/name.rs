@@ -32,6 +32,8 @@ pub enum SettingName {
     AlertReset,
     AlertEarlyReset,
     AlertDaySummary,
+    /// Whether the thresholds of `alert.limit` are judged on live estimates too.
+    AlertEstimates,
     /// Whether this computer says any alert.
     AlertsOn,
     AlertsMutedUntil {
@@ -58,11 +60,12 @@ pub enum SettingName {
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 14] = [
+pub const ONE_OF_EACH: [SettingName; 15] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
     SettingName::AlertDaySummary,
+    SettingName::AlertEstimates,
     SettingName::AlertsOn,
     SettingName::OnlineLimits,
     SettingName::OnlinePrices,
@@ -184,6 +187,7 @@ impl SettingName {
             Self::AlertReset => "alert.reset",
             Self::AlertEarlyReset => "alert.early_reset",
             Self::AlertDaySummary => "alert.day_summary",
+            Self::AlertEstimates => "alert.estimates",
             Self::AlertsOn => "alerts.on",
             Self::AlertsMutedUntil { .. } => MUTED,
             Self::AccountName(_) => ACCOUNT,
@@ -224,6 +228,7 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertEstimates
             | Self::AlertsOn
             | Self::OnlineLimits
             | Self::OnlinePrices
@@ -259,6 +264,7 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertEstimates
             | Self::AccountName(_)
             // What a person chose, which is theirs on every computer they have.
             | Self::MenuBar
@@ -306,7 +312,9 @@ impl SettingName {
             Self::AlertLimit { .. } => settled::<LimitAlert>(value),
             Self::AlertRule(_) => settled::<AlertRule>(value),
             Self::AlertDayCost => settled::<DayCostAlert>(value),
-            Self::AlertReset | Self::AlertEarlyReset => settled::<Switched>(value),
+            Self::AlertReset | Self::AlertEarlyReset | Self::AlertEstimates => {
+                settled::<Switched>(value)
+            }
             Self::AlertDaySummary => settled::<DaySummary>(value),
             Self::AlertsMutedUntil { .. } => settled::<UtcMs>(value),
             Self::AlertsOn
@@ -329,7 +337,7 @@ impl SettingName {
         match self {
             Self::AlertLimit { limit, .. } => Some(LimitAlert::unless_said(limit).value()),
             Self::AlertDayCost => Some(DayCostAlert::default().value()),
-            Self::AlertReset => Some(Switched::to(false).value()),
+            Self::AlertReset | Self::AlertEstimates => Some(Switched::to(false).value()),
             Self::AlertEarlyReset => Some(Switched::to(EARLY_RESET_IS_ON).value()),
             Self::AlertDaySummary => Some(DaySummary::default().value()),
             Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),

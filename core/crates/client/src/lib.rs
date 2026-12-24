@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{About, FRESH, SOCKET, setting_path};
+use pacer_api::{About, FRESH, Moment, SOCKET, setting_path};
 use serde_json::Value;
 
 /// The daemon answers this from memory, at most after a tenth of a second for what is just
@@ -59,6 +59,19 @@ pub struct LastRead {
     pub identity: String,
     pub used_percent: f64,
     pub seconds_ago: i64,
+    /// What the daemon estimated of it between its readings, where it did.
+    pub live: Option<LiveRead>,
+}
+
+/// A live estimate of a limit, as `/v1/limits` has it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveRead {
+    pub percent: f64,
+    pub is_estimate: bool,
+    pub whole: f64,
+    pub basis: Option<String>,
+    /// When it was made.
+    pub as_of: Moment,
 }
 
 /// Of every limit, from the daemon that keeps the store in `folder`. Nothing without one.
@@ -83,12 +96,22 @@ fn each_read(answer: &Value) -> Vec<LastRead> {
         });
         windows.map(move |window| (account, window))
     });
-    let read = windows.filter_map(|(account, window)| {
+    let live = |window: &Value| {
+        Some(LiveRead {
+            percent: window["livePercentage"].as_f64()?,
+            is_estimate: window["liveIsEstimate"].as_bool()?,
+            whole: window["liveWholePercentage"].as_f64()?,
+            basis: window["liveBasis"].as_str().map(str::to_owned),
+            as_of: Moment::read(window["liveAsOf"].as_str()?)?,
+        })
+    };
+    let read = windows.filter_map(move |(account, window)| {
         Some(LastRead {
             account: account.map(str::to_owned),
             identity: window["identity"].as_str()?.to_owned(),
             used_percent: window["usedPercent"].as_f64()?,
             seconds_ago: window["sampleAgeSeconds"].as_i64()?,
+            live: live(window),
         })
     });
     read.collect()
@@ -172,7 +195,7 @@ fn ask(_: &Path, _: &str) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use pacer_api::{AllLimits, Limits, LimitsOfOne, Moment, Window};
+    use pacer_api::{AllLimits, Limits, LimitsOfOne, Live, Moment, Window};
     use pacer_domain::UtcMs;
 
     use super::*;
@@ -198,8 +221,21 @@ mod tests {
                 sampled_at: Moment(UtcMs(now.0 - seconds_ago * 1000)),
                 sample_age_seconds: 0,
                 reset_early_at: None,
+                live: None,
             };
             window.at(now)
+        };
+        let live = Live {
+            live_percentage: 14.3,
+            live_is_estimate: true,
+            live_whole_percentage: 14.0,
+            live_as_of: Moment(now),
+            live_added_points: 2.0,
+            live_basis: "own".to_owned(),
+            live_until: Moment(UtcMs(now.0 + 3_600_000)),
+            live_rule: "per-model".to_owned(),
+            live_low_percent: None,
+            live_high_percent: None,
         };
         let limits = |own, scoped: Vec<_>| Limits {
             own: [("sessionLimit", own)].into(),
@@ -216,7 +252,13 @@ mod tests {
             accounts: vec![
                 of(
                     Some("acme"),
-                    limits(window("short", 12.5, 3), vec![window("long|a|", 40.0, 200)]),
+                    limits(
+                        Window {
+                            live: Some(live.clone()),
+                            ..window("short", 12.5, 3)
+                        },
+                        vec![window("long|a|", 40.0, 200)],
+                    ),
                 ),
                 of(None, limits(window("short", 1.0, 0), vec![])),
             ],
@@ -227,12 +269,23 @@ mod tests {
             identity: identity.to_owned(),
             used_percent,
             seconds_ago,
+            live: None,
+        };
+        let estimated = LastRead {
+            live: Some(LiveRead {
+                percent: 14.3,
+                is_estimate: true,
+                whole: 14.0,
+                basis: Some("own".to_owned()),
+                as_of: Moment(now),
+            }),
+            ..read(Some("acme"), "short", 12.5, 3)
         };
         assert_eq!(
             each_read(&answer),
             [
                 read(Some("acme"), "long|a|", 40.0, 200),
-                read(Some("acme"), "short", 12.5, 3),
+                estimated,
                 read(None, "short", 1.0, 0),
             ]
         );

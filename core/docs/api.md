@@ -130,7 +130,9 @@ Each window in `limits`:
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
 | `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |
 | `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
-| `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
+| `livePercentage`, `liveIsEstimate`, `liveWholePercentage`, `liveAsOf`, `liveAddedPoints`, `liveBasis` | Served: the estimate between two readings ([live-estimate](live-estimate.md)), with the app's meanings. `livePercentage` is the number to show: with `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, at most 100 and never under `usedPercent`; without, the reading, whole, as nothing counted was spent since. `liveWholePercentage` is the whole points it reached, what the gate and the alerts judge; `liveAddedPoints` that less the reading, or less 0 after a reset. `liveAsOf` is how far what was spent is in it: when the requests were taken in last, less how late they were read, as the app had it. `liveBasis` is `own` (this account's rates, on 24 fitted hours or more), `young` (on fewer) or `tier` (borrowed from another account on the same plan); there can be new ones, and the gate takes any other word as not `own`. All six are absent where there is no estimate: the reading is more than an hour old, nothing spent here explains half of how the limit rose, three readings came 2 points or more under it, the requests are read more than a minute late, or the window reset more than one window ago. |
+| `liveUntil`, `liveRule` | New: when the estimate stops with nothing new, an hour after its reading or at the reset; and the rule its rates go by, `per-model`, `per-kind` or `pooled`, which can have new ones. With the six. |
+| `liveLowPercent`, `liveHighPercent` | New: where the next reading will likely be, four times in five, by this limit's own last 200 misses at this age of a reading. To a tenth, and `liveWholePercentage`'s point is in it. Absent until 40 are known, and absent with the six. For a detail; a glance shows `livePercentage` alone. |
 | `isActive`, `severity` | Served, as the usage endpoint last said it of this window since its last reset: whether it is the one of all of them that binds, and the server's own word for how full it is. Absent where only the plugin or a statusline told of the window, as they are told neither. The app has them of the windows in `scoped` alone. |
 | `resetEarlyAt` | New: the window was reset before its time, and this is when it was first read low. It fell to almost nothing in the middle of the window and stayed there for some minutes, while `resetsAt` stayed where it was. The rule is the one of the `early_reset` alert (`pacer_domain::early`), of the levels that `usedPercent` goes by. There until `resetsAt`, and absent for every other window. |
 
@@ -229,7 +231,7 @@ that one's, for a client that knows its own; everything else is of all.
 | `pacer_rate_limit_used_ratio`, `…_reset_seconds`, `…_sample_age_seconds` by `account` and `window` | Served, for every account. `window` is the `identity` above. No `account` where none is known. |
 | `pacer_rate_limit_recent_burn_percent_per_hour`, `…_short_burn_percent_per_hour`, `…_coverage_seconds` | Served, where `/v1/snapshot` has them. |
 | `pacer_rate_limit_projected_end_ratio`, `…_will_hit`, `…_hit_eta_seconds`, `…_burn_percent_per_hour`, `pacer_cost_projected_usd`, `pacer_pace_ratio` | Later. `pacer_forecast_fresh` is 0 until then. |
-| `pacer_rate_limit_live_…` (six) | The app's. |
+| `pacer_rate_limit_live_used_ratio`, `…_live_whole_ratio`, `…_live_estimate`, `…_live_age_seconds`, `…_live_basis_info` with `basis` | Served, with the app's meanings, of the live fields of `/v1/limits`: `…_live_estimate` is 1 or 0, `…_live_age_seconds` how long ago `liveAsOf` was. Absent where those are. |
 | `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
 | `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
 | `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
@@ -537,7 +539,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend that was `building` is there, which is in no store |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections`. Also when something is wrong with [the settings file](settings.md#the-file), or no more, which is in no store: whoever comes while something is hears it once |
@@ -679,7 +681,7 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | --- | --- |
 | `account_alert` | An alert for a limit of one account. Here a limit has one for every account. |
 | `pace_alerts` | Alerts that a limit will be full before it resets, if somebody had them on. Nothing here says that yet. |
-| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on. |
+| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on: only from an import before they came back. Now they are `alert.estimates` ([settings](settings.md)). |
 | `muted_alerts` | Alerts that were muted until a reset that was still to come. They are said again. |
 | `kept_apart` | A folder that somebody kept apart from another one of the same repository. They are one project here. |
 | `in_another_project` | A project of which a part is in another one of the app's, where it stays. |
