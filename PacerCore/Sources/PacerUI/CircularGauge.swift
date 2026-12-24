@@ -24,8 +24,10 @@ public struct CircularGauge: View {
     public var labelFont: Font
     /// The daemon's estimate on that reading (#318), when the number is one. The ring draws the
     /// reading solid and the estimated stretch past it as a lighter tail in the same colour; the
-    /// label is the estimate, with its decimal.
+    /// label is the estimate, with its decimal unless `estimateIsWhole`.
     public var estimate: Double?
+    /// The estimate is a whole number and is written as one: a widget's (`WidgetLimit.estimate`).
+    public var estimateIsWhole: Bool
     /// The number inside the ring. Off where it is printed beside the ring
     /// anyway: the dropdown's rows, whose 22 pt ring had no room for "50.7".
     public var showsLabel: Bool
@@ -49,10 +51,12 @@ public struct CircularGauge: View {
         estimate: Double? = nil,
         lineWidth: CGFloat = 10,
         labelFont: Font = .system(size: 22, weight: .semibold, design: .rounded),
-        showsLabel: Bool = true
+        showsLabel: Bool = true,
+        estimateIsWhole: Bool = false
     ) {
         self.reading = reading
         self.estimate = reading == nil ? nil : estimate
+        self.estimateIsWhole = estimateIsWhole
         self.lineWidth = lineWidth
         self.labelFont = labelFont
         self.showsLabel = showsLabel
@@ -99,14 +103,16 @@ public struct CircularGauge: View {
                     // Shrink-to-fit rather than a smaller font for everyone:
                     // anything that already fits is untouched.
                     .lineLimit(1)
-                    .minimumScaleFactor(estimate != nil ? 0.55 : 0.65)
+                    .minimumScaleFactor(estimate != nil && !estimateIsWhole ? 0.55 : 0.65)
             }
         }
     }
 
     @ViewBuilder
     private var label: some View {
-        if let estimate {
+        if let estimate, estimateIsWhole {
+            Text(pacerWholePercent(estimate))
+        } else if let estimate {
             // No "%": a ring sized for two digits has no room for it beside a decimal.
             PacerMeterValue(estimate, isEstimate: true, percentSign: false)
         } else if let reading {

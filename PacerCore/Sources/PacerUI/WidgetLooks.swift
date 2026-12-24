@@ -229,8 +229,8 @@ public struct PlacedWidget: Hashable, Sendable {
             case .idle(let percent): look.say("idle " + pacerWholePercent(percent))
             case .running(let percent, let resetsAt, _):
                 let shown = limit.shown ?? percent
-                // A reading is written whole, an estimate with its decimal.
-                look.say(PacerMeterFormat.number(shown, isEstimate: limit.estimate != nil))
+                // Whole, the estimate too (`WidgetLimit.estimate`).
+                look.say(PacerMeterFormat.number(shown, isEstimate: false))
                 look.say(limit.readBeside)
                 // The countdown counts by itself, from here.
                 look.count(from: resetsAt)
