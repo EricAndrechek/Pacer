@@ -1,6 +1,8 @@
 //! What the program in Pacer.app tells its makers. The switches for both are settings, which
-//! the app shows; an app before that said at each of its starts what they are, as `pacerd
-//! telemetry usage off`. Until something has said them once, nothing may leave this computer.
+//! the app shows, and where nobody turned one it is on. But somebody may have said no to an
+//! older app, which only the app knows: until it has carried what its own were into the
+//! settings, or said that there was nothing to carry (`PUT /v1/reports/carried`), nothing may
+//! leave this computer.
 
 #![cfg(all(unix, feature = "online"))]
 // These start the program and wait, and a helper that fails is a failed test.
@@ -9,7 +11,9 @@
 mod common;
 
 use std::fs;
+use std::io::{Read, Write};
 use std::os::unix::fs::symlink;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
@@ -58,11 +62,36 @@ impl Mac {
         Daemon::answering(self.of(&self.pacerd, "daemon"))
     }
 
-    /// What the app does with each of its switches.
-    fn app_says(&self, words: &str) {
-        let mut command = self.of(&self.pacerd, &format!("telemetry {words}"));
-        command.env("PACER_ASKED_BY", "app");
-        common::answer(&command.output().unwrap());
+    /// What is answered at the engine's socket, which has to be there.
+    fn ask(&self, method: &str, path: &str, body: &str) -> String {
+        let mut line = UnixStream::connect(self.home.data().join("pacer.sock")).unwrap();
+        let length = body.len();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: {length}\r\n\r\n{body}"
+        );
+        line.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        let _ = line.read_to_string(&mut answer);
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{path}: {answer}");
+        answer
+    }
+
+    /// What the app does when one of its switches is turned, or once to carry an older app's.
+    fn app_turns(&self, name: &str, on: bool) {
+        self.ask(
+            "PUT",
+            &format!("/v1/settings/telemetry.{name}"),
+            &on.to_string(),
+        );
+    }
+
+    /// What the app says once it has carried its own, or found that it had none.
+    fn app_carried(&self) {
+        let answer = self.ask("PUT", "/v1/reports/carried", "");
+        assert!(
+            answer.ends_with(r#"{"schemaVersion":1,"carried":true}"#),
+            "{answer}"
+        );
     }
 
     /// A command that somebody typed goes wrong.
@@ -91,7 +120,7 @@ impl Mac {
 }
 
 #[test]
-fn until_the_app_has_spoken_nothing_is_sent_or_kept() {
+fn until_the_app_has_carried_its_switches_nothing_is_sent_or_kept() {
     let mac = Mac::new(Makers::new());
     // It falls over at its start, which is what it would tell before anything else.
     let mut falling = mac.of(&mac.pacerd, "daemon");
@@ -104,26 +133,28 @@ fn until_the_app_has_spoken_nothing_is_sent_or_kept() {
     assert_eq!(mac.kept("noted.jsonl") + &mac.kept("noted-1.jsonl"), "");
     let state: Value = serde_json::from_str(&mac.kept("state.json")).unwrap_or_default();
     assert!(state["id"].is_null(), "{state}");
+    // What is done is shown, which is that nothing is sent, wherever it is asked.
     let (_, said) = mac.typed("telemetry");
     assert!(said.contains("Usage data: off."), "{said}");
     assert!(
-        said.contains("Nothing is sent until Pacer's app has said once"),
+        said.contains("Nothing is sent until Pacer's app has started once"),
         "{said}"
     );
+    assert_eq!(mac.typed("config get telemetry.usage").1, "false\n");
+    let settings = mac.ask("GET", "/v1/settings/telemetry.crashes", "");
+    assert!(settings.contains(r#""value":false"#), "{settings}");
 
-    // The first word of one that is on, while the engine runs.
-    mac.app_says("crashes on");
-    assert_eq!(
-        mac.kept("switches.json"),
-        r#"{"crashes":true,"usage":false}"#
-    );
-    mac.is_silent();
-    mac.app_says("usage on");
+    // Nothing to carry: what nobody turned is on, and is not written as if somebody had.
+    mac.app_carried();
     wait_for("the first day", || !mac.makers.days().is_empty());
     mac.crash();
     wait_for("the crash", || !mac.makers.crashes().is_empty());
     let (_, said) = mac.typed("telemetry");
     assert!(!said.contains("Nothing is sent until"), "{said}");
+    assert_eq!(mac.typed("config get telemetry.usage").1, "true\n");
+    assert_eq!(mac.kept("switches.json"), "");
+    let usage = mac.ask("GET", "/v1/settings/telemetry.usage", "");
+    assert!(!usage.contains("saidAt"), "{usage}");
 
     // Whose it is.
     let day = &mac.makers.days()[0]["batch"][0]["properties"];
@@ -137,12 +168,14 @@ fn until_the_app_has_spoken_nothing_is_sent_or_kept() {
     assert!(release.starts_with("pacer-core@"), "{release}");
 }
 
+/// Of an older app, where somebody had turned both off.
 #[test]
-fn both_off_before_the_first_start_and_on_again() {
+fn both_off_in_an_older_app_and_on_again() {
     let mac = Mac::new(Makers::new());
-    mac.app_says("crashes off");
-    mac.app_says("usage off");
     let engine = mac.engine();
+    mac.app_turns("crashes", false);
+    mac.app_turns("usage", false);
+    mac.app_carried();
     mac.crash();
     mac.is_silent();
     drop(engine);
@@ -150,36 +183,32 @@ fn both_off_before_the_first_start_and_on_again() {
     mac.is_silent();
     assert_eq!(mac.makers.count(), 0);
 
-    mac.app_says("crashes on");
-    mac.app_says("usage on");
+    mac.app_turns("crashes", true);
+    mac.app_turns("usage", true);
     wait_for("the first day", || !mac.makers.days().is_empty());
     // What went wrong while it was off is not told later.
     mac.is_silent();
     assert!(mac.makers.crashes().is_empty());
 }
 
-/// Of 0.9, where somebody had turned "Usage data" off and left the other on.
+/// Of 0.9, where somebody had turned "Usage data" off and left the other as it was.
 #[test]
 fn after_an_update_usage_data_stays_off() {
-    for is_running in [false, true] {
-        let mac = Mac::new(Makers::new());
-        let first = is_running.then(|| mac.engine());
-        mac.app_says("usage off");
-        mac.app_says("crashes on");
-        let _engine = first.unwrap_or_else(|| mac.engine());
-        mac.crash();
-        wait_for("the crash", || !mac.makers.crashes().is_empty());
-        mac.is_silent();
-        assert!(mac.makers.days().is_empty());
-    }
+    let mac = Mac::new(Makers::new());
+    let _engine = mac.engine();
+    mac.app_turns("usage", false);
+    mac.app_carried();
+    mac.crash();
+    wait_for("the crash", || !mac.makers.crashes().is_empty());
+    mac.is_silent();
+    assert!(mac.makers.days().is_empty());
 }
 
 #[test]
 fn turned_off_what_waits_is_gone_and_nothing_follows() {
     let mac = Mac::new(Makers::who_say(|| Reply::head("503 Service Unavailable")));
-    mac.app_says("crashes on");
-    mac.app_says("usage on");
     let engine = mac.engine();
+    mac.app_carried();
     mac.crash();
     wait_for("both", || {
         !mac.makers.crashes().is_empty() && !mac.makers.days().is_empty()
@@ -188,17 +217,22 @@ fn turned_off_what_waits_is_gone_and_nothing_follows() {
     let who = || serde_json::from_str::<Value>(&state()).unwrap()["id"].clone();
     let before = who();
     assert!(before.is_string());
-    mac.app_says("crashes off");
-    mac.app_says("usage off");
+    // Gone once the engine says it is done, and not at its next look of the settings.
+    mac.app_turns("crashes", false);
+    mac.app_turns("usage", false);
     let left: Value = serde_json::from_str(&state()).unwrap();
     assert_eq!(left["waiting"], json!([]));
     assert!(left["id"].is_null());
+    assert_eq!(
+        mac.kept("switches.json"),
+        r#"{"crashes":false,"usage":false}"#
+    );
     mac.is_silent();
     drop(engine);
 
     // On again it is somebody new.
-    mac.app_says("usage on");
     let _engine = mac.engine();
+    mac.app_turns("usage", true);
     wait_for("another id", || who().is_string());
     assert_ne!(who(), before);
 }
@@ -208,8 +242,7 @@ fn turned_off_what_waits_is_gone_and_nothing_follows() {
 fn at_a_terminal_the_switches_are_the_apps_too() {
     let mac = Mac::new(Makers::new());
     let _engine = mac.engine();
-    mac.app_says("crashes on");
-    mac.app_says("usage on");
+    mac.app_carried();
     // What the app does is not what somebody used.
     assert_eq!(mac.kept("noted.jsonl"), "");
     for (words, kept, said) in [

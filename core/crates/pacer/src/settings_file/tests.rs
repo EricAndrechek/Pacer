@@ -189,6 +189,9 @@ project = "folder:w1:/w/app"
 crashes = true
 usage = false
 
+[computer."Acme laptop"]
+id = "w1"
+
 [computer."Acme laptop".alerts]
 on = true
 
@@ -369,7 +372,13 @@ port = 0
         place.said()["alert.day_cost"],
         json!({ "on": true, "usd": 50.0 })
     );
-    assert_eq!(place.text(), text);
+    // But for the id of the computer, which the table of its name had not yet.
+    let claimed = text.replacen(
+        "[computer.\"Acme laptop\".",
+        "[computer.\"Acme laptop\"]\nid = \"w1\"\n\n[computer.\"Acme laptop\".",
+        1,
+    );
+    assert_eq!(place.text(), claimed);
     // What cannot be read under it takes nothing back either.
     place.write("project = 5\n[alert.reset]\non = false\n");
     let color = SettingName::ProjectColor(ProjectId::new("git:x/a"));
@@ -546,11 +555,15 @@ on = true
     place.set(SettingName::AlertsOn, Some(json!(false)));
     place.set(SettingName::OnlinePrices, Some(json!(false)));
     place.look(&mut keeping);
+    // The one of its name, which had no id, is its own from now on.
     assert_eq!(
         place.text(),
         "\
 [computer.\"Globex desk\".alerts]
 on = false
+
+[computer.\"Acme laptop\"]
+id = \"w1\"
 
 [computer.\"Acme laptop\".alerts]
 on = false
@@ -571,24 +584,198 @@ fn a_computer_that_was_renamed_keeps_its_table_and_its_settings() {
     assert_eq!(times, 0);
     assert_eq!(place.said()["alerts.on"], json!(false));
     assert!(
-        place
-            .text()
-            .ends_with("[computer.\"Globex desk\".alerts]\non = false\n")
-    );
-    // Where the new name has a table already, that one is read, and the old one stays.
-    place.write(&format!(
-        "{}\n[computer.\"Initech\".alerts]\non = true\n",
+        place.text().ends_with(
+            "[computer.\"Globex desk\"]\nid = \"w1\"\n\n[computer.\"Globex desk\".alerts]\non = false\n"
+        ),
+        "{}",
         place.text()
-    ));
+    );
+    // Where the new name has a table already, its own keeps the old name, and the other one
+    // is left as it is.
+    let other = "\n[computer.\"Initech\".alerts]\non = true\n";
+    place.write(&format!("{}{other}", place.text()));
     let mut again = place.keeping().called("Initech");
     let (_, times) = place.look(&mut again);
-    assert_eq!(times, 1);
-    assert_eq!(place.said()["alerts.on"], json!(true));
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["alerts.on"], json!(false));
+    let text = place.text();
+    assert!(text.contains("[computer.\"Globex desk\".alerts]\non = false\n"));
+    assert!(text.ends_with(other), "{text}");
+    // As macOS renames one that finds its name taken: the table goes with it, settings and all.
+    let mut taken = place.keeping().called("Globex desk (2)");
+    let (_, times) = place.look(&mut taken);
+    assert_eq!(times, 0);
     assert!(
         place
             .text()
-            .contains("[computer.\"Globex desk\".alerts]\non = false\n")
+            .contains("[computer.\"Globex desk (2)\"]\nid = \"w1\"\n")
     );
+    assert_eq!(place.said()["alerts.on"], json!(false));
+}
+
+/// Two computers of the same name, as two laptops that macOS names alike, each with a store of
+/// its own: neither reads, writes or renames the other's table.
+#[test]
+fn two_computers_of_one_name_keep_tables_of_their_own() {
+    let place = Place::new();
+    let theirs = "\
+[computer.\"Acme laptop\"]
+id = \"w2\"
+
+[computer.\"Acme laptop\".alerts]
+on = false
+";
+    place.write(theirs);
+    place.set(SettingName::AlertsOn, Some(json!(true)));
+    let mut keeping = place.keeping();
+    let (shown, times) = place.look(&mut keeping);
+    assert_eq!((shown.problems, times), (vec![], 0));
+    assert_eq!(place.said()["alerts.on"], json!(true));
+    let text = place.text();
+    assert!(text.starts_with(theirs), "{text}");
+    assert!(
+        text.ends_with(
+            "[computer.\"Acme laptop (w1)\"]\nid = \"w1\"\n\n\
+             [computer.\"Acme laptop (w1)\".alerts]\non = true\n"
+        ),
+        "{text}"
+    );
+    // What is changed in the other's is theirs; what is changed in its own is taken in.
+    let changed = text
+        .replace(
+            "[computer.\"Acme laptop\".alerts]\non = false",
+            "[computer.\"Acme laptop\".alerts]\non = true",
+        )
+        .replace(
+            "[computer.\"Acme laptop (w1)\".alerts]\non = true",
+            "[computer.\"Acme laptop (w1)\".alerts]\non = false",
+        );
+    place.write(&changed);
+    let (_, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    assert_eq!(place.said()["alerts.on"], json!(false));
+    assert_eq!(place.text(), changed);
+    // With theirs gone, its own takes the name, and nothing of it is taken back.
+    let (_, mine) = changed
+        .split_once("\n[computer.\"Acme laptop (w1)\"]")
+        .unwrap();
+    place.write(&format!("[computer.\"Acme laptop (w1)\"]{mine}"));
+    let (_, times) = place.look(&mut keeping);
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["alerts.on"], json!(false));
+    assert_eq!(
+        place.text(),
+        "[computer.\"Acme laptop\"]\nid = \"w1\"\n\n[computer.\"Acme laptop\".alerts]\non = false\n"
+    );
+}
+
+/// As from another computer's dotfiles, or somebody who took out the whole table: what this
+/// computer alone had set is not taken back, and is written there again.
+#[test]
+fn a_file_without_this_computers_table_takes_none_of_its_settings_back() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.set(SettingName::AlertsOn, Some(json!(false)));
+    place.set(SettingName::OnlinePrices, Some(json!(false)));
+    place.set(reset(), Some(json!({ "on": false })));
+    place.look(&mut keeping);
+    place.write("[alert.reset]\non = false\n\n[computer.\"Globex desk\".alerts]\non = true\n");
+    let (_, times) = place.look(&mut keeping);
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["alerts.on"], json!(false));
+    assert_eq!(place.said()["online.prices"], json!(false));
+    let text = place.text();
+    assert!(
+        text.contains("[computer.\"Acme laptop\".alerts]\non = false\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("[computer.\"Acme laptop\".online]\nprices = false\n"),
+        "{text}"
+    );
+    // One line of it taken out takes that one back.
+    place.write(&text.replace("[computer.\"Acme laptop\".online]\nprices = false\n", ""));
+    let (_, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    assert!(!place.said().contains_key("online.prices"));
+    assert_eq!(place.said()["alerts.on"], json!(false));
+}
+
+/// A link made or pointed elsewhere, as Stow or a new dotfiles repository does: another file,
+/// which takes nothing back that it lacks. A "no" that is not in it stays a "no".
+#[test]
+fn a_file_that_a_link_leads_to_now_takes_nothing_back() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    place.set(reset(), Some(json!({ "on": false })));
+    place.look(&mut keeping);
+    assert!(place.text().contains("usage = false"));
+    let dotfiles = place.folder.join("dotfiles");
+    fs::create_dir_all(&dotfiles).unwrap();
+    let one = dotfiles.join("one.toml");
+    fs::write(&one, "[alert.day_cost]\non = true\nusd = 50.0\n").unwrap();
+    fs::remove_file(place.file()).unwrap();
+    symlink(&one, place.file()).unwrap();
+    let (_, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    let said = place.said();
+    assert_eq!(said["telemetry.usage"], json!(false));
+    assert_eq!(said["alert.reset"], json!({ "on": false }));
+    assert_eq!(said["alert.day_cost"], json!({ "on": true, "usd": 50.0 }));
+    let written = fs::read_to_string(&one).unwrap();
+    assert!(written.contains("usage = false") && written.contains("[alert.reset]"));
+    // Pointed at another, by a Pacer that starts then too.
+    let other = dotfiles.join("other.toml");
+    fs::write(&other, "[alert.reset]\non = true\n").unwrap();
+    fs::remove_file(place.file()).unwrap();
+    symlink(&other, place.file()).unwrap();
+    let (_, times) = place.look(&mut place.keeping());
+    assert_eq!(times, 1);
+    let said = place.said();
+    assert_eq!(said["alert.reset"], json!({ "on": true }));
+    assert_eq!(said["telemetry.usage"], json!(false));
+    assert!(said.contains_key("alert.day_cost"));
+    // That one Pacer has seen now: a line taken out of it takes the setting back.
+    let text = fs::read_to_string(&other).unwrap();
+    fs::write(&other, text.replace("[alert.reset]\non = true\n", "")).unwrap();
+    let (_, times) = place.look(&mut place.keeping());
+    assert_eq!(times, 1);
+    assert!(!place.said().contains_key("alert.reset"));
+}
+
+/// One that was in its own place and is moved to the wrong one is not taken back, nor written
+/// in its own place again while it is there.
+#[test]
+fn a_setting_moved_to_the_wrong_part_of_the_file_is_not_taken_back() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.set(SettingName::OnlineLimits, Some(json!(false)));
+    let color = SettingName::ProjectColor(ProjectId::new("git:x/a"));
+    place.set(color, Some(json!({ "hex": "#000000" })));
+    place.look(&mut keeping);
+    let text = place.text();
+    let moved = text
+        .replace("[computer.\"Acme laptop\".online]", "[online]")
+        .replace(
+            "[project.color.",
+            "[computer.\"Acme laptop\".project.color.",
+        );
+    assert_ne!(moved, text);
+    place.write(&moved);
+    let (shown, times) = place.look(&mut keeping);
+    assert_eq!(
+        (shown.problems.len(), times),
+        (2, 0),
+        "{:?}",
+        shown.problems
+    );
+    assert_eq!(place.said()["online.limits"], json!(false));
+    assert_eq!(
+        place.said()["project.color/git:x%2Fa"],
+        json!({ "hex": "#000000" })
+    );
+    assert_eq!(place.text(), moved);
 }
 
 #[test]
@@ -675,6 +862,51 @@ fn a_no_that_an_earlier_pacer_kept_beside_the_store_is_carried_into_it() {
     fs::write(&switches, r#"{"crashes":true,"usage":true}"#).unwrap();
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(times, 0);
+}
+
+/// `pacer telemetry off` turns the copy and then one setting after the other: a look between the
+/// two does not turn the second back on.
+#[cfg(feature = "online")]
+#[test]
+fn a_switch_that_did_not_change_in_the_store_is_not_turned_back_on() {
+    use pacer_reports::consent::Consent;
+    let place = Place::new();
+    let folder = place.here().data.join("reports");
+    let copy = || fs::read_to_string(folder.join("switches.json")).unwrap();
+    let mut keeping = place.keeping();
+    place.look(&mut keeping);
+    fs::create_dir_all(&folder).unwrap();
+    Consent::NONE.write(&folder).unwrap();
+    place.set(SettingName::TelemetryCrashes, Some(json!(false)));
+    place.look(&mut keeping);
+    assert_eq!(copy(), r#"{"crashes":false,"usage":false}"#);
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    place.look(&mut keeping);
+    assert_eq!(copy(), r#"{"crashes":false,"usage":false}"#);
+    // Turned on in the store, as from another computer, it is on.
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    place.look(&mut keeping);
+    assert_eq!(copy(), r#"{"crashes":false,"usage":true}"#);
+}
+
+/// What the daemon does after a switch was changed at its API, before it answers: only what is
+/// off in the store is turned off beside it.
+#[cfg(feature = "online")]
+#[test]
+fn what_is_off_in_the_store_is_off_beside_it_at_once() {
+    let place = Place::new();
+    let folder = place.here().data.join("reports");
+    let copy = || fs::read_to_string(folder.join("switches.json")).unwrap_or_default();
+    lower_switches(&place.here(), place.store.as_ref());
+    assert_eq!(copy(), "");
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    lower_switches(&place.here(), place.store.as_ref());
+    assert_eq!(copy(), r#"{"crashes":true,"usage":false}"#);
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    lower_switches(&place.here(), place.store.as_ref());
+    assert_eq!(copy(), r#"{"crashes":true,"usage":false}"#);
+    place.look(&mut place.keeping());
+    assert_eq!(copy(), r#"{"crashes":true,"usage":true}"#);
 }
 
 /// The page's example of the file is one that Pacer reads whole.

@@ -15,6 +15,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -68,6 +69,12 @@ pub struct Keeping {
 struct Last {
     /// As the file is named, which may be a link.
     path: PathBuf,
+    /// Where that led, and the disk it is on: a link that leads elsewhere now, or a disk that
+    /// is another one, has another file, and nothing that it lacks says anything.
+    #[serde(default)]
+    real: Option<PathBuf>,
+    #[serde(default)]
+    device: Option<u64>,
     /// The name of this computer's table in it.
     computer: String,
     text: String,
@@ -153,7 +160,7 @@ impl Keeping {
 
     fn follow(&mut self, said: bool, set: Set<'_>) -> SettingsFile {
         let mut shown = self.shown();
-        let computer = self.computer();
+        let (computer, id) = (self.computer(), self.store.id().to_string());
         let place = match OwnPlace::of(&self.here.settings) {
             Ok(place) => place,
             Err(why) => {
@@ -169,10 +176,17 @@ impl Keeping {
                 return shown;
             }
         };
-        let last = self.last();
+        // Only of the same file can a line that is gone have been taken out. One that a link
+        // leads to now, or one on another disk, is another file, as one from another computer
+        // with somebody's dotfiles: what is in it is taken in, and nothing is taken back.
+        let disk = device(&place.path);
+        let last = self.last().filter(|last| {
+            last.real.as_ref() == Some(&place.path) && (place.text.is_none() || last.device == disk)
+        });
+        let mine = form::mine(text.as_deref().unwrap_or_default(), &id, &computer);
         let is_as_last = last
             .as_ref()
-            .is_some_and(|last| Some(&last.text) == text.as_ref() && last.computer == computer);
+            .is_some_and(|last| Some(&last.text) == text.as_ref() && last.computer == mine.called);
         if is_as_last
             && !said
             && let Some(shown) = &self.shown
@@ -181,16 +195,7 @@ impl Keeping {
         }
         let is_new = text.as_deref().is_none_or(|text| text.trim().is_empty());
         let text = text.unwrap_or_default();
-        // Its table is under its old name, and none is under the new one: it is the same.
-        let renamed = last
-            .as_ref()
-            .map(|last| last.computer.clone())
-            .filter(|was| {
-                *was != computer
-                    && form::has_computer(&text, was)
-                    && !form::has_computer(&text, &computer)
-            });
-        let read_as = renamed.clone().unwrap_or_else(|| computer.clone());
+        let read_as = mine.name.clone();
         let found = match is_new {
             true => form::Found::default(),
             false => match form::read(&text, &read_as) {
@@ -210,9 +215,7 @@ impl Keeping {
         };
         let is_changed = last.as_ref().is_none_or(|last| last.text != text);
         if is_changed && found.says_anything {
-            let before = last
-                .as_ref()
-                .map(|last| before(last, &computer, renamed.is_some()));
+            let before = last.as_ref().map(|last| before(last, &id, &mine));
             let changes = changes(&found, before.as_ref(), &stored, &read_as);
             if !changes.is_empty()
                 && let Err(error) = set(changes)
@@ -243,10 +246,11 @@ impl Keeping {
             // Read once already.
             None => text.parse().unwrap_or_default(),
         };
-        if let Some(was) = &renamed {
-            form::rename(&mut document, was, &computer);
+        if mine.name != mine.called {
+            form::rename(&mut document, &mine.name, &mine.called);
         }
-        write(&mut document, &found, &stored, &read_as, &computer);
+        write(&mut document, &found, &stored, &read_as, &mine.called);
+        form::claim(&mut document, &mine.called, &id);
         let new = match &start {
             Some(_) if document.is_empty() && !is_new => text.clone(),
             Some(_) if document.is_empty() => form::HEADER.to_owned(),
@@ -266,9 +270,14 @@ impl Keeping {
                 }
             },
         };
+        // Where it is now that it is there: a folder that was made for it, or one that the name
+        // only leads to, is named as the next look names it.
+        let real = fs::canonicalize(&place.path).unwrap_or(place.path);
         self.remember(Last {
             path: self.here.settings.clone(),
-            computer,
+            device: device(&real),
+            real: Some(real),
+            computer: mine.called,
             text: kept,
         });
         shown
@@ -361,16 +370,25 @@ fn stored(store: &dyn Store) -> StoreResult<BTreeMap<String, form::Said>> {
     Ok(said.collect())
 }
 
-/// What the file said the last time. Of a table that is not this computer's any more, what
-/// was in it says nothing about what is in this one's.
-fn before(last: &Last, computer: &str, is_renamed: bool) -> BTreeMap<String, form::Said> {
-    let Ok(found) = form::read(&last.text, &last.computer) else {
+/// What the file said the last time. Of a table that is not this computer's now, or was not
+/// then, what was in it says nothing about what is in this one's; and where this computer has
+/// no table now, as in a file from another computer, nothing of it alone is taken back.
+fn before(last: &Last, id: &str, now: &form::Mine) -> BTreeMap<String, form::Said> {
+    let was = form::mine(&last.text, id, &last.computer);
+    let Ok(found) = form::read(&last.text, &was.name) else {
         return BTreeMap::new();
     };
-    let is_same = last.computer == computer || is_renamed;
+    let is_same = was.is_there
+        && now.is_there
+        && (was.name == now.name || (was.is_claimed && now.is_claimed));
     let values = found.values.into_iter();
     let values = values.filter(|(_, said)| is_same || !said.name.is_of_this_computer());
     values.collect()
+}
+
+/// The disk a file is on, where it is there.
+fn device(path: &Path) -> Option<u64> {
+    fs::metadata(path).ok().map(|found| found.dev())
 }
 
 /// What to store of what is in the file. Only what is different from the last time counts,
@@ -440,6 +458,12 @@ fn write(
 /// so that what was typed is the latest.
 pub fn keep(pacer: &Pacer) -> Option<SettingsFile> {
     let here = locations().ok()?;
+    // A daemon that answers, of another version, keeps another file than this shell names: that
+    // one is not written as well, nor the store changed by what is in this one.
+    let theirs = pacer_client::settings_file(&pacer.data);
+    if theirs.is_some_and(|theirs| elsewhere(&here.settings, &theirs.path).is_some()) {
+        return Some(looked_at(pacer));
+    }
     let mut keeping = Keeping::new(here, Arc::clone(&pacer.store) as Arc<dyn Store>);
     let engine = pacer.engine();
     let mut set = |changes: Vec<(SettingName, Option<Value>)>| {
@@ -458,11 +482,23 @@ pub fn follow(pacer: &Pacer) -> Option<SettingsFile> {
     }
 }
 
-/// What can be said of the file without changing it or the store.
+/// What the daemon says of the file, which it keeps; or, from one that does not say, what can
+/// be said of it here without changing it or the store. Where this shell would name another
+/// file, as with other variables than the daemon was started with, that is said too: nothing
+/// is written to that one.
 fn looked_at(pacer: &Pacer) -> SettingsFile {
     let Ok(here) = locations() else {
         return SettingsFile::default();
     };
+    if let Some(mut theirs) = pacer_client::settings_file(&pacer.data) {
+        if let Some(warning) = elsewhere(&here.settings, &theirs.path) {
+            theirs.trouble = Some(match theirs.trouble {
+                Some(trouble) => format!("{warning} {trouble}"),
+                None => warning,
+            });
+        }
+        return theirs;
+    }
     let keeping = Keeping::new(here, Arc::clone(&pacer.store) as Arc<dyn Store>);
     let mut shown = keeping.shown();
     let place = match OwnPlace::of(&keeping.here.settings) {
@@ -479,7 +515,9 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
         shown.trouble = Some(NOT_TEXT.to_owned());
         return shown;
     };
-    match form::read(text, &keeping.computer()) {
+    let id = keeping.store.id().to_string();
+    let mine = form::mine(text, &id, &keeping.computer());
+    match form::read(text, &mine.name) {
         Ok(found) => shown.problems = found.problems,
         Err(problem) => shown.problems = vec![problem],
     }
@@ -487,6 +525,16 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
         shown.trouble = Some(format!("Pacer cannot write it: {why}."));
     }
     shown
+}
+
+/// For the daemon, after a switch of reports was changed at its API: what is off in the store
+/// is off in the copy beside it before that is answered, whatever the thread that keeps the
+/// file is doing. Under the lock, or a look that read the store before the change could turn
+/// the copy back on after.
+pub fn lower_switches(here: &Locations, store: &dyn Store) {
+    let lock = lock(&here.data);
+    reports::lower_to_store(here, store);
+    drop(lock);
 }
 
 /// Brings the switches of reports to what the store says now, after a command changed them.
@@ -521,7 +569,26 @@ pub fn problems(file: &SettingsFile) -> Vec<String> {
     lines
 }
 
-/// Where it is now, for `pacer config path`.
-pub fn path() -> Result<PathBuf, crate::Failure> {
-    Ok(locations()?.settings)
+/// Where it is now, for `pacer config path`: where a daemon answers, the one it keeps, with a
+/// sentence where this shell would name another.
+pub fn path() -> Result<(String, Option<String>), crate::Failure> {
+    let here = locations()?;
+    Ok(match pacer_client::settings_file(&here.data) {
+        Some(theirs) => {
+            let warning = elsewhere(&here.settings, &theirs.path);
+            (theirs.path, warning)
+        }
+        None => (here.settings.display().to_string(), None),
+    })
+}
+
+/// Where the daemon keeps another file than the one this shell would.
+fn elsewhere(here: &Path, theirs: &str) -> Option<String> {
+    let here = here.display().to_string();
+    (here != theirs).then(|| {
+        format!(
+            "The daemon keeps this one, as it was started with other variables than this shell \
+             has, which would name {here}."
+        )
+    })
 }

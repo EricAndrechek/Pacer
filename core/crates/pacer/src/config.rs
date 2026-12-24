@@ -5,6 +5,7 @@ pub mod port;
 
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::io::{self, Write as _};
 use std::sync::Arc;
 
 use lexopt::prelude::{Long, Short, Value as Word, ValueExt};
@@ -15,10 +16,10 @@ use pacer_platform_native::SystemClock;
 use serde_json::{Map, Value};
 
 use crate::args::misused;
-use crate::open::Pacer;
+use crate::open::{Pacer, locations};
 use crate::projects::{known, one_called, with_projects};
 use crate::usage::plain;
-use crate::{Failure, settings_file};
+use crate::{Failure, reports, settings_file};
 use port::Token;
 
 const HELP: &str = "\
@@ -89,6 +90,8 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
             let port = all.settings.iter().find(|it| it.name == name);
             let port = port::port(&pacer, port.and_then(|it| it.value.as_ref()));
             let all = all.with_port(&port).with_file(file);
+            // In a Mac app that has not carried its own switches, nothing is sent yet.
+            let all = pacer_daemon::switches_as_done(all, is_carried());
             return Ok(if json {
                 to_json(&all) + "\n"
             } else {
@@ -96,10 +99,13 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
             });
         }
         Task::Path => {
-            let path = settings_file::path()?;
+            let (path, warning) = settings_file::path()?;
+            if let Some(warning) = warning {
+                let _ = writeln!(io::stderr(), "{}", plain(&warning));
+            }
             return Ok(match json {
                 true => to_json(&serde_json::json!({ "path": path })) + "\n",
-                false => format!("{}\n", plain(&path.display().to_string())),
+                false => format!("{}\n", plain(&path)),
             });
         }
         Task::Token(task) => return port::token(*task, json),
@@ -139,6 +145,12 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     })
 }
 
+/// Whether the switches of reports hold here yet: until a Mac app has carried its own,
+/// nothing is sent, and they are shown so.
+fn is_carried() -> bool {
+    locations().map_or(true, |here| reports::is_carried(&here))
+}
+
 /// A sentence of the API's, as one of a command's.
 fn wrong(why: &str) -> String {
     format!(
@@ -160,7 +172,8 @@ fn now(
             understood.map_err(|why| Failure::misused(wrong(&why)))?.0
         }
     };
-    let now = pacer.answers(|answers| answers.one_setting(&name))?;
+    let mut now = pacer.answers(|answers| answers.one_setting(&name))?;
+    pacer_daemon::switch_as_done(&mut now.setting, is_carried());
     Ok(match name {
         SettingName::ApiPort => {
             let port = port::port(pacer, now.setting.value.as_ref());

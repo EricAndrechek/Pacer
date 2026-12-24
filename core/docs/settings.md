@@ -291,7 +291,9 @@ accounts everywhere.
 
 The two switches of [reports](reports.md): crash reports and performance, and usage data. `true`
 or `false`, and one with any other value is off. **Where nothing was said** both are on, as decided,
-but in the Mac app, which sends nothing until it has said what its own are.
+in the Mac app too, and nobody who did not turn one finds it written as said. But the program in
+the app sends nothing until the app has carried each switch that was off in it before, and says
+both are off until then ([reports.md](reports.md#in-the-mac-app)).
 
 Everywhere, as it is the person's choice whom they tell what: a no said on one computer holds on
 the next one, and on the one that is set up anew. A process started with `PACER_TELEMETRY=off` or
@@ -328,7 +330,8 @@ what it is about, quoted: `project.color/git:github.com/acme/app` is
 `[project.color."git:github.com/acme/app"]`. A value with fields is that table, and a value that is
 only yes or no is the last key, as `crashes = false` under `[telemetry]`. Those of this computer
 alone are under `[computer."<its name>"]`, with the name Pacer gives it (on a Mac its Computer Name,
-elsewhere its host name).
+elsewhere its host name), and its `id`: the id of the computer's store, as `/` says it (`store`).
+That id, and not the name, makes the table that computer's.
 
 ```toml
 # Pacer's settings. What is set anywhere, as in the app or with `pacer config`, is written
@@ -352,10 +355,16 @@ chips = [
 [telemetry]
 usage = false
 
+[computer."Acme laptop"]
+id = "w1"
+
 [computer."Acme laptop".api.port]
 address = "127.0.0.1"
 on = true
 port = 7223
+
+[computer."Globex desk"]
+id = "w2"
 
 [computer."Globex desk".desktop.folders]
 folders = ["/w/Claude-Globex"]
@@ -377,10 +386,18 @@ file and comes back out as it was (a test does that).
   (`settings-file.json` in its folder) and compares.
 - **A line that is taken out takes the setting back,** from a file that can be read, as
   `pacer config unset` would. A Pacer that never saw the line takes nothing back: it writes the
-  file again with what it has.
-- **Each computer reads and writes its own table** under `[computer]`, and leaves the others as they
-  are. When a computer is renamed, its table goes with it if there is none of the new name yet. If
-  there is one, that one holds from then on, and the old one stays for you to take out.
+  file again with what it has. Only of the file it saw can a line have been taken out: one that a
+  link leads to now and did not before, or one on another disk, is another file, as somebody's
+  dotfiles from another computer are. What is in it is taken in, and nothing is taken back.
+- **A file without this computer's table takes none of its settings back,** as one that came from
+  another computer has none: the table is written there again. A line taken out of the table takes
+  that one back.
+- **Each computer reads and writes its own table** under `[computer]`, the one with its id, and
+  leaves the others as they are, whatever they are called. A table of the computer's name without an
+  id, as one you wrote, it takes as its own once and writes its id into. Where another computer's
+  table has the name, as two laptops both called "MacBook Pro" can, its own is called
+  `"<its name> (<id>)"`. When a computer is renamed, as macOS does with "… (2)", its table goes with
+  it if there is none of the new name yet; if there is one, its own keeps the old name.
 
 ### What can never take your settings
 
@@ -392,7 +409,8 @@ can lose one:
   and is left as it is until it can be read. `pacer config` and `/v1/settings` say on which line.
 - **A line that cannot be used,** as a value that breaks a rule above, a name this Pacer does not
   know, or one of this computer at the top of the file, is said by its line and left as it is. The
-  rest of the file holds, and so does what the store had of that setting.
+  rest of the file holds, and so does what the store had of that setting, also when it was in its
+  own place before and was moved: it is not written there again while it is in the wrong one.
 - **One that Pacer cannot write,** as a read-only one that a tool such as Nix makes, is still read.
   What is changed elsewhere then holds but is not in the file, and `pacer config` says so.
 

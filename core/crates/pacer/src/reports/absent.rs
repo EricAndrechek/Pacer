@@ -52,7 +52,16 @@ pub fn has_switch_on(_here: &Locations) -> bool {
     false
 }
 
-pub fn turn_off(_here: &Locations) -> Result<(), Failure> {
+pub fn turn_off(_here: &Locations) -> Result<Option<String>, Failure> {
+    Ok(None)
+}
+
+/// Nothing waits for an app, as nothing is sent.
+pub fn is_carried(_here: &Locations) -> bool {
+    true
+}
+
+pub fn carry(_here: &Locations) -> io::Result<()> {
     Ok(())
 }
 
@@ -68,6 +77,8 @@ pub fn follow_store(
     _set: pacer_daemon::Set<'_>,
 ) {
 }
+
+pub fn lower_to_store(_here: &Locations, _store: &dyn pacer_ports::Store) {}
 
 /// What another build has left is not known here.
 pub fn forget(_here: &Locations) -> io::Result<bool> {

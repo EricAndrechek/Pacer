@@ -1,7 +1,7 @@
 //! What may be sent: the two switches, and the variables that go before them.
 //!
-//! The switches are a file of their own beside the store and not settings in it. A store
-//! that cannot be opened is one of the things to be told about, and a program that is
+//! The switches are settings, and a copy of them is a file of its own beside the store. A
+//! store that cannot be opened is one of the things to be told about, and a program that is
 //! falling over must not open a database to find out whether it may say so.
 
 use std::ffi::OsString;
@@ -14,6 +14,13 @@ use serde::{Deserialize, Serialize};
 use crate::file::write_whole;
 
 const FILE: &str = "switches.json";
+
+/// Beside the switches, in the Mac app: its first start of a build that keeps them in the
+/// settings has carried what its own were into them, or found that there was nothing to carry
+/// (`core/docs/reports.md`, "In the Mac app"). Until it is there the program in the app sends
+/// nothing, whatever the switches say: somebody may have said no to an older app, which only
+/// the app knows.
+const CARRIED: &str = "carried";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Consent {
@@ -30,14 +37,25 @@ impl Consent {
         crashes: false,
         usage: false,
     };
+    /// What holds where nobody has turned either, everywhere (decided): both are on.
+    pub const UNSAID: Self = Self::ALL;
 
     /// The switches, as they are now. Somebody may have turned one off, and that cannot be
-    /// read: then both are. `unsaid` is what holds until somebody has said anything.
-    pub fn read(folder: &Path, unsaid: Self) -> Self {
+    /// read: then both are. Where nobody has said anything, [`UNSAID`](Self::UNSAID).
+    pub fn read(folder: &Path) -> Self {
         match fs::read(folder.join(FILE)) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or(Self::NONE),
-            Err(error) if error.kind() == ErrorKind::NotFound => unsaid,
+            Err(error) if error.kind() == ErrorKind::NotFound => Self::UNSAID,
             Err(_) => Self::NONE,
+        }
+    }
+
+    /// What may be sent now. `waits_for_app`: this is the program in the Mac app, which sends
+    /// nothing at all until the app has carried its own switches ([`is_carried`]).
+    pub fn holding(folder: &Path, waits_for_app: bool) -> Self {
+        match waits_for_app && !is_carried(folder) {
+            true => Self::NONE,
+            false => Self::read(folder),
         }
     }
 
@@ -56,11 +74,25 @@ impl Consent {
     }
 }
 
+/// Whether the Mac app has carried its own switches into the settings here, or found none to
+/// carry. One that cannot be looked at has not, as then nothing is sent.
+pub fn is_carried(folder: &Path) -> bool {
+    fs::symlink_metadata(folder.join(CARRIED)).is_ok()
+}
+
+/// The Mac app has. Said again, it changes nothing.
+pub fn carry(folder: &Path) -> io::Result<()> {
+    match is_carried(folder) {
+        true => Ok(()),
+        false => write_whole(&folder.join(CARRIED), b""),
+    }
+}
+
 /// Takes away all that is in `folder`. Only where somebody has turned a switch off the file
 /// with the switches stays, or Pacer would tell again once it is set up again. Says whether
 /// it did.
 pub fn forget(folder: &Path) -> io::Result<bool> {
-    let is_no = Consent::read(folder, Consent::ALL) != Consent::ALL;
+    let is_no = Consent::read(folder) != Consent::ALL;
     let files = match fs::read_dir(folder) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
         files => files?,
@@ -103,9 +135,7 @@ mod tests {
     #[test]
     fn what_nobody_said_holds_until_somebody_does() {
         let folder = Folder::new();
-        for unsaid in [Consent::ALL, Consent::NONE] {
-            assert_eq!(Consent::read(&folder, unsaid), unsaid);
-        }
+        assert_eq!(Consent::read(&folder), Consent::ALL);
         assert!(Consent::is_unsaid(&folder));
         let one = Consent {
             crashes: true,
@@ -113,18 +143,35 @@ mod tests {
         };
         one.write(&folder).unwrap();
         assert!(!Consent::is_unsaid(&folder));
-        for unsaid in [Consent::ALL, Consent::NONE] {
-            assert_eq!(Consent::read(&folder, unsaid), one);
-        }
+        assert_eq!(Consent::read(&folder), one);
         // A file that says nothing may have said no.
         for broken in ["", "{", "{\"crashes\":true}", "{\"crashes\":1,\"usage\":1}"] {
             fs::write(folder.join(FILE), broken).unwrap();
-            let read = Consent::read(&folder, Consent::ALL);
-            assert_eq!(read, Consent::NONE, "{broken}");
+            assert_eq!(Consent::read(&folder), Consent::NONE, "{broken}");
         }
         fs::remove_file(folder.join(FILE)).unwrap();
         fs::create_dir(folder.join(FILE)).unwrap();
-        assert_eq!(Consent::read(&folder, Consent::ALL), Consent::NONE);
+        assert_eq!(Consent::read(&folder), Consent::NONE);
+    }
+
+    #[test]
+    fn in_the_app_nothing_holds_until_the_app_has_carried_its_own() {
+        let folder = Folder::new();
+        // Nobody said anything, which is on, but not before the app has carried its own.
+        assert_eq!(Consent::holding(&folder, true), Consent::NONE);
+        assert_eq!(Consent::holding(&folder, false), Consent::ALL);
+        let one = Consent {
+            crashes: true,
+            usage: false,
+        };
+        one.write(&folder).unwrap();
+        assert_eq!(Consent::holding(&folder, true), Consent::NONE);
+        assert!(!is_carried(&folder));
+        carry(&folder).unwrap();
+        carry(&folder).unwrap();
+        assert!(is_carried(&folder));
+        assert_eq!(Consent::holding(&folder, true), one);
+        assert_eq!(Consent::holding(&folder, false), one);
     }
 
     #[test]
@@ -146,7 +193,7 @@ mod tests {
         };
         fill(one);
         assert!(forget(&folder).unwrap());
-        assert_eq!(Consent::read(&folder, Consent::ALL), one);
+        assert_eq!(Consent::read(&folder), one);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
     }
 

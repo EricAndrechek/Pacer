@@ -45,8 +45,9 @@ pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
 pub use sessions::{Activity, Session, SessionRow, Sessions};
 pub use set_up::{
-    AllProjects, ApiToken, Budget, Collection, Collections, FileProblem, MaybeOne, OneSetting,
-    Pair, Project, SETTING, Setting, Settings, SettingsFile, TOKEN, setting_path,
+    AllProjects, ApiToken, Budget, CARRIED, Carried, Collection, Collections, FileProblem,
+    MaybeOne, OneSetting, Pair, Project, SETTING, Setting, Settings, SettingsFile, TOKEN,
+    setting_path,
 };
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
 pub use store::{Import, LeftOut, Reading, STORE, StoreNow, Transcripts};

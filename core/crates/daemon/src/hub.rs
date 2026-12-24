@@ -20,6 +20,7 @@ use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::Keep;
 use crate::online::LimitsOnline;
+use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
 
@@ -79,6 +80,8 @@ pub struct Hub {
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
+    /// What tells Pacer's makers, where there is that.
+    reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -182,6 +185,7 @@ impl Hub {
             told: Condvar::new(),
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
+            reports: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -307,6 +311,30 @@ impl Hub {
     /// Who knows what the store takes on the disk. Said once, before anybody asks.
     pub fn on_disk(&self, look: LookOnDisk) {
         let _ = self.on_disk.set(look);
+    }
+
+    /// What tells Pacer's makers, said once before anybody asks: without it, a switch that is
+    /// changed is heard of at the next look of the settings file.
+    pub fn reports_with(&self, reports: Box<dyn Reports>) {
+        let _ = self.reports.set(reports);
+    }
+
+    /// A switch was changed in the store.
+    pub(crate) fn reports_changed(&self) {
+        if let Some(reports) = self.reports.get() {
+            reports.changed();
+        }
+    }
+
+    /// Whether the switches hold yet. Without code that sends nothing waits for them.
+    pub(crate) fn reports_carried(&self) -> bool {
+        self.reports
+            .get()
+            .is_none_or(|reports| reports.is_carried())
+    }
+
+    pub(crate) fn reports_carry(&self) -> std::io::Result<()> {
+        self.reports.get().map_or(Ok(()), |reports| reports.carry())
     }
 
     /// Who says where limits will stand at their resets, made with what it calls once it has
@@ -587,8 +615,11 @@ impl Hub {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
             "/v1/settings" => {
                 let settings = self.in_turn(|answers| answers.settings());
-                let file = self.settings_file();
-                settings.map(|all| Reply::json(&all.with_port(&self.port()).with_file(file)))
+                let (file, is_carried) = (self.settings_file(), self.reports_carried());
+                settings.map(|all| {
+                    let all = all.with_port(&self.port()).with_file(file);
+                    Reply::json(&reports::switches_as_done(all, is_carried))
+                })
             }
             _ => self.in_turn(|answers| routes::reply(answers, target)),
         };
