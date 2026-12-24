@@ -160,6 +160,16 @@ impl Reach {
         self.ends = self.ends.into_iter().chain(ends).min();
         self.read = self.read.into_iter().chain(read).min();
     }
+
+    /// Of a batch, as far as `changes` stored anything of it as new or better. What was read
+    /// again and found as it was, as when a transcript is read from its start once more,
+    /// changes no day: told as news, it would have every day before worked out again.
+    fn if_stored(self, changes: &ChangeSet) -> Self {
+        match changes.added + changes.improved {
+            0 => Self::default(),
+            _ => self,
+        }
+    }
 }
 
 impl News {
@@ -335,7 +345,7 @@ impl Engine<'_> {
         for batch in work.pushed {
             let noted = note(&batch.facts, &mut named);
             let changes = ledger.apply(batch.clone(), self.rules)?;
-            fresh.news.add(&changes, noted.reach);
+            fresh.news.add(&changes, noted.reach.if_stored(&changes));
         }
         let mut requests = 0;
         let mut stored = Ok(());
@@ -364,7 +374,7 @@ impl Engine<'_> {
                     progress(Progress::Reading { requests, files });
                     match ledger.apply(batch, self.rules) {
                         Ok(changes) => {
-                            fresh.news.add(&changes, noted.reach);
+                            fresh.news.add(&changes, noted.reach.if_stored(&changes));
                             Ok(())
                         }
                         Err(error) => {
@@ -422,9 +432,14 @@ struct Noted {
 fn note(facts: &[Fact], named: &mut Named) -> Noted {
     let mut noted = Noted::default();
     for fact in facts {
-        if matches!(fact, Fact::Request(_) | Fact::Total(_)) {
-            noted.reach.add(Some(fact.at()), None, None);
-        }
+        // A total is counted where the work it covers began, which can be days before it was
+        // said (`UsageTotal::counted_at`): its day is the one that changed.
+        let used = match fact {
+            Fact::Request(request) => Some(request.at),
+            Fact::Total(total) => Some(total.counted_at().min(total.at)),
+            _ => None,
+        };
+        noted.reach.add(used, None, None);
         if let Fact::Limit(reading) = fact {
             noted.reach.add(None, reading.resets, Some(reading.at));
         }

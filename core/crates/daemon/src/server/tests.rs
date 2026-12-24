@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use pacer_api::About;
 use pacer_domain::{Switcher, UtcMs, WriterId, Zone};
-use pacer_ports::testing::{ManualClock, MemoryStore, SetForecasts};
+use pacer_ports::testing::{ManualClock, MemoryStore, SetForecasts, SetSpend};
 
 use super::*;
 use crate::hub::Parts;
@@ -61,6 +61,30 @@ fn hub() -> Arc<Hub> {
         switcher: Box::new(Switcher::default),
         say: Box::new(|_| {}),
     })
+}
+
+/// And of usage, once a forecast of today's spend is.
+#[test]
+fn whoever_follows_changes_hears_of_usage_once_a_spend_forecast_is_worked_out() {
+    let hub = hub();
+    let worked_out: Arc<Mutex<Option<Tell>>> = Arc::default();
+    let keep = Arc::clone(&worked_out);
+    hub.forecast_spend_with(|told| {
+        *keep.lock().unwrap() = Some(told);
+        Box::new(SetSpend::default())
+    });
+    let (send, told) = channel();
+    let follows = Arc::clone(&hub);
+    let following = thread::spawn(move || {
+        changes(&mut Told(send), &follows, "since=0", &|| true).unwrap();
+    });
+    let first = until(&told, "topics");
+    assert!(!first.contains("usage"), "{first}");
+    (worked_out.lock().unwrap().as_ref().unwrap())();
+    let next = until(&told, "usage");
+    assert!(next.contains(r#""topics":["usage"]"#), "{next}");
+    hub.stop();
+    following.join().unwrap();
 }
 
 #[test]

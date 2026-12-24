@@ -58,7 +58,13 @@ pub fn licences_in(text: &str) -> BTreeSet<&'static str> {
     let has = |words: &str| text.contains(words);
     let mut found = BTreeSet::new();
     let granted = has("permission is hereby granted, free of charge");
-    if granted && has("copyright notice and this permission notice shall be included") {
+    // Boost's grant begins as MIT's does.
+    let boost = has("boost software license") && has("version 1.0");
+    // "(including the next paragraph)" between the two halves is the X11 wording of MIT.
+    let kept = has("copyright notice and this permission notice") && has("shall be included");
+    if boost {
+        found.insert("BSL-1.0");
+    } else if granted && kept {
         found.insert("MIT");
     } else if granted {
         found.insert("MIT-0");
@@ -97,7 +103,22 @@ pub fn licences_in(text: &str) -> BTreeSet<&'static str> {
     if has("community data license agreement") && has("version 2.0") {
         found.insert("CDLA-Permissive-2.0");
     }
+    // Its own text cannot say which: "only" or "or later" is in what each file says of it.
+    if has("gnu general public license version 3, 29 june 2007") {
+        found.extend(["GPL-3.0-only", "GPL-3.0-or-later"]);
+    }
     found
+}
+
+/// The text of `id` in a REUSE `LICENSES` folder, where Slint's crates keep theirs.
+pub fn reuse(name: &str, dir: &Path, id: &str) -> Result<Option<String>, String> {
+    for extension in ["txt", "md"] {
+        let path = dir.join("LICENSES").join(format!("{id}.{extension}"));
+        if path.is_file() {
+            return read(name, &path).map(Some);
+        }
+    }
+    Ok(None)
 }
 
 /// Lower case, one space between words, straight quotes: for finding words, not for printing.
@@ -145,6 +166,14 @@ mod tests {
     }
 
     #[test]
+    fn mit_in_x11_words_and_boost_are_told_apart() {
+        let x11 = "Permission is hereby granted, free of charge, to any person.\n\nThe above copyright notice and this permission notice (including the next paragraph) shall be included in all copies.";
+        assert_eq!(licences_in(x11), BTreeSet::from(["MIT"]));
+        let boost = "Boost Software License - Version 1.0 - August 17th, 2003\n\nPermission is hereby granted, free of charge, to any person or organization";
+        assert_eq!(licences_in(boost), BTreeSet::from(["BSL-1.0"]));
+    }
+
+    #[test]
     fn a_file_with_several_licences_has_them_all() {
         let both = format!("{MIT}\n\nApache License\nVersion 2.0, January 2004");
         assert_eq!(licences_in(&both), BTreeSet::from(["Apache-2.0", "MIT"]));
@@ -164,6 +193,17 @@ mod tests {
     fn a_licence_in_a_comment_is_found() {
         let fee = "// Permission to use, copy, modify, and/or distribute this software for any\n// purpose with or without fee is hereby granted, provided that the above\n// copyright notice and this permission notice appear in all copies.";
         assert_eq!(licences_in(fee), BTreeSet::from(["ISC"]));
+    }
+
+    #[test]
+    fn the_gpl_is_found_and_the_lesser_one_is_not() {
+        let gpl = "GNU GENERAL PUBLIC LICENSE\n   Version 3, 29 June 2007\n\n Copyright (C) 2007";
+        assert_eq!(
+            licences_in(gpl),
+            BTreeSet::from(["GPL-3.0-only", "GPL-3.0-or-later"])
+        );
+        let lesser = "GNU LESSER GENERAL PUBLIC LICENSE\n   Version 3, 29 June 2007\n\nthe GNU General Public License";
+        assert!(licences_in(lesser).is_empty());
     }
 
     #[test]

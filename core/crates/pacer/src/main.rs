@@ -32,6 +32,7 @@ mod safe;
 mod sessions;
 mod setup;
 mod span;
+mod spend_forecast;
 mod update;
 mod usage;
 

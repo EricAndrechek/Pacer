@@ -9,7 +9,7 @@ on:
   # added one past this filter and main's next full run failed).
   push:
     branches: [main]
-    paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '!core/docs/gate.md', '.github/workflows/core.yml']
+    paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '!core/docs/gate.md', '.github/workflows/core.yml', '.github/workflows/window.yml']
   # The account's macOS runners take about one job at a time and a run is ~5
   # macOS jobs, so CI runs once per release candidate, not per feature (owner,
   # 2026-12-04): no `synchronize`-on-draft work, because every job below is
@@ -30,6 +30,7 @@ on:
       - '!core/testdata/**'
       - '!core/docs/gate.md'
       - '.github/workflows/core.yml'
+      - '.github/workflows/window.yml'
       - 'docs/**'
       - '!docs/research/ccusage-outputs/**'
       - 'AGENTS.md'

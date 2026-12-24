@@ -333,6 +333,9 @@ fn changes(
         if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {
             changes.topics.push(Changed::Accounts);
         }
+        if times.spend != told.spend && !changes.topics.contains(&Changed::Usage) {
+            changes.topics.push(Changed::Usage);
+        }
         told = times;
         if is_first || !changes.topics.is_empty() {
             line.write_all(short_frame("changes", &changes).as_bytes())?;

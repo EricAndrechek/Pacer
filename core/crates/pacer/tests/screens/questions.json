@@ -8,6 +8,8 @@
   "limits.json": "/v1/limits",
   "limit-cycles.json": "/v1/limits/cycles",
   "compared.json": "/v1/usage/compared",
+  "usage-forecast.json": "/v1/usage/forecast",
+  "usage-forecast-of-an-account.json": "/v1/usage/forecast?account=bbbb",
   "readings.json": "/v1/limits/readings?from=2026-10-15T19:00:00Z",
   "readings-of-a-window.json": "/v1/limits/readings?from=2026-10-15&account=bbbb&window=seven_day",
   "settings.json": "/v1/settings",

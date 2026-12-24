@@ -146,7 +146,7 @@ pub fn catching() -> Option<Catching> {
 }
 
 /// `work`, with what goes wrong in it caught.
-fn caught<T>(doing: Catching, work: impl FnOnce() -> T) -> thread::Result<T> {
+pub(crate) fn caught<T>(doing: Catching, work: impl FnOnce() -> T) -> thread::Result<T> {
     let before = CATCHING.replace(Some(doing));
     let caught = panic::catch_unwind(AssertUnwindSafe(work));
     CATCHING.set(before);
