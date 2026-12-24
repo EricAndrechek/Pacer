@@ -51,7 +51,7 @@ MISS_BAR = 0.05
 
 
 def surface_of(kind):
-    """The core's kind, as "five_hour (5 h)" or "weekly_scoped of Fable (7 d)", as 0.9's
+    """The core's kind, as "<window> (5 h)" or "weekly_scoped of Fable (7 d)", as 0.9's
     surface begins."""
     name = kind.rsplit(" (", 1)[0]
     if " of " in name:

@@ -98,9 +98,9 @@ chooser's mean miss measured on `pacer forecast-replay --split 2026-11-20` (wind
 | `kalman-trend` | 4.320 | 5.058 | 3.663 | 2.863 | 4.405 | 6.140 |
 
 Each made it miss more on 5-hour limits, and none made it miss less by more than a hundredth
-of a point anywhere, so none is in it. Of 1,056 five-hour moments the fits on their own
-missed 6.0 (`saturating`, at the 91% it answered at) to 11.4 points (`diurnal-rate`), against
-the chooser's 4.3. On per-model weekly limits after 2026-11-20, `saturating` (3.0) and
+of a point anywhere, so none is in it. At 1,056 moments of 5-hour limits the fits on their
+own missed 6.0 (`saturating`, at the 91% it answered at) to 11.4 points (`diurnal-rate`),
+against the chooser's 4.3. On per-model weekly limits after 2026-11-20, `saturating` (3.0) and
 `diurnal-rate` (3.8) missed less than the chooser's 5.9 at the moments they answered at,
 about half of them, and the chooser could not make use of it. The record after the core's
 `FROZEN` mark will say whether that holds.
