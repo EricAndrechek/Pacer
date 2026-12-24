@@ -15,7 +15,7 @@ use pacer_domain::{AccountLink, Fact, UtcMs, WriterId};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::{Locations, local_zone};
-use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
+use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, WriterRole};
 use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, Trouble};
@@ -339,8 +339,8 @@ type Links = (Revision, Vec<AccountLink>);
 
 /// The links as the store has them now: those that were `kept`, where nothing was written
 /// since they were read, which one small read tells. Only a write changes them, and no clock:
-/// [`Views::account_links`] gives all of them whatever their dates, and who asks leaves out
-/// those after the moment it asks about ([`Owners`]).
+/// [`pacer_ports::Views::account_links`] gives all of them whatever their dates, and who asks
+/// leaves out those after the moment it asks about ([`Owners`]).
 ///
 /// They were kept for the questions of one moment, a second. One verdict asks several, and on
 /// a busy machine more than a second passes between two of them: each then read every link
