@@ -400,7 +400,7 @@ impl Made {
                             links.push(Fact::Account(link));
                         }
                         Fact::Limit(mut reading) => {
-                            shaped(&mut reading, n, at);
+                            shaped(&mut reading, n, at, end);
                             reading.writer = writer.clone();
                             reading.account = Some(id.clone());
                             reading.session = Some(session.clone());
@@ -478,13 +478,19 @@ struct Planned {
 }
 
 /// How full a limit of account `n` is at `at`, and when it resets: it fills through each window
-/// and starts again when the window does.
-fn shaped(reading: &mut LimitReading, n: usize, at: i64) {
+/// and starts again when the window does. The windows are laid out from `end`, where the
+/// history ends and the clock stands, so that it is always 10% through each: windows on the
+/// calendar (a week begins at the epoch's Thursday) hold more of the readings the later in
+/// the day or the week a run is, and what an answer cost then changed with the hour
+/// (`/v1/limits` 5,240 steps in the morning, 5,681 in the evening of 2026-12-24).
+fn shaped(reading: &mut LimitReading, n: usize, at: i64, end: i64) {
     let length = reading.length_ms.unwrap();
+    let origin = end - length / 10;
+    let at_in = at - origin;
     let account = n as f64;
     let (cycle, through) = (
-        at.div_euclid(length),
-        at.rem_euclid(length) as f64 / length as f64,
+        at_in.div_euclid(length),
+        at_in.rem_euclid(length) as f64 / length as f64,
     );
     let fraction = match (&reading.kind, reading.scope_of.is_some()) {
         (WindowKind::Rolling, _) => through * (0.6 + 0.08 * account),
@@ -493,7 +499,7 @@ fn shaped(reading: &mut LimitReading, n: usize, at: i64) {
     };
     reading.at = UtcMs(at);
     reading.amount.fraction = Some((fraction.min(1.0) * 100.0).round() / 100.0);
-    reading.resets = Some(UtcMs((cycle + 1) * length));
+    reading.resets = Some(UtcMs(origin + (cycle + 1) * length));
 }
 
 /// What the program takes prices by, with no list of prices from a server: the same as the
@@ -615,7 +621,7 @@ fn message_of(made: &Made, writer: &WriterId, n: usize) -> Vec<Fact> {
             Fact::Account(link)
         }
         Fact::Limit(mut reading) => {
-            shaped(&mut reading, n, at);
+            shaped(&mut reading, n, at, made.end);
             reading.writer = writer.clone();
             reading.account = Some(id.clone());
             reading.session = Some(session.clone());
@@ -858,6 +864,24 @@ impl Engine {
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
         daemon.wait_until_up_to_date();
+        // The folders of the history are looked at after the transcripts, a few at a time
+        // between the commands, and each that is not on this machine is stored as gone. On a
+        // quick machine that is over at once; on a runner with other tests beside it (a Mac's)
+        // it came into the middle of a window that a test counted, and changed the store, so
+        // that an answer asked again was worked out anew (2026-12-24, Core (macOS)).
+        // Which takes minutes on a runner with two cores, so this waits longer than `wait_for`.
+        let start = Instant::now();
+        loop {
+            let left = daemon.json("/")["foldersLeft"].clone();
+            if left == 0 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(300),
+                "{left} folders still not looked at"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         let mut engine = Self {
             home,
             daemon,
@@ -878,11 +902,24 @@ impl Engine {
     /// What answering `path` cost, in the threads that answer. Nothing else is asked meanwhile,
     /// and the daemon has nothing to take in.
     fn ask(&mut self, path: &str) -> Counts {
+        // What the daemon wrote since the last ask changes the store, and so what an answer
+        // kept for it is worth: said, so that a run that fails says why.
+        let (before, _) = Counts::read(&self.counts, self.read, |_| true).unwrap();
+        let writes: Vec<_> = before.each.keys().filter(|sql| is_write(sql)).collect();
+        println!("cost: before {path}: written meanwhile with {writes:?}");
         self.since(|_| true);
         self.daemon.get(path);
         self.since(|thread| thread == pacer_daemon::GUEST)
     }
 }
+
+/// What `/v1/limits` costs when it works the limits out anew, as it does when no other route
+/// has within a second (`LimitsReuse`): 417 statements and 21,179 steps, where 168 and
+/// 6,578 when they were still kept (the store's windows are 10% through at every hour, `shaped`).
+const LIMITS_WORKED_OUT: Budget = Budget {
+    statements: 440,
+    steps: 22_500,
+};
 
 /// What the routes that are asked most may cost the first time, in this order, and asked again
 /// at once, when what was kept can serve. The routes of all time are the dearest there are.
@@ -922,9 +959,10 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
     (
         "/v1/limits",
+        // Where they were still kept (see `LIMITS_WORKED_OUT`): 168 statements, 6,578 steps.
         Budget {
             statements: 320,
-            steps: 5_500,
+            steps: 6_900,
         },
         Budget {
             statements: 320,
@@ -944,30 +982,103 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
 ];
 
+/// Whether an answer is worked out anew when asked: the limits' window slides, so the daemon
+/// reuses them for `AS_THEY_WERE_MS` (1000 ms, `keep.rs`) only, and the accounts and the
+/// snapshot ask the same limits (`answers/accounts.rs`, `answers.rs`), so the three share one
+/// reuse that began when whichever of them last found it lapsed. Usage is kept by what was
+/// written, not by the time.
+struct LimitsReuse {
+    /// When the ask that last worked the limits out began.
+    worked_out: Option<Instant>,
+}
+
+impl LimitsReuse {
+    /// How long before the end of its reuse an ask is still taken to be inside it: the daemon
+    /// reads its clock a little after the test did.
+    const MARGIN: Duration = Duration::from_millis(250);
+    const REUSED_FOR: Duration = Duration::from_millis(1000);
+
+    fn uses(path: &str) -> bool {
+        matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
+    }
+
+    /// An ask of `path` beginning now: how long since the limits were worked out, when it is
+    /// still inside the reuse, and otherwise it works them out and starts the reuse anew.
+    fn ask(&mut self, path: &str) -> Option<Duration> {
+        if !Self::uses(path) {
+            return None;
+        }
+        let now = Instant::now();
+        match self.worked_out {
+            Some(then) if now - then + Self::MARGIN < Self::REUSED_FOR => Some(now - then),
+            _ => {
+                self.worked_out = Some(now);
+                None
+            }
+        }
+    }
+}
+
 #[test]
 fn what_an_answer_costs() {
     let mut engine = Engine::start(HEAVY);
     within("/: statements", engine.ask("/").statements, 0, String::new);
-    for (time, kept) in ["first", "again"].into_iter().zip([false, true]) {
-        for (path, first, again) in ASKED {
-            let budget = if kept { again } else { first };
-            let counts = engine.ask(path);
-            // Nothing counted: the threads that answer have another name now than `GUEST`.
-            assert!(kept || counts.statements > 0, "{path}: nothing counted");
-            let why = || counts.dearest(4);
-            within(
-                &format!("{path}, {time}: statements"),
-                counts.statements,
-                budget.statements,
-                why,
-            );
-            within(
-                &format!("{path}, {time}: steps"),
-                counts.all.steps,
-                budget.steps,
-                why,
-            );
-        }
+    // Each route is asked again right after its own first ask, so that what is kept is asked
+    // within milliseconds and not after the other routes, which on a loaded runner took more
+    // than a second (2026-12-24, Core (macOS)). Where what is kept has lapsed by the time of
+    // an ask, the ask is judged as a first one and not failed on the reuse budget.
+    let mut limits = LimitsReuse { worked_out: None };
+    for (path, first, again) in ASKED {
+        let first = match (limits.ask(path), path) {
+            (None, "/v1/limits") => LIMITS_WORKED_OUT,
+            _ => first,
+        };
+        let counts = engine.ask(path);
+        // Nothing counted: the threads that answer have another name now than `GUEST`.
+        assert!(counts.statements > 0, "{path}: nothing counted");
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, first: statements"),
+            counts.statements,
+            first.statements,
+            why,
+        );
+        within(
+            &format!("{path}, first: steps"),
+            counts.all.steps,
+            first.steps,
+            why,
+        );
+
+        let inside = limits.ask(path);
+        let (budget, time) = if LimitsReuse::uses(path) && inside.is_none() {
+            println!("cost: {path}, again: past its reuse, judged as a first ask");
+            (first, "first")
+        } else {
+            if let Some(since) = inside {
+                println!(
+                    "cost: {path}, again: {} ms after the limits were worked out",
+                    since.as_millis()
+                );
+            } else {
+                println!("cost: {path}, again: kept by what was written, not by the time");
+            }
+            (again, "again")
+        };
+        let counts = engine.ask(path);
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, {time}: statements"),
+            counts.statements,
+            budget.statements,
+            why,
+        );
+        within(
+            &format!("{path}, {time}: steps"),
+            counts.all.steps,
+            budget.steps,
+            why,
+        );
     }
 }
 
@@ -1936,4 +2047,12 @@ fn files_opened_for_an_answer() {
             );
         }
     }
+}
+
+/// Whether a statement changes the store.
+fn is_write(sql: &str) -> bool {
+    let sql = sql.trim_start().to_ascii_uppercase();
+    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+        .iter()
+        .any(|word| sql.starts_with(word))
 }
