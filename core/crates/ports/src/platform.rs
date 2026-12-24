@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use pacer_domain::settings::SettingName;
 use pacer_domain::{LoginId, MachineObservation, ProviderId, UtcMs, WriterId};
+use zeroize::Zeroize;
 
 use crate::failed;
 
@@ -54,7 +55,8 @@ pub trait Host: Send + Sync {
 
 /// A token or password. It can be used and not much else: it has no text form,
 /// cannot be copied and cannot be written into a record, so it cannot reach a
-/// log, a fact or a message by accident.
+/// log, a fact or a message by accident. Its bytes are overwritten with zeros when
+/// it is dropped, so the memory it leaves does not hold it.
 ///
 /// ```
 /// assert_eq!(pacer_ports::Secret::new("x".into()).expose(), "x");
@@ -74,13 +76,26 @@ pub trait Host: Send + Sync {
 pub struct Secret(Box<str>);
 
 impl Secret {
-    pub fn new(secret: String) -> Self {
-        Self(secret.into_boxed_str())
+    pub fn new(mut secret: String) -> Self {
+        // A box is as long as what is in it: one made from a longer buffer would be moved
+        // there, and leave the bytes where they were. So they are copied, and wiped there.
+        if secret.len() == secret.capacity() {
+            return Self(secret.into_boxed_str());
+        }
+        let exact = Box::from(secret.as_str());
+        secret.zeroize();
+        Self(exact)
     }
 
     /// For the one call that sends it where it belongs.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 

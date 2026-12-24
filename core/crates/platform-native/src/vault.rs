@@ -67,7 +67,8 @@ impl Vault for InFile {
                 code: None,
             });
         }
-        let mut text = String::new();
+        // As long as the file, so that it does not grow, and leave copies where it was.
+        let mut text = String::with_capacity(usize::try_from(about.len()).unwrap_or(0));
         let file = File::open(&self.path).map_err(failed)?;
         file.take(LONGEST)
             .read_to_string(&mut text)
@@ -221,9 +222,10 @@ mod mac {
         fn earlier_desktop_key(&self) -> Option<Secret> {
             let options = PasswordOptions::new_generic_password(EARLIER_KEY, EARLIER_ACCOUNT);
             let found = quietly(|| generic_password(options)).ok()?;
-            let text = String::from_utf8(found).ok()?;
-            let text = text.trim_end_matches(['\n', '\r']);
-            (!text.is_empty()).then(|| Secret::new(text.to_owned()))
+            let mut text = String::from_utf8(found).ok()?;
+            text.truncate(text.trim_end_matches(['\n', '\r']).len());
+            // Copied into a box of its length, and wiped where it was.
+            (!text.is_empty()).then(|| Secret::new(text))
         }
     }
 

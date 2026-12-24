@@ -113,8 +113,14 @@ fn what_was_kept_of_desktop_is_asked_with_only_while_somebody_allows_it() {
         !asked.iter().any(|(_, token)| is_desktops(token)),
         "{asked:?}"
     );
+    // Listed, so that somebody can take them away, and not asked with.
     let rows = world.asking.tokens(world.now());
-    assert!(!rows.iter().any(|row| row.source == Source::Desktop));
+    let desktop: Vec<_> = rows
+        .iter()
+        .filter(|row| row.source == Source::Desktop)
+        .collect();
+    assert_eq!(desktop.len(), 2);
+    assert!(desktop.iter().all(|row| row.is_kept && row.next.is_none()));
     assert!(vault(&world).contains(DESKTOP));
     // On again: they still work, so nobody is asked for Desktop's key.
     world.desktop = keychain;
@@ -515,4 +521,139 @@ fn a_vault_that_cannot_be_opened_is_not_written_and_asks_nobody() {
     assert_eq!(world.vault.as_ref().unwrap().asked(), ["open", "keep"]);
     // Nothing lost: what was there, and what came meanwhile.
     assert!(vault(&world).contains(ADDED) && vault(&world).contains(TOKEN));
+}
+
+/// What a daemon keeps, written as this version writes it.
+fn kept_by_hand(world: &World, token: &str) {
+    let text = format!(r#"{{"tokens":[{{"token":"{token}","source":"added","added":{NOW}}}]}}"#);
+    world.vault.as_ref().unwrap().put(Some(&text));
+}
+
+#[test]
+fn what_pacer_keeps_is_listed_and_taken_away_while_limits_are_off_and_nobody_is_asked() {
+    let mut world = with_desktop(NOW + 300 * 24 * HOUR);
+    kept_by_hand(&world, ADDED);
+    world.server.is_of(ADDED, "acme");
+    world.is_online = false;
+    world.run(10 * MINUTE);
+    let rows = world.asking.tokens(world.now());
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|row| (row.source, row.is_kept, row.is_removable))
+        .collect();
+    assert_eq!(seen, [(Source::Added, true, true)]);
+    let id = rows[0].id.clone();
+    let mut round = Round::default();
+    let held = world.vault.as_ref().map(|vault| vault as &dyn Vault);
+    let removed = world.asking.remove(&id, held, world.now(), &mut round);
+    assert_eq!(removed, Removed::Removed(id));
+    assert!(!vault(&world).contains(ADDED), "{}", vault(&world));
+    world.run(10 * MINUTE);
+    assert!(world.asking.tokens(world.now()).is_empty());
+    assert!(world.server.asked().is_empty());
+    assert!(desktop_asked(&world).is_empty());
+    is_clean(&world);
+}
+
+#[test]
+fn a_token_taken_away_stays_away_when_desktop_writes_its_logins_again_a_month_later() {
+    let mut world = with_desktop(NOW + 300 * 24 * HOUR);
+    world.run(10 * MINUTE);
+    assert_eq!(desktop_asked(&world), ["find", "read"]);
+    let rows = world.asking.tokens(world.now());
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let held = world.vault.as_ref().map(|vault| vault as &dyn Vault);
+        let mut round = Round::default();
+        let removed = world.asking.remove(&row.id, held, world.now(), &mut round);
+        assert_eq!(removed, Removed::Removed(row.id.clone()));
+    }
+    assert!(!vault(&world).contains("MARKER"), "{}", vault(&world));
+    // Over a month later, with Claude Code's login asked with meanwhile, as on any day.
+    world.clock.set(UtcMs(NOW + 31 * 24 * HOUR));
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, "");
+    world.run(MINUTE);
+    install(
+        &world.home,
+        "Claude",
+        &cache(NOW + 301 * 24 * HOUR),
+        PASSWORD,
+    );
+    let asked = world.run(20 * MINUTE);
+    assert_eq!(desktop_asked(&world), ["find", "read"]);
+    assert!(asked.iter().all(|(_, token)| token == TOKEN), "{asked:?}");
+    let kept = vault(&world);
+    assert!(
+        !kept.contains(DESKTOP) && !kept.contains(DESKTOP_CLI),
+        "{kept}"
+    );
+    let rows = world.asking.tokens(world.now());
+    assert!(rows.iter().all(|row| row.source != Source::Desktop));
+}
+
+/// A login of the Mac app's before 0.10 that does not say where it came from.
+const IMPORTED: &str = "sk-ant-oat01-MARKER-imported-ddddddddddddddddddddddddddddddddddddd";
+
+#[test]
+fn what_the_mac_app_kept_without_saying_whose_is_asked_with_only_while_the_keychain_may_be() {
+    let mut world = World::with_keychain();
+    world.vault = Some(MemoryVault::default());
+    let held = format!(r#"{{"accessToken":"{IMPORTED}"}}"#);
+    let pool = format!(r#"[{{"credential":{{"accessToken":"{ADDED}"}},"source":"held"}}]"#);
+    world.vault.as_ref().unwrap().left(&[&held, &pool]);
+    world.server.is_of(IMPORTED, "acme");
+    world.server.is_of(ADDED, "acme");
+    world.may_look = false;
+    assert!(world.run(30 * MINUTE).is_empty());
+    let rows = world.asking.tokens(world.now());
+    let seen: Vec<_> = rows
+        .iter()
+        .map(|row| (row.source.word(), row.next.is_none(), row.is_removable))
+        .collect();
+    assert_eq!(seen, [("imported", true, true), ("imported", true, true)]);
+    // Claude Desktop's may be read: that is not the keychain's login.
+    world.desktop = Some(MemoryKeychain::new(world.home.file("desktop-db", "")));
+    assert!(world.run(30 * MINUTE).is_empty());
+    world.may_look = true;
+    let asked = world.run(10 * MINUTE);
+    for token in [IMPORTED, ADDED] {
+        assert!(asked.iter().any(|(_, it)| it == token), "{asked:?}");
+    }
+    is_clean(&world);
+}
+
+#[test]
+fn a_token_of_a_kind_that_a_later_version_keeps_is_listed_never_asked_with_and_can_go() {
+    let mut world = World::with_vault();
+    let later = format!(
+        r#"{{"tokens":[{{"token":"{ADDED}","source":"codex","added":{NOW},"scope":"later"}}]}}"#
+    );
+    world.vault.as_ref().unwrap().put(Some(&later));
+    world.server.is_of(ADDED, "acme");
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, "");
+    let asked = world.run(20 * MINUTE);
+    assert!(asked.iter().all(|(_, token)| token == TOKEN), "{asked:?}");
+    // Written again with Claude Code's beside it, and as it was.
+    let kept: serde_json::Value = serde_json::from_str(&vault(&world)).unwrap();
+    let entries = kept["tokens"].as_array().unwrap();
+    let theirs: serde_json::Value = serde_json::from_str(&later).unwrap();
+    assert!(entries.contains(&theirs["tokens"][0]), "{kept}");
+    assert_eq!(entries.len(), 2, "{kept}");
+    let rows = world.asking.tokens(world.now());
+    let unknown: Vec<_> = rows
+        .iter()
+        .filter(|row| row.source.word() == "unknown")
+        .collect();
+    assert_eq!(unknown.len(), 1);
+    assert!(unknown[0].is_removable && unknown[0].is_kept && unknown[0].next.is_none());
+    let id = unknown[0].id.clone();
+    let held = world.vault.as_ref().map(|vault| vault as &dyn Vault);
+    let removed = world
+        .asking
+        .remove(&id, held, world.now(), &mut Round::default());
+    assert_eq!(removed, Removed::Removed(id));
+    assert!(!vault(&world).contains(ADDED), "{}", vault(&world));
+    is_clean(&world);
 }

@@ -430,3 +430,37 @@ fn nothing_is_said_of_a_keychain_where_there_is_none() {
     }
     assert_eq!(home.run("online keychain on").status.code(), Some(1));
 }
+
+/// One that Pacer kept while limits were on, and still keeps: somebody must be able to see it
+/// and take it away without turning them on, which could ask with it.
+#[test]
+fn a_kept_token_is_listed_and_taken_away_while_limits_are_off_and_nobody_is_asked() {
+    let home = Home::new();
+    assert!(home.text("online limits off").starts_with("Limits: off.\n"));
+    let file = home.data().join("tokens.json");
+    let kept = format!(r#"{{"tokens":[{{"token":"{MARKER}","source":"added","added":1}}]}}"#);
+    fs::write(&file, kept).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let (address, guests) = proxy();
+    let mut daemon = start(&home, &address);
+    let tokens = || daemon.json("/v1/tokens")["tokens"].clone();
+    common::wait_for("the kept token", || {
+        tokens().as_array().is_some_and(|it| it.len() == 1)
+    });
+    let token = &tokens()[0];
+    assert_eq!(token["source"], "added");
+    assert_eq!(token["isKept"], true);
+    assert_eq!(token["isRemovable"], true);
+    assert!(token["nextAskAt"].is_null(), "{token}");
+    let fingerprint = token["fingerprint"].as_str().unwrap().to_owned();
+    let said = home.text(&format!("tokens remove {fingerprint}"));
+    assert!(said.contains("taken away"), "{said}");
+    let left = fs::read_to_string(&file).unwrap();
+    assert!(is_clean(left.as_bytes()), "{left}");
+    assert_eq!(tokens(), serde_json::json!([]));
+    assert!(guests.recv_timeout(Duration::from_secs(1)).is_err());
+    daemon.process.kill().unwrap();
+    daemon.process.wait().unwrap();
+    let log = daemon.log();
+    assert!(is_clean(log.as_bytes()), "{log}");
+}

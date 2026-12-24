@@ -20,8 +20,11 @@ Read from files, a Mac's keychain and Claude Desktop, or added by hand, and **ne
 changed or shown**. Renewing one would sign Claude Code out. Pacer keeps a copy of each token
 that it asks with, where only you can read it ([below](#the-tokens-pacer-keeps)), and of no
 token that renews a login. In memory a token is in a type that cannot be printed, copied or
-serialized (`Secret`), and it goes to `api.anthropic.com` and nowhere else: no redirect is
-followed with it.
+serialized (`Secret`), whose bytes are overwritten with zeros as it goes (`zeroize`), and it
+goes to `api.anthropic.com` and nowhere else: no redirect is followed with it. So are the text
+of the tokens Pacer keeps as it is read and written, Claude Desktop's decrypted logins and the
+key made for them, and the body that brought one to `POST /v1/tokens`. Not the copies that a
+library makes on the way (TLS, HTTP, reading JSON).
 
 | Where | Read |
 | --- | --- |
@@ -161,8 +164,9 @@ Else one question for all of its folders, and the daemon waits 90 seconds for an
   of it (salt `saltysalt`, 1003 rounds, 16 bytes), and opens each entry with AES-128-CBC (an IV of
   16 spaces, PKCS#7) after its `v10`: the RustCrypto crates `pbkdf2`, `sha1`, `aes` and `cbc`.
 - Only logins with the scope `user:profile` are kept: the others are for requests only.
-- **While it is off,** what Pacer kept of Desktop's is not asked with, and not listed. It stays
-  kept, so turning it on again asks for the key only once those stop working.
+- **While it is off,** what Pacer kept of Desktop's is not asked with. It stays kept, so turning
+  it on again asks for the key only once those stop working, and listed without a next question,
+  so that it can be taken away.
 
 On Linux and Windows nothing of Desktop's is read yet ([later](later.md)).
 
@@ -203,7 +207,11 @@ the item is left, and setup says where it is.
 and `….oauth.held`). The daemon reads them once, while it keeps nothing itself, in the same way:
 where the keychain would have to ask, they are left where they are. Of each it takes the token,
 when it ends and the plan; its Desktop tokens are asked with while `online.desktop` is on, and
-count for every folder of Desktop's, as nobody knows which they came from.
+count for every folder of Desktop's, as nobody knows which they came from. One that does not
+say where it came from (a copy of an earlier login, `held`, or the one alone in `….oauth.held`)
+is `imported`: Claude Code's item in the keychain or Claude Desktop's, nobody can say, and where
+nobody knows privacy wins. It is asked with only while `online.keychain` is on, the stricter of
+the two as the app kept them.
 
 **A kept token goes** when it ends, when the server does not accept it any more (401, without a
 word in the log, as an earlier login of Claude Code's ends so; one line for a token that somebody
@@ -211,10 +219,27 @@ added, with its fingerprint), or when somebody takes it away (`pacer tokens remo
 once, also while limits are off). Claude Code's own and
 claude-swap's are not taken away by Pacer: a copy goes when it is over.
 
+**A removal stands while the token could still be good,** in `limits-asked.json` by its
+fingerprint, so that it does not come back from where it was found: until the token ends and a
+day more, as clocks differ; for a year and a month where it does not say when (one from `claude
+setup-token` lasts a year); and for good for one of Claude Desktop's, which renews its logins
+without end and is read again whenever they change. The rest of that file forgets a token a
+month after it was last asked with, which let Desktop's come back. `pacer tokens add` takes it
+back.
+
 **What is shown** (`pacer tokens`, `/v1/tokens`) is each token by its fingerprint, twelve hex
 digits of its SHA-256, as `limits-asked.json` names it, with the account it answered for, its
 plan, where it is from, what came of the last question with it and when it is asked with next.
-Never the token itself.
+Never the token itself. Each that Pacer keeps is there, also one that is not asked with now,
+without a next question: while limits are off, while its place may not be read
+(`online.desktop`, `online.keychain`), or one of a later version's. Listing them and taking one
+away open what Pacer keeps whatever limits say, and never ask anybody: neither Anthropic nor
+the keychain for Desktop's key.
+
+**What a later version keeps** is written again as it was: an entry from a place that this
+version does not know (listed as `unknown`, never asked with, and taken away like any other),
+and whatever a later version wrote beside what this one knows. Going back a version and on
+again loses no token.
 
 **Adding one** (`pacer tokens add`, or `POST /v1/tokens` at the socket) asks the server once
 with it, at once. It is kept only if that answered for an account. One from `claude setup-token`
@@ -224,6 +249,16 @@ here too, however often it is added, and also after a restart or once it was tak
 daemon goes by `limits-asked.json` as well. The token comes from the input and never from the
 command line, which every program on this computer can see and the shell keeps. Typed at a
 terminal it is not shown (its echo is off until the end of the line).
+
+### Known limits
+
+- **A new login of Claude Desktop's shares a turn until it answers.** A token that has not
+  answered for any account yet takes turns with those from the same place, as Desktop keeps two
+  tokens of each login: with the account that Desktop's others answered for. Where Desktop is
+  signed in to another account too (another of its folders, or after signing in anew), that
+  account's token shares the first one's turns until it answers once, so its first reading can
+  come a few minutes later than on its own. The answer says whose it is: no reading is put to
+  the wrong account, and from then on it takes turns with its own.
 
 ## How often
 

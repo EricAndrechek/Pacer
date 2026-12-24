@@ -845,6 +845,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -887,6 +888,7 @@ dependencies = [
  "pacer-ports",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -974,6 +976,7 @@ dependencies = [
  "pacer-domain",
  "proptest",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -1012,6 +1015,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]

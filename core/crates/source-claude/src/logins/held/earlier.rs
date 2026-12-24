@@ -15,7 +15,7 @@ const SWIFT_EPOCH_S: f64 = 978_307_200.0;
 /// Those in `text` that may still ask. Nothing of what is wrong with it is said: it has
 /// tokens in it.
 pub fn read(text: &str, now: UtcMs) -> Vec<Held> {
-    let Ok(value) = serde_json::from_str::<Value>(text) else {
+    let Ok(mut value) = serde_json::from_str::<Value>(text) else {
         return vec![];
     };
     let all: Vec<(&Value, Option<&str>)> = match &value {
@@ -26,9 +26,13 @@ pub fn read(text: &str, now: UtcMs) -> Vec<Held> {
         one @ Value::Object(_) => vec![(one, None)],
         _ => vec![],
     };
-    all.into_iter()
+    let held = all
+        .into_iter()
         .filter_map(|(credential, source)| one(credential, source, now))
-        .collect()
+        .collect();
+    // The tokens that renew logins are in it too.
+    super::wipe(&mut value);
+    held
 }
 
 fn one(credential: &Value, source: Option<&str>, now: UtcMs) -> Option<Held> {
@@ -49,7 +53,9 @@ fn one(credential: &Value, source: Option<&str>, now: UtcMs) -> Option<Held> {
         Some("parked") => Source::ClaudeSwap,
         Some("override") => Source::Added,
         Some("keychain") => Source::Keychain,
-        _ => Source::ClaudeCode,
+        // A copy of an earlier login ("held"), the one alone, or a word of a later app: Claude
+        // Code's item in the keychain or Claude Desktop's, and nobody can say which.
+        _ => Source::Imported,
     };
     Some(Held {
         login: std::sync::Arc::new(Login {
@@ -70,5 +76,6 @@ fn one(credential: &Value, source: Option<&str>, now: UtcMs) -> Option<Held> {
         source,
         added: now,
         install: None,
+        more: super::Rest::default(),
     })
 }

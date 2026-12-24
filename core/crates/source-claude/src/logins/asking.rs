@@ -155,6 +155,11 @@ impl Asking {
         }
         self.set_right(now, &mut round);
         self.look_at_own(around, now, is_new, &mut round);
+        // Whatever limits say: what Pacer keeps is listed, and can be taken away, while they
+        // are off too. Opening it asks nobody, and nobody is asked with what it holds.
+        if let Some(said) = around.vault.and_then(|vault| self.holding.open(vault, now)) {
+            self.say(said, &mut round);
+        }
         if let Some(web) = around.web {
             self.keep_tokens(around, now, is_new, &mut round);
             self.explain(now, &mut round);

@@ -9,7 +9,8 @@
 //! What it gives is kept (`held`), so a restart asks nobody.
 //!
 //! The tokens and the password are only in a [`Secret`]. The refresh tokens beside them are
-//! never taken out of what was decrypted: Pacer renews nothing.
+//! never taken out of what was decrypted: Pacer renews nothing. The key made from the
+//! password, what it decrypts and what that is read into are overwritten once read.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,9 +25,11 @@ use pacer_ports::Secret;
 use serde_json::Value;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 use super::file::{self, Login, Mark};
 use super::files::{Looks, mark};
+use super::held::wipe;
 use super::kept;
 use super::plan::Plan;
 use super::switcher::from_base64;
@@ -145,11 +148,13 @@ pub fn open(install: &Install, password: &Secret, now: UtcMs) -> Opened {
         is_key: false,
     };
     for blob in &install.blobs {
-        let Some(plain) = decrypt(blob, &key) else {
+        let Some(mut plain) = decrypt(blob, &key) else {
             continue;
         };
         // A wrong key leaves padding that looks right once in 256 times, and never JSON.
-        let Some(found) = logins_in(&plain, now) else {
+        let found = logins_in(&plain, now);
+        plain.zeroize();
+        let Some(found) = found else {
             continue;
         };
         opened.is_key = true;
@@ -163,6 +168,7 @@ pub fn open(install: &Install, password: &Secret, now: UtcMs) -> Opened {
             }
         }
     }
+    key.zeroize();
     opened
 }
 
@@ -173,17 +179,30 @@ fn decrypt(blob: &str, key: &[u8; 16]) -> Option<Vec<u8>> {
         return None;
     }
     let cipher = Decryptor::<Aes128>::new(key.into(), &IV.into());
+    // A buffer of its own, which the caller wipes.
     cipher.decrypt_padded_vec::<Pkcs7>(sealed).ok()
 }
 
 /// The cache is a map from `<client>:<account>:<host>:<scopes>` to a login. Never why one
 /// cannot be read: serde would quote what it found.
 fn logins_in(plain: &[u8], now: UtcMs) -> Option<Vec<Login>> {
-    let Ok(Value::Object(cache)) = serde_json::from_slice::<Value>(plain) else {
-        return None;
+    let mut cache = match serde_json::from_slice::<Value>(plain) {
+        Ok(Value::Object(cache)) => cache,
+        Ok(mut other) => {
+            wipe(&mut other);
+            return None;
+        }
+        Err(_) => return None,
     };
+    let logins = logins_of(&cache, now);
+    // With the tokens that renew them.
+    cache.values_mut().for_each(wipe);
+    Some(logins)
+}
+
+fn logins_of(cache: &serde_json::Map<String, Value>, now: UtcMs) -> Vec<Login> {
     let mut logins = vec![];
-    for (key, entry) in &cache {
+    for (key, entry) in cache {
         // The first scope follows the host after a colon, and scopes have colons in them.
         let mut words = key.split(' ');
         if !words.any(|word| word == PROFILE || word.ends_with(&format!(":{PROFILE}"))) {
@@ -214,7 +233,7 @@ fn logins_in(plain: &[u8], now: UtcMs) -> Option<Vec<Login>> {
             since: now,
         });
     }
-    Some(logins)
+    logins
 }
 
 /// It goes into a header, where nothing else can be.

@@ -20,6 +20,10 @@ const NO_LOGIN: &str = "Claude Desktop has no login here that can ask for limits
                         its key does not open.";
 /// What a token for requests only says when it is refused.
 const REQUESTS_ONLY: &str = "user:profile";
+/// A token that says when it ends may be good a little longer, as the clocks differ.
+const LEFT_MARGIN: i64 = 24 * 3_600_000;
+/// One that does not say it can be good for a year, as from `claude setup-token`.
+const LONGEST_LIFE: i64 = (365 + 30) * 24 * 3_600_000;
 
 /// Whoever may read Claude Desktop's key, and since when somebody allowed that.
 pub struct DesktopKey<'a> {
@@ -35,7 +39,9 @@ pub struct TokenRow {
     pub id: String,
     /// Where it is, or where it was found.
     pub source: Source,
-    /// Pacer keeps a copy.
+    /// Pacer keeps a copy. Each that it keeps is listed, also one that is not asked with now:
+    /// while limits are off, while somebody does not allow its place to be read, or one of a
+    /// kind that only a later version knows.
     pub is_kept: bool,
     /// Whether `pacer tokens remove` can take it away: one that Pacer keeps and nobody else
     /// has. Claude Code's own goes when Claude Code has it no more.
@@ -184,9 +190,6 @@ impl Asking {
         let Some(vault) = around.vault else {
             return;
         };
-        if let Some(said) = self.holding.open(vault, now) {
-            self.say(said, round);
-        }
         if is_new {
             self.hold_what_is_found(now);
         }
@@ -374,6 +377,7 @@ impl Asking {
             outcome: Outcome::Answered,
             at: added.at,
         });
+        token.left_until = None;
         token.account.clone_from(&added.account);
         self.holding.forget(&id);
         self.holding
@@ -392,6 +396,10 @@ impl Asking {
         now: UtcMs,
         round: &mut Round,
     ) -> Removed {
+        // Before anything is let go: what is not read now would come back with what is.
+        if let Some(said) = vault.and_then(|vault| self.holding.open(vault, now)) {
+            self.say(said, round);
+        }
         let rows = self.tokens(now);
         let mut its = rows
             .iter()
@@ -406,12 +414,55 @@ impl Asking {
             return Removed::Elsewhere(row.source);
         }
         self.holding.forget(&row.id);
-        self.kept.tokens.entry(row.id.clone()).or_default().is_left = true;
+        let token = self.kept.tokens.entry(row.id.clone()).or_default();
+        token.is_left = true;
+        token.left_until = left_until(row.source, row.until, now);
         self.save(now, round);
         if let Some(said) = vault.and_then(|vault| self.holding.save(vault)) {
             self.say(said, round);
         }
         Removed::Removed(row.id.clone())
+    }
+
+    /// Those that Pacer keeps and nobody asks with now, of a place that is not read now or of a
+    /// kind that a later version knows: so that somebody sees them, and can take them away.
+    fn not_asked_with(&self, found: &[Found<'_>]) -> Vec<TokenRow> {
+        let is_listed = |id: &str| {
+            let token = self.kept.tokens.get(id);
+            found.iter().any(|it| it.id == id) || token.is_some_and(|token| token.is_left)
+        };
+        let row = |id: &str, source: Source| {
+            let token = self.kept.tokens.get(id);
+            TokenRow {
+                id: id.to_owned(),
+                source,
+                is_kept: true,
+                is_removable: true,
+                account: token.and_then(|token| token.account.clone()),
+                plan: None,
+                until: None,
+                may_ask: false,
+                last: token.and_then(|token| token.last),
+                next: None,
+            }
+        };
+        let held = self
+            .holding
+            .held
+            .iter()
+            .filter(|held| !is_listed(held.id()));
+        let mut rows: Vec<_> = held
+            .map(|held| TokenRow {
+                plan: held.login.plan.name(),
+                until: held.login.until,
+                may_ask: held.login.may_ask,
+                ..row(held.id(), held.source)
+            })
+            .collect();
+        let unknown = self.holding.unknown.iter().map(|it| it.id());
+        let unknown = unknown.filter(|id| !is_listed(id) && self.holding.get(id).is_none());
+        rows.extend(unknown.map(|id| row(id, Source::Unknown)));
+        rows
     }
 
     /// The tokens asked with since `since`, by when, as `limits-asked.json` has it: also those
@@ -462,8 +513,20 @@ impl Asking {
                 }
             })
             .collect();
+        rows.extend(self.not_asked_with(&found));
         rows.sort_by(|a, b| (&a.account, a.next, &a.id).cmp(&(&b.account, b.next, &b.id)));
         rows
+    }
+}
+
+/// Until when a removal stands: as long as the token could be good. Claude Desktop renews its
+/// logins without end, and reads them again whenever they change, so one of its tokens stays
+/// away for good: Pacer cannot tell that it ended from Desktop having another.
+fn left_until(source: Source, until: Option<UtcMs>, now: UtcMs) -> Option<UtcMs> {
+    match (source, until) {
+        (Source::Desktop, _) => None,
+        (_, Some(until)) => Some(UtcMs(until.0.max(now.0).saturating_add(LEFT_MARGIN))),
+        (_, None) => Some(UtcMs(now.0.saturating_add(LONGEST_LIFE))),
     }
 }
 

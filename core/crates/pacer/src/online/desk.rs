@@ -67,7 +67,7 @@ impl Shared {
         let rows = asking
             .tokens(now)
             .into_iter()
-            .map(|row| held(&row))
+            .map(|row| held(&row, asks))
             .collect();
         let asked = asking.asked_since(UtcMs(now.0 - APART));
         let mut state = self.state();
@@ -284,7 +284,8 @@ fn row_of(added: &Added) -> HeldToken {
     }
 }
 
-fn held(row: &TokenRow) -> HeldToken {
+/// While limits are not asked for, none is asked with next.
+fn held(row: &TokenRow, asks: bool) -> HeldToken {
     HeldToken {
         fingerprint: row.id.clone(),
         account: row.account.as_ref().map(|it| public_id(it).to_owned()),
@@ -295,7 +296,7 @@ fn held(row: &TokenRow) -> HeldToken {
         ends_at: row.until.map(Moment),
         last_answer: row.last.map(|last| word(last.outcome)),
         last_asked_at: row.last.map(|last| Moment(last.at)),
-        next_ask_at: row.next.map(Moment),
+        next_ask_at: row.next.filter(|_| asks).map(Moment),
     }
 }
 

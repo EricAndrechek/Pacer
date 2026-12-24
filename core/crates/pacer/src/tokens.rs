@@ -9,7 +9,9 @@ use pacer_api::{Moment, TOKENS};
 use pacer_domain::UtcMs;
 use pacer_platform_native::SystemClock;
 use pacer_ports::{Clock, Secret};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
+use zeroize::Zeroize;
 
 use crate::Failure;
 use crate::online::ago;
@@ -60,8 +62,13 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::List => ask("GET", TOKENS, "")?,
         Task::Add => {
             let token = said()?;
-            let body = json!({ "token": token.expose() }).to_string();
-            ask("POST", TOKENS, &body)?
+            let sent = Sent {
+                token: token.expose(),
+            };
+            let mut body = serde_json::to_string(&sent).unwrap_or_default();
+            let answer = ask("POST", TOKENS, &body);
+            body.zeroize();
+            answer?
         }
         Task::Remove(fingerprint) => ask("DELETE", &format!("{TOKENS}/{fingerprint}"), "")?,
     };
@@ -157,6 +164,12 @@ fn in_time(ms: i64) -> String {
     }
 }
 
+/// What goes to the daemon: of the token, which is not copied for it.
+#[derive(Serialize)]
+struct Sent<'a> {
+    token: &'a str,
+}
+
 /// What is wrong with what was typed is said without it: it may be a token.
 fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
     let mut json = false;
@@ -223,14 +236,17 @@ fn said() -> Result<Secret, Failure> {
             .read_to_string(&mut said)
             .map(drop)
     };
-    read.map_err(|error| Failure::no_answer(format!("The input cannot be read: {error}.")))?;
-    let said = said.trim();
-    if said.is_empty() || said.lines().count() > 1 {
+    let token = read.map(|()| Secret::new(said.trim().to_owned()));
+    said.zeroize();
+    let token =
+        token.map_err(|error| Failure::no_answer(format!("The input cannot be read: {error}.")))?;
+    let text = token.expose();
+    if text.is_empty() || text.lines().count() > 1 {
         return Err(Failure::misused(
             "`pacer tokens add` takes one token, on one line of the input. Nothing was added.",
         ));
     }
-    Ok(Secret::new(said.to_owned()))
+    Ok(token)
 }
 
 #[cfg(unix)]

@@ -646,12 +646,12 @@ socket.
 | `fingerprint` | Twelve hex digits of the token's SHA-256. What `DELETE` takes, or the beginning of it. |
 | `account` | The public id of the account it answered for, as in `/v1/accounts`. Absent until it answered. |
 | `plan` | As Claude Code or Desktop say it, as `Ultra` or `Max 5x`. Absent where nothing says. |
-| `source` | `claude-code` (a file), `keychain` (Claude Code's item in a Mac's keychain), `claude-swap`, `desktop` (Claude Desktop), `added` (by somebody). A word of a closed list, as below. |
-| `isKept` | Pacer keeps a copy, so it is asked with while it works, wherever else it is gone from. |
+| `source` | `claude-code` (a file), `keychain` (Claude Code's item in a Mac's keychain), `claude-swap`, `desktop` (Claude Desktop), `added` (by somebody), `imported` (kept by the Mac app before 0.10, which did not say from where: asked with only while `online.keychain` is on), `unknown` (kept by a later version of Pacer, from a place that this one does not know: never asked with). A word of a closed list, as below. |
+| `isKept` | Pacer keeps a copy, so it is asked with while it works, wherever else it is gone from. Every token that Pacer keeps is listed, also while limits are off and while its place may not be read (`online.desktop`, `online.keychain`), so that it can be taken away. |
 | `isRemovable` | Whether `DELETE` takes it. Not Claude Code's or claude-swap's while they have it: it goes when they have it no more. |
 | `endsAt` | When it ends, where that is known. |
 | `lastAnswer` | What came of the last question with it: `answered`, `refused`, `too-often`, `signed-out`, `no-network` or `not-understood`. With `lastAskedAt`. Absent before the first. |
-| `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only. In the past where it is due. |
+| `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only; and while it is not asked with now: limits are off, its place may not be read, or it is `unknown`. In the past where it is due. |
 
 `POST /v1/tokens` with `{"token": "sk-ant-oat01-…"}` asks the server once with it, at once, and keeps
 it if that answered for an account. It takes up to about half a minute.
@@ -671,7 +671,8 @@ it if that answered for an account. It takes up to about half a minute.
 | 502 | The server could not be reached, answered with another status, or with what is not understood. Not kept. |
 
 `DELETE /v1/tokens/<fingerprint>` takes away one that Pacer keeps, by up to twelve hex digits of the
-beginning of its fingerprint. 200 with `{"schemaVersion": 1, "fingerprint": "…", "isDone": true}`;
+beginning of its fingerprint, also while limits are off: nobody is asked for it. It is not kept
+again from where it was found while it could still be good ([online](online.md#the-tokens-pacer-keeps)). 200 with `{"schemaVersion": 1, "fingerprint": "…", "isDone": true}`;
 202 with `"isDone": false` when the daemon does it at its next look. 400 for what is not a
 fingerprint, or one that more than one begins with; 404 where none does; 409 for one that is not
 removable. Other methods get 405 with `Allow`.
