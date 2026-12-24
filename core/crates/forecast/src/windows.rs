@@ -24,6 +24,10 @@ const NOISE: f64 = 2.0;
 /// later window, for this long, that window began before this one was due to end: one reading
 /// that says so may be a stray.
 const SURE_MS: i64 = 10 * MINUTE_MS;
+/// Readings of a window further apart than this leave a stretch that nobody read: what it
+/// rose by in it is known after it, not when. 0.9's `ReadingCoverage.maxGap`: six polls at
+/// the slowest a login is polled.
+pub(crate) const UNREAD_MS: i64 = 30 * MINUTE_MS;
 /// All of a limit used, in percent: the sources say it in whole ones, and the share of a
 /// count can come out a hair under.
 pub(crate) const FULL: f64 = 100.0 - 1e-9;
@@ -409,6 +413,9 @@ pub(crate) struct Window {
     pub fell: Option<i64>,
     /// When the last reading of it was heard.
     pub heard: i64,
+    /// Each stretch longer than [`UNREAD_MS`] between one reading of it and the next: when the
+    /// one was heard, and the next.
+    unread: Vec<(i64, i64)>,
     /// When a reading first said that it was reached, and the first after each time it fell:
     /// all of it used, or the provider refusing requests over it.
     full: Vec<i64>,
@@ -431,6 +438,31 @@ impl Window {
         known.checked_sub(1).map(|last| self.levels[last].1)
     }
 
+    /// The level after each reading that changed it, the first reading's too: when it was
+    /// said, and how full. Oldest first.
+    pub fn changes(&self) -> &[(i64, f64)] {
+        &self.levels
+    }
+
+    /// Up to when it was read at `at`, as far as anyone knew then: the last reading by then,
+    /// where that was longer than [`UNREAD_MS`] before; else `at` itself, as nobody can tell
+    /// whether a reading since was missed. The same of a series that goes on after `at` and of
+    /// one that stops there.
+    pub fn read_until(&self, at: i64) -> i64 {
+        let before = self.unread.partition_point(|(from, _)| *from < at);
+        let last = match before.checked_sub(1).map(|nth| self.unread[nth]) {
+            Some((from, to)) if at < to => from,
+            _ if self.heard <= at => self.heard,
+            _ => at,
+        };
+        if at - last > UNREAD_MS { last } else { at }
+    }
+
+    /// The stretches nobody read, the oldest first: see [`UNREAD_MS`].
+    pub fn unread(&self) -> &[(i64, i64)] {
+        &self.unread
+    }
+
     /// Where it ended.
     pub fn last(&self) -> f64 {
         self.levels.last().map_or(0.0, |(_, level)| *level)
@@ -445,6 +477,7 @@ impl Window {
     fn bytes(&self) -> usize {
         size_of::<Self>()
             + self.levels.capacity() * size_of::<(i64, f64)>()
+            + self.unread.capacity() * size_of::<(i64, i64)>()
             + self.full.capacity() * size_of::<i64>()
     }
 }
@@ -552,6 +585,7 @@ impl Open {
                 levels: vec![(at, percent)],
                 fell: None,
                 heard: at,
+                unread: Vec::new(),
                 full: Vec::new(),
             },
             lower: None,
@@ -563,6 +597,9 @@ impl Open {
     }
 
     fn take(&mut self, point: &Point) {
+        if point.at - self.window.heard > UNREAD_MS {
+            self.window.unread.push((self.window.heard, point.at));
+        }
         self.window.heard = point.at;
         let level = self.window.last();
         // From whenever: it can only show that more was used than anyone knew.

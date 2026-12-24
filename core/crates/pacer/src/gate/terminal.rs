@@ -189,8 +189,11 @@ impl FromStore {
         // Before reading, so that what comes meanwhile is news.
         let seen = marks(pacer);
         // A daemon remembers what it stored, and leaves out what says the same again. So
-        // everything is for it to take.
-        let daemon = pacer.daemon();
+        // everything is for it to take. It is not hurried: what it has not stored is read where
+        // it waits, below, and what it was sent of the limits it stores at once by itself. A
+        // wait asks every few seconds, in each session, and each hurry was a write of all that
+        // the agents had written meanwhile.
+        let daemon = pacer.daemon_as_it_is();
         let last_read = match daemon {
             Some(_) => pacer_client::last_read(&pacer.data),
             None => vec![],

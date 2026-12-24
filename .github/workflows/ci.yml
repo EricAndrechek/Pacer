@@ -19,12 +19,11 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
     # Only what nothing in the build or the tests reads. NOT `**/*.md`:
-    # Skills/pacer/*.md is read by SkillTextTests. NOT research/arena or
-    # research/harness (CombinedParityTests, RLDisplayedParityTests) and NOT
-    # site/public (FeedLocationTests reads it; it was already ignored here,
-    # and a feed change reaches CI through the push to main). The one docs/
-    # file a test reads, docs/research/ccusage-outputs (opt-in
-    # CCusageGroundTruthTests), is kept.
+    # Skills/pacer/*.md is read by SkillTextTests. NOT research/arena
+    # (CombinedParityTests) and NOT site/public (FeedLocationTests reads it;
+    # it was already ignored here, and a feed change reaches CI through the
+    # push to main). The one docs/ file a test reads,
+    # docs/research/ccusage-outputs (opt-in CCusageGroundTruthTests), is kept.
     paths-ignore:
       - 'site/**'
       - 'core/**'
