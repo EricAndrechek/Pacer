@@ -12,6 +12,7 @@ import SwiftUI
 ///     5-hour resets in 4 hr · weekly resets in 3 days
 ///     ─────────────────────────────
 ///     Today                  $650.12
+///     Outlook       ≈$900 by tonight
 ///
 /// An account with a bar for each of its limits. The bar says how much is used, its tick where an
 /// even pace would be by now, and the line below when the limits that matter start anew, and where
@@ -26,6 +27,7 @@ struct MenuDropdown: View {
 
     @State private var accounts = Answer<[MenuBlock]>()
     @State private var today = Answer<TodaysUse>()
+    @State private var outlook = Answer<TodaysOutlook>()
 
     static let width: CGFloat = 300
 
@@ -44,6 +46,7 @@ struct MenuDropdown: View {
         let blocks = accounts.value ?? [.unread]
         let labels = BarLabel.all(of: blocks)
         let used = today.isOfAnother ? nil : today.value
+        let ahead = outlook.isOfAnother ? nil : outlook.value
         let layout = blocks.map { block in
             MenuDropdownDrawing.Block(
                 id: block.id, header: block.name != nil, windows: block.windows.map(\.key),
@@ -55,7 +58,11 @@ struct MenuDropdown: View {
                     BlockRows(block: block, labels: labels, now: now).padding(.top, index == 0 ? 0 : 12)
                 }
                 Divider().padding(.vertical, 8)
-                TodayRow(used: used)
+                VStack(alignment: .leading, spacing: 4) {
+                    TodayRow(used: used)
+                    // Always there, "—" until it is read: the menu takes its size as it opens.
+                    OutlookRow(outlook: ahead ?? .unknown)
+                }
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -69,6 +76,10 @@ struct MenuDropdown: View {
         .reads($today, on: isOpen ? [.usage] : [], for: TodaysUse.Question(account: account, opening: menu.count),
                atMostEvery: .seconds(1)) {
             try await TodaysUse($0, $1)
+        }
+        .reads($outlook, on: isOpen ? [.usage] : [], for: TodaysOutlook.Question(account: account, opening: menu.count),
+               atMostEvery: .seconds(5)) {
+            try await TodaysOutlook($0, $1)
         }
     }
 }
@@ -240,6 +251,26 @@ private struct TodayRow: View {
                 .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .monospacedDigit()
                 .pacerToolTip(used.map { pacerCostExact($0.costUSD) } ?? "")
+        }
+    }
+}
+
+/// "≈$900 by tonight" where the engine says it, where today stands among one's days before that,
+/// as 0.9's Outlook row. The range behind the point is its tooltip.
+private struct OutlookRow: View {
+    let outlook: TodaysOutlook
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Outlook")
+                .font(.system(size: 12))
+                .frame(width: 48, alignment: .leading)
+            Spacer()
+            Text(outlook.value)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .pacerToolTip(outlook.help)
         }
     }
 }

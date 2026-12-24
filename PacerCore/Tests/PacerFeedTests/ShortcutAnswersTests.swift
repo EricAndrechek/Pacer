@@ -25,10 +25,11 @@ import Testing
         return ShortcutAnswers(try Recorded.read(try text ?? recorded()), now: now ?? then)
     }
 
-    private func window(_ key: String, _ used: Int, resetsAt: String?) -> String {
+    private func window(_ key: String, _ used: Int, resetsAt: String?, length: Int? = nil) -> String {
         let reset = resetsAt.map { #","resetsAt":"\#($0)""# } ?? ""
+        let long = length.map { #","lengthSeconds":\#($0)"# } ?? ""
         return """
-        {"identity":"\(key)","label":"","group":"","usedPercent":\(used),"sampledAt":"2026-10-15T19:55:00Z"\(reset)}
+        {"identity":"\(key)","label":"","group":"","usedPercent":\(used),"sampledAt":"2026-10-15T19:55:00Z"\(reset)\(long)}
         """
     }
 
@@ -79,6 +80,86 @@ import Testing
         #expect(throws: ShortcutAnswers.Missing.reading) { try new.sevenDayUsage() }
         #expect(throws: ShortcutAnswers.Missing.reading) { try new.fiveHourReset() }
         #expect(try new.json().sentence.hasPrefix("5h —, 7d —, "))
+    }
+
+    // MARK: - Ahead
+
+    /// `resetsAt` in seconds after `then`.
+    private func forecast(_ window: String, resetsAt: TimeInterval, mayHit: Bool, inSeconds: Double? = nil,
+                          account: String? = nil) -> LimitsForecast.Forecast {
+        LimitsForecast.Forecast(
+            account: account, window: window, resetsAt: then.addingTimeInterval(resetsAt),
+            atResetPercent: mayHit ? 100 : 62, mayHit: mayHit, mayHitInSeconds: inSeconds)
+    }
+
+    /// As the pace card says it: of the account logged in, of this cycle, and only where the
+    /// engine backs the claim. The soonest is named.
+    @Test func willALimitBeReached() throws {
+        let answers = try answers(limits: """
+            "fiveHour":\(window("five_hour", 60, resetsAt: "2026-10-15T21:00:00Z", length: 18_000)),
+            "sevenDay":\(window("seven_day", 80, resetsAt: "2026-10-19T15:00:00Z", length: 604_800))
+            """)
+        // The reset jitters by milliseconds from one answer to the next.
+        let soon = forecast("five_hour", resetsAt: 3600.004, mayHit: true, inSeconds: 1800)
+        let week = forecast("seven_day", resetsAt: 91 * 3600, mayHit: true)
+        let first = try answers.willHitLimit([week, soon])
+        #expect(first == .init(value: true, sentence: "On pace to hit your 5-hour limit \(pacerRelative(then + 1800, now: then))."))
+        // A week's limit is said without a time.
+        #expect(try answers.willHitLimit([week]).sentence == "On pace to hit your 7-day limit before it resets.")
+        let no = ShortcutAnswer(value: false, sentence: "You're not on pace to hit a limit before it resets.")
+        #expect(try answers.willHitLimit([]) == no)
+        #expect(try answers.willHitLimit([forecast("five_hour", resetsAt: 3600, mayHit: false)]) == no)
+        // Of the cycle before, and of another account.
+        #expect(try answers.willHitLimit([forecast("five_hour", resetsAt: -4 * 3600, mayHit: true)]) == no)
+        #expect(try answers.willHitLimit([forecast("five_hour", resetsAt: 3600, mayHit: true,
+                                                   account: "other")]) == no)
+    }
+
+    @Test func aLimitReachedAlreadyIsSaid() throws {
+        let full = try answers(limits: """
+            "fiveHour":\(window("five_hour", 100, resetsAt: "2026-10-15T21:00:00Z")),
+            "sevenDay":\(window("seven_day", 20, resetsAt: "2026-10-19T15:00:00Z"))
+            """)
+        let said = try full.willHitLimit([])
+        #expect(said == .init(value: true, sentence: "You've hit your 5-hour limit. It resets \(pacerRelative(then + 3600, now: then))."))
+        // Past its reset it is of the window before.
+        let old = try answers(limits: #""fiveHour":\#(window("five_hour", 100, resetsAt: "2026-10-15T19:00:00Z"))"#)
+        #expect(try old.willHitLimit([]).value == false)
+        #expect(throws: ShortcutAnswers.Missing.reading) { try self.answers(limits: "").willHitLimit([]) }
+    }
+
+    /// The engine's point where it says one, else what was spent and why there is no more.
+    @Test func theProjectedCostOfToday() {
+        let midnight = then.addingTimeInterval(4 * 3600)
+        func answer(_ at: Double?, why: String? = nil) -> ShortcutAnswer<Double> {
+            ShortcutAnswers.projectedToday(
+                SpendForecast(date: "2026-10-15", endsAt: midnight, costUSD: 12.5, atMidnightUSD: at, why: why), now: then)
+        }
+        #expect(answer(702.4) == .init(value: 702.4, sentence: "Projected to spend \(pacerCostExact(702.4)) today."))
+        let spent = pacerCostExact(12.5)
+        #expect(answer(nil, why: "firstDays") == .init(
+            value: 12.5, sentence: "Not enough history to project — you've spent \(spent) so far today."))
+        #expect(answer(nil, why: "early").sentence == "Too early in the day to project — you've spent \(spent) so far today.")
+        #expect(answer(nil, why: "unpriced").sentence.hasPrefix("Some of today's use has no price yet"))
+        #expect(answer(nil, why: "building").sentence.hasPrefix("Pacer is still reading your history"))
+        #expect(answer(nil, why: "noBetterThanPace").sentence == "Pacer can't project today yet — you've spent \(spent) so far today.")
+        #expect(answer(nil, why: "somethingNew").value == 12.5)
+    }
+
+    /// 0.9's three words, from where today stands among one's days.
+    @Test func theSpendingPace() throws {
+        func pace(_ percentile: Double?) throws -> ShortcutAnswer<String> {
+            let place = percentile.map { #","percentile":\#($0)"# } ?? ""
+            let json = #"{"date":"2026-10-15","costUsd":3,"usualByNowUsd":4,"ratio":0.75,"days":12\#(place)}"#
+            return ShortcutAnswers.pace(try JSONDecoder().decode(UsageCompared.Today.self, from: Data(json.utf8)))
+        }
+        #expect(try pace(0.1) == .init(value: "quieter than usual", sentence: "Today is quieter than usual for you."))
+        #expect(try pace(0.25).value == "about normal")
+        #expect(try pace(0.7499).value == "about normal")
+        #expect(try pace(0.75) == .init(value: "running hot", sentence: "Today is running hot for you."))
+        let unknown = ShortcutAnswer(value: "unknown", sentence: "Not enough history yet to judge your pace.")
+        #expect(try pace(nil) == unknown)
+        #expect(ShortcutAnswers.pace(nil) == unknown)
     }
 
     @Test func anEngineThatIsJustStartingIsWaitedFor() async throws {

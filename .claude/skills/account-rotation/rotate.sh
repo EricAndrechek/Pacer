@@ -183,6 +183,35 @@ need7() {  # [minutes, default BRIDGE_MIN_MINUTES]
   awk -v b="${burn7:-0}" -v m="${1:-$BRIDGE_MIN_MINUTES}" -v lo="$WEEK_ROOM_MIN" 'BEGIN {
     if (b < 0) b = 0; n = b * m / 60; n = (n == int(n)) ? n : int(n) + 1; if (n < lo) n = lo; print n }'
 }
+# Pacer's own pause is a switch point (2026-12-24). A waiting `pacer gate`
+# holds its pause at the limit it paused at (Pacer's gate rule T2: a limit
+# that rises because everyone stopped is not room), while the limit here is
+# worked out from the burn of now, which falls once everyone has stopped. On
+# 12-24 Pacer paused every session at account 1's 7d 98% from 03:26Z, the
+# limit here rose to 99, and account 2 sat at 0% until Eric spent a free reset
+# at 07:50Z. A session paused at Pacer's default safe limit has stopped work
+# on the account, so switching then gives up nothing: the late switch point
+# (EARLY=0) still decides whenever work runs. Only the default gate counts
+# (cap safe, no margin): a session with a stricter cap of its own (the
+# chtypes sessions' 5h at 95%) must not move every other session early. A
+# waiting gate rewrites its record at each look, so one older than
+# PAUSE_FRESH is a pause nobody holds any more.
+PACE_DIR=${PACE_DIR:-$HOME/.claude/pace}
+PAUSE_FRESH=600
+pacer_paused() {  # account id (prefix) -> prints the window of a held pause on it
+  local f now w; now=$(date +%s)
+  for f in "$PACE_DIR"/state-*.json; do
+    [ -f "$f" ] || continue
+    w=$(jq -r --arg id "$1" --argjson now "$now" --argjson fresh "$PAUSE_FRESH" '
+      [., (.verdicts // {} | .[])] | .[]
+      | select(.status == "paused" and .cap == "safe" and ((.margin // 0) == 0))
+      | select(((.tripAccount // "") | if . == "" then null else . end) // (.account // "") | startswith($id))
+      | select(((.updatedAt // "") | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch 0)) >= ($now - $fresh))
+      | (.tripWindow // "") | if . == "" then "limit" else . end' "$f" 2>/dev/null | head -1)
+    [ -n "$w" ] && { echo "$w"; return 0; }
+  done
+  return 1
+}
 # Points of room needed: BRIDGE_MIN_MINUTES at burn $2 %/h, rounded up, at
 # least $1.
 bar() { local n=$(( ($2 * BRIDGE_MIN_MINUTES + 59) / 60 )); [ "$n" -lt "$1" ] && n=$1; echo "$n"; }
@@ -970,6 +999,10 @@ while :; do
     # blocked it whenever the active 5h was low, so a 7d could run out unseen.
     elif week_due && [ -n "$best" ]; then
       switch_to "$pick" "7-day: $act at ${mywk_show} on its 7d, $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
+    # Pacer has paused work on the active account (see pacer_paused): no
+    # session uses what is left of it, so the switch costs nothing.
+    elif [ -n "$best" ] && pw=$(pacer_paused "$actid"); then
+      switch_to "$pick" "Pacer paused: $act on its ${pw} (5h ${mine}%, 7d ${mywk_show}; switch point ${at}%), $pick at ${pickv}% (room ${pickroom}, $(win_desc "${ID[$pick]}"))"
     # Earliest weekly reset first (WEEK_EDF, owner 2026-12-11): the week whose
     # room is lost soonest is used first, so every account's week is spent
     # before its reset rather than one sitting idle. Under WEEK_EDF the best
@@ -991,8 +1024,12 @@ while :; do
     # test gets the same band: the weekly limit moves with the weekly burn, and
     # an account at 97-98% flipped HOLD/"hold over" every few minutes
     # (2026-11-07 23:43Z-23:55Z) as that limit wobbled a point either side.
+    # A Pacer pause with nowhere to go is a hold too: the heartbeat then says
+    # holding, with the next room, so a paused `pacer wait` waits for it
+    # instead of giving up.
     elif [ -z "$best" ] && { [ "$mine" -ge $(( at - 3 )) ] || week_due \
-         || { [ "$hold_said" = 1 ] && { [ "$mine" -ge $(( at - 8 )) ] || week_due 8; }; }; }; then
+         || { [ "$hold_said" = 1 ] && { [ "$mine" -ge $(( at - 8 )) ] || week_due 8; }; } \
+         || pacer_paused "$actid" >/dev/null; }; then
       held=1
       # One HOLD per episode (the watcher relays it), then a quiet reminder
       # every 30 min so a long hold is still visible in the log.

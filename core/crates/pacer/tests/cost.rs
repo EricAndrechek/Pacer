@@ -1,0 +1,1590 @@
+//! What Pacer costs, counted: the steps SQLite takes, the tables it reads whole, the pages it
+//! writes, the bytes read from transcripts, the threads alive. Never a time: those change with
+//! the load of the machine, and CI's runners have no counters of the processor. Every budget, and
+//! how to change one on purpose, is in `core/docs/cost.md`.
+//!
+//! Most of it runs on a store of a heavy user's shape, made once for all the tests here: 200,000
+//! requests, 100,000 readings of limits and 6 accounts. The facts are made the way the sources
+//! make them, from what Claude Code and the plugin write: each kind once from the real source,
+//! then many times over with other ids, times and numbers.
+//!
+//! A budget is twice what was measured when it was set. One that fails today names the
+//! workstream that will make it pass and today's number, and is ignored until then.
+
+// Runs once in CI: these numbers do not depend on the network code, and the tests of this
+// program run again without it.
+#![cfg(feature = "online")]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::disallowed_methods,
+    clippy::panic
+)]
+
+mod common;
+
+#[cfg(target_os = "linux")]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[cfg(target_os = "linux")]
+use common::wait_for;
+use common::{Daemon, Home};
+use pacer_domain::{
+    AccountId, Fact, LimitReading, Request, RequestId, SessionId, UtcMs, WindowKind, WriterId,
+};
+use pacer_engine::{Rules, price_list};
+use pacer_platform_native::SystemClock;
+use pacer_ports::{Batch, Store, UsageSource, WriterRole};
+use pacer_source_claude::{Inbox, Places, Transcripts};
+use pacer_store_sqlite::SqliteStore;
+use pacer_store_sqlite::testing::cost::{
+    COUNTS_TO, Counts, Meter, empty_log, log_frames, plan, scanned,
+};
+
+// ---------------------------------------------------------------------------------------------
+// A store of a heavy user's shape.
+
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+/// How much of everything a made store has.
+#[derive(Debug, Clone, Copy)]
+struct Shape {
+    requests: usize,
+    readings: usize,
+    accounts: usize,
+    sessions: usize,
+    folders: usize,
+    days: i64,
+}
+
+/// A heavy user's history, a tenth of the largest one these costs were measured on: some hundred
+/// requests to a session, sessions in 60 folders, mostly one model, 6 accounts, and a reading of
+/// every limit of every account each half hour, each with the link that says whose the session
+/// was.
+const HEAVY: Shape = Shape {
+    requests: 200_000,
+    readings: 100_000,
+    accounts: 6,
+    sessions: 1_000,
+    folders: 60,
+    days: 120,
+};
+
+/// A tenth of it, to see what grows with the history.
+const TENTH: Shape = Shape {
+    requests: 20_000,
+    readings: 10_000,
+    accounts: 6,
+    sessions: 100,
+    folders: 60,
+    days: 120,
+};
+
+const MODELS: [(&str, u64); 4] = [
+    ("claude-opus-5-5", 55),
+    ("claude-sonnet-5-5", 25),
+    ("claude-haiku-5-5", 15),
+    ("claude-fable-5-2", 5),
+];
+
+/// The same numbers on every run: SplitMix64.
+struct Dice(u64);
+
+impl Dice {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// From 0 to `to`, without it.
+    fn below(&mut self, to: u64) -> u64 {
+        self.next() % to.max(1)
+    }
+
+    /// 0 to 1.
+    fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// Of this mean: mostly small, and now and then large.
+    fn exponential(&mut self, mean: f64) -> u64 {
+        (-mean * (1.0 - self.unit()).ln()) as u64
+    }
+
+    fn id(&mut self) -> String {
+        let (a, b) = (self.next(), self.next());
+        format!(
+            "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+            a >> 32,
+            (a >> 16) & 0xffff,
+            a & 0xfff,
+            b >> 52,
+            b & 0xffff_ffff_ffff
+        )
+    }
+}
+
+/// The accounts of the plugin's messages, as it names them.
+fn account(n: usize) -> String {
+    format!("a0c0e000-0000-4000-8000-{n:012x}")
+}
+
+fn folder(n: usize) -> String {
+    let company = ["acme", "globex", "initech"][n % 3];
+    format!("/home/dev/work/{company}-{}", n / 3)
+}
+
+/// What the plugin writes to the inbox after an answer: the headers of limits as they came.
+fn plugin_message(account: &str, at: i64, session: &str, model: &str) -> String {
+    let (seconds, five, week) = (at / 1000, 5 * 3600, 7 * 86_400);
+    let message = serde_json::json!({
+        "v": 1, "at": at, "session": session, "client": "2.1.353", "account": account,
+        "model": model, "status": 200,
+        "limits": {
+            "unified-5h-reset": ((seconds / five + 1) * five).to_string(),
+            "unified-5h-status": "allowed",
+            "unified-5h-utilization": "0.25",
+            "unified-7d-reset": ((seconds / week + 1) * week).to_string(),
+            "unified-7d-status": "allowed",
+            "unified-7d-utilization": "0.40",
+            "unified-7d_oi-reset": ((seconds / week + 1) * week).to_string(),
+            "unified-7d_oi-status": "allowed",
+            "unified-7d_oi-utilization": "0.16",
+            "unified-overage-disabled-reason": "org_level_disabled",
+            "unified-overage-status": "rejected",
+            "unified-reset": ((seconds / five + 1) * five).to_string(),
+            "unified-status": "allowed",
+        },
+    });
+    message.to_string()
+}
+
+/// An answer of Claude Code's as its transcript has it, with a `message.content` of `text`.
+#[allow(clippy::too_many_arguments)]
+fn assistant_line(
+    at: i64,
+    message: &str,
+    request: &str,
+    session: &str,
+    cwd: &str,
+    model: &str,
+    tokens: [u64; 5],
+    finished: bool,
+    content: &str,
+) -> String {
+    let [input, output, read, m5, h1] = tokens;
+    let stop = if finished { "\"end_turn\"" } else { "null" };
+    format!(
+        r#"{{"parentUuid":null,"isSidechain":false,"userType":"external","entrypoint":"cli","cwd":"{cwd}","sessionId":"{session}","version":"2.1.353","gitBranch":"main","message":{{"id":"{message}","type":"message","role":"assistant","model":"{model}","content":{content},"stop_reason":{stop},"stop_sequence":null,"usage":{{"input_tokens":{input},"cache_creation_input_tokens":{},"cache_read_input_tokens":{read},"cache_creation":{{"ephemeral_5m_input_tokens":{m5},"ephemeral_1h_input_tokens":{h1}}},"output_tokens":{output},"service_tier":"standard"}}}},"requestId":"{request}","type":"assistant","uuid":"{message}-u","timestamp":"{}"}}"#,
+        m5 + h1,
+        moment(at)
+    )
+}
+
+/// `2026-12-24T01:02:03.456Z`.
+fn moment(ms: i64) -> String {
+    let (days, ms_of_day) = (ms.div_euclid(DAY), ms.rem_euclid(DAY));
+    // Howard Hinnant's days_from_civil, backwards.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        ms_of_day / HOUR,
+        ms_of_day / MINUTE % 60,
+        ms_of_day / 1000 % 60,
+        ms_of_day % 1000
+    )
+}
+
+fn facts_of(source: &dyn UsageSource) -> Vec<Fact> {
+    let mut facts = vec![];
+    let pass = source.catch_up(None, &[], &mut |batch: Batch| {
+        facts.extend(batch.facts);
+        Ok(())
+    });
+    pass.unwrap();
+    facts
+}
+
+/// What the sources make of one request of each model and of one message of the plugin: the
+/// facts that a made store has many copies of.
+struct Kinds {
+    /// A request of each model, as [`MODELS`] has them.
+    requests: Vec<Request>,
+    /// That a session began.
+    session: Fact,
+    /// The link and the readings of one message of the plugin.
+    message: Vec<Fact>,
+}
+
+impl Kinds {
+    fn read() -> Self {
+        let home = Home::new();
+        let lines: Vec<String> = MODELS
+            .iter()
+            .enumerate()
+            .map(|(n, (model, _))| {
+                let content = r#"[{"type":"text","text":"Done."}]"#;
+                let at = 1_766_534_400_000 + i64::try_from(n).unwrap() * 1000;
+                let (message, request) = (format!("msg_{n}"), format!("req_{n}"));
+                let tokens = [3, 700, 90_000, 2_000, 0];
+                assistant_line(
+                    at, &message, &request, "s1", "/work", model, tokens, true, content,
+                )
+            })
+            .collect();
+        home.transcript("-work/s1.jsonl", &lines);
+        let places = Places {
+            home: home.path(""),
+            config_dir: None,
+            xdg_config_home: None,
+            apps: None,
+            desktops: vec![],
+        };
+        let writer = WriterId::new("w");
+        let facts = facts_of(&Transcripts::new(places, writer.clone()));
+        let requests: Vec<Request> = MODELS
+            .iter()
+            .map(|(model, _)| {
+                let found = facts.iter().find_map(|fact| match fact {
+                    Fact::Request(request)
+                        if request.model.as_ref().unwrap().as_str() == *model =>
+                    {
+                        Some(request.clone())
+                    }
+                    _ => None,
+                });
+                found.unwrap()
+            })
+            .collect();
+        let session = facts.iter().find(|fact| matches!(fact, Fact::Session(_)));
+        let inbox = home.path("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let at = 1_766_534_400_000;
+        let message = plugin_message(&account(0), at, "s1", MODELS[0].0);
+        fs::write(inbox.join("plugin-1.json"), message).unwrap();
+        let message = facts_of(&Inbox::new(inbox, writer, Arc::new(SystemClock)));
+        assert!(message.iter().any(|fact| matches!(fact, Fact::Account(_))));
+        assert!(message.iter().any(|fact| matches!(fact, Fact::Limit(_))));
+        Self {
+            requests,
+            session: session.unwrap().clone(),
+            message,
+        }
+    }
+}
+
+/// A store that was made, and what is in it.
+struct Made {
+    /// Its folder, which only [`fresh`] copies from.
+    folder: PathBuf,
+    /// The newest fact in it. A made store ends a minute before it was made.
+    end: i64,
+    sessions: Vec<Planned>,
+    /// What the store did to take it all in.
+    fill: Counts,
+}
+
+/// Facts go to the store in batches of about this many, as a source sends them.
+const BATCH: usize = 5_000;
+
+impl Made {
+    fn make(shape: Shape, place: PathBuf) -> Self {
+        let kinds = Kinds::read();
+        let fill = Meter::on(&place);
+        let store = SqliteStore::open(&place).unwrap();
+        let writer = store.id().clone();
+        let rules = rules();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let end = i64::try_from(now.as_millis()).unwrap() / MINUTE * MINUTE - MINUTE;
+        let start = end - shape.days * DAY;
+        let mut dice = Dice(1);
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        let mut put = |facts: Vec<Fact>| {
+            for facts in facts.chunks(BATCH) {
+                let batch = Batch {
+                    facts: facts.to_vec(),
+                    ..Batch::default()
+                };
+                ledger.apply(batch, &rules).unwrap();
+            }
+        };
+
+        // The sessions: some long and some short, each of one model in one folder and paid by
+        // one account.
+        let weights: Vec<f64> = (0..shape.sessions).map(|_| dice.unit() + 0.05).collect();
+        let all: f64 = weights.iter().sum();
+        let mut sessions = vec![];
+        let mut made = 0;
+        for (n, weight) in weights.iter().enumerate() {
+            let mut pick = dice.below(100);
+            let model = MODELS.iter().position(|(_, share)| {
+                let is_it = pick < *share;
+                pick = pick.saturating_sub(*share);
+                is_it
+            });
+            let count = if n + 1 == shape.sessions {
+                shape.requests - made
+            } else {
+                ((weight / all) * shape.requests as f64) as usize
+            };
+            made += count;
+            let span = i64::try_from(count).unwrap() * 21_000;
+            let room = (end - start - span).max(1).cast_unsigned();
+            let first = start + i64::try_from(dice.below(room)).unwrap();
+            sessions.push(Planned {
+                id: dice.id(),
+                account: n % shape.accounts,
+                folder: folder(n % shape.folders),
+                model: model.unwrap_or(0),
+                count,
+                first,
+            });
+        }
+
+        // What the plugin says: after each answer whose account it was and how full its
+        // limits are, of a session that was busy then. Each account in turn, so many times
+        // that there are as many readings as asked for. A message has a link, and the links
+        // go first: what the store keeps is the same in any order (its conformance tests hold
+        // it to that), and this order is the quickest to take in.
+        let readings_each = kinds
+            .message
+            .iter()
+            .filter(|fact| matches!(fact, Fact::Limit(_)))
+            .count();
+        let messages = shape.readings / readings_each / shape.accounts;
+        let apart = (end - start) / i64::try_from(messages).unwrap();
+        let mut links = vec![];
+        let mut readings = vec![];
+        for step in 0..messages {
+            for n in 0..shape.accounts {
+                let at = start
+                    + i64::try_from(step).unwrap() * apart
+                    + i64::try_from(n).unwrap() * 37_000;
+                // The one that began last of those that had.
+                let theirs = sessions.iter().filter(|session| session.account == n);
+                let began = theirs.clone().filter(|session| session.first <= at);
+                let session = began.max_by_key(|session| session.first);
+                let session = session.or_else(|| theirs.min_by_key(|session| session.first));
+                let session = session.unwrap();
+                let (session, id) = (
+                    SessionId::new(&session.id),
+                    AccountId::in_realm("anthropic", &account(n)),
+                );
+                for fact in &kinds.message {
+                    match fact.clone() {
+                        Fact::Account(mut link) => {
+                            link.writer = writer.clone();
+                            link.at = UtcMs(at);
+                            link.account = Some(id.clone());
+                            link.session = Some(session.clone());
+                            links.push(Fact::Account(link));
+                        }
+                        Fact::Limit(mut reading) => {
+                            shaped(&mut reading, n, at);
+                            reading.writer = writer.clone();
+                            reading.account = Some(id.clone());
+                            reading.session = Some(session.clone());
+                            readings.push(Fact::Limit(reading));
+                        }
+                        other => links.push(other),
+                    }
+                }
+            }
+        }
+        put(links);
+
+        // The requests, a session at a time, as a transcript is read.
+        let mut facts = vec![];
+        for session in &sessions {
+            let mut at = session.first;
+            if let Fact::Session(mut began) = kinds.session.clone() {
+                began.writer = writer.clone();
+                began.at = UtcMs(at);
+                began.session = SessionId::new(&session.id);
+                began.folder = Some(session.folder.clone());
+                facts.push(Fact::Session(began));
+            }
+            for _ in 0..session.count {
+                at += 2_000 + i64::try_from(dice.below(38_000)).unwrap();
+                let mut request = kinds.requests[session.model].clone();
+                request.writer = writer.clone();
+                request.at = UtcMs(at);
+                let (id, message) = (dice.next(), dice.next());
+                request.id = RequestId::new(
+                    format!("req_011C{id:020x}"),
+                    Some(format!("msg_01{message:022x}")),
+                );
+                request.session = Some(SessionId::new(&session.id));
+                request.folder = Some(session.folder.clone());
+                let tokens = &mut request.tokens;
+                tokens.input = Some(1 + dice.below(11));
+                tokens.output = Some(1 + dice.exponential(700.0));
+                tokens.cache_read = Some(dice.below(180_000));
+                tokens.cache_write_5m = Some(if dice.below(10) < 6 {
+                    dice.below(4_000)
+                } else {
+                    0
+                });
+                tokens.cache_write_1h = Some(if dice.below(10) < 3 {
+                    dice.below(9_000)
+                } else {
+                    0
+                });
+                facts.push(Fact::Request(request));
+            }
+        }
+        put(facts);
+        put(readings);
+        drop(ledger);
+        let fill = fill.take();
+        assert!(empty_log(&place).unwrap());
+        Self {
+            folder: place,
+            end,
+            sessions,
+            fill,
+        }
+    }
+}
+
+/// A session of a made store.
+struct Planned {
+    id: String,
+    account: usize,
+    folder: String,
+    model: usize,
+    count: usize,
+    first: i64,
+}
+
+/// How full a limit of account `n` is at `at`, and when it resets: it fills through each window
+/// and starts again when the window does.
+fn shaped(reading: &mut LimitReading, n: usize, at: i64) {
+    let length = reading.length_ms.unwrap();
+    let account = n as f64;
+    let (cycle, through) = (
+        at.div_euclid(length),
+        at.rem_euclid(length) as f64 / length as f64,
+    );
+    let fraction = match (&reading.kind, reading.scope_of.is_some()) {
+        (WindowKind::Rolling, _) => through * (0.6 + 0.08 * account),
+        (_, false) => through * (0.7 + 0.05 * account),
+        (_, true) => through * (0.7 + 0.05 * account) * 0.4,
+    };
+    reading.at = UtcMs(at);
+    reading.amount.fraction = Some((fraction.min(1.0) * 100.0).round() / 100.0);
+    reading.resets = Some(UtcMs((cycle + 1) * length));
+}
+
+/// What the program takes prices by, with no list of prices from a server: the same as the
+/// daemon's, or it would work out every cost again when it opens the store.
+fn rules() -> Rules {
+    Rules::new(&price_list(None).0)
+}
+
+/// Made at most once in a run of these tests, in a folder of Cargo's for them. What another run
+/// left there is removed, unless that run is still going.
+fn made(shape: Shape) -> &'static Made {
+    static HEAVY_MADE: OnceLock<Made> = OnceLock::new();
+    static TENTH_MADE: OnceLock<Made> = OnceLock::new();
+    let (made, name) = if shape.requests == HEAVY.requests {
+        (&HEAVY_MADE, "heavy")
+    } else {
+        (&TENTH_MADE, "tenth")
+    };
+    made.get_or_init(|| {
+        let ours =
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cost-{}", std::process::id()));
+        for left in fs::read_dir(env!("CARGO_TARGET_TMPDIR")).unwrap().flatten() {
+            let name = left.file_name().to_string_lossy().into_owned();
+            let pid = name
+                .strip_prefix("cost-")
+                .and_then(|pid| pid.parse::<u32>().ok());
+            if pid.is_some_and(|pid| pid != std::process::id() && !is_running(pid)) {
+                let _ = fs::remove_dir_all(left.path());
+            }
+        }
+        let started = Instant::now();
+        let made = Made::make(shape, ours.join(name));
+        println!("made the {name} store in {:?}", started.elapsed());
+        made
+    })
+}
+
+fn is_running(pid: u32) -> bool {
+    let asked = Command::new("kill").args(["-0", &pid.to_string()]).output();
+    asked.is_ok_and(|asked| asked.status.success())
+}
+
+/// A copy of a made store in the home's data folder, with nothing else there.
+fn fresh(shape: Shape, home: &Home) -> &'static Made {
+    let made = made(shape);
+    fs::create_dir_all(home.data()).unwrap();
+    fs::copy(
+        made.folder.join("store.sqlite"),
+        home.data().join("store.sqlite"),
+    )
+    .unwrap();
+    made
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is counted against a budget.
+
+/// Prints every count, whatever happens, so that a run shows where each stands.
+fn within(what: &str, counted: u64, budget: u64, why: impl FnOnce() -> String) {
+    println!("cost: {what}: {counted} (budget {budget})");
+    assert!(
+        counted <= budget,
+        "{what}: {counted}, over {budget}\n{}",
+        why()
+    );
+}
+
+/// One request more, a minute after the history ends, in a session that the store knows.
+fn next_request(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    let Planned {
+        id: session,
+        folder,
+        ..
+    } = &made.sessions[3];
+    let mut request = Kinds::read().requests[0].clone();
+    request.writer = writer.clone();
+    request.at = UtcMs(made.end + MINUTE);
+    request.session = Some(SessionId::new(session));
+    request.folder = Some(folder.clone());
+    request.id = RequestId::new("req_011Cnext", Some("msg_01next".to_owned()));
+    vec![Fact::Request(request)]
+}
+
+/// The first request of a session that the store does not know yet.
+fn first_request(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    let mut facts = next_request(made, writer);
+    if let Some(Fact::Request(request)) = facts.first_mut() {
+        request.session = Some(SessionId::new("0b0e0000-0000-4000-8000-000000000001"));
+    }
+    facts
+}
+
+/// What one message of the plugin brings a minute after the history ends: the link of a session
+/// and the readings.
+fn next_message(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    message_of(made, writer, made.sessions[3].account)
+}
+
+/// A message of every account.
+fn every_message(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    let accounts = HEAVY.accounts;
+    (0..accounts)
+        .flat_map(|n| message_of(made, writer, n))
+        .collect()
+}
+
+/// The same of the account `n`, of the session of it that began last.
+fn message_of(made: &Made, writer: &WriterId, n: usize) -> Vec<Fact> {
+    let theirs = made.sessions.iter().filter(|session| session.account == n);
+    let latest = theirs.max_by_key(|session| session.first).unwrap();
+    let id = AccountId::in_realm("anthropic", &account(n));
+    let (at, session) = (made.end + MINUTE, SessionId::new(&latest.id));
+    let facts = Kinds::read().message.into_iter().map(|fact| match fact {
+        Fact::Account(mut link) => {
+            link.writer = writer.clone();
+            link.at = UtcMs(at);
+            link.account = Some(id.clone());
+            link.session = Some(session.clone());
+            Fact::Account(link)
+        }
+        Fact::Limit(mut reading) => {
+            shaped(&mut reading, n, at);
+            reading.writer = writer.clone();
+            reading.account = Some(id.clone());
+            reading.session = Some(session.clone());
+            Fact::Limit(reading)
+        }
+        other => other,
+    });
+    facts.collect()
+}
+
+type Facts = fn(&Made, &WriterId) -> Vec<Fact>;
+
+/// What the store does to take `facts` in, as the daemon does each time: it takes the right to
+/// write, stores one batch and lets go. And the pages that it wrote.
+fn taken_in(shape: Shape, facts: Facts) -> (Counts, u64) {
+    let home = Home::new();
+    let made = fresh(shape, &home);
+    let meter = Meter::on(&home.data());
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let facts = facts(made, store.id());
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    // Opening it is not a part of what one request costs.
+    meter.take();
+    assert!(empty_log(&home.data()).unwrap());
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &rules()).unwrap();
+    drop(ledger);
+    (meter.take(), log_frames(&home.data()).unwrap())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The store.
+
+/// What is taken in most often, as the daemon takes it in: what each may cost, and how many
+/// pages it may write to the store's log.
+const TAKE_INS: [(&str, Facts, Budget, u64); 3] = [
+    (
+        "a request",
+        next_request,
+        Budget {
+            statements: 102,
+            steps: 603_000,
+        },
+        24,
+    ),
+    (
+        "a first request of a session",
+        first_request,
+        Budget {
+            statements: 104,
+            steps: 1_400,
+        },
+        32,
+    ),
+    (
+        "a message of the plugin",
+        next_message,
+        Budget {
+            statements: 118,
+            steps: 2_800,
+        },
+        36,
+    ),
+];
+
+/// What one thing may cost the store: how many statements it runs, and SQLite's steps for them
+/// all (`SQLITE_STMTSTATUS_VM_STEP`, a few for each row a statement looks at).
+#[derive(Debug, Clone, Copy)]
+struct Budget {
+    statements: u64,
+    steps: u64,
+}
+
+#[test]
+fn what_a_take_in_costs() {
+    for (what, facts, budget, most) in TAKE_INS {
+        let (counts, pages) = taken_in(HEAVY, facts);
+        let why = || counts.dearest(6);
+        within(
+            &format!("{what}: statements"),
+            counts.statements,
+            budget.statements,
+            why,
+        );
+        within(
+            &format!("{what}: steps"),
+            counts.all.steps,
+            budget.steps,
+            why,
+        );
+        within(&format!("{what}: pages written"), pages, most, why);
+    }
+}
+
+/// Workstream 3 makes a take-in read no history it does not need. On 2026-12-24 a request read
+/// every reading of the store (`Readings::unheard`): 301,497 steps and 99,992 rows read whole
+/// here, and 30,807 steps with a tenth of the history.
+#[test]
+#[ignore = "workstream 3 (core/take-in-reads): a request steps 301,497 times today"]
+fn a_take_in_reads_as_much_of_a_long_history_as_of_a_tenth() {
+    for (what, facts, _, _) in TAKE_INS {
+        let (long, _) = taken_in(HEAVY, facts);
+        let (short, _) = taken_in(TENTH, facts);
+        let whole = read_whole(&long);
+        within(
+            &format!("{what}: rows of the history read whole"),
+            whole,
+            0,
+            || long.dearest(3),
+        );
+        // An index of ten times the rows is a level deeper here and there.
+        let budget = short.all.steps * 3 / 2 + 200;
+        let what = format!("{what}: steps, against {} with a tenth", short.all.steps);
+        within(&what, long.all.steps, budget, || long.dearest(6));
+    }
+}
+
+/// Tables that may be read whole: one row, or one for each model.
+const READ_WHOLE: [&str; 2] = ["meta", "model"];
+
+/// The rows that statements read from one end of a table that grows with the history.
+fn read_whole(counts: &Counts) -> u64 {
+    let folder = &made(HEAVY).folder;
+    let each = counts.each.iter().filter(|(sql, _)| {
+        let scans = scanned(&plan(folder, sql).unwrap());
+        scans
+            .iter()
+            .any(|(table, _)| !READ_WHOLE.contains(&table.as_str()))
+    });
+    each.map(|(_, (_, run))| run.scanned).sum()
+}
+
+/// Statements that read a table that grows with the history from one end, each with the
+/// workstream that makes it use an index. One that does not do so any more must be taken out.
+const SCANS_KNOWN: [(&str, &str); 1] = [(
+    "SELECT n, series, said, session, at, fraction, resets, rest, dated FROM reading WHERE session = ?1 AND open = 2",
+    "workstream 3 (core/take-in-reads)",
+)];
+
+/// Every statement that the store ran to take in the made history and the take-ins above.
+#[test]
+fn every_statement_of_a_take_in_reads_by_an_index() {
+    let made = made(HEAVY);
+    let mut all: BTreeSet<String> = made.fill.each.keys().cloned().collect();
+    for (_, facts, _, _) in TAKE_INS {
+        all.extend(taken_in(HEAVY, facts).0.each.into_keys());
+    }
+    let mut problems = vec![];
+    let mut known_seen = BTreeSet::new();
+    for sql in &all {
+        let scans = scanned(&plan(&made.folder, sql).unwrap());
+        let scans: Vec<_> = scans
+            .iter()
+            .filter(|(table, _)| !READ_WHOLE.contains(&table.as_str()))
+            .collect();
+        let known = SCANS_KNOWN.iter().find(|(known, _)| known == sql);
+        match (scans.is_empty(), known) {
+            (true, Some((_, by))) => problems.push(format!(
+                "uses an index now: take it out of SCANS_KNOWN ({by}): {sql}"
+            )),
+            (false, Some(_)) => {
+                known_seen.insert(sql.clone());
+            }
+            (false, None) => problems.push(format!("reads {scans:?} from one end: {sql}")),
+            (true, None) => {}
+        }
+    }
+    println!(
+        "cost: statements of a take-in planned: {}, read whole: {}",
+        all.len(),
+        known_seen.len()
+    );
+    assert!(
+        all.len() > 50,
+        "only {} statements: is the store counted?",
+        all.len()
+    );
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The daemon.
+
+/// What each process started here is told, so that none can find another's store, settings or
+/// socket: the home is a folder of the test's.
+fn scratch(command: &mut Command, home: &Home) {
+    command
+        .env("PACER_CONFIG_DIR", home.path(".config/pacer"))
+        .env("XDG_CONFIG_HOME", home.path(".config"))
+        .env("PACER_SOCKET", home.data().join("pacer.sock"));
+}
+
+/// A home with a copy of a made store, where every account was just told of, and a transcript
+/// with a request of today in it: what a daemon finds when it starts on a busy day.
+fn home_of(shape: Shape) -> (Home, &'static Made) {
+    let home = Home::new();
+    let made = fresh(shape, &home);
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: every_message(made, store.id()),
+        ..Batch::default()
+    };
+    ledger.apply(batch, &rules()).unwrap();
+    drop(ledger);
+    let at = moment(made.end + MINUTE);
+    let line = common::line(&at[..19], "today", MODELS[0].0, "/work");
+    home.transcript("-work/today.jsonl", &[line]);
+    (home, made)
+}
+
+/// `pacer daemon`, which writes what it does to its store to a file.
+struct Engine {
+    home: Home,
+    daemon: Daemon,
+    counts: PathBuf,
+    /// Where the file was read to.
+    read: u64,
+}
+
+impl Engine {
+    fn start(shape: Shape) -> Self {
+        Self::with(shape, |_| {})
+    }
+
+    /// With something more said to it.
+    fn with(shape: Shape, more: impl FnOnce(&mut Command)) -> Self {
+        let (home, _) = home_of(shape);
+        let counts = home.path("counts.tsv");
+        let mut command = home.command("daemon");
+        scratch(&mut command, &home);
+        more(command.env(COUNTS_TO, &counts));
+        let daemon = Daemon::started(command, &home);
+        daemon.wait_until_up_to_date();
+        let mut engine = Self {
+            home,
+            daemon,
+            counts,
+            read: 0,
+        };
+        engine.since(|_| true);
+        engine
+    }
+
+    /// What its threads for which `of` says yes did since the last time.
+    fn since(&mut self, of: impl Fn(&str) -> bool) -> Counts {
+        let (counts, read) = Counts::read(&self.counts, self.read, of).unwrap();
+        self.read = read;
+        counts
+    }
+
+    /// What answering `path` cost, in the threads that answer. Nothing else is asked meanwhile,
+    /// and the daemon has nothing to take in.
+    fn ask(&mut self, path: &str) -> Counts {
+        self.since(|_| true);
+        self.daemon.get(path);
+        self.since(|thread| thread == pacer_daemon::GUEST)
+    }
+}
+
+/// What the routes that are asked most may cost the first time, in this order, and asked again
+/// at once, when what was kept can serve. The routes of all time are the dearest there are.
+const ASKED: [(&str, Budget, Budget); 5] = [
+    (
+        "/v1/accounts",
+        Budget {
+            statements: 2_910,
+            steps: 690_000,
+        },
+        Budget {
+            statements: 370,
+            steps: 9_900,
+        },
+    ),
+    (
+        "/v1/usage",
+        Budget {
+            statements: 2_040,
+            steps: 190_000,
+        },
+        Budget {
+            statements: 2_040,
+            steps: 190_000,
+        },
+    ),
+    (
+        "/v1/usage?grain=day&by=model",
+        Budget {
+            statements: 2_040,
+            steps: 190_000,
+        },
+        Budget {
+            statements: 2_040,
+            steps: 190_000,
+        },
+    ),
+    (
+        "/v1/limits",
+        Budget {
+            statements: 320,
+            steps: 5_500,
+        },
+        Budget {
+            statements: 320,
+            steps: 3_500,
+        },
+    ),
+    (
+        "/v1/snapshot",
+        Budget {
+            statements: 2_900,
+            steps: 200_000,
+        },
+        Budget {
+            statements: 8,
+            steps: 40,
+        },
+    ),
+];
+
+#[test]
+fn what_an_answer_costs() {
+    let mut engine = Engine::start(HEAVY);
+    within("/: statements", engine.ask("/").statements, 0, String::new);
+    for (time, kept) in ["first", "again"].into_iter().zip([false, true]) {
+        for (path, first, again) in ASKED {
+            let budget = if kept { again } else { first };
+            let counts = engine.ask(path);
+            // Nothing counted: the threads that answer have another name now than `GUEST`.
+            assert!(kept || counts.statements > 0, "{path}: nothing counted");
+            let why = || counts.dearest(4);
+            within(
+                &format!("{path}, {time}: statements"),
+                counts.statements,
+                budget.statements,
+                why,
+            );
+            within(
+                &format!("{path}, {time}: steps"),
+                counts.all.steps,
+                budget.steps,
+                why,
+            );
+        }
+    }
+}
+
+/// Workstream 5 keeps each answer by what it depends on: asked again while nothing changed,
+/// the daemon looks at no store. On 2026-12-24 `/v1/snapshot` ran 4 statements again (it asks
+/// the store whether it changed), `/v1/accounts` 184, `/v1/limits` 160 and `/v1/usage` 1,016.
+#[test]
+#[ignore = "workstream 5 (answers kept by what they depend on): /v1/snapshot runs 4 statements again today"]
+fn an_answer_asked_again_runs_no_statement() {
+    let mut engine = Engine::start(HEAVY);
+    for (path, _, _) in ASKED {
+        engine.ask(path);
+    }
+    for (path, _, _) in ASKED {
+        let counts = engine.ask(path);
+        within(
+            &format!("{path}, again: statements"),
+            counts.statements,
+            0,
+            || counts.dearest(4),
+        );
+    }
+}
+
+/// `pacer gate`, with a daemon and without: the statements of its own process, and of the
+/// daemon's threads that answer it.
+fn gate(shape: Shape) -> [(Counts, Counts); 2] {
+    let mut engine = Engine::start(shape);
+    let gate = |engine: &mut Engine, name: &str| {
+        let file = engine.home.path(name);
+        engine.since(|_| true);
+        let mut command = engine.home.command("gate --model opus");
+        scratch(&mut command, &engine.home);
+        let output = command.env(COUNTS_TO, &file).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.code() == Some(0) && said.starts_with("pace: GO"),
+            "{said}"
+        );
+        let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
+        // Nothing counted: the program was built without the store's feature `testing`.
+        assert!(own.statements > 0, "the gate counted nothing");
+        (own, engine.since(|thread| thread == pacer_daemon::GUEST))
+    };
+    let with = gate(&mut engine, "gate-with.tsv");
+    engine.daemon.signal("-TERM");
+    let _ = engine.daemon.process.wait();
+    let without = gate(&mut engine, "gate-without.tsv");
+    assert_eq!(without.1.statements, 0, "the daemon is gone");
+    [with, without]
+}
+
+const GATE: [(&str, Budget, Budget); 2] = [
+    (
+        "with a daemon",
+        Budget {
+            statements: 1_110,
+            steps: 500_000,
+        },
+        Budget {
+            statements: 940,
+            steps: 500_000,
+        },
+    ),
+    (
+        "without",
+        Budget {
+            statements: 1_220,
+            steps: 500_000,
+        },
+        Budget {
+            statements: 0,
+            steps: 0,
+        },
+    ),
+];
+
+#[test]
+fn what_a_gate_costs() {
+    for ((what, own_budget, daemon_budget), (own, daemon)) in GATE.into_iter().zip(gate(HEAVY)) {
+        let why = || format!("{}\nthe daemon:\n{}", own.dearest(4), daemon.dearest(4));
+        within(
+            &format!("a gate {what}: statements"),
+            own.statements,
+            own_budget.statements,
+            why,
+        );
+        within(
+            &format!("a gate {what}: steps"),
+            own.all.steps,
+            own_budget.steps,
+            why,
+        );
+        within(
+            &format!("a gate {what}: the daemon's statements"),
+            daemon.statements,
+            daemon_budget.statements,
+            why,
+        );
+        within(
+            &format!("a gate {what}: the daemon's steps"),
+            daemon.all.steps,
+            daemon_budget.steps,
+            why,
+        );
+    }
+}
+
+/// Workstream 4: a gate reads only the links it needs, so that its cost does not grow with
+/// them. On 2026-12-24 it read every link of the store, and with a daemon so did the daemon
+/// for it: 492,957 steps in all with 33,336 links, and 59,388 with a tenth of them; without a
+/// daemon 246,692 and 30,505.
+#[test]
+#[ignore = "workstream 4 (a gate reads its own links): 492,957 steps with a daemon today"]
+fn a_gate_reads_as_much_of_many_links_as_of_few() {
+    for ((what, _, _), ((long, long_daemon), (short, short_daemon))) in GATE
+        .into_iter()
+        .zip(gate(HEAVY).into_iter().zip(gate(TENTH)))
+    {
+        let (long, short) = (
+            long.all.steps + long_daemon.all.steps,
+            short.all.steps + short_daemon.all.steps,
+        );
+        within(
+            &format!("a gate {what}: steps, against {short} with a tenth"),
+            long,
+            short * 3 / 2 + 1_000,
+            String::new,
+        );
+    }
+}
+
+/// Six seconds of a daemon that has nothing to take in and nobody to answer: whatever a minute
+/// of it does. The timers that a test can make sooner (alerts, widgets, the port) go off many
+/// times, the look for news (every 2 s) a few times, the errands' glance (every 5 s) once.
+fn idle() -> (Engine, Counts, Vec<String>) {
+    let mut engine = Engine::with(HEAVY, |command| {
+        let every = "200";
+        command
+            .env("PACER_TEST_ALERTS_EVERY_MS", every)
+            .env("PACER_TEST_WIDGETS_EVERY_MS", every)
+            .env("PACER_TEST_PORT_AGAIN_MS", every);
+    });
+    let files = |home: &Home| -> Vec<String> {
+        let mut all: Vec<String> = fs::read_dir(home.data())
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                let meta = entry.metadata().unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                format!("{name} {} {:?}", meta.len(), meta.modified().unwrap())
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    // What it did as it started is done in a second or two.
+    thread::sleep(Duration::from_secs(2));
+    engine.since(|_| true);
+    let before = files(&engine.home);
+    thread::sleep(Duration::from_secs(6));
+    let after = files(&engine.home);
+    let changed = after
+        .into_iter()
+        .filter(|file| !before.contains(file))
+        .collect();
+    let counts = engine.since(|_| true);
+    (engine, counts, changed)
+}
+
+#[test]
+fn an_idle_daemon_writes_nothing() {
+    let (_engine, _, changed) = idle();
+    within(
+        "idle: files written",
+        u64::try_from(changed.len()).unwrap(),
+        0,
+        || format!("{changed:?}"),
+    );
+}
+
+/// No workstream has it yet: the thread of errands reads the settings at each of its glances,
+/// 5 statements every 5 s on 2026-12-24.
+#[test]
+#[ignore = "no workstream yet: the errands read the settings every 5 s"]
+fn an_idle_daemon_runs_no_statement() {
+    let (_engine, counts, _) = idle();
+    within("idle: statements", counts.statements, 0, || {
+        counts.dearest(6)
+    });
+}
+
+/// Threads that a daemon has at rest.
+#[cfg(target_os = "linux")]
+const THREADS: u64 = 20;
+
+/// The threads of a daemon at rest, and after many asks at once: Linux only, where the kernel
+/// says.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_has_as_many_threads_after_many_asks_as_before() {
+    let engine = Engine::start(HEAVY);
+    let pid = engine.daemon.process.id();
+    let rest = threads(pid);
+    within("threads at rest", rest, THREADS, String::new);
+    let asks: Vec<_> = (0..100)
+        .map(|_| {
+            let socket = engine.daemon.socket.clone();
+            thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut line = std::os::unix::net::UnixStream::connect(socket).unwrap();
+                let _ = line.write_all(b"GET /v1/limits HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                let mut answer = String::new();
+                let _ = line.read_to_string(&mut answer);
+            })
+        })
+        .collect();
+    let most = threads(pid);
+    for ask in asks {
+        ask.join().unwrap();
+    }
+    wait_for("the threads to end", || threads(pid) <= rest);
+    println!("cost: threads during 100 asks at once: {most}");
+}
+
+/// How many threads a process has now.
+#[cfg(target_os = "linux")]
+fn threads(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Threads:"));
+    line.unwrap().trim().parse().unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the kernel is asked: Linux only, with `strace`.
+
+/// What `strace` saw a program do: the files it opened, and the bytes it read and wrote, by
+/// what they are of. Of a daemon only the number of files: it keeps its memory private
+/// (`keep_memory_private`), so that no other program, `strace` included, can read the names
+/// in it, and its counters in `/proc` are the system's to read.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Default)]
+struct Calls {
+    opened: Vec<String>,
+    /// Files whose size, time or presence were asked, as by `stat`.
+    looked: u64,
+    read: BTreeMap<&'static str, u64>,
+    written: BTreeMap<&'static str, u64>,
+}
+
+#[cfg(target_os = "linux")]
+impl Calls {
+    const TRACED: &str = "openat,statx,newfstatat,faccessat,faccessat2,read,pread64,readv,preadv,preadv2,recvfrom,recvmsg,write,pwrite64,writev,pwritev,pwritev2,sendto,sendmsg";
+
+    /// What a file is, for the sums.
+    fn kind(path: &str) -> &'static str {
+        if path.ends_with(".jsonl") {
+            "transcripts"
+        } else if path.contains("store.sqlite") {
+            "store"
+        } else {
+            "other"
+        }
+    }
+
+    /// Of the lines of `strace -f -y`. A call that was made while another thread made one is
+    /// in two lines: it is counted where it ends.
+    fn of(text: &str) -> Self {
+        let mut calls = Self::default();
+        let mut waiting: BTreeMap<&str, &str> = BTreeMap::new();
+        for line in text.lines() {
+            let Some((thread, call)) = line.split_once(' ') else {
+                continue;
+            };
+            let call = call.trim_start();
+            if let Some(began) = call.strip_suffix("<unfinished ...>") {
+                waiting.insert(thread, began);
+                continue;
+            }
+            let call = match call.strip_prefix("<... ") {
+                Some(rest) => {
+                    let Some((_, rest)) = rest.split_once(" resumed>") else {
+                        continue;
+                    };
+                    // The two halves, as if it had been one line.
+                    let Some(began) = waiting.remove(thread) else {
+                        continue;
+                    };
+                    format!("{began}{rest}")
+                }
+                None => call.to_owned(),
+            };
+            // `strace` lines up what came back, after `) = `.
+            let Some((made, result)) = call.rsplit_once(" = ") else {
+                continue;
+            };
+            let Some((name, arguments)) = made.trim_end().split_once('(') else {
+                continue;
+            };
+            let first = result.split(' ').next().unwrap_or_default();
+            let Ok(bytes) = first.split('<').next().unwrap_or_default().parse::<u64>() else {
+                // A call that failed, as with `-1 ENOENT`.
+                continue;
+            };
+            // A file, as `5</a/file>`; to open, as `"/a/file"`.
+            let path = |text: &str| {
+                let inside = text.split_once('<').map(|(_, rest)| rest);
+                inside
+                    .and_then(|rest| rest.split_once('>'))
+                    .map(|(path, _)| path.to_owned())
+            };
+            match name {
+                "statx" | "newfstatat" | "faccessat" | "faccessat2" => calls.looked += 1,
+                "openat" => {
+                    let named = arguments.split('"').nth(1).map(str::to_owned);
+                    calls
+                        .opened
+                        .push(named.or_else(|| path(result)).unwrap_or_default());
+                }
+                "read" | "pread64" | "readv" | "preadv" | "preadv2" | "recvfrom" | "recvmsg" => {
+                    let kind = Self::kind(&path(arguments).unwrap_or_default());
+                    *calls.read.entry(kind).or_default() += bytes;
+                }
+                "write" | "pwrite64" | "writev" | "pwritev" | "pwritev2" | "sendto" | "sendmsg" => {
+                    let kind = Self::kind(&path(arguments).unwrap_or_default());
+                    *calls.written.entry(kind).or_default() += bytes;
+                }
+                _ => {}
+            }
+        }
+        calls
+    }
+
+    /// The arguments for `strace`, before the program it starts.
+    fn traced(file: &Path) -> String {
+        format!(
+            "-f -qq -y -s 1 -e signal=none -e trace={} -o {}",
+            Self::TRACED,
+            file.display()
+        )
+    }
+}
+
+/// `strace`, where there is one.
+#[cfg(target_os = "linux")]
+fn strace() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut folders = std::env::split_paths(&path).chain([PathBuf::from("/usr/bin")]);
+    folders.find_map(|folder| Some(folder.join("strace")).filter(|it| it.is_file()))
+}
+
+/// `pacer daemon` under `strace`, in `home`.
+#[cfg(target_os = "linux")]
+struct Traced {
+    daemon: Daemon,
+    /// The daemon's, as `strace` is the process that was started.
+    pid: u32,
+    trace: PathBuf,
+    read: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl Traced {
+    fn start(strace: &Path, home: &Home) -> Self {
+        let trace = home.path("trace.txt");
+        let line = format!("{} {} daemon", Calls::traced(&trace), common::PACER);
+        let mut command = home.command_of(strace, &line);
+        scratch(&mut command, home);
+        let daemon = Daemon::started(command, home);
+        let strace = daemon.process.id();
+        let children = fs::read_to_string(format!("/proc/{strace}/task/{strace}/children"));
+        let pid = children
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap();
+        Self {
+            daemon,
+            pid,
+            trace,
+            read: 0,
+        }
+    }
+
+    /// What it did since the last time. `strace` writes as it goes.
+    fn since(&mut self) -> Calls {
+        let text = fs::read_to_string(&self.trace).unwrap();
+        let whole = text.rfind('\n').map_or(0, |end| end + 1);
+        let calls = Calls::of(&text[self.read..whole]);
+        self.read = whole;
+        calls
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Traced {
+    fn drop(&mut self) {
+        // `strace` lets go of what it follows when it is killed, and that would go on.
+        let _ = Command::new("kill")
+            .args(["-KILL", &self.pid.to_string()])
+            .status();
+    }
+}
+
+/// A tree of transcripts of about `bytes`, as Claude Code writes them and in the shape of a heavy
+/// user's: what tools gave, which is most of it, and each answer as it streamed, some 29 KB and
+/// three lines to a request, and files of about half a megabyte. With how many requests.
+#[cfg(target_os = "linux")]
+fn tree(home: &Path, bytes: usize) -> u64 {
+    const WORDS: [&str; 8] = [
+        "the ",
+        "store ",
+        "reads ",
+        "a ",
+        "line ",
+        "of ",
+        "fn main() ",
+        "{}\\n",
+    ];
+    let text = |dice: &mut Dice, length: u64| -> String {
+        let mut text = String::new();
+        while (text.len() as u64) < length {
+            text.push_str(WORDS[usize::try_from(dice.below(8)).unwrap()]);
+        }
+        text
+    };
+    let (mut dice, mut written, mut requests, mut session) = (Dice(7), 0, 0, 0);
+    let mut at = 1_766_000_000_000_i64;
+    while written < bytes {
+        let id = dice.id();
+        let cwd = folder(session % 12);
+        let mut lines = vec![];
+        for turn in 0..20 {
+            at += 1_000 + i64::try_from(dice.below(30_000)).unwrap();
+            let length = 200 + dice.exponential(21_000.0);
+            let said = text(&mut dice, length);
+            lines.push(format!(
+                r#"{{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"{cwd}","sessionId":"{id}","version":"2.1.353","gitBranch":"main","type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_{turn}","type":"tool_result","content":"{said}"}}]}},"uuid":"{id}-{turn}","timestamp":"{}"}}"#,
+                moment(at)
+            ));
+            let message = format!("msg_01{:022x}", dice.next());
+            let request = format!("req_011C{:020x}", dice.next());
+            let length = 100 + dice.exponential(2_500.0);
+            let answer = format!(
+                r#"[{{"type":"text","text":"{}"}}]"#,
+                text(&mut dice, length)
+            );
+            let model = MODELS[usize::try_from(dice.below(4)).unwrap()].0;
+            let tokens = [
+                3,
+                1 + dice.exponential(700.0),
+                dice.below(180_000),
+                dice.below(4_000),
+                0,
+            ];
+            // Copies of it as it streams, before it is finished.
+            for _ in 0..dice.below(3) {
+                let early = [tokens[0], 1, tokens[2], tokens[3], 0];
+                lines.push(assistant_line(
+                    at, &message, &request, &id, &cwd, model, early, false, &answer,
+                ));
+            }
+            lines.push(assistant_line(
+                at + 900,
+                &message,
+                &request,
+                &id,
+                &cwd,
+                model,
+                tokens,
+                true,
+                &answer,
+            ));
+            requests += 1;
+        }
+        let name = format!(
+            "{}/{id}.jsonl",
+            cwd.trim_start_matches('/').replace('/', "-")
+        );
+        written += lines.iter().map(|line| line.len() + 1).sum::<usize>();
+        let file = home.join(".claude/projects").join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, lines.join("\n") + "\n").unwrap();
+        session += 1;
+    }
+    requests
+}
+
+/// The bytes in the files of a folder and every folder in it.
+#[cfg(target_os = "linux")]
+fn size(folder: &Path) -> u64 {
+    let entries = fs::read_dir(folder).unwrap().flatten();
+    let each = entries.map(|entry| match entry.metadata().unwrap() {
+        meta if meta.is_dir() => size(&entry.path()),
+        meta => meta.len(),
+    });
+    each.sum()
+}
+
+/// `pacer usage` that finds 50 MB of transcripts and an empty store, and reads them all
+/// first, as the daemon does when it starts: what it read and wrote.
+#[cfg(target_os = "linux")]
+fn cold(strace: &Path) -> (u64, u64, Calls) {
+    let home = Home::new();
+    let requests = tree(&home.path(""), TREE);
+    let bytes = size(&home.path(".claude"));
+    let trace = home.path("trace.txt");
+    let line = format!(
+        "{} {} usage all --json",
+        Calls::traced(&trace),
+        common::PACER
+    );
+    let mut command = home.command_of(strace, &line);
+    scratch(&mut command, &home);
+    let output = command.output().unwrap();
+    let usage: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(usage["total"]["requests"], requests, "{usage}");
+    let calls = Calls::of(&fs::read_to_string(&trace).unwrap());
+    (bytes, size(&home.data()), calls)
+}
+
+/// A store written, in hundredths of what it holds at the end.
+#[cfg(target_os = "linux")]
+fn written(calls: &Calls, store: u64) -> u64 {
+    calls.written.get("store").copied().unwrap_or(0) * 100 / store
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cold_read_reads_each_byte_once() {
+    let Some(strace) = strace() else {
+        println!("cost: no strace here, so nothing is counted of a cold read");
+        return;
+    };
+    let (bytes, store, calls) = cold(&strace);
+    println!("cost: a cold read of {bytes} bytes to a store of {store}: {calls:?}");
+    let read = calls.read.get("transcripts").copied().unwrap_or(0);
+    let why = || format!("{calls:?}");
+    within("a cold read: transcripts read", read, bytes, why);
+    within(
+        "a cold read: the store read",
+        calls.read.get("store").copied().unwrap_or(0),
+        COLD.0,
+        why,
+    );
+    within(
+        "a cold read: the store written, in hundredths of it",
+        written(&calls, store),
+        COLD.1,
+        why,
+    );
+    within(
+        "a cold read: files opened",
+        u64::try_from(calls.opened.len()).unwrap(),
+        COLD.2,
+        why,
+    );
+}
+
+/// The bytes of transcripts that a cold read finds.
+#[cfg(target_os = "linux")]
+const TREE: usize = 50_000_000;
+
+/// For the count by hand of instructions a byte (`core/docs/cost.md`): puts the tree of a cold
+/// read in the home that `PACER_COST_TREE` names.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "by hand, on a computer that counts instructions"]
+fn a_tree_to_count_by_hand() {
+    let home = PathBuf::from(std::env::var_os("PACER_COST_TREE").unwrap());
+    let requests = tree(&home, TREE);
+    println!("{requests} requests, {} bytes", size(&home.join(".claude")));
+}
+
+/// Bytes of the store read, the store written in hundredths of it, and files opened.
+#[cfg(target_os = "linux")]
+const COLD: (u64, u64, u64) = (2_400_000, 530, 280);
+
+/// Files opened to answer, the first time and again.
+#[cfg(target_os = "linux")]
+const OPENED: (u64, u64) = (0, 0);
+
+#[cfg(target_os = "linux")]
+#[test]
+fn files_opened_for_an_answer() {
+    let Some(strace) = strace() else {
+        println!("cost: no strace here, so no file opened is counted");
+        return;
+    };
+    let (home, _) = home_of(HEAVY);
+    let mut engine = Traced::start(&strace, &home);
+    engine.daemon.wait_until_up_to_date();
+    for time in ["first", "again"] {
+        for (path, _, _) in ASKED {
+            engine.since();
+            engine.daemon.get(path);
+            // `strace` writes as it goes, but after the answer has left.
+            thread::sleep(Duration::from_millis(100));
+            let calls = engine.since();
+            // The question read and the answer written: what `strace` saw of it is there.
+            assert!(
+                !calls.read.is_empty() && !calls.written.is_empty(),
+                "{calls:?}"
+            );
+            let opened = u64::try_from(calls.opened.len()).unwrap();
+            let budget = if time == "first" { OPENED.0 } else { OPENED.1 };
+            within(
+                &format!("{path}, {time}: files opened"),
+                opened,
+                budget,
+                || format!("{:?}", calls.opened),
+            );
+            within(
+                &format!("{path}, {time}: files looked at"),
+                calls.looked,
+                budget,
+                String::new,
+            );
+        }
+    }
+}

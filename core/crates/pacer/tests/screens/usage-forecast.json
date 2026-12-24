@@ -1,0 +1,14 @@
+{
+  "atMidnightUSD": 0.61,
+  "costUSD": 0.438833,
+  "date": "2026-10-15",
+  "days": 16,
+  "endsAt": "2026-10-16T00:00:00Z",
+  "generatedAt": "2026-10-15T20:00:00Z",
+  "highUSD": 0.88,
+  "lowUSD": 0.5,
+  "revision": 1,
+  "rule": "past-same-kind-of-day",
+  "schemaVersion": 1,
+  "typicalMissPercent": 18.3
+}

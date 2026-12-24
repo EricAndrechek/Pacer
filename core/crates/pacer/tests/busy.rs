@@ -11,9 +11,9 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Instant;
 
-use pacer_daemon::Keep;
 use pacer_daemon::LimitsOnline;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{Keep, Midnights};
 use pacer_domain::price::PriceFile;
 use pacer_domain::{
     AccountId, AccountLink, Amount, Evidence, Extras, Fact, LimitReading, LimitScope, ModelId,
@@ -254,7 +254,12 @@ fn what_the_app_asks_every_few_seconds_is_answered_at_once() {
                 read: Some(UtcMs(now)),
                 looked: 0,
             };
-            keep.hear(&news, UtcMs(NOW - NOW.rem_euclid(DAY)));
+            let midnight = NOW - NOW.rem_euclid(DAY);
+            let midnights = Midnights {
+                today: UtcMs(midnight),
+                yesterday: UtcMs(midnight - DAY),
+            };
+            keep.hear(&news, midnights);
         }
         let at = Instant::now();
         let accounts = ask(now).accounts().unwrap();

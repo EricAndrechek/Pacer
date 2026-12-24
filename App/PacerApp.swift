@@ -1,4 +1,6 @@
+import PacerClient
 import PacerCore
+import PacerFeed
 import PacerUI
 import SwiftUI
 
@@ -165,6 +167,22 @@ struct PacerApp: App {
                 }
                 #endif
                 Divider()
+                Button("Show Database in Finder") {
+                    // The engine keeps the store, and says where: no path is written here.
+                    Task {
+                        do {
+                            guard let folder = try await CoreFeed.shared.client.store().folder else {
+                                Log.write("Help", "the engine names no data folder")
+                                NSSound.beep()
+                                return
+                            }
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: folder, directoryHint: .isDirectory)])
+                        } catch {
+                            Log.write("Help", "no data folder: \((error as? PacerClientError)?.whyNoAnswer ?? "no answer")")
+                            NSSound.beep()
+                        }
+                    }
+                }
                 Button("Open Logs Folder") {
                     let url = FileManager.default.homeDirectoryForCurrentUser
                         .appendingPathComponent("Library/Logs/Pacer")

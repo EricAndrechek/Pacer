@@ -258,4 +258,24 @@ proptest! {
         }
         agree(&pair.store, &pair.memory, &mut questions);
     }
+
+    /// One writer for all of them, as a daemon is for days. It remembers whose each session's
+    /// work was from one batch to the next, and links keep coming between the requests and
+    /// readings they are about: what it forgets of that must be what they change.
+    #[test]
+    fn knows_whose_work_it_was_while_links_come(
+        batches in prop::collection::vec(
+            (0usize..6, prop::collection::vec(any::<u8>(), 0..300)), 1..24),
+        questions in prop::collection::vec(any::<u8>(), 800),
+    ) {
+        let pair = Pair::new();
+        let batches: Vec<_> = batches
+            .into_iter()
+            .map(|(facts, throws)| pair.said_here(Dice::new(throws).links_and_work(facts)))
+            .collect();
+        pair.apply(&batches, &pair.rules);
+        let last = pair.store.revision().unwrap();
+        prop_assert_eq!(last, pair.memory.revision().unwrap());
+        agree(&pair.store, &pair.memory, &mut Dice::new(questions));
+    }
 }

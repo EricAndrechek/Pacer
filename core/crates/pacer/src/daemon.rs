@@ -23,10 +23,11 @@ use pacer_ports::{Clock, Store, Views};
 
 use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
-use crate::foresight::Foresight;
+use crate::foresight::{self, Foresight};
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
 use crate::setup::{LOG_FILE, keep_log_short};
+use crate::spend_forecast::SpendSight;
 use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
 
@@ -85,15 +86,23 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
-    let pages = Arc::clone(&pacer.store);
+    let (pages, spent) = (Arc::clone(&pacer.store), Arc::clone(&pacer.store));
     hub.forecast_with(|told| {
         let page =
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
-        Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
+        let spending = move |accounts: &[_]| foresight::spend(&*spent, accounts);
+        let foresight = Foresight::new(Box::new(page), clock, told, Box::new(say));
+        Box::new(foresight.spending(Box::new(spending)))
+    });
+    let used = Arc::clone(&pacer.store);
+    hub.forecast_spend_with(|told| {
+        let read = move |query: &_| Ok(used.usage(query)?.value);
+        Box::new(SpendSight::new(Box::new(read), told, Box::new(say)))
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
     hub.on_disk(Box::new(move |is_read| OnDisk {
+        folder: folder.to_str().map(Into::into),
         bytes: store_bytes(&folder),
         transcripts: is_read.then(|| {
             let (files, bytes) = transcripts.on_disk();

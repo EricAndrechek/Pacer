@@ -76,6 +76,11 @@ public struct PacerClient: Sendable {
         try await answer("/v1/usage/compared", [("account", account)])
     }
 
+    /// Where today will likely stand at midnight, of `account` or of all of them.
+    public func usageForecast(account: String? = nil) async throws -> SpendForecast {
+        try await answer("/v1/usage/forecast", [("account", account)])
+    }
+
     public func limits() async throws -> AllLimits {
         try await answer("/v1/limits")
     }
