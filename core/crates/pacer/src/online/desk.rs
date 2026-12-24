@@ -281,6 +281,7 @@ fn row_of(added: &Added) -> HeldToken {
         last_answer: Some(word(Outcome::Answered)),
         last_asked_at: Some(Moment(added.at)),
         next_ask_at: Some(Moment(UtcMs(added.at.0 + APART))),
+        switcher_answered_at: None,
     }
 }
 
@@ -297,6 +298,7 @@ fn held(row: &TokenRow, asks: bool) -> HeldToken {
         last_answer: row.last.map(|last| word(last.outcome)),
         last_asked_at: row.last.map(|last| Moment(last.at)),
         next_ask_at: row.next.filter(|_| asks).map(Moment),
+        switcher_answered_at: row.switcher_answered.map(Moment),
     }
 }
 
