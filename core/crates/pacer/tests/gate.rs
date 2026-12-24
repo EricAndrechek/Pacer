@@ -38,7 +38,16 @@ fn plugin(home: &Home, name: &str, session: &str, percent: i64, resets: i64) {
     plugin_ago(home, 0, name, session, percent, resets);
 }
 
+/// Seconds before now of which a reading is that a lower one follows ([`plugin_ago`]).
+const EARLIER: i64 = 2;
+
 /// The same of one that came so many seconds ago.
+///
+/// A message is of the second in which its file was written, at the latest, and of two
+/// readings of one limit at one instant the store keeps the higher. So a test that tells of
+/// a limit and then of room there tells the first [`EARLIER`]: where it is quick, both are
+/// written within a second, the room never counted, and whoever waited for it waited for
+/// good.
 fn plugin_ago(home: &Home, ago: i64, name: &str, session: &str, percent: i64, resets: i64) {
     let week = now() + 3 * DAY;
     let message = json!({
@@ -95,16 +104,22 @@ fn start(command: &mut Command) -> Child {
     piped.spawn().unwrap()
 }
 
-/// Its exit code and what it printed, if it is done within this many seconds.
-fn within(child: Child, seconds: u64) -> (Option<i32>, String, String) {
+/// Its exit code and what it printed, if it is done within this many seconds. One that is
+/// not is ended, and the test fails with what it said until then: a command that never ends
+/// held the whole run until its time was up, and said nothing.
+fn within(mut child: Child, seconds: u64) -> (Option<i32>, String, String) {
     let began = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    let most = Duration::from_secs(seconds);
+    while began.elapsed() < most && child.try_wait().unwrap().is_none() {
+        thread::sleep(Duration::from_millis(50));
+    }
     let took = began.elapsed();
-    assert!(
-        took < Duration::from_secs(seconds),
-        "{took:?}: {:?}",
-        said(&output)
-    );
+    let is_late = child.try_wait().unwrap().is_none();
+    if is_late {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!is_late && took < most, "{took:?}: {:?}", said(&output));
     said(&output)
 }
 
@@ -461,7 +476,7 @@ fn at_rest(daemon: &Daemon, before: u64) -> u64 {
 fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
     let home = home();
     home.transcript("acme/s1.jsonl", &many(0..3));
-    plugin(&home, "1-acme-opus", "s1", 99, now() + 7_200);
+    plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
     let daemon = Daemon::start(&home);
     daemon.wait_until_up_to_date();
     wait_for("the first reading", || {
@@ -503,9 +518,11 @@ fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
 #[test]
 fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
     for signal in ["-TERM", "-KILL", "-STOP"] {
+        // For a run that fails before it says which.
+        println!("a daemon that gets {signal}");
         let home = home();
         home.transcript("acme/s1.jsonl", &many(0..3));
-        plugin(&home, "1-acme-opus", "s1", 99, now() + 7_200);
+        plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
         let daemon = Daemon::start(&home);
         daemon.wait_until_up_to_date();
         wait_for("the first reading", || {
