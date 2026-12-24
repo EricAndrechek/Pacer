@@ -895,6 +895,7 @@ impl Daemon {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let reply = pacer_daemon::reply(&answers, target).unwrap();
         assert_eq!(reply.status, 200, "{}", reply.body);
@@ -2271,6 +2272,7 @@ fn ask_the_daemon(store: &MemoryStore, keep: &Keep) -> Value {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let reply = pacer_daemon::reply(&answers, "/v1/limits/forecast").unwrap();
     serde_json::from_str(&reply.body).unwrap()

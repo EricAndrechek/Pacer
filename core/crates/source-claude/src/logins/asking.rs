@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, LoginId, UtcMs, WriterId, Zone};
-use pacer_ports::{Clock, Keychain, NetworkError, Question, Reply, Vault, Web};
+use pacer_ports::{Clock, Keychain, NetworkError, Programs, Question, Reply, Vault, Web};
 
 use super::answer::{self, Heard};
 use super::desktop::Watch;
@@ -21,6 +21,7 @@ use super::telling::{Holder, Telling};
 use super::{LoginState, state, switcher};
 use crate::Places;
 
+pub(in crate::logins) use ends::is_remembered;
 pub use hindrance::Hindrance;
 pub use tokens::{Added, Checked, DesktopKey, Removed, TokenRow, check, id_of_token};
 
@@ -57,6 +58,9 @@ pub struct Around<'a> {
     /// Where Claude Desktop's key is, on a Mac where somebody allowed it to be read
     /// (`online.desktop`).
     pub desktop: Option<DesktopKey<'a>>,
+    /// To ask claude-swap when the logins that it parked end. `None` where nothing is to be
+    /// started.
+    pub programs: Option<&'a dyn Programs>,
 }
 
 #[derive(Debug, Default)]
@@ -95,6 +99,8 @@ pub struct Asking {
     allowed: Allowed,
     /// Whether the Mac app's copy of Desktop's key was looked for while this runs.
     is_earlier_key_tried: bool,
+    /// When claude-swap was asked of the logins that it parked.
+    renewals: renewed::Renewals,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +137,7 @@ impl Asking {
             desktop_again: None,
             allowed: Allowed::default(),
             is_earlier_key_tried: false,
+            renewals: renewed::Renewals::new(xdg_data_home),
         }
     }
 
@@ -166,6 +173,7 @@ impl Asking {
             if let Some(id) = self.whose_turn(now) {
                 self.ask(&id, web, around, &mut round);
             }
+            self.note_logins(around, around.clock.now(), &mut round);
         }
         round
     }
@@ -457,8 +465,10 @@ fn keep(readings: Vec<LimitReading>, round: &mut Round) {
         .extend(facts.filter(|fact| fact.check().is_ok()));
 }
 
+mod ends;
 mod hindrance;
 mod own;
+mod renewed;
 #[cfg(test)]
 mod tests;
 mod tokens;

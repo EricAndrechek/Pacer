@@ -1,5 +1,5 @@
-//! What there is to tell somebody: that a limit fills or was reset, and what a day or a
-//! project cost. Facts and settings go in, notices come out, and what was told already is in
+//! What there is to tell somebody: that a limit fills or was reset, what a day or a project
+//! cost, and that a login ends. Facts and settings go in, notices come out, and what was told already is in
 //! a [`Memory`] that whoever calls this keeps.
 //!
 //! Nothing is told of what was before: the first time that something is seen only says where
@@ -8,6 +8,7 @@
 mod day;
 mod early;
 mod limits;
+mod logins;
 mod memory;
 mod wants;
 mod words;
@@ -16,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pacer_domain::settings::SettingName;
-use pacer_domain::{AccountId, Day, ProviderId, UtcMs};
+use pacer_domain::{AccountId, Day, LoginEnd, ProviderId, UtcMs};
 use pacer_ports::Notice;
 use serde::{Deserialize, Serialize};
 
@@ -103,6 +104,16 @@ pub struct Spent {
     pub budgets: Vec<Budget>,
 }
 
+/// An account's login, as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub end: LoginEnd,
+    /// What people call the account.
+    pub label: String,
+    /// How it is renewed, as a person is told: `Renew with …`.
+    pub renew: String,
+}
+
 /// What is known at one moment.
 pub struct Facts<'a> {
     pub now: UtcMs,
@@ -115,6 +126,9 @@ pub struct Facts<'a> {
     /// What the limits of the other accounts did in a stretch of time, of those that count
     /// everything. Only asked once a limit has fallen before its time.
     pub elsewhere: &'a dyn Fn(&Limit, Range<UtcMs>) -> Vec<Elsewhere>,
+    /// Of each account whose login ends. `None` where nobody looked at the logins yet: then
+    /// nothing is judged of them.
+    pub logins: Option<&'a [Login]>,
 }
 
 /// What to do about it, in this order.
@@ -135,7 +149,15 @@ pub fn judge(facts: &Facts, wants: &Wants, memory: &mut Memory) -> Say {
     if let Some(spent) = facts.spent {
         day::judge(facts, spent, wants, memory, &mut say);
     }
+    if let Some(logins) = facts.logins {
+        logins::judge(facts.now, logins, wants, memory, &mut say);
+    }
     say
+}
+
+/// When the next login comes to a day before its end: nothing in the store says that.
+pub fn next_login(logins: &[Login], now: UtcMs) -> Option<UtcMs> {
+    logins::next(logins, now)
 }
 
 #[cfg(test)]

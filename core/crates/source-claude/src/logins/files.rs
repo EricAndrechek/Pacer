@@ -207,6 +207,15 @@ impl Files {
         }
     }
 
+    /// How what the switcher's commands write looks now (`switcher::written_by_commands`).
+    pub fn switcher_marks(&self) -> Vec<Looks> {
+        let files = self
+            .folders
+            .iter()
+            .flat_map(|it| switcher::written_by_commands(it));
+        files.map(|file| mark(&file)).collect()
+    }
+
     pub fn of_number(&self, number: u64) -> Option<&switcher::Account> {
         let mut accounts = self.switcher.accounts.iter();
         accounts.find(|account| account.number == number)
