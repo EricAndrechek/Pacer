@@ -146,11 +146,13 @@ pub struct Pacer {
     pub inbox: Arc<Inbox>,
     /// The same as one of the sources above, for what only it can say.
     pub transcripts: Arc<Transcripts>,
-    rules: Arc<Rules>,
+    /// The price list and the rules that count by it, read when something is first counted
+    /// or asked of them. Who only asks about limits beside a daemon never does, in every
+    /// session and every few seconds: the list is a few thousand prices to read, and to keep.
+    priced: OnceLock<(prices::Saved, Arc<Rules>)>,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
     host: ThisHost,
-    pub prices: prices::Saved,
 }
 
 /// What Pacer runs for, and so what it reads.
@@ -220,18 +222,16 @@ impl Pacer {
             sources,
             pushed: vec![Arc::new(Telemetry::new(store.id().clone()))],
         };
-        let (prices, rules) = prices::Saved::read(&here.data);
         Ok(Self {
             data: here.data,
             store,
             agents: vec![claude],
             inbox,
             transcripts,
-            rules: Arc::new(rules),
+            priced: OnceLock::new(),
             clock,
             folders: GitFolders::default(),
             host: ThisHost::new(VERSION),
-            prices,
         })
     }
 
@@ -243,13 +243,26 @@ impl Pacer {
     /// Counts by the newest prices that are here. Whoever goes on for long calls it before
     /// each time that something is taken in.
     pub fn renew_prices(&self) {
-        self.prices.look_again(&self.rules);
+        let (prices, rules) = self.priced();
+        prices.look_again(rules);
+    }
+
+    fn priced(&self) -> &(prices::Saved, Arc<Rules>) {
+        self.priced.get_or_init(|| {
+            let (prices, rules) = prices::Saved::read(&self.data);
+            (prices, Arc::new(rules))
+        })
+    }
+
+    /// What is known of the price list that is here.
+    pub fn prices(&self) -> &prices::Saved {
+        &self.priced().0
     }
 
     pub fn engine(&self) -> Engine<'_> {
         Engine::new(
             self.store.as_ref(),
-            &*self.rules,
+            self.rules(),
             self.clock.as_ref(),
             &self.folders,
         )
@@ -298,18 +311,18 @@ impl Pacer {
             }
             tries += 1;
         };
-        while ledger.rederive(&*self.rules, usize::MAX)? == Rederive::More {}
+        while ledger.rederive(self.rules(), usize::MAX)? == Rederive::More {}
         Ok(ledger)
     }
 
     /// What the totals follow.
     pub fn rules(&self) -> &Rules {
-        &self.rules
+        &self.priced().1
     }
 
     /// The same, to be read by another thread.
     pub fn shared_rules(&self) -> Arc<Rules> {
-        Arc::clone(&self.rules)
+        Arc::clone(&self.priced().1)
     }
 
     /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one
