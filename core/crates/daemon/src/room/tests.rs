@@ -380,14 +380,16 @@ fn polled(account: &str, at: i64, percent: u32, ends: i64) -> Fact {
     Fact::Limit(pacer_domain::LimitReading { source, ..reading })
 }
 
-/// What was written, as `files::put_if_new` writes it: only what is not there already.
+/// What was written, as `files::put_if_new` writes it: only what is not there already. And
+/// how often it was asked to, as each time opens the file.
 #[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<Vec<u8>>>>);
+struct Written(Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<usize>>);
 
 impl Written {
     fn put(&self) -> Put {
         let written = self.clone();
         Box::new(move |text: &[u8]| {
+            *written.1.lock().unwrap() += 1;
             let mut all = written.0.lock().unwrap();
             let is_new = all.last().is_none_or(|last| last != text);
             if is_new {
@@ -395,6 +397,10 @@ impl Written {
             }
             Ok(is_new)
         })
+    }
+
+    fn asked(&self) -> usize {
+        *self.1.lock().unwrap()
     }
 
     fn all(&self) -> Vec<RoomFile> {
@@ -424,12 +430,12 @@ fn the_file_is_written_when_a_line_changes_and_only_then() {
     let acme = line(&first[0], "acme");
     assert_eq!((acme.room, acme.full.len()), (false, 1), "{first:?}");
 
-    // Requests, and the same level again: no line changes.
+    // Requests, and the same level again: no line changes, and the file is not even opened.
     let request = testing::request(&WriterId::new("w1"), "r1", NOW - MINUTE, None);
     world.store(vec![request.into()]);
     world.store(vec![reading("acme", NOW - 2 * MINUTE, 99, NOW + 2 * HOUR)]);
     thread::sleep(Duration::from_millis(1500));
-    assert_eq!(written.all().len(), 1);
+    assert_eq!((written.all().len(), written.asked()), (1, 1));
 
     // Half of it given back, of the same week: a poll says so, which is believed at once.
     world.store(vec![polled("acme", NOW - MINUTE, 50, NOW + 2 * HOUR)]);

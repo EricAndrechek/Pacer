@@ -301,6 +301,7 @@ pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
     thread.spawn(move || {
         let mut rooms = Rooms::from_file(seen().as_deref(), hub.clock().now());
         let mut said = None;
+        let mut is_put = false;
         let mut last: Option<Judging> = None;
         while !hub.bell.is_stopping() {
             // Before looking: what comes while it looks is for the next time.
@@ -311,11 +312,13 @@ pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
                 due(&rooms, last, times, now, &changes.topics)
             });
             if due == Due::Now {
-                if let Ok((judged, now)) = hub.ask(|answers| Ok((answers.judged()?, answers.now))) {
-                    rooms.judge(&judged, now);
-                    // Also when nothing changed: it is put again where somebody took it away,
-                    // and is not written where it is the same.
+                let judged = hub.ask(|answers| Ok((answers.judged()?, answers.now)));
+                // Only when a line changed, and once after the start, where it may be missing
+                // or of another version: a look that changes nothing opens no file.
+                let is_new = |(judged, now)| rooms.judge(&judged, now) || !is_put;
+                if judged.is_ok_and(is_new) {
                     let error = put(&rooms.text()).err().map(|error| error.to_string());
+                    is_put = error.is_none();
                     if let Some(error) = error.as_ref().filter(|_| error != said) {
                         hub.say(&format!(
                             "The file of paused sessions cannot be written: {error}."
