@@ -505,6 +505,48 @@ test('an agent is told once, stops, and is started again', async () => {
   assert.deepEqual([it.children, it.line], [[], undefined])
 })
 
+// 2026-12-24: the gate said GO, and the next prompts still told the agent to start nothing new
+// until the wait here had ended and its sessions had been spread.
+test('no notice says paused once Pacer says there is room', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  const asked = it.asked
+  // Pacer is asked again before each notice, unless it was asked just now.
+  await it.pass(10_000)
+  assert.match(await it.prompt('task-notification'), /so work is paused/)
+  assert.match(await it.prompt('composer'), /The user wrote this/)
+  assert.equal(it.asked, asked + 1)
+  it.gate = 0
+  await it.pass(10_000)
+  assert.equal(await it.prompt('task-notification'), undefined)
+  assert.equal(await it.tool({ agentId: 'a' }), undefined)
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // The agent that was told to stop is started again, once.
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a subagent is not told to stop, nor its first request kept back, once there is room', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  it.gate = 0
+  await it.pass(10_000)
+  assert.equal(await it.tool({ agentId: 'a' }), undefined)
+  assert.equal((await it.request({ agentId: 'b', index: 0 })).isSent, true)
+  assert.equal(it.line, undefined)
+})
+
+test('a run asks again before it keeps a request back', async () => {
+  const it = await run()
+  const first = await it.request()
+  assert.equal(first.isSent, false)
+  it.gate = 0
+  await it.pass(10_000)
+  // The first goes when the pause is over; the next is not kept back by the pause of before.
+  assert.equal((await it.request({ agentId: 'b', index: 0 })).isSent, true)
+  assert.equal(await first.answer, 'answer')
+  assert.equal(it.children.length, 0)
+})
+
 test('a person who types is never held, and the agent is told to do it', async () => {
   const it = await session()
   await it.tool()
