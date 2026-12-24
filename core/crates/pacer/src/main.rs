@@ -16,6 +16,7 @@ mod import;
 mod imported;
 mod memory;
 mod missing;
+mod nets;
 mod online;
 mod open;
 mod parts;

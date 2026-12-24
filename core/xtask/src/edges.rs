@@ -45,9 +45,14 @@ const CRATES: &[Crate] = &[
         "pacer-import-mac",
         &["pacer-domain", "pacer-ports", "pacer-source-claude"],
     ),
+    // The system's kernels for products of matrices, and the network's own compiled for AVX2:
+    // it calls them with `unsafe`, which pacer-forecast-nets may not use.
     Crate {
         own_lints: true,
-        ..krate("pacer-platform-native", PLAIN)
+        ..krate(
+            "pacer-platform-native",
+            &["pacer-domain", "pacer-ports", "pacer-forecast-nets"],
+        )
     },
     krate("pacer-engine", PLAIN),
     Crate {
@@ -99,6 +104,7 @@ const CRATES: &[Crate] = &[
             "pacer-platform-native",
             "pacer-engine",
             "pacer-forecast",
+            "pacer-forecast-nets",
             "pacer-api",
             "pacer-daemon",
             "pacer-client",
@@ -135,8 +141,6 @@ const ONLY_IN: &[(&str, &str)] = &[
     // A network's numbers, read from its weights where they lie, and multiplied.
     ("bytemuck", "pacer-forecast-nets"),
     ("safetensors", "pacer-forecast-nets"),
-    ("matrixmultiply", "pacer-forecast-nets"),
-    ("gemm", "pacer-forecast-nets"),
 ];
 
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
@@ -240,6 +244,8 @@ mod tests {
         assert!(problems("pacer-import-mac", "rusqlite").is_empty());
         assert!(problems("pacer", "pacer-store-sqlite").is_empty());
         assert!(problems("pacer-forecast-nets", "bytemuck").is_empty());
+        assert!(problems("pacer-platform-native", "pacer-forecast-nets").is_empty());
+        assert!(problems("pacer", "pacer-forecast-nets").is_empty());
         for (name, dependency) in [
             ("pacer-engine", "pacer-store-sqlite"),
             ("pacer-engine", "rusqlite"),
@@ -249,8 +255,9 @@ mod tests {
             ("pacer-statusline", "serde"),
             ("pacer-something-new", "serde"),
             ("pacer-engine", "bytemuck"),
-            ("pacer-forecast", "matrixmultiply"),
+            ("pacer-forecast", "bytemuck"),
             ("pacer-forecast-nets", "pacer-ports"),
+            ("pacer-forecast-nets", "pacer-platform-native"),
             ("pacer-forecast-nets", "rayon"),
         ] {
             assert_eq!(

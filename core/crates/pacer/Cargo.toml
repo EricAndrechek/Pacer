@@ -27,6 +27,7 @@ pacer-daemon.workspace = true
 pacer-domain.workspace = true
 pacer-engine.workspace = true
 pacer-forecast.workspace = true
+pacer-forecast-nets.workspace = true
 pacer-import-mac.workspace = true
 pacer-online = { workspace = true, optional = true }
 pacer-platform-native.workspace = true
@@ -42,6 +43,8 @@ serde_json.workspace = true
 pacer-import-mac = { workspace = true, features = ["testing"] }
 pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
+# Whether the network weights a test found are the pinned ones (tests/nets.rs).
+sha2.workspace = true
 
 [lints]
 workspace = true

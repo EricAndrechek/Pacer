@@ -320,7 +320,7 @@ lists, so the compiler keeps the walls up:
 | `ports` | the interfaces, in-memory test versions, and the tests every implementation must pass |
 | `store-sqlite` | all SQL |
 | `source-claude` | everything that knows Claude Code |
-| `platform-native` | notifications, credentials, file watching, per OS |
+| `platform-native` | notifications, credentials, file watching, the system's products of matrices, per OS |
 | `engine` | ingest, gate, alerts; sees only `domain` and `ports` |
 | `forecast` | the forecast engines (stage 4) |
 | `api`, `daemon`, `client` | the messages, the server, the client |
