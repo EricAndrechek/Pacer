@@ -6,10 +6,13 @@ use std::process::Command;
 
 use serde_json::Value;
 
+/// A target, and the arguments that it is built with.
+pub type Build = (&'static str, &'static [&'static str]);
+
 /// What a release is built for and with: `core/install/build.sh` (Linux, with the code that
 /// replaces the program) and `build-mac.sh` (no features). A crate that any of the four
 /// links is in.
-const BUILDS: &[(&str, &[&str])] = &[
+pub const BUILDS: &[Build] = &[
     (
         "x86_64-unknown-linux-musl",
         &["--features", "pacer/self-update"],
@@ -23,7 +26,17 @@ const BUILDS: &[(&str, &[&str])] = &[
 ];
 
 /// The two programs that people get.
-const PROGRAMS: &[&str] = &["pacer", "pacer-statusline"];
+pub const PROGRAMS: &[&str] = &["pacer", "pacer-statusline"];
+
+/// The window program, of its own workspace (`crates/window`), for where it is meant to run:
+/// Linux (glibc, for the libraries of the desktop that it opens) and Windows.
+pub const WINDOW_BUILDS: &[Build] = &[
+    ("x86_64-unknown-linux-gnu", &[]),
+    ("aarch64-unknown-linux-gnu", &[]),
+    ("x86_64-pc-windows-msvc", &[]),
+];
+
+pub const WINDOW_PROGRAMS: &[&str] = &["pacer-window"];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Linked {
@@ -35,12 +48,21 @@ pub struct Linked {
     pub dir: PathBuf,
 }
 
-pub fn linked(root: &Path) -> Result<Vec<Linked>, String> {
+/// What `programs` link, of the workspace at `root`, in each of `builds`.
+///
+/// And the names of the crates of the workspace itself that they link, which are not notices.
+pub fn linked(
+    root: &Path,
+    builds: &[Build],
+    programs: &[&str],
+) -> Result<(Vec<Linked>, BTreeSet<String>), String> {
+    let mut own = BTreeSet::new();
     let mut wanted: BTreeSet<(String, String)> = BTreeSet::new();
     let mut sources: BTreeMap<(String, String), Linked> = BTreeMap::new();
-    for (target, features) in BUILDS {
-        let tree = cargo(root, tree_args(target, features))?;
+    for (target, features) in builds {
+        let tree = cargo(root, tree_args(target, features, programs))?;
         wanted.extend(linked_in(&tree));
+        own.extend(own_in(&tree));
         let meta = cargo(
             root,
             [
@@ -54,19 +76,37 @@ pub fn linked(root: &Path) -> Result<Vec<Linked>, String> {
         )?;
         sources.extend(packages(&meta)?);
     }
-    wanted
+    let crates = wanted
         .into_iter()
         .map(|key| {
             sources
                 .remove(&key)
                 .ok_or_else(|| format!("cargo metadata does not know {} {}", key.0, key.1))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((crates, own))
 }
 
-fn tree_args<'a>(target: &'a str, features: &[&'a str]) -> Vec<&'a str> {
+/// The names of the crates of this workspace in one `cargo tree`: the ones with a path after
+/// their version.
+pub fn own_in(tree: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for line in tree.lines() {
+        let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let mut words = rest.split(' ');
+        if let (Some(name), Some(_), Some(path)) = (words.next(), words.next(), words.next())
+            && path.starts_with("(/")
+            && !rest.contains("(proc-macro)")
+        {
+            found.insert(name.to_owned());
+        }
+    }
+    found
+}
+
+fn tree_args<'a>(target: &'a str, features: &[&'a str], programs: &[&'a str]) -> Vec<&'a str> {
     let mut args = vec!["tree", "--locked", "--target", target];
-    for program in PROGRAMS {
+    for program in programs {
         args.extend(["--package", program]);
     }
     args.extend(features);

@@ -18,6 +18,7 @@ pub mod gate;
 mod ids;
 mod limit;
 mod machine;
+mod model_name;
 mod open;
 pub mod price;
 mod project;
@@ -45,6 +46,7 @@ pub use limit::{
     same_cycle, settle_limits,
 };
 pub use machine::{MachineObservation, StoreFile};
+pub use model_name::model_display_name;
 pub use project::{
     Inside, PROJECT_RULES, Project, ProjectChoice, ProjectPair, Projects, Suggestion, Why,
     projects_of,
