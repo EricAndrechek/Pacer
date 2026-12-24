@@ -123,6 +123,19 @@ struct SettingEditsTests {
         #expect(edits.trouble(of: "alert.day_summary") == nil)
         #expect(edits.value(hour, in: before)?["hour"] == 20)
     }
+
+    @Test("The switch of the login notices is the engine's alert.login, on where nobody said otherwise")
+    func logins() async throws {
+        let daemon = FakeDaemon { $0.answer(body: #"{"name":"alert.login","here":false,"value":{"on":false},"revision":5}"#) }
+        // As the engine lists it where nothing was said.
+        let before: Settings = try Recorded.read(#"{"revision":4,"settings":[{"name":"alert.login","here":false,"value":{"on":true}}]}"#)
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket))
+        #expect(edits.isOn(.alertLogin, in: before))
+        edits.turn(.alertLogin, false, in: before)
+        #expect(!edits.isOn(.alertLogin, in: before))
+        #expect(await until { daemon.changes.count == 1 })
+        #expect(daemon.changes == [#"PUT /v1/settings/alert.login {"on":false}"#])
+    }
 }
 
 @Suite("What Settings shows")

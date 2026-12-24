@@ -18,15 +18,36 @@ public struct PaceCard: Equatable, Sendable {
         public let id: String
         public let name: String
         public let plan: String?
+        /// Claude Code uses it, and it is not signed out.
         public let isSignedIn: Bool
         /// The other programs that used it lately, beside its name.
         public let clients: AccountClients
+        /// When its login ends, beside its name a few days ahead.
+        public let login: AccountLogin?
         public internal(set) var limits: [Limit]
 
         let loginEnded: Bool
         let lastUsedAt: Date?
 
         public var readAt: Date? { limits.compactMap(\.readAt).max() }
+
+        init(
+            _ account: Accounts.Account?, limits: [Limit] = [], loginEnded: Bool = false, lastUsedAt: Date? = nil
+        ) {
+            let login = account.flatMap(AccountLogin.init)
+            id = account?.id ?? ""
+            name = account?.label ?? "Account"
+            plan = account?.plan
+            isSignedIn = (account?.isActive ?? false) && login?.isSignedOut != true
+            clients = account.map(AccountClients.init) ?? .none
+            self.login = login
+            self.limits = limits
+            self.loginEnded = loginEnded
+            self.lastUsedAt = lastUsedAt
+        }
+
+        /// Its name line alone, without limits: for pictures.
+        public init(header account: Accounts.Account) { self.init(account) }
 
         /// The login ran out while nobody used the account. Whoever used it since the last reading
         /// is about to renew it, and between two readings there is nothing to say.
@@ -312,10 +333,8 @@ public struct PaceCard: Equatable, Sendable {
                 forecast: Self.forecast(of: item, in: forecasts, now: now), live: item.live)
         }
         return Account(
-            id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
-            isSignedIn: account?.isActive ?? false, clients: account.map(AccountClients.init) ?? .none,
-            limits: Self.sayingEachResetOnce(limits),
-            loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+            account, limits: Self.sayingEachResetOnce(limits), loginEnded: its?.trouble?.why == "login-ended",
+            lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
     }
 
     /// The forecast of this cycle of `item`. The reset is written anew with each answer and

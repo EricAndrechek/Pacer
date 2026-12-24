@@ -37,6 +37,8 @@ public struct SettingName: Hashable, Sendable {
     /// Whether `alert.limit` is judged on the live estimate between two readings too, as
     /// `{"on":true}`. Off where nothing was said.
     public static let alertEstimates = Self("alert.estimates")
+    /// The notices of every account whose login ends within a day, or that was signed out.
+    public static let alertLogin = Self("alert.login")
     /// Whether this computer says any alert.
     public static let alertsOn = Self("alerts.on")
     /// `account` is nil where nobody knows whose the limit is.

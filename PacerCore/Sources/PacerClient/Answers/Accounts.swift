@@ -35,6 +35,22 @@ public struct Accounts: Decodable, Sendable, Equatable {
         /// The programs that used it in the last 30 minutes, the newest first. Nil from an engine
         /// that does not say.
         public let clients: [Client]?
+        /// When its freshest login of Claude Code's or claude-swap's ends, which only signing in
+        /// again renews. Its sessions go on after it until the last token of that login ends. Nil
+        /// where no such login of it is read, while limits are off, and from an older engine.
+        public let loginEndsAt: Date?
+        /// Where that login is signed in again, with `loginEndsAt`.
+        public let renewWith: RenewWith?
+        /// Every login of it was refused, or its end passed and no token of it is still good.
+        public let signedOut: Bool?
+    }
+
+    /// Where a login is signed in again.
+    public struct RenewWith: Decodable, Sendable, Equatable {
+        /// `claude-swap`, `claude-code`, or a word of a newer engine.
+        public let kind: String
+        /// claude-swap's number for the account: `cswap login 1`.
+        public let slot: Int?
     }
 
     /// A program that used an account.
