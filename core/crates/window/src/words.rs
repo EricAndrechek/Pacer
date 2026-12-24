@@ -128,7 +128,10 @@ pub fn day_month(day: Day) -> String {
     let text = day.to_string();
     let month = text.get(5..7).and_then(|part| part.parse::<usize>().ok());
     let of_month = text.get(8..10).and_then(|part| part.parse::<u32>().ok());
-    match (month.and_then(|month| MONTHS.get(month.wrapping_sub(1))), of_month) {
+    match (
+        month.and_then(|month| MONTHS.get(month.wrapping_sub(1))),
+        of_month,
+    ) {
         (Some(month), Some(of_month)) => format!("{month} {of_month}"),
         _ => text,
     }
@@ -348,8 +351,14 @@ mod tests {
 
     #[test]
     fn a_day_of_the_month() {
-        assert_eq!(day_month(pacer_domain::Day::read("2026-06-10").unwrap()), "Jun 10");
-        assert_eq!(day_month(pacer_domain::Day::read("2026-12-01").unwrap()), "Dec 1");
+        assert_eq!(
+            day_month(pacer_domain::Day::read("2026-06-10").unwrap()),
+            "Jun 10"
+        );
+        assert_eq!(
+            day_month(pacer_domain::Day::read("2026-12-01").unwrap()),
+            "Dec 1"
+        );
     }
 
     #[test]

@@ -23,22 +23,32 @@ One window, two pages: the dashboard and Settings.
   Thursday spend", orange from 1.3×, red from 3×), where the daemon says it
   (`/v1/usage/compared`), and today's tokens, "799K tokens", every kind of them counted as the Mac
   counts them.
+- **Now**, beside Today: what the last hour cost as a rate ("$34.8/hr", this hour and the one
+  before it, as the Mac rates it), a "live" chip while a session was used in the last ten
+  minutes, and under it the session used last ("storefront · 1.9 hr session · $39.0") or, with
+  none running, the tokens of the hour. From `/v1/usage` of those two hours and
+  `/v1/sessions`; where nothing was spent, "Nothing running." and when it last was.
 - **Rate-limit pace.** For each account that has limits, in the order the daemon gives them, its
   limits side by side, the shortest first and each model's own after the others of its length.
-  With more than one account, each block has the account's name above it, and "signed in" by the
-  one Claude Code uses. Each limit has:
+  Each block has the account's name above it, "signed in" by the one Claude Code uses, and what
+  it has used all told, "24,565 turns · Jun 10 – Sep 18" (`/v1/usage?by=account`). Each limit has:
   - its name, from `label` (a limit is data: no window is named in the code);
   - "resets in 2 hr. · 9:14 PM", the time left and the clock time of its reset;
   - how full it is, "42%", and beside it, smaller, where an even pace would be by now, "/ 31%";
   - its chart: the readings since the window began, the even pace as a **solid blue** line from
     0% at the start to 100% at the reset, and a dot where it is now; a silence in the readings
-    breaks the line rather than drawing across it;
+    breaks the line rather than drawing across it. The levels 0, 50 and 100% are labelled on the
+    right; the 5-hour window's hours are clock times ("1p 2p 3p", or 24-hour where the locale
+    says so) and the weekly windows' days are names;
   - "read 3m ago", how old the newest reading is, and the chips the Mac has: how fast it is rising
     from the last half hour's readings ("+4.0%/hr"), "at the limit", "reset early Thu 3 PM", and
     after a reset with no reading yet, "Awaiting first sample of new cycle".
 
-  The number, the line and the dot have the colour of `UsageBand`: green below 50%, yellow below
-  75%, orange below 90%, red from there.
+  The number has the colour of `UsageBand`: green below 50%, yellow below 75%, orange below 90%,
+  red from there. The line and the dot have the Mac's `PaceBand`, which compares a reading with
+  the even pace at the same moment: red from 90% or more than 15 points above the pace, yellow
+  more than 5 points above it, green more than 5 below it, and otherwise the primary colour (dark
+  in light mode, light in dark mode). A stretch has the colour of its earlier reading.
 
 Point estimates only. Ranges, when forecasts come, go in a tooltip. **No number is printed twice
 on a page:** the cost is in Today and nowhere else, a percentage once in its column.

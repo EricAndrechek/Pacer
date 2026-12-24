@@ -7,7 +7,7 @@ use pacer_domain::UtcMs;
 use pacer_window::answers::{
     self, Accounts, AllLimits, Compared, Daily, Readings, Settings, Usage,
 };
-use pacer_window::band::Band;
+use pacer_window::band::{Band, PaceBand};
 use pacer_window::screen::{self, Engine, Known, Tint};
 use pacer_window::tray::{self, Action, Row};
 use pacer_window::words::{Fixed, Time};
@@ -184,17 +184,23 @@ fn the_chart_draws_the_readings_and_the_even_pace_between_the_window_s_ends() {
     assert!(path.starts_with("/v1/limits/readings?from=2026-10-13T10:00:00Z&account=bbbbbbbb-"));
     assert!(path.ends_with("&stretch=2016"), "{path}");
     let chart = screen::chart(limit, &at(then()));
-    // All under 50%, so green, and in one piece: no reading is far from the one before.
-    assert_eq!(chart.runs.len(), 1);
-    assert_eq!(chart.runs[0].1, Band::Green);
+    // The window began Oct 13 10:00Z and lasts 168 hours. The even pace at the readings is 33.3%
+    // (18:00 Oct 15, 56 hours in) and 33.9% and 34.1% (57 and 57.3 hours in). The first is read
+    // at 30%, within 5 points of it: on pace. The next two, 2% and 1%, are far below: green.
+    // A stretch has the colour of its earlier reading, so the first stretch is on pace and the
+    // other two, of one colour, are one piece. No reading is far from the one before.
+    assert_eq!(chart.runs.len(), 2);
+    assert_eq!(chart.runs[0].1, PaceBand::OnPace);
+    assert_eq!(chart.runs[1].1, PaceBand::Green);
     assert!(chart.runs[0].0.starts_with("M "));
-    assert_eq!(chart.runs[0].0.matches(" L ").count(), 3);
+    assert_eq!(chart.runs[0].0.matches(" L ").count(), 1);
+    assert_eq!(chart.runs[1].0.matches(" L ").count(), 2);
     let (x, y, band) = chart.dot.expect("a dot at the latest");
     assert!(
         (0.0..1.0).contains(&x) && (0.9..1.0).contains(&y),
         "{x} {y}"
     );
-    assert_eq!(band, Band::Green);
+    assert_eq!(band, PaceBand::Green);
     // A line at each midnight inside the week, and the days' names under them; none near the
     // reset, and none for the first morning, too little of which is in the window to name.
     assert_eq!(chart.grid.len(), 6);
@@ -219,10 +225,13 @@ fn a_long_silence_breaks_the_line() {
     ];
     limit.read_at = None;
     let chart = screen::chart(limit, &at(then()));
-    let bands: Vec<Band> = chart.runs.iter().map(|(_, band)| *band).collect();
-    // The stretch that rises to 60% has the colour of 60%, as the dot at its end does.
-    assert_eq!(bands, [Band::Green, Band::Yellow]);
-    assert_eq!(chart.dot.map(|(_, _, band)| band), Some(Band::Yellow));
+    let bands: Vec<PaceBand> = chart.runs.iter().map(|(_, band)| *band).collect();
+    // One hour is 0.595 points of the even pace (100 / 168). The readings of hours 1 and 40:
+    // 10% at pace 0.6 is 9.4 above it (yellow, as it is under 15 above), and 30% at pace 23.8 is
+    // 6.2 above (yellow). The stretches that start there have those colours, and the silence
+    // between hours 2 and 40 is no stretch. The dot is the last reading, 60% at pace 24.4: red.
+    assert_eq!(bands, [PaceBand::Yellow, PaceBand::Yellow]);
+    assert_eq!(chart.dot.map(|(_, _, band)| band), Some(PaceBand::Red));
 }
 
 #[test]
@@ -333,9 +342,9 @@ fn settings_are_switched_without_losing_what_this_window_does_not_know() {
     );
 }
 
-/// A 5-hour window that began at moment 0, read at the 120th minute, with the readings of its
-/// first two hours every half hour.
-fn five_hours(line: &[(i64, f64)]) -> screen::LimitKnown {
+/// A window of 300 minutes that began at moment 0, read at the 120th minute, with the readings of
+/// its first two hours every half hour.
+fn short_window(line: &[(i64, f64)]) -> screen::LimitKnown {
     const MINUTE: i64 = 60_000;
     screen::LimitKnown {
         length_ms: Some(300 * MINUTE),
@@ -352,7 +361,6 @@ fn five_hours(line: &[(i64, f64)]) -> screen::LimitKnown {
 
 #[test]
 fn the_line_is_coloured_by_pace_as_the_mac_does() {
-    use pacer_window::band::PaceBand;
     // The even pace is at 10, 20, 30 and 40% at minutes 30, 60, 90 and 120. Each stretch has the
     // colour of its earlier reading against the pace at that moment:
     //   minute   0: 0%  at pace  0 -> on pace (within 5 points)
@@ -360,7 +368,7 @@ fn the_line_is_coloured_by_pace_as_the_mac_does() {
     //   minute  60: 26% at pace 20 -> yellow (6 above; 25 is still on pace)
     //   minute  90: 46% at pace 30 -> red (16 above; 45 is still yellow)
     //   minute 120: 36% at pace 40 -> on pace (4 below), which only the dot has.
-    let limit = five_hours(&[(0, 0.0), (30, 3.0), (60, 26.0), (90, 46.0), (120, 36.0)]);
+    let limit = short_window(&[(0, 0.0), (30, 3.0), (60, 26.0), (90, 46.0), (120, 36.0)]);
     let zone = Fixed(0);
     let time = Time {
         now: UtcMs(120 * 60_000),
@@ -382,15 +390,17 @@ fn the_line_is_coloured_by_pace_as_the_mac_does() {
 }
 
 #[test]
-fn the_five_hour_axis_is_in_clock_times() {
-    let limit = five_hours(&[(0, 0.0), (30, 3.0)]);
+fn the_short_windows_axis_is_in_clock_times() {
+    let limit = short_window(&[(0, 0.0), (30, 3.0)]);
     let zone = Fixed(0);
     // A window that began at 17:00 UTC, as a clock of 12 hours and of 24 shows its hours.
     let began = 17 * 3_600_000;
     let mut limit = limit;
     limit.resets_at = Some(UtcMs(began + 300 * 60_000));
-    for (hour12, expected) in [(true, ["6p", "7p", "8p", "9p"]), (false, ["18", "19", "20", "21"])]
-    {
+    for (hour12, expected) in [
+        (true, ["6p", "7p", "8p", "9p"]),
+        (false, ["18", "19", "20", "21"]),
+    ] {
         let time = Time {
             now: UtcMs(began),
             zone: &zone,
@@ -446,7 +456,7 @@ fn the_header_says_the_turns_and_the_dates_and_now_says_the_rate() {
     let view = screen::now_view(&known, &later);
     assert!(!view.live);
     assert_eq!(view.last_sample, "last sample 22m ago");
-    assert_eq!(view.line, "66M tokens · 60 samples this hour");
+    assert_eq!(view.line, "66.0M tokens · 60 samples this hour");
     // Nothing spent: nothing is running.
     let quiet = screen::now(&Usage::default(), &sessions, None, &later);
     let view = screen::now_view(&quiet, &later);

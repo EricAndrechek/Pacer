@@ -103,7 +103,7 @@ mod tests {
         assert_eq!(PaceBand::of(15.0, 0.0), PaceBand::Yellow);
         assert_eq!(PaceBand::of(15.1, 0.0), PaceBand::Red);
         // From 90% used it is red whatever the pace says, 90 itself included.
-        assert_eq!(PaceBand::of(89.9, 95.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(89.9, 92.0), PaceBand::OnPace);
         assert_eq!(PaceBand::of(90.0, 100.0), PaceBand::Red);
         assert_eq!(PaceBand::of(90.0, 90.0), PaceBand::Red);
         // Far behind the pace is green.

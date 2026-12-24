@@ -49,7 +49,7 @@ pub struct NowKnown {
     pub ends_at: Option<UtcMs>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SessionKnown {
     pub project: String,
     pub model: Option<String>,
@@ -301,7 +301,10 @@ pub fn now(
             .filter(|name| !name.is_empty())
             .or_else(|| {
                 let path = row.project_path.as_deref()?;
-                path.trim_end_matches('/').rsplit('/').next().map(str::to_owned)
+                path.trim_end_matches('/')
+                    .rsplit('/')
+                    .next()
+                    .map(str::to_owned)
             })
             .unwrap_or_default();
         Some(SessionKnown {
@@ -780,7 +783,10 @@ pub fn totals_line(totals: &TotalsKnown, time: &Time) -> String {
     }
     let mut parts = vec![format!("{} turns", words::grouped(totals.turns as i64))];
     if let (Some(first), Some(last)) = (totals.first_at, totals.last_at) {
-        let (first, last) = (words::day_month(time.day_of(first)), words::day_month(time.day_of(last)));
+        let (first, last) = (
+            words::day_month(time.day_of(first)),
+            words::day_month(time.day_of(last)),
+        );
         parts.push(if first == last {
             last
         } else {
@@ -931,7 +937,11 @@ pub fn next_moment(known: &Known, after: UtcMs) -> Option<UtcMs> {
         .filter_map(|limit| limit.resets_at);
     let ends = known.today.as_ref().and_then(|today| today.ends_at);
     let hour = known.now.as_ref().and_then(|now| now.ends_at);
-    resets.chain(ends).chain(hour).filter(|at| at.0 > after.0).min()
+    resets
+        .chain(ends)
+        .chain(hour)
+        .filter(|at| at.0 > after.0)
+        .min()
 }
 
 /// A switch of Settings.

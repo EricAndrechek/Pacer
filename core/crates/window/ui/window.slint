@@ -201,7 +201,7 @@ component Chip inherits Rectangle {
 // One limit's chart: its used line in its bands, the even pace, the dot where it is now.
 component Chart inherits Rectangle {
     in property <LimitData> limit;
-    property <length> gutter: 28px;
+    property <length> gutter: 36px;
     property <length> foot: 13px;
     height: 96px;
     for level[index] in [{ text: "100%", at: 0 }, { text: "50%", at: 0.5 }, { text: "0%", at: 1 }]: Text {
