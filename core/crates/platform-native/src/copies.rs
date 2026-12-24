@@ -137,8 +137,10 @@ macro_rules! copy {
     };
 }
 
+// And under one of Pacer's own, which stays in the release (`install/names.sh`): a crash report
+// says it, and a test finds the other two at the same place (`pacer`'s `tests/cost.rs`).
 #[cfg(target_env = "musl")]
-copy!("memcpy", "memmove");
+copy!("memcpy", "memmove", "pacer_copy");
 
 // Under a name of its own for the tests, which any Linux on x86-64 runs.
 #[cfg(test)]
@@ -149,6 +151,19 @@ copy!("pacer_copy_under_test");
 mod tests {
     unsafe extern "C" {
         fn pacer_copy_under_test(to: *mut u8, from: *const u8, bytes: usize) -> *mut u8;
+    }
+
+    /// The C library's two names are this routine in a program built with musl: the linker
+    /// took it and not the library's.
+    #[cfg(target_env = "musl")]
+    #[test]
+    fn the_c_librarys_names_are_this_routine() {
+        unsafe extern "C" {
+            fn pacer_copy(to: *mut u8, from: *const u8, bytes: usize) -> *mut u8;
+        }
+        let ours = pacer_copy as *const () as usize;
+        assert_eq!(libc::memcpy as *const () as usize, ours);
+        assert_eq!(libc::memmove as *const () as usize, ours);
     }
 
     /// Bytes that say where they came from, and never the `0xEE` of a place not written.

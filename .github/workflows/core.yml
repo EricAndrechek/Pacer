@@ -139,6 +139,45 @@ jobs:
       - name: Claude Code plugins
         run: node --test plugins/tests/*.test.mjs
 
+  # The release for Linux is built with musl (core/install/build.sh), and has an allocator and
+  # a `memcpy` that no other build has (crates/pacer/src/allocator.rs,
+  # crates/platform-native/src/copies.rs). So built: the lints, the tests of the copies and of
+  # the daemon, and the three of tests/cost.rs that hold the two in place (what a daemon holds
+  # after many answers, and that the program has both). A job of its own beside the one above,
+  # which takes a quarter of an hour without it; this one takes 6 minutes.
+  released:
+    name: Core (Linux, as released)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # musl-tools: the C compiler for SQLite and mimalloc.
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y musl-tools
+
+      - name: Clippy
+        run: cargo clippy --package pacer --package pacer-platform-native --all-targets --target x86_64-unknown-linux-musl --locked -- -D warnings
+
+      # A filter that finds no test passes, so the three are counted.
+      - name: Tests
+        run: |
+          cargo test --package pacer-platform-native --lib --target x86_64-unknown-linux-musl --locked
+          cargo test --package pacer --test daemon --target x86_64-unknown-linux-musl --locked
+          cargo test --package pacer --test cost --target x86_64-unknown-linux-musl --locked -- --nocapture the_linux_release | tee /tmp/release
+          grep -q '^test result: ok. 3 passed' /tmp/release
+
   mac:
     name: Core (macOS)
     needs: core
