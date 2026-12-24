@@ -180,6 +180,12 @@ pub struct AtMidnight {
     /// Four in five of the pick's earlier forecasts near this hour ended within theirs: once
     /// there are enough of them.
     pub range: Option<(f64, f64)>,
+    /// How far the pick's earlier forecasts near this hour were from where their days ended, as
+    /// a share of what those cost, on average: the record that it was said by. None until a
+    /// moment near this hour was scored.
+    pub typical_miss: Option<f64>,
+    /// How many earlier days it goes by.
+    pub days: u32,
 }
 
 /// Why nothing is said.
@@ -302,6 +308,8 @@ impl DayHistory {
                 usd: answer.of(DayRule::Chosen),
                 by: answer.chosen,
                 range,
+                typical_miss: rules::typical_miss(&self.table, &now, DayRule::Picked),
+                days: answer.days,
             })
         };
         DayForecast {
@@ -464,6 +472,8 @@ impl Table {
 struct Decayed {
     nth: u32,
     misses: [f64; DayRule::ALL.len()],
+    /// How many days were scored at it, decayed as the misses are: what they are the sum of.
+    days: f64,
 }
 
 impl Decayed {
@@ -472,6 +482,7 @@ impl Decayed {
         for (sum, miss) in self.misses.iter_mut().zip(misses) {
             *sum = *sum * kept + miss;
         }
+        self.days = self.days * kept + 1.0;
         self.nth = nth;
     }
 
@@ -479,8 +490,17 @@ impl Decayed {
     /// the days it was scored at, so the sums of two moments are decayed to different days
     /// until they are read.
     fn after(&self, count: u32) -> [f64; DayRule::ALL.len()] {
-        let newest = count.saturating_sub(1).max(self.nth);
-        let kept = 0.5_f64.powf(f64::from(newest - self.nth) / HALF_LIFE);
+        let kept = self.kept(count);
         self.misses.map(|sum| sum * kept)
+    }
+
+    /// The days that [`Decayed::after`] is the sum of, as they stand then.
+    fn days_after(&self, count: u32) -> f64 {
+        self.days * self.kept(count)
+    }
+
+    fn kept(&self, count: u32) -> f64 {
+        let newest = count.saturating_sub(1).max(self.nth);
+        0.5_f64.powf(f64::from(newest - self.nth) / HALF_LIFE)
     }
 }

@@ -263,6 +263,8 @@ impl Window {
                 usd: 0.612_49,
                 range: Some((0.5, 0.875_01)),
                 rule: "past-same-kind-of-day".to_owned(),
+                typical_miss: Some(0.183_49),
+                days: 16,
             };
             set.set(Spender::Everybody, SpendOutlook::Said(said));
             Box::new(set)

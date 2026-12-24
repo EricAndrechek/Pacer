@@ -421,7 +421,8 @@ to say it.
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,
-  "today": { "date": "2026-12-20", "costUsd": 489.1, "usualByNowUsd": 305.2, "ratio": 1.6, "days": 12 },
+  "today": { "date": "2026-12-20", "costUsd": 489.1, "usualByNowUsd": 305.2, "ratio": 1.6,
+    "percentile": 0.9167, "days": 12 },
   "yesterday": { "date": "2026-12-19", "costUsd": 2701.3, "rank": 16, "of": 265 } }
 ```
 
@@ -429,6 +430,7 @@ to say it.
 | --- | --- |
 | `today.usualByNowUsd` | The median of what other days had cost by the end of this hour. These are days like today, on weekends or from Monday to Friday, of the last 60 on which anything was used; and all of those 60 as long as fewer than five are like it. |
 | `today.ratio`, `days` | `costUsd`, which is what today has cost so far, by that; and how many days it is the median of. |
+| `today.percentile` | Where today stands among those same days so far: the share of them that had cost less by the end of this hour, from 0 to 1, to four places. A day that had cost as much is not less, so today is at 0 while nothing is spent. The Mac app's pace chips go by it, as Pacer 0.9's did: "Heavier day than usual" from 0.85 on, "Heaviest pace in weeks" from 0.95. |
 | `today` | Absent with fewer than seven such days, and where `usualByNowUsd` is below a dollar or a fiftieth of the median of whole days: in the early morning anything at all would be many times the usual. |
 | `yesterday.rank`, `of` | Its place among all days since the first on which anything was used, with those on which nothing was: 1 for the one that cost most. Two that cost the same have the same. |
 | `yesterday` | Absent in the first week. |
@@ -443,7 +445,8 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,
   "date": "2026-12-20", "endsAt": "2026-12-21T00:00:00Z", "costUSD": 489.1,
-  "atMidnightUSD": 702.4, "lowUSD": 610, "highUSD": 905.25, "rule": "past-same-kind-of-day" }
+  "atMidnightUSD": 702.4, "lowUSD": 610, "highUSD": 905.25, "rule": "past-same-kind-of-day",
+  "typicalMissPercent": 12.3, "days": 84 }
 ```
 
 | Field | |
@@ -455,6 +458,8 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 | `atMidnightUSD` | Where today will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
 | `lowUSD`, `highUSD` | Four in five of the rule's earlier forecasts near this hour ended within theirs: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMidnightUSD` is between them. For a detail view: a glance shows `atMidnightUSD`. |
 | `rule` | Which way of saying it was chosen, by how well each did near this hour on earlier days, as `past-same-kind-of-day` or `shaped-by-the-hour`. There can be new ones. |
+| `typicalMissPercent` | Its record: how far what was chosen said near this hour on earlier days was from where those days ended, as a share of what they cost, on average, each day counting half as much for every 30 days of spend after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMidnightUSD`, and absent until one of them was scored. For a detail view, beside the range. |
+| `days` | How many earlier days it goes by. With `atMidnightUSD`. |
 | `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 1.8 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
 
 It goes by the days on which anything was spent, of whose it is: an earlier day of which a request
@@ -647,12 +652,14 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 `isRead`. It can name folders, so a port without a token does not tell it.
 
 ```json
-{ "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z", "bytes": 191322832,
+{ "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z",
+  "folder": "/Users/someone/Library/Application Support/pacer-core", "bytes": 191322832,
   "isRead": false, "reading": { "files": 35, "of": 980 } }
 ```
 
 | Field | |
 | --- | --- |
+| `folder` | Pacer's data folder, where the store is, as a whole path: what "Show Database in Finder" shows. Absent where its name is no text. |
 | `bytes` | What the store takes on the disk, with the files that belong to it. |
 | `transcripts` with `files`, `bytes` | What agents wrote themselves, and Pacer reads and never changes. Once `isRead`: every one is looked at for it, which takes some milliseconds for a thousand. |
 | `isRead` | Everything that was there when the daemon began was looked at. Until then numbers are still growing. |

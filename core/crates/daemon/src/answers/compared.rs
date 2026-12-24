@@ -110,6 +110,9 @@ fn beside_usual(days: &DaysByHour, today: Day, hour: i64, cost_usd: f64) -> Opti
         return None;
     }
     let days = by_now.len();
+    // Of those that had cost less, as the app's `UsageNorms.paceRank` counted: a day that had cost
+    // as much is not below, so nothing spent is below every day.
+    let below = by_now.iter().filter(|it| **it < cost_usd).count();
     let usual = median(by_now);
     let whole = median(lately.iter().map(|(_, hours)| sum(&hours[..])).collect());
     (usual >= LEAST_USD.max(whole * LEAST_PART)).then(|| TodayCompared {
@@ -117,8 +120,14 @@ fn beside_usual(days: &DaysByHour, today: Day, hour: i64, cost_usd: f64) -> Opti
         cost_usd,
         usual_by_now_usd: usual,
         ratio: cost_usd / usual,
+        percentile: share(below, days),
         days,
     })
+}
+
+/// `part` of `of`, to four places: a share of days says no more.
+fn share(part: usize, of: usize) -> f64 {
+    (part as f64 / of as f64 * 1e4).round() / 1e4
 }
 
 /// Its place among all days since the first one. On a day without any use nothing was spent, and
@@ -185,6 +194,10 @@ mod tests {
         Some((found.usual_by_now_usd, found.ratio, found.days))
     }
 
+    fn percentile(days: &DaysByHour, hour: i64, cost: f64) -> Option<f64> {
+        Some(beside_usual(days, Day(MONDAY), hour, cost)?.percentile)
+    }
+
     #[test]
     fn the_calendar_is_right() {
         assert_eq!(Day(MONDAY).to_string(), "2026-03-02");
@@ -230,6 +243,34 @@ mod tests {
         let six = all.iter().filter(|(ago, _)| *ago <= 10 && *ago > 2);
         let six: Vec<_> = six.cloned().collect();
         assert_eq!(usual(&at(&six), 12, 9.0), None);
+    }
+
+    /// `UsageNorms.paceRank` of the app, worked out by hand: of the eight days of work before a
+    /// Monday, those that had cost less by noon. The weekend is not among them.
+    #[test]
+    fn today_has_a_place_among_the_days_of_its_kind() {
+        // By noon, with the hour of noon: 2, 3, 4, 5, 6, 9, 10 and 11 dollars.
+        let spent: Vec<(i64, [(usize, f64); 2])> = (3..=7)
+            .chain(10..=12)
+            .map(|ago| (ago, [(9, ago as f64 - 2.0), (12, 1.0)]))
+            .collect();
+        let mut all: Vec<(i64, &[(usize, f64)])> =
+            spent.iter().map(|(ago, it)| (*ago, &it[..])).collect();
+        let weekend = [(10, 400.0)];
+        all.extend([(1, &weekend[..]), (2, &weekend[..])]);
+        let days = days(&all);
+        // Below 5.5 are 2, 3, 4 and 5: half of them.
+        assert_eq!(percentile(&days, 12, 5.5), Some(0.5));
+        // A day that cost as much is not below: 2, 3, 4 and 5 again, of eight.
+        assert_eq!(percentile(&days, 12, 6.0), Some(0.5));
+        assert_eq!(percentile(&days, 12, 6.01), Some(0.625));
+        // Above all of them, and nothing spent, which is below none.
+        assert_eq!(percentile(&days, 12, 500.0), Some(1.0));
+        assert_eq!(percentile(&days, 12, 0.0), Some(0.0));
+        // Where the median says nothing, neither does this.
+        assert_eq!(percentile(&days, 8, 0.0), None);
+        // Of three days, to four places.
+        assert_eq!(share(1, 3), 0.3333);
     }
 
     /// A fiftieth of an ordinary day, or a dollar.

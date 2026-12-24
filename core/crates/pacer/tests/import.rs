@@ -440,6 +440,8 @@ fn the_daemon_says_how_an_import_went() {
     daemon.wait_until_up_to_date();
     let store = daemon.json("/v1/store");
     assert_eq!(store["isRead"], true);
+    // Where it is, for "Show Database in Finder".
+    assert_eq!(store["folder"], home.data().to_str().unwrap(), "{store}");
     assert!(store["bytes"].as_u64().unwrap() > 4096, "{store}");
     assert!(store["transcripts"]["files"].is_u64(), "{store}");
     assert!(
