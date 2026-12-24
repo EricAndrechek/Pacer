@@ -89,7 +89,7 @@ way included, and an "off" it has not stored yet is kept with when it was turned
 (`pacer.engine.telemetryOffUnsent`, in the app's private store) and sent first at the next launch,
 unless the engine has a later word for that switch. It is sent again every 45 seconds until the
 engine has stored it, and while the engine does not answer at all, `pacerd telemetry … off` stores
-it; the card's line says which of the two it is waiting for. An "on" takes back an "off" that was
+it (stopped after 30 seconds, and asked again as any other); the card's line says which of the two it is waiting for. An "on" takes back an "off" that was
 not stored yet. The engine turns its own copy off before it answers the change.
 
 **Where nobody turned a switch it is on,** in the app as everywhere else (decided 2026-12-23): a

@@ -85,6 +85,27 @@ struct ProgramTests {
         await #expect(throws: PacerProgramError.missing) { try await none.lookAtSetup(for: wish) }
     }
 
+    /// As an "off" sent while the engine does not answer: a program stuck on something must not
+    /// keep the app waiting for ever.
+    @Test("One that does not end in its time is stopped, also one that does not stop when told")
+    func tooLong() async throws {
+        let pids = TestSandbox.root.appending(path: "pids-\(UUID().uuidString)")
+        for hangs in ["exec sleep 600", "trap '' TERM\nexec sleep 600"] {
+            let program = try program("echo $$ >> '\(pids.path)'\n\(hangs)")
+            let since = ContinuousClock.now
+            await #expect(throws: PacerProgramError.tooLong) {
+                try await program.run(["telemetry", "usage", "off"], within: .milliseconds(300), grace: .milliseconds(300))
+            }
+            #expect(ContinuousClock.now - since < .seconds(10))
+        }
+        let all = try String(contentsOf: pids, encoding: .utf8).split(separator: "\n").compactMap { pid_t($0) }
+        #expect(all.count == 2)
+        for pid in all { #expect(kill(pid, 0) == -1 && errno == ESRCH, "\(pid) still runs") }
+        // One that ends in its time is as `run` has it.
+        let ended = try await program("printf done\nexit 3").run([], within: .seconds(30))
+        #expect(ended.code == 3 && String(decoding: ended.output, as: UTF8.self) == "done")
+    }
+
     @Test("Much on both sides at once is no standstill")
     func much() async throws {
         let program = try program("head -c 300000 /dev/zero | tr '\\0' 'e' >&2\nhead -c 300000 /dev/zero | tr '\\0' 'o'")

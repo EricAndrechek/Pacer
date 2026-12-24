@@ -81,7 +81,8 @@ holds it for longer than the daemon waits: it answers 503 then, the copy stays o
 start stores the no (above). The app keeps its own copy off from the click on, also across a quit,
 and sends nothing that the engine says is on until the engine has stored its "off". It asks again
 every 45 seconds until then, and while the engine does not answer at all it runs `pacerd telemetry
-crashes off` (or `usage off`), as at a terminal. Only a later word of the engine's for that switch,
+crashes off` (or `usage off`), as at a terminal; one that has not ended in 30 seconds is stopped,
+and asked again as any other. Only a later word of the engine's for that switch,
 as one typed at a terminal after the click, takes an "off" back that the engine has not stored.
 
 At a terminal `pacer telemetry` says what is so, and `pacer telemetry off` turns them off in the app

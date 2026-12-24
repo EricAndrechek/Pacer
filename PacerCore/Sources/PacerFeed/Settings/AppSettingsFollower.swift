@@ -21,9 +21,10 @@ import PacerCore
 /// **A switch turned off here is off at once,** in the copy, before the engine has heard it, and
 /// stays off whatever an engine says until a read has what was stored: also while the engine is
 /// not answering, and across a quit. It is asked again every `pause` until the engine has stored
-/// it, and while the engine does not answer at all, `pacerd telemetry … off` stores it. Only a
-/// later word of the engine's for that switch, as one typed at a terminal after the click, takes
-/// it back. One turned on waits for the engine's word.
+/// it, and while the engine does not answer at all, `pacerd telemetry … off` stores it; one of those
+/// that has not ended in 30 s is stopped, and asked again as any other. Only a later word of the
+/// engine's for that switch, as one typed at a terminal after the click, takes it back. One turned
+/// on waits for the engine's word.
 ///
 /// **What an app before this one had is carried to the engine:** the four keys of the menu bar
 /// once, where the engine has nothing said of them yet, and each "no" of its two toggles whatever
@@ -46,8 +47,15 @@ public final class AppSettingsFollower {
     }
 
     /// Runs the program in the app with these words, as `PacerProgram.run` does: whether it ended
-    /// well.
+    /// well. It returns in a while whatever the program does, as reads wait for it (`running`).
     public typealias Program = @Sendable (_ words: [String]) async -> Bool
+
+    /// `program` as `Program`: one that has not ended `within` is stopped, and that is a turn that
+    /// did not reach the engine, which stays said and is asked again in a `pause` as any other. One
+    /// stuck, as on a store that another process holds, would else keep every read waiting.
+    public static func running(_ program: PacerProgram, within limit: Duration = .seconds(30)) -> Program {
+        { words in (try? await program.run(words, within: limit))?.code == 0 }
+    }
 
     /// The two of Privacy.
     public static let switches: [SettingName] = [.telemetryCrashes, .telemetryUsage]
@@ -290,6 +298,8 @@ public final class AppSettingsFollower {
                     return
                 }
                 let isAnswering = !Self.isNotAnswering(error)
+                // Said while the program runs too, which can be for as long as it is given.
+                if !isAnswering { troubles[name] = Self.heldHere }
                 if !isAnswering, await byTheProgram(name) {
                     // Stored, so the engine has it when it answers again: any read from then on.
                     if turned[name] == next { landed(name, next, revision: 0) }

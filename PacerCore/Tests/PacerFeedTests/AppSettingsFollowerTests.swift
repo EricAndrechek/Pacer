@@ -123,13 +123,14 @@ struct AppSettingsFollowerTests {
     private static func rigged(mayWrite: Bool = true, drawsLook: Bool = true,
                                stores: AppSettingsFollower.Stores? = nil, said: EnginesSettings = EnginesSettings(),
                                pause: Duration = .seconds(45), programs: Programs? = nil,
-                               before: (UserDefaults) -> Void = { _ in }) async -> Rigged {
+                               before: (UserDefaults) -> Void = { _ in },
+                               program: AppSettingsFollower.Program? = nil) async -> Rigged {
         let rig = Rig { said.answer($0) }
         let stores = stores ?? AppSettingsFollower.Stores(mine: store("mine"), shared: store("shared"))
         before(stores.shared)
         let label = MenuBarLabelSettings(values: .atLaunch(copy: stores.mine, before: stores.shared))
         let turnedOn = Count()
-        var program: AppSettingsFollower.Program?
+        var program = program
         if let programs { program = { programs.run($0) } }
         let follower = AppSettingsFollower(feed: rig.feed, label: label, stores: stores, mayWrite: mayWrite,
                                            drawsLook: drawsLook, pause: pause, program: program,
@@ -424,7 +425,7 @@ struct AppSettingsFollowerTests {
         said.isAway.withLock { $0 = true }
         it.follower.turn(.telemetryUsage, false)
         #expect(copy(it).usage == false)
-        #expect(await until { it.follower.trouble == AppSettingsFollower.heldHere })
+        #expect(await until { it.follower.trouble == AppSettingsFollower.heldHere && !programs.all.isEmpty })
         #expect(programs.all.first == ["telemetry", "usage", "off"])
         #expect(unsent(it.stores) == ["telemetry.usage"])
         // Tried again, by the program too, until it works.
@@ -434,6 +435,51 @@ struct AppSettingsFollowerTests {
         #expect(said.value("telemetry.usage") == "false")
         it.rig.changes.say("settings")
         await aMoment()
+        #expect(copy(it).usage == false)
+        it.follower.stop()
+    }
+
+    @Test("A program that does not end is stopped in its time, and the off stays said and is sent again")
+    func aProgramThatHangsIsStopped() async throws {
+        let said = EnginesSettings()
+        let folder = TestSandbox.root.appending(path: "hangs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (ran, pids, go) = (folder.appending(path: "ran"), folder.appending(path: "pids"), folder.appending(path: "go"))
+        // Stuck the first time, as on a store that another process holds; the next time it ends
+        // well once the test lets it.
+        let file = folder.appending(path: "pacerd")
+        try """
+            #!/bin/sh
+            echo "$*" >> '\(ran.path)'
+            if [ "$(wc -l < '\(ran.path)')" -gt 1 ]; then
+              while [ ! -e '\(go.path)' ]; do sleep 0.05; done
+              exit 0
+            fi
+            echo $$ >> '\(pids.path)'
+            exec sleep 600
+            """.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        let stub = PacerProgram(file: file, environment: ["PATH": "/usr/bin:/bin"])
+        let it = await Self.rigged(said: said, pause: .milliseconds(200),
+                                   program: AppSettingsFollower.running(stub, within: .milliseconds(500)))
+        it.follower.start()
+        #expect(await until { self.copy(it).usage == true })
+        said.isAway.withLock { $0 = true }
+        it.follower.turn(.telemetryUsage, false)
+        #expect(copy(it).usage == false)
+        #expect(await until { it.follower.trouble == AppSettingsFollower.heldHere })
+        // Stopped in its time, and the line stays while it is sent again.
+        #expect(await until { (try? String(contentsOf: ran, encoding: .utf8))?.split(separator: "\n").count == 2 })
+        let stuck = try String(contentsOf: pids, encoding: .utf8).split(separator: "\n").compactMap { pid_t($0) }
+        #expect(stuck.count == 1 && stuck.allSatisfy { kill($0, 0) == -1 && errno == ESRCH })
+        #expect(it.follower.trouble == AppSettingsFollower.heldHere)
+        #expect(unsent(it.stores) == ["telemetry.usage"])
+        #expect(copy(it).usage == false)
+        // As `pacerd telemetry usage off` does once it ends: the store has it.
+        said.set("telemetry.usage", "false")
+        try Data().write(to: go)
+        #expect(await until { self.unsent(it.stores) == [] && it.follower.trouble == nil })
+        #expect(try String(contentsOf: ran, encoding: .utf8) == "telemetry usage off\ntelemetry usage off\n")
         #expect(copy(it).usage == false)
         it.follower.stop()
     }
