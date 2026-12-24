@@ -146,17 +146,30 @@ import Testing
         #expect(answer(nil, why: "somethingNew").value == 12.5)
     }
 
-    /// 0.9's three words, from where today stands among one's days.
+    /// 0.9's three words, from where today stands among one's days, and the fact behind them.
     @Test func theSpendingPace() throws {
-        func pace(_ percentile: Double?) throws -> ShortcutAnswer<String> {
+        func pace(_ percentile: Double?, days: Int = 12, at: Date = Say.at("15 20:00")) throws -> ShortcutAnswer<String> {
             let place = percentile.map { #","percentile":\#($0)"# } ?? ""
-            let json = #"{"date":"2026-10-15","costUsd":3,"usualByNowUsd":4,"ratio":0.75,"days":12\#(place)}"#
-            return ShortcutAnswers.pace(try JSONDecoder().decode(UsageCompared.Today.self, from: Data(json.utf8)))
+            let json = #"{"date":"2026-10-15","costUsd":3,"usualByNowUsd":4,"ratio":0.75,"days":\#(days)\#(place)}"#
+            return ShortcutAnswers.pace(try JSONDecoder().decode(UsageCompared.Today.self, from: Data(json.utf8)),
+                                        now: at, calendar: Say.calendar)
         }
-        #expect(try pace(0.1) == .init(value: "quieter than usual", sentence: "Today is quieter than usual for you."))
+        #expect(try pace(0.1) == .init(value: "quieter than usual",
+            sentence: "Today is quieter than usual for you. Quieter than 90% of your weekdays by this hour."))
+        #expect(try pace(0) == .init(value: "quieter than usual",
+            sentence: "Today is quieter than usual for you. The quietest of your last 12 weekdays by this hour."))
         #expect(try pace(0.25).value == "about normal")
+        #expect(try pace(0.5).sentence == "Today is about normal for you. Busier than 50% of your weekdays by this hour.")
         #expect(try pace(0.7499).value == "about normal")
-        #expect(try pace(0.75) == .init(value: "running hot", sentence: "Today is running hot for you."))
+        #expect(try pace(0.75) == .init(value: "running hot",
+            sentence: "Today is running hot for you. Busier than 75% of your weekdays by this hour."))
+        #expect(try pace(0.9091, days: 44).sentence == "Today is running hot for you. Busier than 90% of your weekdays by this hour.")
+        #expect(try pace(1, days: 44).sentence == "Today is running hot for you. The busiest of your last 44 weekdays by this hour.")
+        // On a Saturday it is the weekend days.
+        #expect(try pace(0.9, at: Say.at("17 12:00")).sentence.hasSuffix("Busier than 90% of your weekend days by this hour."))
+        // Of fewer than ten days, the three words alone.
+        #expect(try pace(0.9091, days: 9) == .init(value: "running hot", sentence: "Today is running hot for you."))
+        #expect(try pace(0.1, days: 9).sentence == "Today is quieter than usual for you.")
         let unknown = ShortcutAnswer(value: "unknown", sentence: "Not enough history yet to judge your pace.")
         #expect(try pace(nil) == unknown)
         #expect(ShortcutAnswers.pace(nil) == unknown)

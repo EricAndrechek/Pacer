@@ -186,12 +186,14 @@ public struct ShortcutAnswers: Sendable {
 
     /// "Get Spending Pace", of all accounts: where today's spend stands among one's own days by
     /// this hour, in 0.9's three words, or "unknown" with too few of them.
-    public static func pace(_ today: UsageCompared.Today?) -> ShortcutAnswer<String> {
+    public static func pace(_ today: UsageCompared.Today?, now: Date = PacerClock.now,
+                            calendar: Calendar = .current) -> ShortcutAnswer<String> {
         guard let percentile = today?.percentile, percentile.isFinite else {
             return ShortcutAnswer(value: "unknown", sentence: "Not enough history yet to judge your pace.")
         }
         let status = percentile < 0.25 ? "quieter than usual" : percentile < 0.75 ? "about normal" : "running hot"
-        return ShortcutAnswer(value: status, sentence: "Today is \(status) for you.")
+        let place = PaceLadder.Place(today, set: PaceLadder.set(now, calendar)).map { " " + $0.sentence } ?? ""
+        return ShortcutAnswer(value: status, sentence: "Today is \(status) for you.\(place)")
     }
 
     public static func pace(_ daemon: PacerClient, patience: Duration = .seconds(8)) async throws -> ShortcutAnswer<String> {
