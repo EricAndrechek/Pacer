@@ -179,6 +179,12 @@ fn where_the_past_did_better_it_is_said_with_its_range() {
     let answer = said.answer.unwrap();
     assert!((answer.of(DayRule::Pace) - 224.0).abs() < 1e-9);
     assert!(answer.shown && answer.has_record);
+    // By the record of the twenty days before. Of those only the first missed, as it knew no
+    // day before it and said the pace, by about two fifths: weighed by its age, and among the
+    // twenty, under 3%.
+    assert_eq!(at.days, 20);
+    let miss = at.typical_miss.unwrap();
+    assert!((0.005..0.03).contains(&miss), "{miss}");
 }
 
 /// Less than a twentieth of a usual day is too little to tell today from another.
@@ -356,4 +362,51 @@ fn a_moment_scored_long_ago_counts_as_little_as_its_age() {
     }
     // 1.5 against 2 is a quarter less; 8.5 against 9 would not be.
     assert!(rules::beats_pace(&table, &noon()));
+}
+
+/// The record is what the misses near this hour came to on average, each day's counting as its
+/// age says: the same days that [`rules::beats_pace`] goes by.
+#[test]
+fn the_record_is_the_average_miss_near_this_hour() {
+    // Of a moment scored at on day 0, with a miss of all of the day, and on day 30, a half-life
+    // later, with none: (1 / 2 + 0) / (1 / 2 + 1).
+    let mut decayed = Decayed::default();
+    let miss = |picked: f64| {
+        let mut misses = [0.0; DayRule::ALL.len()];
+        misses[DayRule::Picked.index()] = picked;
+        misses
+    };
+    decayed.add(0, &miss(1.0));
+    decayed.add(30, &miss(0.0));
+    let (missed, days) = (decayed.after(31), decayed.days_after(31));
+    assert!((missed[DayRule::Picked.index()] / days - 1.0 / 3.0).abs() < 1e-12);
+    // Read thirty days later, both are half: the average stays.
+    let later = decayed.after(61)[DayRule::Picked.index()] / decayed.days_after(61);
+    assert!((later - 1.0 / 3.0).abs() < 1e-12);
+
+    let mut table = Table {
+        count: 31,
+        ..Table::default()
+    };
+    assert_eq!(rules::typical_miss(&table, &noon(), DayRule::Picked), None);
+    let near: Vec<usize> = Table::moments_near(0.5, CHOOSER_BAND).collect();
+    for (nth, at) in near.iter().enumerate() {
+        let decayed = &mut table.misses[*at];
+        decayed.nth = 30;
+        // Two days at each, which missed by a tenth and three tenths; at the first, by nothing.
+        decayed.misses[DayRule::Picked.index()] = if nth == 0 { 0.0 } else { 0.4 };
+        decayed.days = 2.0;
+    }
+    let moments = near.len() as f64;
+    let expected = 0.4 * (moments - 1.0) / (2.0 * moments);
+    let found = rules::typical_miss(&table, &noon(), DayRule::Picked).unwrap();
+    assert!(
+        (found - expected).abs() < 1e-12,
+        "{found} against {expected}"
+    );
+    // Nothing of what the others missed.
+    assert_eq!(
+        rules::typical_miss(&table, &noon(), DayRule::Pace),
+        Some(0.0)
+    );
 }

@@ -587,6 +587,8 @@ fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> Spend
             usd: at.usd,
             range: at.range,
             rule: word(at.by),
+            typical_miss: at.typical_miss,
+            days: at.days,
         }),
         Err(why) => SpendOutlook::Unsaid(match why {
             Silent::Unpriced => SpendUnsaid::Unpriced,
