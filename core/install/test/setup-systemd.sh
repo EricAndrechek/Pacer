@@ -125,6 +125,9 @@ first() {
   rm -r $quick
   user daemon-reload
   user reset-failed pacer
+  # Doctor goes on telling for a day of those that got as far as to say that they run, five or
+  # more of them: as a day later.
+  person rm -f /person/.local/share/pacer/daemon.running
   user restart pacer
   wait_for doctor_is_content
 
