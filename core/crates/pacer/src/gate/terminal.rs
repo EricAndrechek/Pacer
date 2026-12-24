@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use pacer_client::LastRead;
-use pacer_domain::gate::{Unread, Window};
+use pacer_domain::gate::{Live, Unread, Window};
 use pacer_domain::{Fact, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
@@ -189,8 +189,11 @@ impl FromStore {
         // Before reading, so that what comes meanwhile is news.
         let seen = marks(pacer);
         // A daemon remembers what it stored, and leaves out what says the same again. So
-        // everything is for it to take.
-        let daemon = pacer.daemon();
+        // everything is for it to take. It is not hurried: what it has not stored is read where
+        // it waits, below, and what it was sent of the limits it stores at once by itself. A
+        // wait asks every few seconds, in each session, and each hurry was a write of all that
+        // the agents had written meanwhile.
+        let daemon = pacer.daemon_as_it_is();
         let last_read = match daemon {
             Some(_) => pacer_client::last_read(&pacer.data),
             None => vec![],
@@ -312,16 +315,27 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
     Ok(true)
 }
 
-/// When a limit that did not move was read last is nothing that the store can tell.
-fn look_again(window: &mut Window, last_read: &[LastRead]) {
+/// When a limit that did not move was read last is nothing that the store can tell, and nor is
+/// what the daemon estimates of it since (L5).
+fn look_again(window: &mut Window, last_read: &[LastRead], now: UtcMs) {
     let is_it = |read: &&LastRead| {
         let account = read.account.as_deref().unwrap_or_default();
         // What waits to be taken in can have moved it since.
         let is_level = (read.used_percent - window.percent).abs() < 1e-6;
         window.is(account, &read.identity) && is_level
     };
-    if let Some(read) = last_read.iter().find(is_it) {
-        window.read_ago = window.read_ago.map(|ago| ago.min(read.seconds_ago));
+    let Some(read) = last_read.iter().find(is_it) else {
+        return;
+    };
+    window.read_ago = window.read_ago.map(|ago| ago.min(read.seconds_ago));
+    if let Some(live) = &read.live {
+        let live_now = Live {
+            reading: window.percent,
+            estimate: live.is_estimate.then_some(live.percent),
+            basis: live.basis.clone(),
+            age: (now.0 - live.as_of.0.0).div_euclid(1000).max(0),
+        };
+        window.judge_live(live_now, live.whole);
     }
 }
 
@@ -347,7 +361,7 @@ impl Known for FromStore {
         self.catch_up(now)?;
         let mut limits = self.ask(now, |asked| asked.limits())?;
         for window in &mut limits.windows {
-            look_again(window, &self.last_read);
+            look_again(window, &self.last_read, now);
         }
         Ok(limits)
     }

@@ -38,7 +38,8 @@ pub use asked::{
 pub use history::{LimitHistory, Point, Series};
 pub use json::{percent, to_json, usd};
 pub use limits::{
-    AllLimits, CyclesOfOne, ForecastOfOne, LimitCycles, LimitForecasts, LimitsOfOne, tenth,
+    AllLimits, CyclesOfOne, ForecastOfOne, LimitCycles, LimitForecastCompared, LimitForecasts,
+    LimitsOfOne, RuleCompared, tenth,
 };
 pub use metrics::{Metrics, PROMETHEUS};
 pub use moment::{Moment, seconds_between};
@@ -47,7 +48,7 @@ pub use set_up::{
     AllProjects, ApiToken, Budget, Collection, Collections, MaybeOne, OneSetting, Pair, Project,
     SETTING, Setting, Settings, TOKEN, setting_path,
 };
-pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
+pub use snapshot::{Cost, DataSource, Limits, Live, Pace, Running, Snapshot, TodayTokens, Window};
 pub use store::{Import, LeftOut, Reading, STORE, StoreNow, Transcripts};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
 pub use trouble::{Trouble, Why};

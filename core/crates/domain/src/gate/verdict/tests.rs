@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use super::super::{Counts, Level, Login, Model, State, headroom, judge_logins};
+use super::super::{Counts, Level, Live, Login, Model, State, headroom, judge_logins};
 use super::*;
 
 pub(in crate::gate) fn window(id: &str, percent: f64, resets_in: Option<i64>) -> Window {
@@ -19,6 +19,7 @@ pub(in crate::gate) fn window(id: &str, percent: f64, resets_in: Option<i64>) ->
         read_ago: Some(60),
         read_every: 300,
         read_for: None,
+        live: None,
     }
 }
 
@@ -67,6 +68,63 @@ fn readings_that_follow_each_other_closely_need_less_margin() {
     assert_eq!(window.safe_limit(), 95);
     window.read_every = 60;
     assert_eq!(window.safe_limit(), 99);
+}
+
+/// L5, by hand: the estimate's own error by the burn, a point more on rates that are not the
+/// login's own, and the climb past its first minute.
+#[test]
+fn a_live_estimate_is_padded_by_its_own_error() {
+    let limit = |burn: f64, basis: Option<&str>, age: i64| {
+        let mut window = Window {
+            half_hour: Some(burn),
+            read_ago: Some(120),
+            ..window("short", 40.0, Some(6000))
+        };
+        let live = Live {
+            reading: 40.0,
+            estimate: Some(41.5),
+            basis: basis.map(str::to_owned),
+            age,
+        };
+        window.judge_live(live, 41.0);
+        assert_eq!(window.percent, 41.0);
+        window.safe_limit()
+    };
+    let own = Some("own");
+    let edges = [(19.9, 99), (20.0, 98), (39.9, 98), (40.0, 97), (59.9, 97)];
+    for (burn, safe) in edges {
+        assert_eq!(limit(burn, own, 5), safe, "{burn}%/h");
+        // Taken at its word.
+        assert_eq!(limit(burn, None, 5), safe, "{burn}%/h");
+        assert_eq!(limit(burn, Some("tier"), 5), safe - 1, "{burn}%/h");
+    }
+    // Four minutes of the burn from 60%/h, and on borrowed rates never past the reading's rule:
+    // 60 × (120 + 300) s = 7 points.
+    assert_eq!(limit(60.0, own, 5), 96);
+    assert_eq!(limit(75.0, own, 5), 95);
+    assert_eq!(limit(60.0, Some("tier"), 5), 93);
+    // A minute old is allowed for; 90 s more at 40%/h is a point.
+    assert_eq!(limit(40.0, own, 60), 97);
+    assert_eq!(limit(40.0, own, 150), 96);
+}
+
+#[test]
+fn a_live_estimate_on_an_old_reading_is_not_judged() {
+    let live = Live {
+        reading: 40.0,
+        estimate: Some(98.9),
+        basis: Some("own".to_owned()),
+        age: 5,
+    };
+    for (read_ago, judged) in [(Some(900), 98.0), (Some(901), 40.0), (None, 40.0)] {
+        let mut window = Window {
+            read_ago,
+            ..window("short", 40.0, Some(6000))
+        };
+        window.judge_live(live.clone(), 98.0);
+        assert_eq!(window.percent, judged, "{read_ago:?}");
+        assert_eq!(window.reading(), 40.0);
+    }
 }
 
 #[test]

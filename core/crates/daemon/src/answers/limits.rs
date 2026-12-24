@@ -62,8 +62,11 @@ impl Answers<'_> {
             source.age_seconds = Some(seconds_between(newest.at, self.now));
         }
         source.trouble = self.online.trouble(account);
-        for limit in now() {
+        let shown: Vec<&LimitNow> = now().collect();
+        let lives = self.lives(all, &shown);
+        for (limit, live) in shown.into_iter().zip(lives) {
             let mut window = self.window(limit);
+            window.live = live.map(|live| super::live::told(live, self.now, self.lag));
             let fell = early.get(&limit.reading.limit()).copied();
             window.reset_early_at = fell.map(Moment);
             match self.names.own(&limit.reading) {
@@ -98,6 +101,7 @@ impl Answers<'_> {
             sampled_at: Moment(self.last_said(limit).at),
             sample_age_seconds: 0,
             reset_early_at: None,
+            live: None,
         };
         window.at(self.now)
     }

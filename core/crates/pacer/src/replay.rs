@@ -18,15 +18,22 @@ use std::fmt::Write;
 
 use lexopt::prelude::{Long, Short, ValueExt};
 use pacer_domain::gate::names_match;
-use pacer_domain::{Amount, Day, LimitId, LimitReading, LimitScope, UtcMs, Zone, same_cycle};
-use pacer_forecast::{FROZEN, History, KEPT, Moment, Rule, Series, forecast, replay};
+use pacer_domain::{
+    AccountId, Amount, Day, LimitId, LimitReading, LimitScope, UtcMs, Zone, same_cycle,
+};
+use pacer_forecast::{
+    Besides, FROZEN, History, KEPT, Moment, Rule, Series, forecast, replay_at, replay_with,
+};
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{Clock, Views};
 use pacer_store_sqlite::SqliteStore;
 
 use crate::args::misused;
-use crate::{Failure, open, usage};
+use crate::{Failure, foresight, open, usage};
+
+mod live;
+mod shown;
 
 const HELP: &str = "\
 pacer forecast-replay [options]: for those who work on the forecasts. Asks each
@@ -39,9 +46,24 @@ the store; it is only read.
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+  --live            the live estimate between readings instead: how far it and
+                    the reading alone missed the next reading, by its age, on
+                    the last 30 days of each limit
+  --bases WHICH     with --live, newest (the reading an estimate is built on) or
+                    all (every source's newest)
+  --spend-at WHEN   with --live, reading (what was spent when the reading that
+                    scores it came, its own moment: the default) or age (at
+                    the age scored)
+  --by-account      with --live, each account's limits apart, by number
+  --at-cuts SHARES  instead, what each rule said at these shares (0.1,0.55,...)
+                    of every window that is over, a line a moment, with its
+                    account and reset: for the owner's parity tool, and for
+                    nobody else to see
 
 Moments before a limit was given back early, and those of windows nobody read
-in their last tenth, are counted apart and not scored.
+in their last tenth, are counted apart and not scored. What would be shown, and
+the claims that a limit may be reached, are told of all of them and, apart, of
+those from the split on.
 ";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -52,6 +74,9 @@ struct Asked {
     until: Option<Day>,
     split: Day,
     halve_from: Option<Day>,
+    live: bool,
+    switches: live::Switches,
+    at_cuts: Option<Vec<f64>>,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -75,10 +100,18 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         ));
     }
     let now = SystemClock.now();
+    if asked.live {
+        let (_, rules) = crate::prices::Saved::read(&here.data);
+        return live::run(&store, &rules, now, asked.switches)
+            .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")));
+    }
     let zone = usage::zone(now);
     let halve = asked.halve_from.map(|day| UtcMs(day.0 * DAY_MS));
-    let kinds = kinds(&store, now, halve)
-        .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))?;
+    let cannot = |error| Failure::no_answer(format!("The store could not be read: {error}."));
+    let kinds = kinds(&store, now, halve).map_err(cannot)?;
+    if let Some(cuts) = &asked.at_cuts {
+        return at_cuts(&store, &kinds, cuts, &zone).map_err(cannot);
+    }
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -88,9 +121,19 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Day(FROZEN.0.div_euclid(DAY_MS)),
         KEPT.name()
     );
-    for (name, series) in kinds {
+    for Kind {
+        name,
+        series,
+        accounts,
+    } in kinds
+    {
+        let besides = Besides {
+            spend: foresight::spend(&store, &accounts).map_err(cannot)?,
+            accounts,
+            ..Besides::default()
+        };
         let watch = Stopwatch::start();
-        let (moments, bytes) = replay(&series, &zone);
+        let (moments, bytes) = replay_with(&series, &zone, &besides);
         let walked = watch.time();
         let timing = Timing {
             answers: moments.len(),
@@ -109,7 +152,10 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         from: day("2026-10-25")?,
         until: None,
         halve_from: None,
+        live: false,
         split: day("2026-12-21")?,
+        switches: live::Switches::default(),
+        at_cuts: None,
     };
     let mut words = lexopt::Parser::from_args(words);
     while let Some(word) = words.next().map_err(misused)? {
@@ -132,8 +178,22 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .string()
                     .map_err(misused)?)?)
             }
+            Long("live") => asked.live = true,
+            Long(name @ ("bases" | "spend-at")) => {
+                let name = name.to_owned();
+                let value = words.value().map_err(misused)?.string().map_err(misused)?;
+                asked
+                    .switches
+                    .set(&name, &value)
+                    .map_err(Failure::misused)?;
+            }
+            Long("by-account") => asked.switches.by_account = true,
             Long("split") => {
                 asked.split = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
+            }
+            Long("at-cuts") => {
+                let shares = words.value().map_err(misused)?.string().map_err(misused)?;
+                asked.at_cuts = Some(cuts(&shares)?);
             }
             other => return Err(misused(other.unexpected())),
         }
@@ -141,17 +201,71 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
     Ok(Some(asked))
 }
 
+/// Shares of a window, each from 0 to 1, by commas.
+fn cuts(text: &str) -> Result<Vec<f64>, Failure> {
+    let wrong = || Failure::misused(format!("“{text}” are no shares of a window: 0.1,0.55 are."));
+    let shares: Option<Vec<f64>> = text.split(',').map(|it| it.trim().parse().ok()).collect();
+    let shares = shares.filter(|it| it.iter().all(|share| (0.0..1.0).contains(share)));
+    shares.filter(|it| !it.is_empty()).ok_or_else(wrong)
+}
+
 fn day(text: &str) -> Result<Day, Failure> {
     Day::read(text).ok_or_else(|| Failure::misused(format!("“{text}” is no day: 2026-10-25 is.")))
 }
 
-/// Each kind of limit, with one series for each account that has it: the same window, scope
-/// and length. A model's limit that one source names and another only numbers is one.
+/// One kind of limit, the same window, scope and length, with one series for each account that
+/// has it.
+struct Kind {
+    name: String,
+    series: Vec<Series>,
+    /// Of each series.
+    accounts: Vec<Option<AccountId>>,
+}
+
+/// Each kind of limit. A model's limit that one source names and another only numbers is one.
 fn kinds(
     store: &SqliteStore,
     now: UtcMs,
     halve: Option<UtcMs>,
-) -> pacer_ports::StoreResult<Vec<(String, Vec<Series>)>> {
+) -> pacer_ports::StoreResult<Vec<Kind>> {
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
+    for one in ones(store, now)? {
+        let mut readings = vec![];
+        for part in &one.parts {
+            readings.extend(store.limit_history(part, UtcMs(0))?.value);
+        }
+        if let Some(from) = halve {
+            halved(&mut readings, from);
+        }
+        if let Some(series) = Series::of(&readings) {
+            let name = format!("{} ({})", one.kind, span(series.length_ms()));
+            let kind = kinds.entry(name.clone()).or_insert_with(|| Kind {
+                name,
+                series: vec![],
+                accounts: vec![],
+            });
+            kind.series.push(series);
+            kind.accounts.push(one.limit.account);
+        }
+    }
+    Ok(kinds.into_values().collect())
+}
+
+/// A limit of one account, as all its sources have it.
+struct One {
+    /// The name of its kind, which the same limit of other accounts shares.
+    kind: String,
+    /// What it is shown as.
+    limit: LimitId,
+    /// It is a model's, and nobody has said which model.
+    numbered: bool,
+    /// The limits that are it.
+    parts: Vec<LimitId>,
+}
+
+/// Every limit of every account, those that are one together: a model's limit that one source
+/// names and another only numbers is one.
+fn ones(store: &SqliteStore, now: UtcMs) -> pacer_ports::StoreResult<Vec<One>> {
     let mut limits: BTreeMap<LimitId, bool> = BTreeMap::new();
     for reading in store.latest_limits(None, now)?.value {
         let numbered = limits.entry(reading.limit()).or_default();
@@ -174,34 +288,81 @@ fn kinds(
         named.next().is_none().then(|| first.clone())
     };
     // By kind, then by account: the limits that are one.
-    let mut found: BTreeMap<(String, LimitId), Vec<&LimitId>> = BTreeMap::new();
+    let mut found: BTreeMap<(String, LimitId), (bool, Vec<LimitId>)> = BTreeMap::new();
     for (limit, numbered) in &limits {
-        let one = match numbered {
+        let named = match numbered {
             true if limit.scope == LimitScope::Model => named_as(limit),
             _ => None,
         };
-        let one = one.unwrap_or_else(|| limit.clone());
+        let is_numbered = *numbered && named.is_none();
+        let one = named.unwrap_or_else(|| limit.clone());
         let kind = LimitId {
             account: None,
             ..one.clone()
         };
-        found.entry((name_of(&kind), one)).or_default().push(limit);
+        let entry = found.entry((name_of(&kind), one)).or_default();
+        entry.0 |= is_numbered && limit.scope == LimitScope::Model;
+        entry.1.push(limit.clone());
     }
-    let mut kinds: BTreeMap<String, Vec<Series>> = BTreeMap::new();
-    for ((kind, _), parts) in found {
-        let mut readings = vec![];
-        for part in parts {
-            readings.extend(store.limit_history(part, UtcMs(0))?.value);
-        }
-        if let Some(from) = halve {
-            halved(&mut readings, from);
-        }
-        if let Some(series) = Series::of(&readings) {
-            let name = format!("{kind} ({})", span(series.length_ms()));
-            kinds.entry(name).or_default().push(series);
+    let ones = found
+        .into_iter()
+        .map(|((kind, limit), (numbered, parts))| One {
+            kind,
+            limit,
+            numbered,
+            parts,
+        });
+    Ok(ones.collect())
+}
+
+/// What every rule said at each of `cuts` of every window that is over, a line a moment: the
+/// kind, the account, the reset, the share, where it ended, whether that is scored, and what
+/// each rule said, `-` where it had nothing to say.
+fn at_cuts(
+    store: &SqliteStore,
+    kinds: &[Kind],
+    cuts: &[f64],
+    zone: &Zone,
+) -> pacer_ports::StoreResult<String> {
+    let mut out = String::from("kind\taccount\tresets\tcut\ttruth\tscored");
+    for rule in Rule::ALL {
+        let _ = write!(out, "\t{}", rule.name());
+    }
+    out.push('\n');
+    for kind in kinds {
+        let besides = Besides {
+            spend: foresight::spend(store, &kind.accounts)?,
+            accounts: kind.accounts.clone(),
+            ..Besides::default()
+        };
+        for moment in replay_at(&kind.series, zone, cuts, &besides) {
+            let account = kind.accounts[moment.series].as_ref();
+            // The share asked: the moment is the start of a millisecond.
+            let cut = cuts.iter().copied().min_by(|a, b| {
+                let off = |share: f64| (share - moment.share).abs();
+                off(*a).total_cmp(&off(*b))
+            });
+            let _ = write!(
+                out,
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                kind.name,
+                account.map_or("-", AccountId::as_str),
+                moment.resets.0,
+                cut.unwrap_or(moment.share),
+                moment.truth,
+                scored(&&moment)
+            );
+            for rule in Rule::ALL {
+                let _ = if moment.answer.had(rule) {
+                    write!(out, "\t{}", moment.answer.of(rule))
+                } else {
+                    write!(out, "\t-")
+                };
+            }
+            out.push('\n');
         }
     }
-    Ok(kinds.into_iter().collect())
+    Ok(out)
 }
 
 /// What the readings would have said had every limit filled half as fast from `from` on: what
@@ -271,6 +432,7 @@ struct Alone {
     day_ms: f64,
 }
 
+/// Without what was spent, which [`forecast`] does not take.
 fn alone(series: &[Series], zone: &Zone) -> Option<Alone> {
     let (newest, asked) = series
         .iter()
@@ -290,7 +452,8 @@ fn alone(series: &[Series], zone: &Zone) -> Option<Alone> {
     // As a daemon would: made a day before, and taken on since.
     let mut all: Vec<&Series> = vec![&series[asked]];
     all.extend(&others);
-    let mut kept = History::new(&all, series[asked].length_ms(), zone, UtcMs(now.0 - DAY_MS));
+    let length = series[asked].length_ms();
+    let mut kept = History::new(&all, length, zone, UtcMs(now.0 - DAY_MS));
     let watch = Stopwatch::start();
     kept.update(&all, zone, now).then_some(())?;
     let day_ms = watch.time().as_secs_f64() * 1000.0;
@@ -388,26 +551,33 @@ fn write_kind(
     );
     // Mean miss by time left.
     let bins = bins(length_ms);
+    // Of each rule, at the moments it had an answer at, and how many of them those were.
     let _ = write!(out, "{:<20} {:>6}", "mean miss, points", "all");
     for (label, _, _) in &bins {
         let _ = write!(out, " {label:>8}");
     }
-    let _ = writeln!(out);
+    let _ = writeln!(out, " {:>8}", "had");
     let left = |moment: &Moment| (1.0 - moment.share) * length_ms as f64;
     for rule in Rule::ALL {
+        let had: Vec<&Moment> = fresh
+            .iter()
+            .copied()
+            .filter(|it| it.answer.had(rule))
+            .collect();
         let mut all = Sum::default();
-        for moment in &fresh {
+        for moment in &had {
             all.add(moment.answer.of(rule), moment.truth);
         }
         let _ = write!(out, "{:<20} {:>6}", rule.name(), all.mean());
         for (_, from, to) in &bins {
             let mut sum = Sum::default();
-            for moment in fresh.iter().filter(|it| (*from..*to).contains(&left(it))) {
+            for moment in had.iter().filter(|it| (*from..*to).contains(&left(it))) {
                 sum.add(moment.answer.of(rule), moment.truth);
             }
             let _ = write!(out, " {:>8}", sum.mean());
         }
-        let _ = writeln!(out);
+        let share = 100.0 * had.len() as f64 / fresh.len().max(1) as f64;
+        let _ = writeln!(out, " {:>7.0}%", share);
     }
     let _ = write!(out, "{:<20} {:>6}", "moments", fresh.len());
     for (_, from, to) in &bins {
@@ -418,6 +588,14 @@ fn write_kind(
     write_ranges(out, &fresh);
     write_history(out, &fresh);
     write_chosen(out, &fresh);
+    let apart: Vec<&Moment> = fresh
+        .iter()
+        .copied()
+        .filter(|it| it.resets >= starts(asked.split))
+        .collect();
+    for (title, moments) in [("all", &fresh), ("apart", &apart)] {
+        shown::write(out, title, length_ms, moments);
+    }
     for (title, from) in [("apart", starts(asked.split)), ("after the freeze", FROZEN)] {
         let late: Vec<&Moment> = moments
             .iter()
@@ -581,7 +759,7 @@ fn write_signed(out: &mut String, title: &str, moments: &[&Moment]) {
     );
     for rule in Rule::ALL {
         let mut sum = Sum::default();
-        for moment in moments {
+        for moment in moments.iter().filter(|it| it.answer.had(rule)) {
             sum.add(moment.answer.of(rule), moment.truth);
         }
         let _ = write!(out, " {} {} ({})", rule.name(), sum.mean(), sum.signed());
@@ -609,6 +787,10 @@ mod tests {
         assert!(asked("--help").unwrap().is_none());
         assert!(asked("--from yesterday").is_err());
         assert!(asked("--frob").is_err());
+        let cuts = asked("--at-cuts 0.1,0.325,0.925").unwrap().unwrap();
+        assert_eq!(cuts.at_cuts, Some(vec![0.1, 0.325, 0.925]));
+        assert!(asked("--at-cuts 0.1,1.5").is_err());
+        assert!(asked("--at-cuts soon").is_err());
         assert!(HELP.lines().all(|line| line.chars().count() <= 80));
     }
 

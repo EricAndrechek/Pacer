@@ -38,7 +38,7 @@
 //! Such a panic is told of as a problem, once a day, and not as a crash ([`catching`]).
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
@@ -48,16 +48,78 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
-use pacer_forecast::{Forecast, History, Series};
+use pacer_forecast::{
+    Besides, Family, Forecast, Foreign, History, KEPT, Rule, Series, Spend, Spent, Withheld,
+};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
-    Ask, AtReset, Clock, Forecasts, Holder, Kind, Outlook, Readings, Revision, StoreError,
-    StoreResult, Unsaid,
+    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, LiveAsk,
+    LiveNow, Outlook, Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery,
+    Views,
 };
+
+use crate::live::Live;
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
 pub type Page = Box<dyn Fn(&LimitId, Range<UtcMs>, usize) -> StoreResult<Readings> + Send + Sync>;
+
+/// What each of these accounts spent ([`spend`]).
+pub type Spending = Box<dyn Fn(&[Option<AccountId>]) -> StoreResult<Spend> + Send + Sync>;
+
+/// What each of `accounts` spent, by quarter hour and model family: what the forecasts go by
+/// besides the readings. Nothing of an account that is not known. A quarter hour with a request
+/// that has no price has no amount, as nothing is known of what it cost; nor has one with usage
+/// that said no number of requests, as a total that does not say how many it was has no price
+/// either. Never `<synthetic>`, which is not a model (correctness rule 2).
+pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<Spend> {
+    let known: BTreeSet<AccountId> = accounts.iter().flatten().cloned().collect();
+    if known.is_empty() {
+        return Ok(Spend::NONE);
+    }
+    let query = UsageQuery {
+        filter: Filter {
+            accounts: Some(known.clone()),
+            ..Filter::default()
+        },
+        grain: Grain::Slot,
+        by: vec![Dim::Account, Dim::Model],
+        ..UsageQuery::default()
+    };
+    let mut by: BTreeMap<String, BTreeMap<_, Option<f64>>> = BTreeMap::new();
+    for row in views.usage(&query)?.value {
+        let (Bucket::Slot(slot), [Some(account), model]) = (row.bucket, row.by.as_slice()) else {
+            continue;
+        };
+        if model.as_deref() == Some(SYNTHETIC) {
+            continue;
+        }
+        let usage = &row.usage;
+        // Nothing was used: what is left of a total that was taken away again.
+        if usage.requests == 0 && usage.tokens.all() == 0 {
+            continue;
+        }
+        let family = model.as_deref().map_or(Family::Other, Family::of);
+        let priced = usage.requests > 0 && usage.unpriced == 0;
+        let dollars = priced.then(|| usage.cost.all().0 as f64 / 1e9);
+        let spent = by.entry(account.clone()).or_default();
+        let sum = spent.entry((slot, family)).or_insert(Some(0.0));
+        *sum = sum.zip(dollars).map(|(sum, more)| sum + more);
+    }
+    let spent = known.into_iter().map(|account| {
+        let spent = by.remove(account.as_str()).unwrap_or_default();
+        let spent = spent.into_iter().map(|((slot, family), dollars)| Spent {
+            slot,
+            family,
+            dollars,
+        });
+        (account, spent.collect())
+    });
+    Ok(Spend::new(spent))
+}
+
+/// Not a model, and never counted as one.
+const SYNTHETIC: &str = "<synthetic>";
 
 /// The thread's name. What goes wrong in it ends nothing but what it was working out
 /// (`crate::parts`).
@@ -87,7 +149,7 @@ pub fn catching() -> Option<Catching> {
 }
 
 /// `work`, with what goes wrong in it caught.
-fn caught<T>(doing: Catching, work: impl FnOnce() -> T) -> thread::Result<T> {
+pub(crate) fn caught<T>(doing: Catching, work: impl FnOnce() -> T) -> thread::Result<T> {
     let before = CATCHING.replace(Some(doing));
     let caught = panic::catch_unwind(AssertUnwindSafe(work));
     CATCHING.set(before);
@@ -132,6 +194,8 @@ const ENDED: &str = "The forecasts stopped: nothing is forecast until the daemon
 pub struct Foresight {
     shared: Arc<Shared>,
     work: Mutex<Work>,
+    /// The live estimates, where there are any.
+    live: Option<Live>,
 }
 
 /// The thread that works things out.
@@ -146,6 +210,8 @@ enum Work {
 
 struct Shared {
     page: Page,
+    /// What was spent, which some rules go by: none where nothing is known of it.
+    spending: Option<Spending>,
     clock: Arc<dyn Clock>,
     /// Called when somebody heard "building" of what is there now.
     told: Box<dyn Fn() + Send + Sync>,
@@ -198,6 +264,9 @@ struct Model {
     history: Option<History>,
     /// What was heard before this was read; what was heard later is read again each time.
     settled: i64,
+    /// The day, in `zone`, that what `history` goes by besides was read on: what was spent is
+    /// asked for on the days before a moment's, so it is read again once a day.
+    besides_of: i64,
     /// `history` taken on to the last ask that needed it, of these series: so that the asks
     /// that follow walk only what happened since.
     ahead: Option<History>,
@@ -225,6 +294,7 @@ impl Foresight {
         Self {
             shared: Arc::new(Shared {
                 page,
+                spending: None,
                 clock,
                 told,
                 say,
@@ -235,7 +305,23 @@ impl Foresight {
                 most: PAGE,
             }),
             work: Mutex::default(),
+            live: None,
         }
+    }
+
+    /// Which answers the live estimates too.
+    #[must_use]
+    pub fn with_live(mut self, live: Live) -> Self {
+        self.live = Some(live);
+        self
+    }
+
+    /// Going by what was spent too, as `spending` says it.
+    pub fn spending(mut self, spending: Spending) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.spending = Some(spending);
+        }
+        self
     }
 
     /// With no rest after work, which tests of years would wait for.
@@ -398,18 +484,53 @@ impl Forecasts for Foresight {
         for late in lock(&self.shared.late).values_mut() {
             *late = (*late).min(read.0);
         }
+        if let Some(live) = &self.live {
+            live.late(read);
+        }
     }
 
     fn kinds_now(&self, names: &[&str]) {
         let is_one = |name: &String| names.contains(&name.as_str());
         lock(&self.shared.kinds).retain(|name, _| is_one(name));
         lock(&self.shared.late).retain(|name, _| is_one(name));
+        if let Some(live) = &self.live {
+            live.kinds_now(names);
+        }
+    }
+
+    fn live(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<Option<LiveNow>> {
+        let Some(live) = &self.live else {
+            return vec![None; asked.len()];
+        };
+        let answer = || live.live(kind, asked, now);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| vec![None; asked.len()])
+    }
+
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<bool> {
+        let Some(live) = &self.live else {
+            return vec![false; asked.len()];
+        };
+        let answer = || live.live_down(kind, asked, now);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| vec![false; asked.len()])
+    }
+
+    fn used(&self, made: UtcMs) {
+        if let Some(live) = &self.live {
+            live.late(made);
+        }
+    }
+
+    fn said_again(&self, readings: &[LimitReading]) {
+        if let Some(live) = &self.live {
+            live.said_again(readings);
+        }
     }
 
     fn bytes(&self) -> usize {
         let kinds = lock(&self.shared.kinds);
         let models = kinds.values().filter_map(|kept| kept.model.as_deref());
-        models.map(Model::bytes).sum()
+        let live = self.live.as_ref().map_or(0, Live::bytes);
+        models.map(Model::bytes).sum::<usize>() + live
     }
 }
 
@@ -612,13 +733,17 @@ fn fixed(ask: &Ask, now: UtcMs) -> Option<Outlook> {
     is_early.then_some(Outlook::Unsaid(Unsaid::Early))
 }
 
-/// Never under the level now.
-fn at_least(said: AtReset, level: f64) -> AtReset {
+/// Never under the level now, nor what any rule says.
+fn at_least(mut said: AtReset, level: f64) -> AtReset {
+    let raised =
+        |range: Option<(f64, f64)>| range.map(|(low, high)| (low.max(level), high.max(level)));
+    for rule in &mut said.compared.rules {
+        rule.percent = rule.percent.max(level);
+        rule.range = raised(rule.range);
+    }
     AtReset {
         percent: said.percent.max(level),
-        range: said
-            .range
-            .map(|(low, high)| (low.max(level), high.max(level))),
+        range: raised(said.range),
         ..said
     }
 }
@@ -632,7 +757,34 @@ fn outlook(said: Forecast) -> Outlook {
         resets: said.resets,
         range: said.range,
         rule: word(said.by.name()),
+        withheld: said.withheld.map(|why| match why {
+            Withheld::NoBetterThanPace => Unsaid::NoBetterThanPace,
+            Withheld::Unsure => Unsaid::Unsure,
+        }),
+        may_hit: said.may_hit,
+        hits_at: said.hits_at,
+        compared: compared(&said),
     })
+}
+
+/// Every rule that has anything to say now, and its record at this share of the window: the
+/// kept one's are those of the forecast, as a day one is never said.
+fn compared(said: &Forecast) -> Compared {
+    let (answer, score) = (&said.answer, &said.answer.score);
+    let rules = Rule::ALL.into_iter().filter(|rule| answer.had(*rule));
+    let rules = rules.map(|rule| RuleSaid {
+        rule: word(rule.name()),
+        percent: answer.of(rule),
+        range: answer.range(rule),
+        typical_miss: score.typical_miss(rule),
+        beats_pace: score.rule_beats_pace(rule),
+        kept: rule == KEPT,
+    });
+    Compared {
+        own_windows: answer.own_windows,
+        other_windows: answer.other_windows,
+        rules: rules.collect(),
+    }
 }
 
 /// `past + recent pace` as `past-recent-pace`.
@@ -776,9 +928,14 @@ fn take_in(
         }
     }
     // All of it, a page at a time. What was kept is not taken on: what it walked past may be
-    // otherwise now, or nobody can tell.
+    // otherwise now, or nobody can tell. What was handed in is of accounts, and goes on.
     let settled = settled_at(now);
-    let Ok(whole) = paged(shared, job, settled) else {
+    let foreign = model
+        .as_deref()
+        .and_then(|it| it.history.as_ref())
+        .map(|history| history.foreign().clone())
+        .unwrap_or_default();
+    let Ok(whole) = paged(shared, job, settled, &foreign) else {
         return Err(model);
     };
     if whole.history.is_some() {
@@ -791,6 +948,7 @@ fn take_in(
         series: whole.series,
         history: whole.history,
         settled,
+        besides_of: job.zone.day_of(now).0,
         ahead: None,
     }))
 }
@@ -828,7 +986,7 @@ fn heard_last(holding: &[Holding]) -> Option<i64> {
 /// which series there are: so each is read that far first, and may be ahead of the others. And
 /// only at the end is it known how long the windows of the series heard last are, which the
 /// history is of: where that was not as at first, it is all read again. That is seldom.
-fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
+fn paged(shared: &Shared, job: &Job, settled: i64, foreign: &Arc<Foreign>) -> StoreResult<Whole> {
     let mut length = None;
     // Three times at most: what is stored meanwhile could have it read again and again.
     for _ in 0..3 {
@@ -853,7 +1011,14 @@ fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
         };
         // Walked from the beginning as what it is of is read.
         let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
-        let made = History::new(&refs, of, &job.zone, UtcMs(i64::MIN));
+        let had = holding.iter().map(|it| it.series.is_some());
+        let accounts = accounts_of(job, had);
+        let besides = Besides {
+            spend: spent(shared, &accounts)?,
+            accounts,
+            foreign: foreign.clone(),
+        };
+        let made = History::new_with(&refs, of, &job.zone, UtcMs(i64::MIN), &besides);
         drop(refs);
         let Some(history) = walk_on(shared, job, &mut holding, made, settled)? else {
             // What was read does not go together: something was stored meanwhile.
@@ -987,8 +1152,14 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
             next: Some(model.settled),
         })
         .collect();
+    let today = job.zone.day_of(now).0;
     let history = match model.history.clone() {
-        Some(history) => {
+        Some(mut history) => {
+            // Of the same accounts, and with what was handed in as it was.
+            if model.besides_of != today {
+                let have = model.series.iter().map(Option::is_some);
+                history.spent(&spent(shared, &accounts_of(job, have))?, &job.zone);
+            }
             let Some(history) = walk_on(shared, job, &mut holding, history, settled)? else {
                 return Ok(None);
             };
@@ -1017,8 +1188,30 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
         series: holding.into_iter().map(|it| it.series).collect(),
         history,
         settled,
+        besides_of: today,
         ahead: None,
     }))
+}
+
+/// The accounts of the holders of `job`'s kind that `have` a series, in their order: whose the
+/// series of a history are.
+fn accounts_of(job: &Job, have: impl Iterator<Item = bool>) -> Vec<Option<AccountId>> {
+    job.kind
+        .accounts
+        .iter()
+        .zip(have)
+        .filter(|(_, has)| *has)
+        .map(|(holder, _)| holder.account.clone())
+        .collect()
+}
+
+/// What `accounts` spent, which a history goes by besides the readings: nothing where nothing
+/// says.
+fn spent(shared: &Shared, accounts: &[Option<AccountId>]) -> StoreResult<Spend> {
+    match &shared.spending {
+        Some(spending) => spending(accounts),
+        None => Ok(Spend::NONE),
+    }
 }
 
 /// An hour ago, from the beginning of its minute: of one minute, the store keeps the last copy

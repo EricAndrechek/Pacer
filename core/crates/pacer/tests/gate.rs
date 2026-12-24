@@ -7,7 +7,10 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -456,6 +459,46 @@ fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
         meanwhile += 1;
     }
     assert!(meanwhile > 0);
+}
+
+/// A look has the daemon write nothing: what it did not store yet the gate reads where it
+/// waits. After each write every answer is made again, and every session with a `pacer wait`
+/// looks every few seconds while agents write all the time: when each look had the daemon
+/// store what it heard, that was most of what it did.
+#[test]
+fn a_look_has_the_daemon_write_nothing() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin(&home, "1-acme-opus", "s1", 40, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let mut stream = UnixStream::connect(&daemon.socket).unwrap();
+    stream
+        .write_all(b"GET /v1/changes HTTP/1.1\r\n\r\n")
+        .unwrap();
+    let (tell, told) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            let is_usage = line.starts_with("data: ") && line.contains("\"usage\"");
+            if is_usage && tell.send(()).is_err() {
+                return;
+            }
+        }
+    });
+    // The first tells of everything.
+    told.recv_timeout(Duration::from_secs(30)).unwrap();
+
+    let began = Instant::now();
+    for n in 3..15 {
+        // An agent at work: the daemon has always heard something that it did not store.
+        home.transcript("acme/s1.jsonl", &many(n..n + 1));
+        assert!(gate(&home).starts_with("pace: GO"));
+    }
+    let took = began.elapsed().as_secs();
+    // It stores what it heard five seconds apart, and the first of it at once.
+    let writes = told.try_iter().count();
+    let most = 2 + usize::try_from(took / 5).unwrap();
+    assert!(writes <= most, "{writes} writes for 12 looks in {took} s");
 }
 
 /// Stops the daemon at a moment when it does not hold the writer, as a stop in the middle of a

@@ -24,6 +24,13 @@ const NOISE: f64 = 2.0;
 /// later window, for this long, that window began before this one was due to end: one reading
 /// that says so may be a stray.
 const SURE_MS: i64 = 10 * MINUTE_MS;
+/// Readings of a window further apart than this leave a stretch that nobody read: what it
+/// rose by in it is known after it, not when. 0.9's `ReadingCoverage.maxGap`: six polls at
+/// the slowest a login is polled.
+pub(crate) const UNREAD_MS: i64 = 30 * MINUTE_MS;
+/// All of a limit used, in percent: the sources say it in whole ones, and the share of a
+/// count can come out a hair under.
+pub(crate) const FULL: f64 = 100.0 - 1e-9;
 
 /// What a reading says, as far as a series reads it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,6 +41,8 @@ struct Said {
     /// How long its window is, if it said.
     length: Option<i64>,
     percent: f64,
+    /// The provider said it is refusing requests over this limit.
+    refusing: bool,
 }
 
 impl Said {
@@ -49,6 +58,7 @@ impl Said {
             undated: reading.undated,
             length: reading.length_ms.filter(|length| *length > 0),
             percent: fraction * 100.0,
+            refusing: reading.refusing == Some(true),
         })
     }
 
@@ -60,7 +70,9 @@ impl Said {
             other.undated,
             other.length,
         ));
-        order.then_with(|| self.percent.total_cmp(&other.percent))
+        order
+            .then_with(|| self.percent.total_cmp(&other.percent))
+            .then_with(|| self.refusing.cmp(&other.refusing))
     }
 }
 
@@ -74,6 +86,8 @@ struct Point {
     undated: bool,
     /// How long its window is, as the newest reading by then that said so had it.
     length_ms: i64,
+    /// It says the limit is reached: all of it used, or requests refused.
+    full: bool,
 }
 
 /// One limit of one account, cut into its windows, the oldest first.
@@ -399,6 +413,12 @@ pub(crate) struct Window {
     pub fell: Option<i64>,
     /// When the last reading of it was heard.
     pub heard: i64,
+    /// Each stretch longer than [`UNREAD_MS`] between one reading of it and the next: when the
+    /// one was heard, and the next.
+    unread: Vec<(i64, i64)>,
+    /// When a reading first said that it was reached, and the first after each time it fell:
+    /// all of it used, or the provider refusing requests over it.
+    full: Vec<i64>,
 }
 
 impl Window {
@@ -418,13 +438,47 @@ impl Window {
         known.checked_sub(1).map(|last| self.levels[last].1)
     }
 
+    /// The level after each reading that changed it, the first reading's too: when it was
+    /// said, and how full. Oldest first.
+    pub fn changes(&self) -> &[(i64, f64)] {
+        &self.levels
+    }
+
+    /// Up to when it was read at `at`, as far as anyone knew then: the last reading by then,
+    /// where that was longer than [`UNREAD_MS`] before; else `at` itself, as nobody can tell
+    /// whether a reading since was missed. The same of a series that goes on after `at` and of
+    /// one that stops there.
+    pub fn read_until(&self, at: i64) -> i64 {
+        let before = self.unread.partition_point(|(from, _)| *from < at);
+        let last = match before.checked_sub(1).map(|nth| self.unread[nth]) {
+            Some((from, to)) if at < to => from,
+            _ if self.heard <= at => self.heard,
+            _ => at,
+        };
+        if at - last > UNREAD_MS { last } else { at }
+    }
+
+    /// The stretches nobody read, the oldest first: see [`UNREAD_MS`].
+    pub fn unread(&self) -> &[(i64, i64)] {
+        &self.unread
+    }
+
     /// Where it ended.
     pub fn last(&self) -> f64 {
         self.levels.last().map_or(0.0, |(_, level)| *level)
     }
 
+    /// When a reading after `at` first said that it was reached. Of a moment after which it
+    /// did not fall, that is in the same stretch of the window: it was not given back between.
+    pub fn reached_after(&self, at: i64) -> Option<i64> {
+        self.full.iter().copied().find(|full| *full > at)
+    }
+
     fn bytes(&self) -> usize {
-        size_of::<Self>() + self.levels.capacity() * size_of::<(i64, f64)>()
+        size_of::<Self>()
+            + self.levels.capacity() * size_of::<(i64, f64)>()
+            + self.unread.capacity() * size_of::<(i64, i64)>()
+            + self.full.capacity() * size_of::<i64>()
     }
 }
 
@@ -458,6 +512,7 @@ impl Reader {
             resets: said.resets,
             undated: said.undated,
             length_ms,
+            full: said.percent >= FULL || said.refusing,
         };
         // Over when it was heard: it says nothing of what is open.
         if point.resets.is_some_and(|resets| resets <= point.at) {
@@ -515,11 +570,13 @@ struct Open {
     /// Of a later window since then: when that one resets, as the first of them said, and the
     /// highest they said.
     later: Option<(i64, i64, f64)>,
+    /// It is reached, and did not fall since.
+    full: bool,
 }
 
 impl Open {
     fn new(point: &Point, at: i64, percent: f64, resets: i64) -> Self {
-        Self {
+        let mut open = Self {
             window: Window {
                 start: resets.saturating_sub(point.length_ms),
                 resets,
@@ -528,13 +585,21 @@ impl Open {
                 levels: vec![(at, percent)],
                 fell: None,
                 heard: at,
+                unread: Vec::new(),
+                full: Vec::new(),
             },
             lower: None,
             later: None,
-        }
+            full: false,
+        };
+        open.reached(at, point.full || percent >= FULL);
+        open
     }
 
     fn take(&mut self, point: &Point) {
+        if point.at - self.window.heard > UNREAD_MS {
+            self.window.unread.push((self.window.heard, point.at));
+        }
         self.window.heard = point.at;
         let level = self.window.last();
         // From whenever: it can only show that more was used than anyone knew.
@@ -542,6 +607,7 @@ impl Open {
             if point.percent > level {
                 self.set(point.at, point.percent);
             }
+            self.reached(point.at, point.full);
             return;
         }
         // Of this window again: whatever said that the next one began was a stray.
@@ -551,6 +617,7 @@ impl Open {
             if point.percent > level {
                 self.set(point.at, point.percent);
             }
+            self.reached(point.at, point.full);
             return;
         }
         let (since, highest) = match self.lower {
@@ -562,6 +629,19 @@ impl Open {
             self.set(point.at, highest);
             self.window.fell = Some(point.at);
             self.lower = None;
+            self.full = false;
+            self.reached(point.at, highest >= FULL);
+        }
+        // Lower, and refusing: the provider's word that it is reached is worth more.
+        self.reached(point.at, point.full);
+    }
+
+    /// Whether `full`, said at `at`, is the first word that it is reached since it began or
+    /// last fell.
+    fn reached(&mut self, at: i64, full: bool) {
+        if full && !self.full {
+            self.full = true;
+            self.window.full.push(at);
         }
     }
 

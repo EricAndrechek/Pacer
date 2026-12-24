@@ -376,7 +376,7 @@ fn a_window_reset_early_says_when_it_was_first_read_low() {
 #[test]
 fn each_limit_is_forecast_as_its_forecaster_says_it() {
     use pacer_ports::testing::SetForecasts;
-    use pacer_ports::{AtReset, Outlook, Unsaid, Views};
+    use pacer_ports::{AtReset, Compared, Outlook, Unsaid, Views};
     const WEEK: i64 = 7 * DAY;
     let open = NOW + DAY;
     let of_model = |account, at, percent, number: bool| {
@@ -423,6 +423,10 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
             resets: UtcMs(open + 412),
             range,
             rule: "past-recent-pace".into(),
+            withheld: None,
+            may_hit: false,
+            hits_at: None,
+            compared: Compared::default(),
         })
     };
     set.set(
@@ -455,13 +459,14 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
     let all = of(None);
     let resets = "2026-03-08T12:00:00Z";
     let globex = json!({ "account": "globex", "window": "week", "usedPercent": 12.0,
-        "resetsAt": resets, "why": "building" });
+        "resetsAt": resets, "why": "building", "mayHit": false });
     let acme = [
         json!({ "account": "acme", "window": "week", "usedPercent": 41.0, "resetsAt": resets,
             "atResetPercent": 87.3, "lowPercent": 80.0, "highPercent": 96.0,
-            "rule": "past-recent-pace" }),
+            "rule": "past-recent-pace", "mayHit": false }),
         json!({ "account": "acme", "window": "week|Saga|", "usedPercent": 9.0,
-            "resetsAt": resets, "atResetPercent": 30.0, "rule": "past-recent-pace" }),
+            "resetsAt": resets, "atResetPercent": 30.0, "rule": "past-recent-pace",
+            "mayHit": false }),
     ];
     assert_eq!(all["schemaVersion"], 1);
     assert_eq!(all["generatedAt"], "2026-03-07T12:00:00Z");
@@ -515,6 +520,8 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         (Unsaid::Early, "early"),
         (Unsaid::NoReset, "noReset"),
         (Unsaid::Failed, "failed"),
+        (Unsaid::NoBetterThanPace, "noBetterThanPace"),
+        (Unsaid::Unsure, "unsure"),
     ] {
         set.set("agent-a|week", Some("maker/globex"), Outlook::Unsaid(why));
         let all = of(None);
@@ -533,6 +540,441 @@ fn without_a_forecaster_nothing_is_said_of_where_limits_end() {
         json(&answers.limit_forecasts(None).unwrap())
     });
     let row = json!({ "account": "acme", "window": "week", "usedPercent": 41.0,
-        "resetsAt": "2026-03-08T12:00:00Z" });
+        "resetsAt": "2026-03-08T12:00:00Z", "mayHit": false });
     assert_eq!(all["forecasts"], json!([row]));
+}
+
+/// Of one limit, every rule as the forecaster says it: the least missed first, those with no
+/// record last, and the one `/v1/limits/forecast` gives marked, with its numbers.
+#[test]
+fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
+    use pacer_ports::testing::SetForecasts;
+    use pacer_ports::{AtReset, Compared, Outlook, RuleSaid, Unsaid};
+    let open = NOW + DAY;
+    let facts = vec![
+        link("s1", "acme", NOW - 90 * DAY),
+        link("s2", "globex", NOW - 91 * DAY),
+        reading("acme", NOW - HOUR, 41, open),
+        reading("globex", NOW - HOUR, 12, open),
+    ];
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let answers = Answers {
+        store: &store,
+        names: &names(),
+        keep: &keep,
+        zone: &Zone::utc(),
+        now: UtcMs(NOW),
+        lag: None,
+        online: &LimitsOnline::default(),
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let get = |target: &str| crate::reply(&answers, target).unwrap();
+    let compared = |target: &str| -> Value {
+        let reply = get(target);
+        assert_eq!(reply.status, 200, "{target}: {}", reply.body);
+        serde_json::from_str(&reply.body).unwrap()
+    };
+    // In the forecaster's order, as a forecaster says them.
+    let rule = |rule: &str, percent, range, typical_miss, beats_pace| RuleSaid {
+        rule: rule.into(),
+        percent,
+        range,
+        typical_miss,
+        beats_pace,
+        kept: rule == "chosen-by-record",
+    };
+    // And 0.9's curve fits, but for `diurnal-rate`, which had nothing to say: a rule with no
+    // answer is not given.
+    let rules = |missed: [Option<f64>; 14]| {
+        vec![
+            rule("stays", 41.0, None, missed[0], false),
+            rule("average-pace", 70.0, Some((60.0, 85.0)), missed[1], false),
+            rule("last-eight", 80.0, Some((70.0, 92.0)), missed[2], true),
+            rule("past-moments", 85.0, Some((78.0, 93.0)), missed[3], true),
+            rule(
+                "past-recent-pace",
+                87.25,
+                Some((80.04, 95.96)),
+                missed[4],
+                true,
+            ),
+            rule("past-self-scaled", 90.0, None, missed[5], true),
+            rule(
+                "picked-by-likeness",
+                87.25,
+                Some((79.0, 96.5)),
+                missed[6],
+                true,
+            ),
+            rule(
+                "chosen-by-record",
+                87.25,
+                Some((80.04, 95.96)),
+                missed[7],
+                true,
+            ),
+            rule("linear-recent", 96.5, None, missed[8], true),
+            rule("recent-rate", 93.0, Some((84.0, 100.0)), missed[9], true),
+            rule("recency-weighted", 91.75, None, missed[10], true),
+            rule("saturating", 74.0, None, missed[11], true),
+            rule("damped-acceleration", 98.0, None, missed[12], true),
+            rule("kalman-trend", 89.5, None, missed[13], true),
+        ]
+    };
+    let said = |withheld, rules| {
+        Outlook::Said(AtReset {
+            percent: 87.25,
+            resets: UtcMs(open + 412),
+            range: Some((80.04, 95.96)),
+            rule: "past-recent-pace".into(),
+            withheld,
+            may_hit: false,
+            hits_at: None,
+            compared: Compared {
+                own_windows: 6,
+                other_windows: 12,
+                rules,
+            },
+        })
+    };
+    let missed = [
+        30.2, 12.0, 9.5, 6.25, 4.12, 7.8, 4.4, 4.0, 8.1, 7.6, 8.4, 9.9, 8.3, 9.0,
+    ]
+    .map(Some);
+    set.set(
+        "agent-a|week",
+        Some("maker/acme"),
+        said(None, rules(missed)),
+    );
+    let target = "/v1/limits/forecast/compare?account=acme&window=week";
+    let answer = compared(target);
+    // As it is sent, word for word.
+    let recorded = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/api/limits-forecast-compare.json"
+    );
+    if std::env::var("PACER_API_VECTORS").as_deref() == Ok("write") {
+        std::fs::write(recorded, get(target).body).unwrap();
+    }
+    assert_eq!(get(target).body, std::fs::read_to_string(recorded).unwrap());
+    let order: Vec<&str> = answer["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["rule"].as_str().unwrap())
+        .collect();
+    let best_first = [
+        "chosen-by-record",
+        "past-recent-pace",
+        "picked-by-likeness",
+        "past-moments",
+        "recent-rate",
+        "past-self-scaled",
+        "linear-recent",
+        "damped-acceleration",
+        "recency-weighted",
+        "kalman-trend",
+        "last-eight",
+        "saturating",
+        "average-pace",
+        "stays",
+    ];
+    assert_eq!(order, best_first);
+    // The one shown is what the forecast gives, to the tenth: 87.25 is 87.3.
+    let forecast = compared("/v1/limits/forecast");
+    let given = forecast["forecasts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["account"] == "acme")
+        .unwrap()
+        .clone();
+    let shown: Vec<&Value> = answer["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|it| it["shown"] == true)
+        .collect();
+    assert_eq!(shown.len(), 1, "{answer}");
+    for field in ["atResetPercent", "lowPercent", "highPercent"] {
+        assert_eq!(shown[0][field], given[field], "{field}");
+    }
+    assert_eq!(answer["chosen"], given["rule"]);
+    assert_eq!(shown[0]["atResetPercent"], 87.3);
+
+    // No record yet of two: they come last, in the forecaster's order.
+    let mut missed = missed;
+    missed[1] = None;
+    missed[3] = None;
+    set.set(
+        "agent-a|week",
+        Some("maker/acme"),
+        said(None, rules(missed)),
+    );
+    let answer = compared("/v1/limits/forecast/compare?account=acme&window=week");
+    let rules_of = |answer: &Value| answer["rules"].as_array().unwrap().clone();
+    let last: Vec<Value> = rules_of(&answer)[12..].to_vec();
+    assert_eq!(last[0]["rule"], "average-pace");
+    assert_eq!(last[1]["rule"], "past-moments");
+    assert!(last.iter().all(|it| it.get("typicalMissPercent").is_none()));
+
+    // Withheld: every rule still, none of them shown, and why.
+    let withheld = said(Some(Unsaid::NoBetterThanPace), rules(missed));
+    set.set("agent-a|week", Some("maker/acme"), withheld);
+    let answer = compared("/v1/limits/forecast/compare?account=acme&window=week");
+    assert_eq!(answer["why"], "noBetterThanPace");
+    assert_eq!(rules_of(&answer).len(), 14);
+    assert!(rules_of(&answer).iter().all(|it| it["shown"] == false));
+
+    // Nothing worked out yet: why, and no rule.
+    let answer = compared("/v1/limits/forecast/compare?account=glob&window=week");
+    assert_eq!(answer["why"], "building", "{answer}");
+    assert_eq!(answer["rules"], json!([]));
+    assert!(answer.get("ownWindows").is_none() && answer.get("chosen").is_none());
+
+    // No such limit, no window, and a window that two accounts have.
+    let status = |target: &str| get(target).status;
+    assert_eq!(
+        status("/v1/limits/forecast/compare?account=acme&window=day"),
+        404
+    );
+    assert_eq!(status("/v1/limits/forecast/compare?account=acme"), 400);
+    assert_eq!(status("/v1/limits/forecast/compare?window=week"), 400);
+}
+
+/// The live estimate beside the reading, where the forecaster has one, in every answer that
+/// says it (`core/docs/api.md`, `core/docs/widget-file.md`): `/v1/limits`, `/metrics` and the
+/// widgets' file. None while the requests are read more than a minute late.
+#[test]
+fn the_live_estimate_is_said_beside_the_reading() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        link("s2", "globex", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+        reading("globex", read, 12, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 42.6,
+        is_estimate: true,
+        whole: 42.0,
+        added: 1.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: Some((42.0, 44.0)),
+        // What was spent was taken in half a minute ago.
+        fed: UtcMs(NOW - 30_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = |lag| Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let now = answers(None);
+    let all = json(&now.all_limits().unwrap());
+    let accounts = all["accounts"].as_array().unwrap();
+    let week = |name: &str| {
+        let one = accounts.iter().find(|it| it["account"] == name).unwrap();
+        one["limits"]["week"].clone()
+    };
+    let acme = week("acme");
+    assert_eq!(acme["usedPercent"], 41.0);
+    let said: BTreeMap<&str, Value> = [
+        ("livePercentage", json!(42.6)),
+        ("liveIsEstimate", json!(true)),
+        ("liveWholePercentage", json!(42.0)),
+        ("liveAsOf", json!("2026-03-07T11:59:30Z")),
+        ("liveAddedPoints", json!(1.0)),
+        ("liveBasis", json!("own")),
+        ("liveUntil", json!("2026-03-07T12:50:00Z")),
+        ("liveRule", json!("per-kind")),
+        ("liveLowPercent", json!(42.0)),
+        ("liveHighPercent", json!(44.0)),
+    ]
+    .into();
+    for (field, value) in &said {
+        assert_eq!(&acme[*field], value, "{field}: {acme}");
+    }
+    // Nothing of an estimate where the forecaster has none.
+    let globex = week("globex");
+    let fields = globex.as_object().unwrap().keys();
+    assert!(
+        fields.clone().all(|field| !field.starts_with("live")),
+        "{globex}"
+    );
+
+    // What it was asked: the reading and when it was read.
+    let asked: Vec<_> = set
+        .asked_live()
+        .into_iter()
+        .flat_map(|(_, it)| it)
+        .collect();
+    assert!(
+        asked.iter().all(|it| it.read_at == UtcMs(read)),
+        "{asked:?}"
+    );
+    assert!(asked.iter().any(|it| it.percent == 41.0), "{asked:?}");
+
+    let metrics = now.metrics(None).unwrap().text();
+    let acme_metric = |name: &str| {
+        let line = metrics
+            .lines()
+            .find(|line| line.starts_with(name) && line.contains("account=\"acme\""));
+        line.unwrap_or_else(|| panic!("{name}: {metrics}"))
+            .to_owned()
+    };
+    assert!(acme_metric("pacer_rate_limit_live_used_ratio{").ends_with(" 0.426"));
+    assert!(acme_metric("pacer_rate_limit_live_whole_ratio{").ends_with(" 0.42"));
+    assert!(acme_metric("pacer_rate_limit_live_estimate{").ends_with(" 1"));
+    assert!(acme_metric("pacer_rate_limit_live_age_seconds{").ends_with(" 30"));
+    assert!(acme_metric("pacer_rate_limit_live_basis_info{").contains("basis=\"own\""));
+    assert!(!metrics.contains("pacer_rate_limit_live_used_ratio{account=\"globex\""));
+
+    let widgets = json(&now.widgets().unwrap());
+    let windows = widgets["accounts"].as_array().unwrap().iter();
+    let windows: Vec<&Value> = windows
+        .flat_map(|it| it["windows"].as_array().unwrap())
+        .collect();
+    let acme = windows.iter().find(|it| it["usedPercent"] == 41.0).unwrap();
+    assert_eq!(acme["livePercentage"], 42.6);
+    assert_eq!(acme["liveIsEstimate"], true);
+    assert_eq!(acme["liveUntil"], "2026-03-07T12:50:00Z");
+    let globex = windows.iter().find(|it| it["usedPercent"] == 12.0).unwrap();
+    assert!(globex.get("livePercentage").is_none(), "{globex}");
+
+    // It is as old as what it counts: requests read 20 s late make it 20 s older.
+    let late = json(&answers(Some(20)).all_limits().unwrap());
+    assert!(
+        late.to_string()
+            .contains("\"liveAsOf\":\"2026-03-07T11:59:10Z\""),
+        "{late}"
+    );
+    // Spend still waiting to be read would leave it low.
+    let late = json(&answers(Some(61)).all_limits().unwrap());
+    assert!(!late.to_string().contains("livePercentage"), "{late}");
+}
+
+/// What the alerts judge by: an estimate where one stands, and where one stood down for a reason
+/// of its own, that it did, so that a line only it told of can be told by the readings.
+#[test]
+fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
+    use pacer_alerts::{Memory, Wants};
+    use pacer_domain::settings::SettingName;
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        link("s2", "globex", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+        reading("globex", read, 12, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 42.6,
+        is_estimate: true,
+        whole: 42.0,
+        added: 1.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    set.set_live_down("agent-a|week", Some("maker/globex"));
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let wants = |estimates: bool| {
+        let settings = [
+            (SettingName::AlertsOn, json!(true)),
+            (SettingName::AlertEstimates, json!({ "on": estimates })),
+        ];
+        Wants::read(settings.into_iter().map(|(name, value)| {
+            let change = name.change(Some(value), UtcMs(0), WriterId::new("w1"));
+            (name, change)
+        }))
+    };
+    let judged = |estimates: bool| {
+        let limits = answers.limits_to_judge(&wants(estimates), &Memory::default());
+        let limits = limits.unwrap().into_iter();
+        let of = |it: &pacer_alerts::Limit| it.account.as_ref().map(ToString::to_string);
+        let limits = limits.map(|it| (of(&it), (it.estimate, it.estimate_down)));
+        limits.collect::<BTreeMap<_, _>>()
+    };
+    let by_estimates = judged(true);
+    assert_eq!(
+        by_estimates.get(&Some("maker/acme".to_owned())),
+        Some(&(Some(42.0), false)),
+        "{by_estimates:?}"
+    );
+    assert_eq!(
+        by_estimates.get(&Some("maker/globex".to_owned())),
+        Some(&(None, true)),
+        "{by_estimates:?}"
+    );
+    // Not asked where nobody wants alerts by estimates.
+    let by_readings = judged(false);
+    assert!(
+        by_readings.values().all(|it| *it == (None, false)),
+        "{by_readings:?}"
+    );
 }

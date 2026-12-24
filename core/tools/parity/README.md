@@ -44,6 +44,18 @@ Tokens and cost of every day and model, as `pacer usage` answers them and as the
 app's rollups hold them. Exit 0 only when tokens are equal and no cost differs
 by more than a hundredth of a cent.
 
+## Check the forecasts' curve fits
+
+```sh
+PACER_DATA_DIR=<copy of the core's store> pacer forecast-replay \
+    --at-cuts 0.1,0.175,0.25,0.325,0.4,0.475,0.55,0.625,0.7,0.775,0.85,0.925 > cuts.tsv
+uv run core/tools/parity/forecast-0.9.py --replay cuts.tsv --db <copy of 0.9's pacer.sqlite>
+```
+
+What the core's ports of 0.9's seven fits said at 0.9's cuts of every window, beside what
+0.9's own record says they said then: aggregates per kind of limit and fit, against the bar
+in `core/docs/forecast-roster.md`. Only ever on copies; the script's header says why.
+
 ## Export format (what the Rust side writes)
 
 UTF-8, tab-separated, `\n` line ends, no quoting (no field holds a tab or

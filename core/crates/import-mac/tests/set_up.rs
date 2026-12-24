@@ -203,8 +203,9 @@ fn everything_has_a_setting_here() {
 
     let check = mac.check_as_it_is();
     assert!(check.holds(), "{check:#?}");
-    // The pair needs no word any more: they are one. And the token is in none of them.
-    assert_eq!(check.settings.there, 23);
+    // The pair needs no word any more: they are one. And the token is in none of them. Alerts
+    // from the readings alone are what holds anyway.
+    assert_eq!(check.settings.there, 24);
     assert!(!format!("{:?}", said(&mac)).contains(TOKEN));
 }
 

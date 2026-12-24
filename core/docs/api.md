@@ -128,7 +128,9 @@ Each window in `limits`:
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
 | `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |
 | `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
-| `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
+| `livePercentage`, `liveIsEstimate`, `liveWholePercentage`, `liveAsOf`, `liveAddedPoints`, `liveBasis` | Served: the estimate between two readings ([live-estimate](live-estimate.md)), with the app's meanings. `livePercentage` is the number to show: with `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, at most 100 and never under `usedPercent`; without, the reading, whole, as nothing counted was spent since. `liveWholePercentage` is the whole points it reached, what the gate and the alerts judge; `liveAddedPoints` that less the reading, or less 0 after a reset. `liveAsOf` is how far what was spent is in it: when the requests were taken in last, less how late they were read, as the app had it. `liveBasis` is `own` (this account's rates, on 24 fitted hours or more), `young` (on fewer) or `tier` (borrowed from another account on the same plan); there can be new ones, and the gate takes any other word as not `own`. All six are absent where there is no estimate: the reading is more than an hour old, nothing spent here explains half of how the limit rose, three readings came 2 points or more under it, the requests are read more than a minute late, or the window reset more than one window ago. |
+| `liveUntil`, `liveRule` | New: when the estimate stops with nothing new, an hour after its reading or at the reset; and the rule its rates go by, `per-model`, `per-kind` or `pooled`, which can have new ones. With the six. |
+| `liveLowPercent`, `liveHighPercent` | New: where the next reading will likely be, four times in five, by this limit's own last 200 misses at this age of a reading. To a tenth, and `liveWholePercentage`'s point is in it. Absent until 40 are known, and absent with the six. For a detail; a glance shows `livePercentage` alone. |
 | `isActive`, `severity` | Served, as the usage endpoint last said it of this window since its last reset: whether it is the one of all of them that binds, and the server's own word for how full it is. Absent where only the plugin or a statusline told of the window, as they are told neither. The app has them of the windows in `scoped` alone. |
 | `resetEarlyAt` | New: the window was reset before its time, and this is when it was first read low. It fell to almost nothing in the middle of the window and stayed there for some minutes, while `resetsAt` stayed where it was. The rule is the one of the `early_reset` alert (`pacer_domain::early`), of the levels that `usedPercent` goes by. There until `resetsAt`, and absent for every other window. |
 
@@ -227,7 +229,7 @@ that one's, for a client that knows its own; everything else is of all.
 | `pacer_rate_limit_used_ratio`, `…_reset_seconds`, `…_sample_age_seconds` by `account` and `window` | Served, for every account. `window` is the `identity` above. No `account` where none is known. |
 | `pacer_rate_limit_recent_burn_percent_per_hour`, `…_short_burn_percent_per_hour`, `…_coverage_seconds` | Served, where `/v1/snapshot` has them. |
 | `pacer_rate_limit_projected_end_ratio`, `…_will_hit`, `…_hit_eta_seconds`, `…_burn_percent_per_hour`, `pacer_cost_projected_usd`, `pacer_pace_ratio` | Later. `pacer_forecast_fresh` is 0 until then. |
-| `pacer_rate_limit_live_…` (six) | The app's. |
+| `pacer_rate_limit_live_used_ratio`, `…_live_whole_ratio`, `…_live_estimate`, `…_live_age_seconds`, `…_live_basis_info` with `basis` | Served, with the app's meanings, of the live fields of `/v1/limits`: `…_live_estimate` is 1 or 0, `…_live_age_seconds` how long ago `liveAsOf` was. Absent where those are. |
 | `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
 | `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
 | `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
@@ -346,21 +348,28 @@ them. The Mac app's pace card and menu show it (`docs/mac-app-design.md`, "Forec
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-18T15:04:05Z", "revision": 48213,
   "forecasts": [
+    { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "session",
+      "usedPercent": 62, "resetsAt": "2026-12-18T17:30:00Z", "atResetPercent": 100,
+      "lowPercent": 91.4, "highPercent": 100, "rule": "past-recent-pace", "mayHit": true,
+      "mayHitInSeconds": 4980 },
     { "account": "0a1b2c3d-0000-4000-8000-000000000000", "window": "week",
       "usedPercent": 39.7, "resetsAt": "2026-12-21T17:00:00Z", "atResetPercent": 67.2,
-      "lowPercent": 58, "highPercent": 81.5, "rule": "past-recent-pace" },
+      "lowPercent": 58, "highPercent": 81.5, "rule": "past-recent-pace", "mayHit": false },
     { "account": "4e5f6a7b-0000-4000-8000-000000000000", "window": "week",
-      "usedPercent": 12, "resetsAt": "2026-12-23T09:00:00Z", "why": "building" } ] }
+      "usedPercent": 12, "resetsAt": "2026-12-23T09:00:00Z", "why": "building",
+      "mayHit": false } ] }
 ```
 
 | Field | |
 | --- | --- |
 | `forecasts[]` | One for each limit in `/v1/limits`, in the order of `/v1/accounts` and then by `window`. None for an amount that several share, which nothing gives back. |
 | `account`, `window`, `usedPercent`, `resetsAt` | As in `/v1/limits`: whose, its `identity`, how full it is now and when it resets. |
-| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. |
+| `atResetPercent` | Where it will likely be at `resetsAt`, to a tenth of a percent: never under `usedPercent`, rounded as well, and not over 100 unless it is there already. Only where what was said of this limit near this share of a window so far missed less than the average pace, and where 100 only with `mayHit` or once it is reached; `why` says which it is not. |
 | `lowPercent`, `highPercent` | Four in five of the earlier forecasts at this share of a window ended within theirs. Absent until there are enough of them. Neither is under `usedPercent`, and `atResetPercent` is between them. |
 | `rule` | Which way of saying it was chosen, by how well each did at this share of a window so far, as `past-recent-pace` or `average-pace`. There can be new ones. |
-| `why` | There instead of `atResetPercent`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. There can be new ones. |
+| `why` | There instead of `atResetPercent`, `lowPercent`, `highPercent` and `rule`. `building`: it is being worked out, which can take seconds; a change of `limits` comes once it is there. `notRead`: nothing was read of the window that is open now. `early`: the window is in its first tenth. `noReset`: the limit has no reset to stand at. `firstWindow`: no window of it, or of the same limit of another account, is over yet. `failed`: working it out went wrong, which the daemon's log says; it is tried again when the limits change. `noBetterThanPace`: near this share of a window, what it said of this limit so far missed no less than the average pace, carried on to the reset, by a tenth of what that missed, or too little of it is over to tell, two or three windows: a line at the average pace says as much. `unsure`: it would be 100 at a tenth, of a limit not reached yet, which says that the limit will be reached: such a claim is made only with `mayHit`, and was not right often enough so far. There can be new ones. |
+| `mayHit` | `true` where the limit may be reached before `resetsAt`: what is said of it is 100 at a tenth, and of the claims that it would be, of this limit near this share of a window, at least two in three were right so far, with at least six claims' worth. Right is where a reading of that window said afterwards that the limit was reached: 100% used, or requests refused. Each claim counts half as much for every 24 windows of the limit that ended after it. It can be `true` with `why` `noBetterThanPace`: the claim has a record of its own. `false` says nothing either way, also of a limit that is reached already. |
+| `mayHitInSeconds` | With `mayHit`: in how long, at the pace of the last tenth of its window, of a limit of any length. Only where, of the claims of this limit near this share of a window that were right, at least two in three were reached within a quarter of the time said, or ten minutes, counted as the claims are (at least six right claims' worth). Absent otherwise, and then "may hit" has no time. |
 
 Once the engine has taken in what was stored, a forecast depends only on those readings and
 the time asked, never on when anybody asked before: it is what one worked out then from all
@@ -370,6 +379,41 @@ reading stored more than an hour after it was heard has all of it worked out aga
 the one from before is answered where it still holds: of the window that is open now, and not under
 `usedPercent`. Where it does not, it is `building`, and whoever heard that hears a change of
 `limits` once it is there. Nobody else does: a forecast that is merely newer is no change.
+
+### `/v1/limits/forecast/compare?window=&account=`
+
+Of one limit of `/v1/limits`, what every rule of the forecast says of where it ends, how each
+did so far, and which of them `/v1/limits/forecast` gives. `window` is its identity there;
+`account` is needed where more than one account has it (400 without it), and no such limit is
+404. `core/testdata/api/limits-forecast-compare.json` is a whole answer, recorded by the
+daemon's tests (the app has no such route). Of it, in short:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-03-07T12:00:00Z", "revision": 4,
+  "account": "acme", "window": "week", "usedPercent": 41, "resetsAt": "2026-03-08T12:00:00Z",
+  "chosen": "past-recent-pace", "ownWindows": 6, "otherWindows": 12,
+  "rules": [
+    { "rule": "chosen-by-record", "atResetPercent": 87.3, "lowPercent": 80, "highPercent": 96,
+      "typicalMissPercent": 4, "beatsPace": true, "shown": true },
+    { "rule": "past-recent-pace", "atResetPercent": 87.3, "lowPercent": 80, "highPercent": 96,
+      "typicalMissPercent": 4.1, "beatsPace": true, "shown": false },
+    { "rule": "average-pace", "atResetPercent": 70, "lowPercent": 60, "highPercent": 85,
+      "typicalMissPercent": 12, "beatsPace": false, "shown": false },
+    { "rule": "stays", "atResetPercent": 41, "typicalMissPercent": 30.2, "beatsPace": false,
+      "shown": false } ] }
+```
+
+| Field | |
+| --- | --- |
+| `account`, `window`, `usedPercent`, `resetsAt`, `why` | As of this limit in `/v1/limits/forecast`. |
+| `chosen` | Which rule `chosen-by-record` took now, of `past-recent-pace`, `past-moments`, `last-eight`, `stays` and `average-pace`: the `rule` of `/v1/limits/forecast`. Absent, with `ownWindows`, `otherWindows` and every rule, where nothing is worked out: `why` is `building`, `notRead`, `early`, `noReset`, `firstWindow` or `failed`. |
+| `ownWindows`, `otherWindows` | How many windows of this limit were over, and of the same limit of the person's other accounts: what the rules go by. |
+| `rules[]` | Every rule that has anything to say now, those with a record first, the least `typicalMissPercent` first; those with none after them. Pacer 0.9's curve fits are among them, by 0.9's names (`linear-recent`, `recent-rate`, `recency-weighted`, `saturating`, `diurnal-rate`, `damped-acceleration`, `kalman-trend`), where they have readings enough to go by. `chosen-by-record` is the one `/v1/limits/forecast` gives: what `picked-by-likeness` says where that did better than `past-recent-pace` at this share of a window, and `past-recent-pace` elsewhere. There can be new ones. |
+| `rules[].rule` | As `rule` of `/v1/limits/forecast`. |
+| `rules[].atResetPercent`, `lowPercent`, `highPercent` | What it says, rounded as `/v1/limits/forecast` rounds them, also where that withholds it; its range where it has one. |
+| `rules[].typicalMissPercent` | How far what it said was from where the window ended, in points of the limit, on average: over the moments of this limit's own windows that are over, at the shares of a window within a quarter of a window of now's (twelve moments to a window), each counting half as much for every 24 windows of the limit that ended after it. Moments before the limit was given back early are not counted, nor those at which it had nothing to say. To a tenth; absent until one of those moments is over. |
+| `rules[].beatsPace` | Over those same moments, it missed less than `average-pace` did at them by a tenth of what that missed, with at least two windows' worth of them: what `/v1/limits/forecast` asks of `chosen-by-record` before it gives a point. Never `average-pace`. |
+| `rules[].shown` | It is what `/v1/limits/forecast` gives of this limit: `chosen-by-record`, and its numbers are those. `false` of every rule where that gives none, with its `why`. |
 
 ### `/v1/usage/compared?account=`
 
@@ -443,7 +487,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot` |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
 | `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
@@ -551,7 +595,7 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | --- | --- |
 | `account_alert` | An alert for a limit of one account. Here a limit has one for every account. |
 | `pace_alerts` | Alerts that a limit will be full before it resets, if somebody had them on. Nothing here says that yet. |
-| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on. |
+| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on: only from an import before they came back. Now they are `alert.estimates` ([settings](settings.md)). |
 | `muted_alerts` | Alerts that were muted until a reset that was still to come. They are said again. |
 | `kept_apart` | A folder that somebody kept apart from another one of the same repository. They are one project here. |
 | `in_another_project` | A project of which a part is in another one of the app's, where it stays. |
