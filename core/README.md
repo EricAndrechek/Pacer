@@ -100,6 +100,9 @@ install/test/reports.sh OTHER             # crash reports and usage data, with a
   without a text (`xtask/licences/` has the ones that no crate ships).
 - **A store passes `pacer_ports::testing::conformance::check`:** any order and any repetition
   of batches gives the same answers as a count from scratch.
+- **What the engine costs is counted** (`crates/pacer/tests/cost.rs`): statements, SQLite's
+  steps, tables read whole, pages, bytes, files and threads, each to a budget, never a time
+  ([cost](docs/cost.md)).
 
 ## Rules to keep in mind
 
