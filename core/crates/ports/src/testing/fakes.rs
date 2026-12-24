@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -368,6 +368,7 @@ impl Watcher for ManualWatcher {
 pub struct SetForecasts {
     said: Mutex<BTreeMap<(String, Option<AccountId>), Outlook>>,
     live: Mutex<BTreeMap<(String, Option<AccountId>), LiveNow>>,
+    down: Mutex<BTreeSet<(String, Option<AccountId>)>>,
     asked_live: Mutex<Vec<(Kind, Vec<LiveAsk>)>>,
     asked: Mutex<Vec<Asked>>,
     heard: Mutex<Vec<UtcMs>>,
@@ -397,6 +398,14 @@ impl SetForecasts {
     pub fn set_live(&self, kind: &str, account: Option<&str>, live: LiveNow) {
         let account = account.map(AccountId::new);
         lock(&self.live).insert((kind.to_owned(), account), live);
+    }
+
+    /// From now on, `account`'s live estimate of the kind named `kind` stands down: none, and
+    /// [`Forecasts::live_down`] says so.
+    pub fn set_live_down(&self, kind: &str, account: Option<&str>) {
+        let key = (kind.to_owned(), account.map(AccountId::new));
+        lock(&self.live).remove(&key);
+        lock(&self.down).insert(key);
     }
 
     /// What live estimates were asked for, in order.
@@ -446,6 +455,15 @@ impl Forecasts for SetForecasts {
         let of = |ask: &LiveAsk| {
             let account = kind.accounts.get(ask.holder)?.account.clone();
             live.get(&(kind.name.clone(), account)).cloned()
+        };
+        asked.iter().map(of).collect()
+    }
+
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<bool> {
+        let down = lock(&self.down);
+        let of = |ask: &LiveAsk| {
+            let account = kind.accounts.get(ask.holder).map(|it| it.account.clone());
+            account.is_some_and(|account| down.contains(&(kind.name.clone(), account)))
         };
         asked.iter().map(of).collect()
     }

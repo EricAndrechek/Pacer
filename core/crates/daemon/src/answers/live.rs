@@ -7,7 +7,7 @@ use pacer_api::{Live, Moment};
 use pacer_domain::gate::Counts;
 use pacer_domain::{ProviderId, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_ports::{LiveAsk, LiveNow};
+use pacer_ports::{Forecasts, Kind, LiveAsk, LiveNow};
 
 use super::Answers;
 
@@ -17,7 +17,34 @@ pub(super) const LAG_MOST_SECONDS: i64 = 60;
 impl Answers<'_> {
     /// Of each of `shown`, which are among `all`, its estimate: none where there is none.
     pub(super) fn lives(&self, all: &[LimitNow], shown: &[&LimitNow]) -> Vec<Option<LiveNow>> {
-        let mut lives = vec![None; shown.len()];
+        let now = self.now;
+        let ask = |forecaster: &dyn Forecasts, kind: &Kind, asks: &[LiveAsk]| {
+            forecaster.live(kind, asks, now)
+        };
+        self.asked_lives(all, shown, None, ask)
+    }
+
+    /// Of each of `shown`, whether its estimate stands down for a reason of its own
+    /// ([`Forecasts::live_down`]): not while the requests are read late, nor where nothing is
+    /// known of it yet.
+    pub(super) fn lives_down(&self, all: &[LimitNow], shown: &[&LimitNow]) -> Vec<bool> {
+        let now = self.now;
+        let ask = |forecaster: &dyn Forecasts, kind: &Kind, asks: &[LiveAsk]| {
+            forecaster.live_down(kind, asks, now)
+        };
+        self.asked_lives(all, shown, false, ask)
+    }
+
+    /// What `ask` says of each of `shown`, asked of its kind at once: `none` where it cannot
+    /// be asked.
+    fn asked_lives<T: Clone>(
+        &self,
+        all: &[LimitNow],
+        shown: &[&LimitNow],
+        none: T,
+        ask: impl Fn(&dyn Forecasts, &Kind, &[LiveAsk]) -> Vec<T>,
+    ) -> Vec<T> {
+        let mut lives = vec![none; shown.len()];
         let Some(forecaster) = self.keep.forecasts() else {
             return lives;
         };
@@ -64,7 +91,7 @@ impl Answers<'_> {
         }
         for (key, rows) in asked {
             let (rows, asks): (Vec<usize>, Vec<LiveAsk>) = rows.into_iter().unzip();
-            let said = forecaster.live(&kinds[key], &asks, self.now);
+            let said = ask(forecaster, &kinds[key], &asks);
             for (row, live) in rows.into_iter().zip(said) {
                 lives[row] = live;
             }

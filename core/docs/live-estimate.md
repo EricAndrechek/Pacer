@@ -212,6 +212,12 @@ from 0.9's "Readings and live estimates" (today it is left out as `estimate_aler
 - Never a reset, an early reset or anything else: those wait for readings.
 - What estimates crossed is kept apart from what readings crossed, so an estimate that the next
   reading puts lower never looks like a window that fell.
+- An estimate that turns out wrong does not keep the line from the readings: a line an estimate
+  told of and no reading reached is doubted once the estimate stands down (for a reason of its
+  own, not only because the live thread has not caught up yet) or a reading comes in 2 points or
+  more under it. A reading that reaches a doubted line is told of, once; an estimate never tells of
+  it again in that window. So a line is told of at most twice in a window: once by an estimate,
+  and once by the reading that came to it after the estimate was shown wrong.
 - Not while it stands down, and not on a `tier` basis.
 
 ## The gate

@@ -432,6 +432,14 @@ impl Forecasts for Foresight {
         caught(Catching::Ask, answer).unwrap_or_else(|_| vec![None; asked.len()])
     }
 
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<bool> {
+        let Some(live) = &self.live else {
+            return vec![false; asked.len()];
+        };
+        let answer = || live.live_down(kind, asked, now);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| vec![false; asked.len()])
+    }
+
     fn used(&self, made: UtcMs) {
         if let Some(live) = &self.live {
             live.late(made);

@@ -58,6 +58,9 @@ pub struct Limit {
     /// that alerts may go by: not one on rates borrowed from another account
     /// (`core/docs/live-estimate.md`).
     pub estimate: Option<f64>,
+    /// The live estimate of it stands down for a reason of its own: there is none now, and not
+    /// only none yet. What it told of that no reading came to is then doubted.
+    pub estimate_down: bool,
 }
 
 /// The levels of one limit of another account.

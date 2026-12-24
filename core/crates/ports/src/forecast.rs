@@ -220,6 +220,13 @@ pub trait Forecasts: Send + Sync {
         vec![None; asked.len()]
     }
 
+    /// Of each limit in `asked`, whether its live estimate stands down at `now`: it was worked
+    /// out, and there is none for a reason of its own (`core/docs/live-estimate.md`, "When it
+    /// stands down"), not only none yet. Never waits.
+    fn live_down(&self, _kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<bool> {
+        vec![false; asked.len()]
+    }
+
     /// Requests were stored that were made at `made` or later. Never waits.
     fn used(&self, _made: UtcMs) {}
 
@@ -254,6 +261,10 @@ impl<T: Forecasts + ?Sized> Forecasts for std::sync::Arc<T> {
 
     fn live(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<Option<LiveNow>> {
         (**self).live(kind, asked, now)
+    }
+
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<bool> {
+        (**self).live_down(kind, asked, now)
     }
 
     fn used(&self, made: UtcMs) {

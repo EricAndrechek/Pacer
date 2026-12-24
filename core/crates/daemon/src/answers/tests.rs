@@ -871,3 +871,92 @@ fn the_live_estimate_is_said_beside_the_reading() {
     let late = json(&answers(Some(61)).all_limits().unwrap());
     assert!(!late.to_string().contains("livePercentage"), "{late}");
 }
+
+/// What the alerts judge by: an estimate where one stands, and where one stood down for a reason
+/// of its own, that it did, so that a line only it told of can be told by the readings.
+#[test]
+fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
+    use pacer_alerts::{Memory, Wants};
+    use pacer_domain::SettingName;
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        link("s2", "globex", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+        reading("globex", read, 12, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 42.6,
+        is_estimate: true,
+        whole: 42.0,
+        added: 1.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    set.set_live_down("agent-a|week", Some("maker/globex"));
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let wants = |estimates: bool| {
+        let settings = [
+            (SettingName::AlertsOn, json!(true)),
+            (SettingName::AlertEstimates, json!({ "on": estimates })),
+        ];
+        Wants::read(settings.into_iter().map(|(name, value)| {
+            let change = name.change(Some(value), UtcMs(0), WriterId::new("w1"));
+            (name, change)
+        }))
+    };
+    let judged = |estimates: bool| {
+        let limits = answers.limits_to_judge(&wants(estimates), &Memory::default());
+        let limits = limits.unwrap().into_iter();
+        let of = |it: &pacer_alerts::Limit| it.account.as_ref().map(ToString::to_string);
+        let limits = limits.map(|it| (of(&it), (it.estimate, it.estimate_down)));
+        limits.collect::<BTreeMap<_, _>>()
+    };
+    let by_estimates = judged(true);
+    assert_eq!(
+        by_estimates.get(&Some("maker/acme".to_owned())),
+        Some(&(Some(42.0), false)),
+        "{by_estimates:?}"
+    );
+    assert_eq!(
+        by_estimates.get(&Some("maker/globex".to_owned())),
+        Some(&(None, true)),
+        "{by_estimates:?}"
+    );
+    // Not asked where nobody wants alerts by estimates.
+    let by_readings = judged(false);
+    assert!(
+        by_readings.values().all(|it| *it == (None, false)),
+        "{by_readings:?}"
+    );
+}

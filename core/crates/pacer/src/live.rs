@@ -25,7 +25,7 @@ use std::time::Duration;
 use pacer_domain::gate::{self, names_match};
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs};
 use pacer_engine::limits::levels_after;
-use pacer_forecast::now::{self, HORIZON_MS, Live as Estimate, Meters, Reading};
+use pacer_forecast::now::{self, Down, HORIZON_MS, Live as Estimate, Meters, Reading};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{Clock, CountedPage, Deriver, Kind, LiveAsk, LiveNow, Readings, StoreResult};
 
@@ -228,6 +228,24 @@ impl Live {
             said(&estimate, ask, fresh.at.min(now))
         };
         asked.iter().map(answer).collect()
+    }
+
+    /// Of each of `asked`, whether its estimate stands down at `now`: worked out, and none for a
+    /// reason of its own. Before it was worked out, or of a limit not read yet, no.
+    pub fn live_down(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<bool> {
+        let fresh = lock(&self.shared.state).fresh.clone();
+        let Some(fresh) = fresh else {
+            return vec![false; asked.len()];
+        };
+        let is_down = |ask: &LiveAsk| {
+            let Some(holder) = kind.accounts.get(ask.holder) else {
+                return false;
+            };
+            let key = (kind.name.clone(), holder.account.clone());
+            let estimate = fresh.meters.estimate(&key, now.max(fresh.at));
+            !matches!(estimate, Ok(_) | Err(Down::Unknown | Down::Unread))
+        };
+        asked.iter().map(is_down).collect()
     }
 
     /// Readings or requests were stored of `at` or later.

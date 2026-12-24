@@ -512,8 +512,9 @@ fn an_estimate_that_the_next_reading_puts_lower_is_no_fall() {
         later(&mut told, &estimated(0, 70.0, 92.0)),
         estimate_of(92, 90)
     );
-    // The reading says otherwise: nothing was reset, and nothing is said again.
-    assert!(told.hears(&in_window(5, 85.0)).is_empty());
+    // The reading says a little less: nothing was reset, and nothing is said again.
+    assert!(told.hears(&in_window(5, 89.0)).is_empty());
+    assert!(later(&mut told, &in_window(5, 89.0)).is_empty(), "none yet is no stand-down");
     assert!(told.hears(&in_window(10, 91.0)).is_empty());
     // The next window is told of again.
     assert!(told.hears(&week(level(20, 2.0, Some(NEXT)))).is_empty());
@@ -533,4 +534,59 @@ fn an_estimate_of_a_window_that_ended_waits_for_a_reading() {
     };
     told.hears(&ended(70.0, 70.0));
     assert!(later(&mut told, &ended(70.0, 80.0)).is_empty());
+}
+
+/// An estimate that turns out wrong does not keep a line from the readings: once readings come
+/// in well under it, the reading that comes to it is told of, once, and no estimate tells of it
+/// again (the review of the live estimate, 2026-12-23).
+#[test]
+fn a_line_that_an_estimate_got_wrong_is_told_when_a_reading_comes_to_it() {
+    let mut told = Told::with(&[at_percent("week", &[75, 90]), by_estimates(true)]);
+    told.hears(&in_window(0, 80.0));
+    assert_eq!(
+        later(&mut told, &estimated(0, 80.0, 90.0)),
+        estimate_of(90, 90)
+    );
+    // Three readings well under it, and the estimate stands down.
+    for minute in [5, 10, 15] {
+        assert!(told.hears(&in_window(minute, 85.0)).is_empty(), "{minute}");
+        assert!(later(&mut told, &estimated(minute, 85.0, 90.0)).is_empty(), "{minute}");
+    }
+    let down = Limit {
+        estimate_down: true,
+        ..in_window(15, 85.0)
+    };
+    assert!(later(&mut told, &down).is_empty());
+    told.restart();
+    // A reading crosses it: told, once, whichever says it next.
+    assert_eq!(told.hears(&in_window(20, 91.0)), hit(91, 90));
+    assert!(told.hears(&in_window(25, 92.0)).is_empty());
+    assert!(later(&mut told, &estimated(25, 92.0, 94.0)).is_empty());
+}
+
+/// A reading a point under what an estimate told of may be the same level, read low: only the
+/// estimate standing down doubts it then.
+#[test]
+fn a_line_that_an_estimate_told_of_is_doubted_once_the_estimate_stands_down() {
+    let mut told = Told::with(&[at_percent("week", &[90]), by_estimates(true)]);
+    told.hears(&in_window(0, 85.0));
+    assert_eq!(
+        later(&mut told, &estimated(0, 85.0, 91.0)),
+        estimate_of(91, 90)
+    );
+    assert!(told.hears(&in_window(5, 89.0)).is_empty());
+    let down = Limit {
+        estimate_down: true,
+        ..in_window(5, 89.0)
+    };
+    assert!(later(&mut told, &down).is_empty());
+    assert_eq!(told.hears(&in_window(10, 90.0)), hit(90, 90));
+
+    // Nor where nobody wants alerts by estimates any more.
+    let mut told = Told::with(&[at_percent("week", &[90]), by_estimates(true)]);
+    told.hears(&in_window(0, 85.0));
+    later(&mut told, &estimated(0, 85.0, 91.0));
+    told.wants = wants(&[at_percent("week", &[90]), by_estimates(false)]);
+    assert!(told.hears(&in_window(5, 89.0)).is_empty());
+    assert_eq!(told.hears(&in_window(10, 90.0)), hit(90, 90));
 }

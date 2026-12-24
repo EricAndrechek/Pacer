@@ -41,15 +41,15 @@ impl Answers<'_> {
             }
         }
         // Only where somebody asked for alerts by them.
-        let estimates = match wants.estimates() {
+        let (estimates, downs) = match wants.estimates() {
             true => {
                 let shown: Vec<&LimitNow> = limits.values().copied().collect();
-                self.lives(&every, &shown)
+                (self.lives(&every, &shown), self.lives_down(&every, &shown))
             }
-            false => vec![None; limits.len()],
+            false => (vec![None; limits.len()], vec![false; limits.len()]),
         };
-        let to_judge = limits.iter().zip(estimates);
-        let to_judge = to_judge.map(|(((agent, account, identity), limit), live)| {
+        let to_judge = limits.iter().zip(estimates).zip(downs);
+        let to_judge = to_judge.map(|((((agent, account, identity), limit), live), down)| {
             let is_own = |name: &str| {
                 let key = (agent.clone(), account.clone(), name.to_owned());
                 limit.is_also(name) && !limits.contains_key(&key)
@@ -81,6 +81,7 @@ impl Answers<'_> {
                 estimate: live
                     .filter(|live| live.is_estimate && live.basis != BORROWED)
                     .map(|live| live.whole),
+                estimate_down: down,
             }
         });
         Ok(to_judge.collect())
