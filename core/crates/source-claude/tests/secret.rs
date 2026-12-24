@@ -143,7 +143,6 @@ fn a_token_is_in_the_question_and_nowhere_else() {
                     web: Some(&count),
                     keychain: None,
                     links: &Vec::new,
-                    last_use: &|| None,
                 })
             }));
             asked += *count.1.lock().unwrap();

@@ -107,13 +107,25 @@ does not know.
 
 The rules are the Mac's ([`docs/oauth-usage-endpoint.md`](../../docs/oauth-usage-endpoint.md)):
 each token once in five minutes at most, also across restarts (`limits-asked.json` in the
-data folder); ten minutes when nobody worked for a quarter of an hour; after a refusal five
-minutes, then twice as long each time, up to an hour, and up to six where an organization
-forbids it. claude-swap's own questions count like ours. A time in that file, or in
-claude-swap's, that lies ahead is from a clock that was wrong: it is set to now once, and
-kept, so nobody waits longer than the rule says. Different from the Mac:
+data folder); after a refusal five minutes, then twice as long each time, up to an hour, and
+up to six where an organization forbids it. claude-swap's own questions count like ours. A
+time in that file, or in claude-swap's, that lies ahead is from a clock that was wrong: it is
+set to now once, and kept, so nobody waits longer than the rule says.
 
-- Idle means idle for every account. The Mac goes on asking quickly about those not in use.
+**Several tokens of one account take turns,** evenly: with four, the account is asked every
+75 seconds, each token every five minutes. The account's questions are kept that far apart
+whatever each token would allow, so tokens that came due together (after a restart, or a
+refusal that ended for all of them) are spread out from the next question on. The Mac's
+lanes once came due together, seven or eight readings within a minute and then none for
+five (#350).
+
+**As often while nobody works here.** Somebody may work on another computer, or wait for a
+limit to be reset, and is to hear of that at once. Asking every ten minutes when nobody had
+worked for a quarter of an hour, as the Mac did and the core did at first, showed a reset ten
+minutes late.
+
+Different from the Mac:
+
 - With no connection it tries again after five minutes each time. Nobody was bothered, and a
   laptop is back any minute.
 - A token that another program asks with all the time and without any answer gets its turn

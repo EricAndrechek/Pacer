@@ -13,7 +13,7 @@ use super::answer::{self, Heard};
 use super::file::NoLogin;
 use super::files::{Files, Found, Name, Place};
 use super::kept::{self, Kept, Last, Outcome};
-use super::schedule::{self, ACTIVE, Decision, IDLE};
+use super::schedule::{self, Decision};
 use super::seen::{Look, Now, Seen, is_later};
 use super::telling::{Holder, Telling};
 use super::{LoginState, state, switcher};
@@ -49,8 +49,6 @@ pub struct Around<'a> {
     pub keychain: Option<&'a dyn Keychain>,
     /// Every link there is. Called only when there may be a new one.
     pub links: &'a dyn Fn() -> Vec<AccountLink>,
-    /// When somebody last used Claude here.
-    pub last_use: &'a dyn Fn() -> Option<UtcMs>,
 }
 
 #[derive(Debug, Default)]
@@ -133,7 +131,7 @@ impl Asking {
         self.look_at_own(around, now, is_new, &mut round);
         if let Some(web) = around.web {
             self.explain(now, &mut round);
-            if let Some(id) = self.whose_turn(around, now) {
+            if let Some(id) = self.whose_turn(now) {
                 self.ask(&id, web, around, &mut round);
             }
         }
@@ -182,7 +180,7 @@ impl Asking {
     }
 
     /// The token to ask with now, if it is time for one.
-    fn whose_turn(&self, around: &Around, now: UtcMs) -> Option<String> {
+    fn whose_turn(&self, now: UtcMs) -> Option<String> {
         let is_over = |id: &str| self.kept.tokens.get(id).is_some_and(|token| token.is_over);
         let mut found = self.files.found(&self.kept);
         found.retain(|it| {
@@ -196,22 +194,11 @@ impl Asking {
             let group = groups.entry((it.account.as_ref(), alone));
             group.or_default().push(it);
         }
-        // Only looked up when it makes a difference: it is a question to the store.
-        let mut is_active = None;
         let mut due: Vec<&Found> = vec![];
         for group in groups.values() {
             let lanes: Vec<_> = group.iter().map(|it| it.lane).collect();
-            let soonest = schedule::decide(&lanes, schedule::turns(&lanes, now), now);
-            let Decision::Ask(nth) = soonest else {
-                continue;
-            };
-            let mut is_active = || {
-                *is_active.get_or_insert_with(|| {
-                    let last = (around.last_use)();
-                    last.is_some_and(|last| now.0 - last.0 <= ACTIVE)
-                })
-            };
-            if schedule::decide(&lanes, IDLE, now) == soonest || is_active() {
+            if let Decision::Ask(nth) = schedule::decide(&lanes, schedule::turns(&lanes, now), now)
+            {
                 due.extend(group.get(nth));
             }
         }

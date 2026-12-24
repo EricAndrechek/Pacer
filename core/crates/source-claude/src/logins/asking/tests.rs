@@ -39,13 +39,11 @@ fn the_login_is_asked_about_at_once_and_then_as_often_as_is_allowed() {
     assert_eq!(accounts_read(&facts), [read]);
     assert_eq!(facts.len(), 1 + 4);
 
-    // Nobody works here: every ten minutes. Then somebody does.
+    // Every five minutes, also while nobody works here: then somebody waits elsewhere, or
+    // for a limit to be reset, and hears of it at once.
     assert_eq!(world.server.asked().len(), 1);
-    assert_eq!(world.times(30 * MINUTE), [600, 1200]);
-    world.used.set(Some(world.now()));
-    // The last question was ten minutes ago.
-    assert_eq!(world.times(16 * MINUTE), [0, 300, 600, 900]);
-    assert!(world.times(9 * MINUTE).is_empty());
+    assert_eq!(world.times(16 * MINUTE), [300, 600, 900]);
+    assert_eq!(world.times(3 * HOUR).len(), 36);
     // The same account and plan again are no news.
     assert_eq!(links(&world.facts, world.now()).len(), 1);
     assert!(world.says.is_empty(), "{:?}", world.says);
@@ -77,7 +75,6 @@ fn a_daemon_started_again_and_again_asks_no_sooner() {
     let mut world = World::new();
     world.server.is_of(TOKEN, "acme");
     world.sign_in(TOKEN, "");
-    world.used.set(Some(UtcMs(NOW)));
     let mut asked = vec![];
     for _ in 0..40 {
         world.restart();
@@ -137,7 +134,6 @@ fn a_file_that_changes_is_followed() {
     let mut world = World::new();
     world.server.is_of(TOKEN, "acme");
     world.server.is_of(SECOND, "globex");
-    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
     world.sign_in(TOKEN, "");
     assert_eq!(world.times(MINUTE), [0]);
     // Half written at one look and whole at the next, with the same length and time.
@@ -179,7 +175,6 @@ fn a_file_that_changes_is_followed() {
 #[test]
 fn refusals_are_waited_out_and_a_token_that_is_over_is_left_alone() {
     let mut world = World::new();
-    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
     world.server.refuses(TOKEN, 429);
     world.sign_in(TOKEN, "");
     assert_eq!(world.times(90 * MINUTE), [0, 300, 900, 2100, 4500]);
@@ -422,7 +417,6 @@ fn two_tokens_of_one_account_take_turns() {
     let mut world = World::new();
     world.server.is_of(TOKEN, "acme");
     world.server.is_of(SECOND, "acme");
-    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
     world.sign_in(TOKEN, "");
     let other = login(SECOND, "").replace("1797600000000", "1897600000000");
     world.put(".config/claude/.credentials.json", &other);
@@ -448,7 +442,6 @@ fn two_tokens_of_one_account_take_turns() {
 fn what_the_switcher_asked_and_heard_counts() {
     let mut world = World::new();
     world.server.is_of(TOKEN, "acme");
-    world.used.set(Some(UtcMs(NOW + 100 * HOUR)));
     world.put(".local/share/claude-swap/sequence.json", ROSTER_TEXT);
     let usage = |at: i64, pct: i64| {
         let (at, next) = (at / 1000, (at + 10 * MINUTE) / 1000);

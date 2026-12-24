@@ -1,7 +1,6 @@
 //! What the tests of the asking share: a home folder with logins, a server that answers for
 //! them, and a clock.
 
-use std::cell::Cell;
 use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Mutex;
@@ -98,7 +97,6 @@ pub struct World {
     pub server: Server,
     pub asking: Asking,
     pub store: MemoryStore,
-    pub used: Cell<Option<UtcMs>>,
     pub is_online: bool,
     /// Where Claude Code has its login, if not in a file, and whether anybody may look there.
     pub keychain: Option<MemoryKeychain>,
@@ -120,7 +118,6 @@ impl World {
             clock: ManualClock::at(UtcMs(NOW)),
             server: Server::default(),
             store: MemoryStore::with_id(WriterId::new("w1")),
-            used: Cell::new(None),
             is_online: true,
             keychain: None,
             may_look: true,
@@ -223,7 +220,6 @@ impl World {
                 _ => None,
             },
             links: &|| self.store.account_links().unwrap().value,
-            last_use: &|| self.used.get(),
         };
         *self.server.now.lock().unwrap() = Some(UtcMs(self.clock.now().0 - self.ahead));
         let round = self.asking.round(&around);
