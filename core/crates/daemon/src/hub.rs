@@ -140,6 +140,8 @@ struct State {
 struct Kept {
     of: Revision,
     said_again: Arc<Vec<LimitReading>>,
+    /// Of [`Times::forecasts`]: a live estimate moves without the store.
+    forecasts: u64,
     made: UtcMs,
     until: UtcMs,
     now: Now,
@@ -447,6 +449,9 @@ impl Hub {
     pub fn limits_said_again(&self, last: Vec<LimitReading>) {
         let mut state = self.state();
         if *state.said_again != last {
+            if let Some(forecasts) = self.keep.forecasts() {
+                forecasts.said_again(&last);
+            }
             state.said_again = Arc::new(last);
         }
     }
@@ -649,10 +654,14 @@ impl Hub {
         // Held while one is made, so that of many who ask at once the first makes it.
         let mut kept = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
         let revision = self.parts.store.revision()?;
-        let said_again = Arc::clone(&self.state().said_again);
+        let (said_again, forecasts) = {
+            let state = self.state();
+            (Arc::clone(&state.said_again), state.times.forecasts)
+        };
         if let Some(kept) = kept.as_ref()
             && kept.of == revision
             && Arc::ptr_eq(&kept.said_again, &said_again)
+            && kept.forecasts == forecasts
             && (kept.made..kept.until).contains(&now)
         {
             let mut told = kept.now.clone();
@@ -674,6 +683,7 @@ impl Hub {
         *kept = Some(Kept {
             of: revision,
             said_again,
+            forecasts,
             made: now,
             until: resets.chain([tomorrow, soon]).min().unwrap_or(soon),
             now: made.clone(),

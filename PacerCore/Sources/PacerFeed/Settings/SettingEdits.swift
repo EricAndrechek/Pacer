@@ -62,6 +62,13 @@ public final class SettingEdits {
         set(name, to: .object(fields))
     }
 
+    /// For a switch whose value is always an object with `on`, as `alert.estimates`: where nothing
+    /// was said, `{"on":true}` and not a bare `true`, which the daemon would not take for it.
+    public func turnField(_ name: SettingName, _ on: Bool, in settings: Settings?) {
+        turned(name, on)
+        change(name, in: settings) { $0["on"] = .bool(on) }
+    }
+
     /// The first of these settings that could not be changed says why.
     public func trouble(of words: String...) -> String? {
         troubles.first { words.contains($0.key.word) }?.value

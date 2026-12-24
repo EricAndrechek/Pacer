@@ -73,8 +73,22 @@ public struct PaceCard: Equatable, Sendable {
         let earlyReset: PaceChartView.Data.Point?
         /// Where the daemon has it at the reset of this cycle, where it says that.
         var forecast: AtReset?
+        /// What the daemon says of it between two readings.
+        var live: LiveEstimate?
 
         static func id(account: String?, window: String) -> String { "\(account ?? "")|\(window)" }
+
+        /// The number as it is shown at `now`: the daemon's estimate while that holds, else the
+        /// reading. Nil where nothing was read.
+        public func readout(at now: Date) -> LiveReadout? {
+            used.map { LiveReadout(reading: $0, readAt: readAt, resetsAt: resetsAt, live: live, now: now) }
+        }
+
+        /// When an estimate that is shown stops on its own and the reading is shown again, with
+        /// nothing new said: the one moment the column must be drawn anew of itself.
+        public func estimateEnds(at now: Date) -> Date? {
+            readout(at: now)?.isEstimate == true ? live?.until : nil
+        }
 
         public func cycle(at now: Date) -> DisplayCycle? {
             resetsAt.map { DisplayCycle.resolve(resetsAt: $0, duration: duration, now: now) }
@@ -219,6 +233,33 @@ public struct PaceCard: Equatable, Sendable {
         }
     }
 
+    /// All that a column of the card is drawn from, and so all that it is compared by: one that
+    /// is equal to the one before is not drawn again (`PaceColumn`, `.equatable()`).
+    ///
+    /// Its `==` is the one the compiler makes, of every field here and of every one of `Limit`,
+    /// the estimate between two readings and when that ends among them. Keep it so: a field that
+    /// is left out is a column that stops following it, with nothing to show for it. What a
+    /// column draws beside this, it reads itself (the minute, the pointer over it).
+    public struct Column: Equatable, Sendable {
+        public let limit: Limit
+        /// Whose it is, by name. Nil where that is said elsewhere, or there is only one.
+        public let owner: String?
+        public let ownerIsSignedIn: Bool
+        /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
+        public let past: String?
+        /// Whether a click on its forecast opens every model beside it.
+        public let opensForecast: Bool
+
+        /// Of the owner the name and the chip are drawn, and not the other limits of the account.
+        public init(limit: Limit, owner: Account?, past: String?, opensForecast: Bool) {
+            self.limit = limit
+            self.owner = owner?.name
+            self.ownerIsSignedIn = owner?.isSignedIn ?? false
+            self.past = past
+            self.opensForecast = opensForecast
+        }
+    }
+
     public var hasReading: Bool { accounts.contains { $0.limits.contains { $0.used != nil } } }
     public var hasScoped: Bool { accounts.contains { $0.limits.contains(where: \.isScoped) } }
 
@@ -268,7 +309,7 @@ public struct PaceCard: Equatable, Sendable {
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
                 whyStale: its?.trouble?.sentence, resetEarlyAt: fell, burnPerHour: window?.recentBurnPercentPerHour,
                 line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } },
-                forecast: Self.forecast(of: item, in: forecasts, now: now))
+                forecast: Self.forecast(of: item, in: forecasts, now: now), live: item.live)
         }
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
@@ -360,7 +401,8 @@ public actor PaceLines {
         _ items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, now: Date
     ) async throws -> [String: PaceChartView.Data] {
         var all: [String: PaceChartView.Data] = [:]
-        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }
+        // An estimate moves every few seconds while somebody works, and a line is of readings only.
+        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }.map(\.asRead)
         for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
             let asked = Asked(account: account, duration: duration)
             if var kept = told[asked], (0..<Self.longest).contains(now.timeIntervalSince(kept.at)) {

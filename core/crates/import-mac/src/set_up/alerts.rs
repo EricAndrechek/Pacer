@@ -69,9 +69,6 @@ pub fn no_more(said: &Preferences, now: UtcMs) -> LeftOut {
     if said.flag(PACE) == Some(true) {
         left.insert(Left::Pace, vec![None]);
     }
-    if said.text(ALERTS_BY) == Some("readingsAndEstimates") {
-        left.insert(Left::Estimates, vec![None]);
-    }
     // The app leaves those in there that have ended.
     let lasts = |until: &Word| matches!(until, Word::Number(at) if at * 1000.0 > now.0 as f64);
     let muted = said.named(MUTED).filter(|(_, until)| lasts(until));
@@ -148,6 +145,15 @@ fn of_preferences(said: &Preferences, wishes: &mut Wishes) {
         if let Some(on) = said.flag(name) {
             wishes.add(Wish::new(setting, json!({"on": on}), NO_TIME));
         }
+    }
+    // "Alert from": the readings alone, or the live estimates too.
+    if let Some(by) = said.text(ALERTS_BY) {
+        let on = by == "readingsAndEstimates";
+        wishes.add(Wish::new(
+            SettingName::AlertEstimates,
+            json!({"on": on}),
+            NO_TIME,
+        ));
     }
 }
 
@@ -233,11 +239,7 @@ mod tests {
                 ),
             ])
         };
-        let expected = [
-            (Left::Pace, vec![None]),
-            (Left::Estimates, vec![None]),
-            (Left::Muted, vec![None, None]),
-        ];
+        let expected = [(Left::Pace, vec![None]), (Left::Muted, vec![None, None])];
         assert_eq!(no_more(&all(true), NOW), expected.into());
         // Whoever heard of nothing misses nothing.
         assert_eq!(no_more(&all(false), NOW), LeftOut::new());
@@ -252,5 +254,26 @@ mod tests {
             (MUTED, until(&[1.5])),
         ]);
         assert_eq!(no_more(&usual, NOW), LeftOut::new());
+    }
+
+    #[test]
+    fn whoever_was_alerted_by_estimates_is_alerted_by_them_here() {
+        let text = |text: &str| Word::Text(text.to_owned());
+        let wished = |by: Option<&str>| {
+            let mut wishes = Wishes::default();
+            let said: BTreeMap<&str, Word> =
+                by.map(|by| (ALERTS_BY, text(by))).into_iter().collect();
+            let said = said.into();
+            of_preferences(&said, &mut wishes);
+            let wish = wishes.all.get(&SettingName::AlertEstimates);
+            wish.map(|wish| wish.value.clone())
+        };
+        assert_eq!(
+            wished(Some("readingsAndEstimates")),
+            Some(json!({"on": true}))
+        );
+        assert_eq!(wished(Some("readings")), Some(json!({"on": false})));
+        // Nobody chose: what holds here anyway.
+        assert_eq!(wished(None), None);
     }
 }

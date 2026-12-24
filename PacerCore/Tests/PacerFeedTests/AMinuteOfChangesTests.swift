@@ -32,8 +32,10 @@ import Testing
             print("[AMinuteOfChanges] \(name): \(count.total) a minute (\(count.events) events) · \(routes) · asked by \(seats)")
         }
         // With answers kept 3 s (they were 30 s once: the daemon keeps limits 1 s, and what moves with
-        // the clock needs no event), the replay gives 181 asked against 128 kept at the usual pace and
-        // 166 against 116 at 5 s: about 50 a minute fewer, 29 to 30 %. The saving is the burst of
+        // the clock needs no event), the replay gives 149 asked against 99 kept at the usual pace and
+        // 150 against 94 at 5 s: about 50 a minute fewer, a third. (181 against 128 and 166 against
+        // 116 before the Now tile asked every 10 s, the last days every 30 s, and the pace card kept
+        // the readings of its lines: 12-24.) The saving is the burst of
         // readers right after one event, which 3 s still covers. Held to a tenth: how
         // many share an answer moves with how busy the Mac is, and `AnswerMemoTests` holds the rule
         // itself. What the pace saves here is a few, and it moves with the moments the events come

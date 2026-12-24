@@ -85,6 +85,29 @@ public struct Snapshot: Decodable, Sendable, Equatable {
         /// when it was first read back low. Only until the reset; nil otherwise. Of `/v1/limits`.
         public let resetEarlyAt: Date?
 
+        // The live estimate between two readings (`core/docs/live-estimate.md`). All of them are
+        // nil where there is none, and `usedPercent` stays the reading either way.
+
+        /// The number to show. With `liveIsEstimate`, the estimate cut to a tenth (never rounded
+        /// up), at most 100; else the reading, whole.
+        public let livePercentage: Double?
+        public let liveIsEstimate: Bool?
+        /// The whole points it reached: what the gate and the alerts judge.
+        public let liveWholePercentage: Double?
+        /// When the answer was made.
+        public let liveAsOf: Date?
+        /// `liveWholePercentage` less the reading, or less 0 after a reset.
+        public let liveAddedPoints: Double?
+        /// `own`, `young` or `tier`. There can be new ones.
+        public let liveBasis: String?
+        /// When it stops on its own with nothing new: past it, the reading is what holds.
+        public let liveUntil: Date?
+        /// How the rates were chosen, as `per-model`. There can be new ones.
+        public let liveRule: String?
+        /// Where the next reading will likely be, in whole points. Nil until there is a record.
+        public let liveLowPercent: Double?
+        public let liveHighPercent: Double?
+
         public var id: String { identity }
     }
 }

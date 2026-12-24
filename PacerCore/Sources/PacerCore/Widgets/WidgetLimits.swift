@@ -25,6 +25,11 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
     /// What it is drawn for, which can be a while after it was worked out.
     public let moment: Date
     public let state: State
+    /// The number as it is shown at `moment`, with the daemon's estimate while that holds. Nil where
+    /// nothing was read.
+    public let readout: LiveReadout?
+    /// When the estimate shown stops of itself: the moment a widget has to be drawn anew.
+    let estimateEnds: Date?
 
     init(_ window: WidgetFile.Window, at moment: Date) {
         id = window.identity
@@ -39,6 +44,9 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         case let reset? where reset <= moment: .over
         case let reset?: .running(percent: window.usedPercent, resetsAt: reset, points: window.points)
         }
+        let readout = LiveReadout(reading: window.usedPercent, resetsAt: window.resetsAt, live: window.live, now: moment)
+        self.readout = readout
+        estimateEnds = readout.isEstimate ? window.liveUntil : nil
     }
 
     private init(unread item: MenuBarWindowItem, at moment: Date) {
@@ -50,6 +58,8 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         duration = item.duration
         self.moment = moment
         state = .unread
+        readout = nil
+        estimateEnds = nil
     }
 
     /// Those that every plan has, before anything is known.
@@ -57,6 +67,7 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         MenuBarWindows.unread.map { WidgetLimit(unread: $0, at: moment) }
     }
 
+    /// What was read of the window that runs: 0 once it was reset.
     public var percent: Double? {
         switch state {
         case .unread: nil
@@ -64,6 +75,16 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         case .idle(let percent), .running(let percent, _, _): percent
         }
     }
+
+    /// The estimate, when the number shown is one: drawn with its decimal, and as a lighter tail past
+    /// `percent`.
+    public var estimate: Double? { readout?.estimate }
+
+    /// The number shown, and the one its colour is of: the estimate, else `percent`.
+    public var shown: Double? { estimate ?? percent }
+
+    /// "read 42%" beside an estimate, as 0.9 had it; nil beside a reading.
+    public var readBeside: String? { readout?.readBeside }
 
     public var resetsAt: Date? {
         if case .running(_, let reset, _) = state { reset } else { nil }
@@ -117,6 +138,10 @@ public struct WidgetLimits: Equatable, Sendable {
 
     /// When one of them is reset, and so empty.
     public var resets: [Date] { all.compactMap(\.resetsAt) }
+
+    /// When an estimate shown stops of itself, and the reading is drawn again: the daemon writes no
+    /// file then, so the timeline has an entry for it.
+    public var estimateEnds: [Date] { all.compactMap(\.estimateEnds) }
 }
 
 /// One that a widget can be set to.

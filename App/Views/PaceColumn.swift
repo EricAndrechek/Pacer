@@ -8,52 +8,54 @@ import SwiftUI
 /// Of one that is not read any more the number stays, as it is the last that anybody knew, and what
 /// says something about now goes: when it resets, and how fast it fills.
 ///
+/// Between two readings the number is the daemon's estimate, with its decimal, and the line under
+/// it says what was read: "estimate · Anthropic read 42% 3m ago". Where the next reading will
+/// likely be is one step in, on hovering the number.
+///
 /// Compared (`==`), and drawn again only when what it shows is another: a new reading of one
-/// account is a new card, and every other column of it is as it was, chart and all.
+/// account is a new card, and every other column of it is as it was, chart and all. An estimate
+/// that moved, or ends at another time, is another (`PaceCard.Column`).
 struct PaceColumn: View, Equatable {
-    let limit: PaceCard.Limit
-    /// Nil where it is said elsewhere, or there is only one.
-    let owner: PaceCard.Account?
-    /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
-    let past: String?
+    /// All that it is given to draw from. Anything new that it is to draw goes in there, where
+    /// `==` has it by itself (`PaceCardTests.aColumnIsAnotherWithAnotherEstimate`).
+    let shown: PaceCard.Column
     /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Without one
-    /// the chip is only a chip.
-    let opensForecast: Bool
-    /// Told the limit as this column has it when it is clicked. Nothing of the limit is kept in
-    /// it: a closure is never the same as another, so `==` cannot look into it.
+    /// the chip is only a chip (`shown.opensForecast`). Told the limit as this column has it when
+    /// it is clicked. Nothing of the limit is kept in it: a closure is never the same as another,
+    /// so `==` cannot look into it.
     private let onForecast: ((PaceCard.Limit) -> Void)?
     @State private var hovering = false
     @State private var sharing = false
+    /// When an estimate that was shown stopped on its own: the reading is shown from then on.
+    @State private var estimateEnded = Date.distantPast
 
     private static let chartHeight: CGFloat = 96
 
+    /// `owner`: nil where it is said elsewhere, or there is only one.
     init(limit: PaceCard.Limit, owner: PaceCard.Account?, past: String?,
          onForecast: ((PaceCard.Limit) -> Void)? = nil) {
-        self.limit = limit
-        self.owner = owner
-        self.past = past
-        self.opensForecast = onForecast != nil
+        shown = PaceCard.Column(limit: limit, owner: owner, past: past, opensForecast: onForecast != nil)
         self.onForecast = onForecast
     }
 
-    /// Everything that it draws. Of the owner that is the name and the chip, and not the other
-    /// limits of the account.
-    nonisolated static func == (a: PaceColumn, b: PaceColumn) -> Bool {
-        a.limit == b.limit && a.past == b.past && a.opensForecast == b.opensForecast
-            && a.owner?.name == b.owner?.name && a.owner?.isSignedIn == b.owner?.isSignedIn
-    }
+    nonisolated static func == (a: PaceColumn, b: PaceColumn) -> Bool { a.shown == b.shown }
+
+    private var limit: PaceCard.Limit { shown.limit }
+    private var past: String? { shown.past }
 
     var body: some View {
         // Read here, so that what it presents opens at once (AGENTS.md).
         let _ = sharing
-        let now = PacerViewClock.minute.now
+        let now = max(PacerViewClock.minute.now, estimateEnded)
         let cycle = limit.cycle(at: now)
         let line = limit.chart(at: now)
+        let readout = limit.readout(at: now)
+        let estimateEnds = limit.estimateEnds(at: now)
         VStack(alignment: .leading, spacing: 8) {
             header(cycle, now)
             VStack(alignment: .leading, spacing: 0) {
-                number(cycle, now)
-                age(cycle)
+                number(cycle, readout, now)
+                age(cycle, readout)
             }
             chips(now)
             chart(cycle, line)
@@ -67,6 +69,11 @@ struct PaceColumn: View, Equatable {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onHover { hovering = $0 }
+        // The daemon says when an estimate starts, moves or is replaced, but not when one stops.
+        .task(id: estimateEnds) {
+            guard let estimateEnds, let at = await PacerViewClock.waitUntil(estimateEnds) else { return }
+            estimateEnded = at
+        }
     }
 
     // MARK: - The line at the top
@@ -80,8 +87,8 @@ struct PaceColumn: View, Equatable {
                     .accessibilityLabel("Currently the active limit")
                     .help("Currently the active limit for this account")
             }
-            Eyebrow(text: limit.name + (owner.map { " · \($0.name)" } ?? ""))
-            if owner?.isSignedIn == true { SignedInChip() }
+            Eyebrow(text: limit.name + (shown.owner.map { " · \($0)" } ?? ""))
+            if shown.ownerIsSignedIn { SignedInChip() }
             if let severity = limit.severity {
                 Chip(text: severity.word, tint: severity.band.color, size: .compact)
             }
@@ -122,13 +129,15 @@ struct PaceColumn: View, Equatable {
     // MARK: - The number
 
     @ViewBuilder
-    private func number(_ cycle: DisplayCycle?, _ now: Date) -> some View {
-        if let used = limit.used, let cycle, !cycle.isAwaiting {
+    private func number(_ cycle: DisplayCycle?, _ readout: LiveReadout?, _ now: Date) -> some View {
+        if let readout, let cycle, !cycle.isAwaiting {
             let even = cycle.paceFraction * 100
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                big(Self.percent(used))
-                    .foregroundStyle(PaceBand(usedPct: used, paceEndPct: even).color)
-                    .help(limit.readAt.map { "read \(Self.percent(used)) \(PacerReadAge.string($0, now: now))" } ?? "")
+                // A reading whole, an estimate with its decimal, in the colour of the number shown.
+                // The hover is of the reading the caption below is of, on the same schedule.
+                PacerMeterValue(readout, color: PaceBand(usedPct: readout.percent, paceEndPct: even).color)
+                    .font(Self.bigFont)
+                    .help(pacerMeterHelp(readout, now: now))
                 Text("/")
                     .font(.system(size: 16))
                     .foregroundStyle(.tertiary)
@@ -137,17 +146,24 @@ struct PaceColumn: View, Equatable {
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
             }
-        } else if let used = limit.used, limit.resetsAt == nil {
+        } else if let readout, limit.resetsAt == nil {
             // No window runs, so there is no even pace.
-            big(Self.percent(used)).foregroundStyle(.secondary)
+            PacerMeterValue(readout, color: .secondary).font(Self.bigFont)
+        } else if let readout, readout.isEstimate {
+            // Started anew after the reading's reset, which nothing has read of yet: no even pace.
+            PacerMeterValue(readout, color: UsageBand(percentage: readout.percent).color)
+                .font(Self.bigFont)
+                .help(pacerMeterHelp(readout, now: now))
         } else {
             big("--").foregroundStyle(.tertiary)
         }
     }
 
+    private static let bigFont = Font.system(size: 26, weight: .semibold, design: .rounded)
+
     private func big(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 26, weight: .semibold, design: .rounded))
+            .font(Self.bigFont)
             .monospacedDigit()
     }
 
@@ -155,12 +171,13 @@ struct PaceColumn: View, Equatable {
         "\(SafeInt.value(value, rounding: .toNearestOrAwayFromZero))%"
     }
 
-    /// Always as high as a line, as everything below moves with it.
+    /// What was last read, always: "estimate · Anthropic read 42% 3m ago" under an estimate, "read
+    /// 3m ago" under a reading. Always as high as a line, as everything below moves with it.
     @ViewBuilder
-    private func age(_ cycle: DisplayCycle?) -> some View {
+    private func age(_ cycle: DisplayCycle?, _ readout: LiveReadout?) -> some View {
         Group {
-            if let readAt = limit.readAt, cycle?.isAwaiting != true {
-                PacerReadAge.label("read", readAt, help: staleHelp.map { help in { _ in help } })
+            if let readAt = limit.readAt, let readout, cycle?.isAwaiting != true || readout.isEstimate {
+                PacerMeterCaption(readout, readAt: readAt, help: staleHelp.map { help in { _ in help } })
                     .foregroundStyle(limit.isStale ? .orange : .secondary)
             } else {
                 Text(" ")

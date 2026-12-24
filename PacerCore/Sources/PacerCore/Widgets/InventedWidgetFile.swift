@@ -4,7 +4,10 @@ extension WidgetFile {
     /// Of somebody who works a lot, as of `moment`: for a widget that macOS has nothing to draw
     /// of yet, and for the pictures in the README. The numbers fit each other, as the widgets are
     /// seen side by side: the projects of a day cost what the day did, and a session less.
-    public static func invented(at moment: Date, calendar: Calendar = .current) -> WidgetFile {
+    ///
+    /// With `estimates`, the daemon has its estimate between two readings for the session and the
+    /// week, for a picture of how they look (`make render-live PAGES=widgets`).
+    public static func invented(at moment: Date, estimates: Bool = false, calendar: Calendar = .current) -> WidgetFile {
         let shares: KeyValuePairs = [
             "storefront": 0.36, "billing-api": 0.18, "mobile-app": 0.14, "docs-site": 0.10,
             "infra": 0.08, "docs-next": 0.045, "search-index": 0.03, "design-tokens": 0.02,
@@ -27,11 +30,15 @@ extension WidgetFile {
             project: "storefront", model: "claude-opus-4-8", costUSD: 71, totalTokens: Int64(71 * tokensPerUSD),
             firstActiveAt: moment.addingTimeInterval(-6.5 * 3600), lastActiveAt: moment.addingTimeInterval(-30))
         let week: TimeInterval = 7 * 86_400
+        // As the daemon writes them: cut to a tenth, and for the hour after the reading.
+        let until = moment.addingTimeInterval(40 * 60)
         let account = Account(
             id: "invented",
             windows: [
-                window("five_hour", "5-hour", "session", lasting: 5 * 3600, at: 32, moment),
-                window("seven_day", "7-day", "weekly", lasting: week, at: 62, moment),
+                window("five_hour", "5-hour", "session", lasting: 5 * 3600, at: 32, moment,
+                       estimate: estimates ? 33.4 : nil, until: until),
+                window("seven_day", "7-day", "weekly", lasting: week, at: 62, moment,
+                       estimate: estimates ? 62.0 : nil, until: until),
                 // One and no more, as that is what people have.
                 window("weekly_scoped|Fable|", "Fable", "weekly", lasting: week, at: 49, moment, isScoped: true),
             ],
@@ -44,7 +51,7 @@ extension WidgetFile {
     /// With about two thirds of its time gone.
     private static func window(
         _ identity: String, _ label: String, _ group: String, lasting length: TimeInterval, at percent: Double,
-        _ moment: Date, isScoped: Bool = false
+        _ moment: Date, isScoped: Bool = false, estimate: Double? = nil, until: Date? = nil
     ) -> Window {
         let reset = moment.addingTimeInterval(length * 0.38)
         let points = (0..<12).map { index -> Point in
@@ -55,6 +62,7 @@ extension WidgetFile {
         }
         return Window(
             identity: identity, label: label, group: group, scoped: isScoped, isActive: isScoped,
-            lengthSeconds: length, usedPercent: percent, resetsAt: reset, points: points)
+            lengthSeconds: length, usedPercent: percent, resetsAt: reset, points: points,
+            livePercentage: estimate, liveIsEstimate: estimate == nil ? nil : true, liveUntil: estimate == nil ? nil : until)
     }
 }

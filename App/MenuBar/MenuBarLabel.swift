@@ -12,27 +12,43 @@ struct MenuBarLabel: View {
     /// Called with what hovering says, at first and whenever that changes. AppKit shows it, as a
     /// `.help()` in the menu bar shows nothing on macOS 26 and later.
     let tell: (String) -> Void
+    /// Drawn in place of what the daemon says: made-up limits for a picture (`LiveRenderMode`),
+    /// with chips of its own.
+    let sample: ShownLimits?
+    let sampleSettings: MenuBarLabelSettings.Values?
 
     @State private var limits = Answer<ShownLimits>()
     @State private var today = Answer<TodaysUse>()
+    /// When an estimate that was drawn stopped on its own: the reading is drawn from then on, also
+    /// where the daemon says nothing new and the minute has not ticked yet.
+    @State private var estimateEnded = Date.distantPast
 
-    init(scope: UsageScope = .shared, tell: @escaping (String) -> Void = { _ in }) {
+    init(scope: UsageScope = .shared, sample: ShownLimits? = nil, sampleSettings: MenuBarLabelSettings.Values? = nil,
+         tell: @escaping (String) -> Void = { _ in }) {
         self.scope = scope
+        self.sample = sample
+        self.sampleSettings = sampleSettings
         self.tell = tell
     }
 
     var body: some View {
         MainThreadTrail.mark("menu bar label")
-        let settings = MenuBarLabelSettings.shared.values
+        let settings = sampleSettings ?? MenuBarLabelSettings.shared.values
         let chips = MenuBarChipItem.parseList(settings.chips)
         let account = scope.accountId
         // A number that is another account's by now is worse than none.
         let line = MenuBarLine(
-            settings: settings, limits: limits.isOfAnother ? nil : limits.value,
-            today: today.isOfAnother ? nil : today.value, now: PacerViewClock.minute.now)
+            settings: settings, limits: sample ?? (limits.isOfAnother ? nil : limits.value),
+            today: today.isOfAnother ? nil : today.value, now: max(PacerViewClock.minute.now, estimateEnded))
         let showsToday = chips.contains { [.fixed(.todayCost), .fixed(.todayTokens), .fixed(.activeModel)].contains($0) }
         return Chips(items: line.items).equatable()
             .onChange(of: line.tooltip, initial: true) { _, tooltip in tell(tooltip) }
+            // The daemon says when an estimate starts, moves or is replaced, but not when one just
+            // stops: the one redraw that nothing asks for.
+            .task(id: line.estimateEnds) {
+                guard let end = line.estimateEnds, let at = await PacerViewClock.waitUntil(end) else { return }
+                estimateEnded = at
+            }
             .reads($limits, on: [.limits, .accounts],
                    for: ShownLimits.Question(account: account, pinned: chips.compactMap(\.pinnedAccountId))) {
                 try await ShownLimits($0, $1)
@@ -77,11 +93,17 @@ private struct Chips: View, Equatable {
                 return ActivityRings.Ring(progress: used / 100, color: UsageBand(percentage: used).color)
             })
             .frame(width: size, height: size)
-        case let .percent(prefix, used):
-            // Coloured only when it is nearly full: the icon is what carries the colour.
-            Text((prefix ?? "") + (used.map(pacerWholePercent) ?? "—"))
-                .monospacedDigit()
-                .foregroundStyle(used.map { UsageBand(percentage: $0).valueTextColor } ?? .secondary)
+        case let .percent(prefix, used, isEstimate):
+            // Coloured only when it is nearly full: the icon is what carries the colour. An estimate
+            // has its decimal, "5h 42.6%", and the colour of that number.
+            if let used {
+                PacerMeterValue(used, isEstimate: isEstimate, color: UsageBand(percentage: used).valueTextColor,
+                                prefix: prefix ?? "")
+            } else {
+                Text((prefix ?? "") + "—")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
         case let .text(text):
             Text(text)
                 .monospacedDigit()

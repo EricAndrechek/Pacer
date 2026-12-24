@@ -534,6 +534,57 @@ import Testing
         #expect(new.warning(at: Say.at("15 22:00"))?.hasSuffix("Recent polls failed.") == true)
     }
 
+    // MARK: - What a column is compared by
+
+    /// A column equal to the one before is not drawn again (`PaceColumn`, `.equatable()`), so one
+    /// whose estimate moved, or ends at another time, has to be another: nothing else tells the
+    /// card to draw it, and it would go on showing the number of the reading before.
+    @Test func aColumnIsAnotherWithAnotherEstimate() async throws {
+        func live(_ percent: Double, until: String = "15 20:10", high: Double = 43, asOf: String = "15 20:00") -> String {
+            """
+            ,"livePercentage":\(percent),"liveIsEstimate":true,"liveUntil":"\(Say.iso(until))",
+            "liveAsOf":"\(Say.iso(asOf))","liveLowPercent":40,"liveHighPercent":\(high)
+            """
+        }
+        func limit(_ live: String) async throws -> PaceCard.Limit {
+            let card = try await card([("Acme", [Window.week.with { $0.more = live }])]).value
+            return try #require(card.accounts.first?.limits.first)
+        }
+        func column(_ limit: PaceCard.Limit, past: String? = nil, opens: Bool = false) -> PaceCard.Column {
+            PaceCard.Column(limit: limit, owner: nil, past: past, opensForecast: opens)
+        }
+        let read = try await limit(live(40.6))
+        let one = column(read)
+        #expect(read.readout(at: Self.now)?.isEstimate == true)
+        #expect(read.estimateEnds(at: Self.now) == Say.at("15 20:10"))
+        #expect(one == column(try await limit(live(40.6))))
+
+        // Only the estimate, the reading being the one it was.
+        let moved = try await limit(live(40.7))
+        #expect(moved.used == read.used && moved.readAt == read.readAt)
+        #expect(one != column(moved))
+        // Only when it ends: the column goes back to the reading then, of itself.
+        #expect(one != column(try await limit(live(40.6, until: "15 20:11"))))
+        // Only what the hover of the number says.
+        #expect(one != column(try await limit(live(40.6, high: 44))))
+        #expect(one != column(try await limit(live(40.6, asOf: "15 19:59"))))
+        // No estimate any more.
+        #expect(one != column(try await limit("")))
+
+        // And the rest of what it draws.
+        #expect(one != column(read, past: "hit the limit 1×"))
+        #expect(one != column(read, opens: true))
+        let two = try await card([("Acme", [.week]), ("Globex", [.week])]).value
+        let acme = two.accounts[0]
+        let named = PaceCard.Column(limit: acme.limits[0], owner: acme, past: nil, opensForecast: false)
+        #expect(named != column(acme.limits[0]))
+        #expect(named.owner == "Acme" && named.ownerIsSignedIn)
+        // The other limits of its account are not drawn in it.
+        var more = acme
+        more.limits.append(read)
+        #expect(named == PaceCard.Column(limit: acme.limits[0], owner: more, past: nil, opensForecast: false))
+    }
+
     // MARK: - Where it will be at the reset
 
     /// Of its own cycle, though the reset is said some seconds differently; of another cycle, and
