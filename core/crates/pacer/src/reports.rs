@@ -4,12 +4,13 @@
 //!
 //! Only the daemon sends ([`running`]). Everything else leaves a line for it, and where
 //! nothing can be sent, as in every build but our releases, not even that. Nor in Pacer.app
-//! before the app has said once what its switches are ([`unsaid`]).
+//! before the app has carried its own switches into the settings ([`is_carried`]).
 
 mod command;
 mod day;
 mod hook;
 mod running;
+mod switches;
 #[cfg(feature = "self-update")]
 mod update;
 
@@ -39,6 +40,7 @@ use crate::open::{VERSION, trial};
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
+pub use switches::{Told, follow_store, follow_switch, lower};
 #[cfg(feature = "self-update")]
 pub use update::update_failed;
 
@@ -218,23 +220,31 @@ pub fn off_by(variable: impl Fn(&str) -> Option<OsString>) -> Option<&'static st
 fn consent(folder: &std::path::Path) -> Consent {
     match off_by_variable() {
         Some(_) => Consent::NONE,
-        None => addresses().of(switches(folder)),
+        None => addresses().of(Consent::holding(folder, is_in_app())),
     }
 }
 
-/// What the two switches say.
+/// What the two switches say. Where nobody turned either, both are on, in the app too.
 fn switches(folder: &std::path::Path) -> Consent {
-    Consent::read(folder, unsaid())
+    Consent::read(folder)
 }
 
-/// What holds until somebody has turned a switch. A part of the Mac app waits for the app,
-/// which has the switches for both: somebody may have said no to it, or to a Pacer before this
-/// one, and this program would send before it is told.
-fn unsaid() -> Consent {
-    match is_in_app() {
-        true => Consent::NONE,
-        false => Consent::ALL,
+/// Whether the switches hold here yet. The program in the Mac app sends nothing until the app
+/// has carried its own into the settings, or found that it had none to carry: somebody may
+/// have said no to an older app, which only the app knows, and this program would send before
+/// it is told. Everywhere else they hold from the start.
+pub fn is_carried(here: &Locations) -> bool {
+    !is_in_app() || pacer_reports::consent::is_carried(&folder(here))
+}
+
+/// The app has carried them, `PUT /v1/reports/carried`. Nothing to do outside an app.
+pub fn carry(here: &Locations) -> std::io::Result<()> {
+    if !is_in_app() {
+        return Ok(());
     }
+    let folder = folder(here);
+    pacer_platform_native::files::make_folder(&folder)?;
+    pacer_reports::consent::carry(&folder)
 }
 
 /// Whether the Mac app started this, and nobody at a terminal (`PacerProgram` in its code).
@@ -295,7 +305,7 @@ fn teller(here: &Locations) -> Option<Teller> {
             app_version: app.and_then(Version::read),
             ..Machine::of(&crate::setup::machine(), libc_of_system(), is_virtual())
         },
-        unsaid: unsaid(),
+        waits_for_app: is_in_app(),
         home: here.home.to_string_lossy().into_owned(),
     })
 }

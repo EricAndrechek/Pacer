@@ -1,7 +1,7 @@
 //! What people set up: `/v1/settings`, and what that comes to, `/v1/projects` and
 //! `/v1/collections`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::asked::is_none;
@@ -12,6 +12,10 @@ pub const SETTING: &str = "/v1/settings/";
 
 /// Where the token of the API's port is set and taken away. It is told nowhere.
 pub const TOKEN: &str = "/v1/api-token";
+
+/// Where the Mac app says that it has carried its own switches of what Pacer tells its makers
+/// into the settings (`core/docs/reports.md`).
+pub const CARRIED: &str = "/v1/reports/carried";
 
 /// The one setting with more to it than what was said: somebody else can have the port.
 const PORT: &str = "api.port";
@@ -40,6 +44,35 @@ pub struct Settings {
     pub generated_at: Moment,
     pub revision: u64,
     pub settings: Vec<Setting>,
+    /// Where they are kept in a file too. Absent where none is, as when nobody knows where.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<SettingsFile>,
+}
+
+/// The settings file, `core/docs/settings.md` has it: where it is, and what in it Pacer cannot
+/// use. What it can use holds, and the rest is left in the file as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsFile {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub problems: Vec<FileProblem>,
+    /// Why it cannot be read or written at all, in a sentence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<String>,
+}
+
+/// A line of the file that cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProblem {
+    /// Counted from 1.
+    pub line: u64,
+    /// The setting it would be, as `pacer config` takes its name, where that can be told.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Why not, in a sentence.
+    pub problem: String,
 }
 
 /// `/v1/settings/<name>/<about>…`
@@ -54,6 +87,11 @@ pub struct OneSetting {
 }
 
 impl Settings {
+    pub fn with_file(mut self, file: Option<SettingsFile>) -> Self {
+        self.file = file;
+        self
+    }
+
     pub fn with_port(mut self, port: &Port) -> Self {
         let mut settings = self.settings.iter_mut();
         if let Some(setting) = settings.find(|it| it.name == PORT) {
@@ -79,6 +117,15 @@ impl OneSetting {
 pub struct ApiToken {
     pub schema_version: u32,
     pub is_set: bool,
+}
+
+/// [`CARRIED`]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Carried {
+    pub schema_version: u32,
+    /// Whether the switches hold here: always, but in a Mac app that has not carried its own.
+    pub carried: bool,
 }
 
 /// A setting, as it stands.
