@@ -272,16 +272,17 @@ impl Reader {
     /// `usage` in a row: found once, and not for each of them. `BETWEEN` works the time of a
     /// request out once, where two comparisons did twice, for each request of 70 days when
     /// the live estimates start.
+    ///
+    /// By `at` alone, which is the time it is counted at: where a counted copy has `settled`,
+    /// that is its own time too (`counting.rs`: [`settle`] keeps the time of the copy that it
+    /// makes the request of, and only that copy is counted), so `coalesce(settled, at)`, as
+    /// `sums.rs` and [`Self::last_in`] have it, is the same here.
     pub fn counted_between_in(db: &Connection) -> Result<CachedStatement<'_>> {
-        Ok(db.prepare_cached(select!(
-            "used = ?1 AND coalesce(settled, at) BETWEEN ?2 AND ?3 ORDER BY n"
-        ))?)
+        Ok(db.prepare_cached(select!("used = ?1 AND at BETWEEN ?2 AND ?3 ORDER BY n"))?)
     }
 
     /// What is counted in a row of `usage` and was made in `time`, in the order it was stored
-    /// in: each request as [`settle`] makes it. Only those are read: one that is counted
-    /// together with another copy is of the time that `settled` says, as a row's first and
-    /// last are (`sums.rs`).
+    /// in: each request as [`settle`] makes it. Only those are read.
     pub fn counted_between(
         &mut self,
         db: &Connection,

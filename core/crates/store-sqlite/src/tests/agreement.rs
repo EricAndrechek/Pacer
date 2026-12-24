@@ -7,9 +7,11 @@ use pacer_domain::{Fact, SourceId, UtcMs, WriterId, write_record};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, Cursor, Ledger, Rederive, Store, Views, WriterRole};
 use proptest::prelude::*;
+use rusqlite::Connection;
 
 use super::dice::{self, Dice};
 use crate::SqliteStore;
+use crate::file;
 use crate::testing::Folder;
 
 /// The store, opened again now and then.
@@ -202,6 +204,16 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
     }
 }
 
+/// What the requests of a stretch are read by (`Reader::counted_between_in`): a counted copy
+/// that has `settled` has its own time there.
+fn settled_is_its_time(folder: &Folder) {
+    let db = Connection::open(file::path(folder.path())).unwrap();
+    let sql = "SELECT count(*) FROM request \
+               WHERE used IS NOT NULL AND settled IS NOT NULL AND settled <> at";
+    let other: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(other, 0);
+}
+
 /// Everything stored, read in pages. The order within one batch is each store's own.
 fn records(store: &dyn Views) -> Vec<String> {
     let (mut all, mut cursor) = (Vec::new(), Cursor::default());
@@ -258,6 +270,7 @@ proptest! {
             prop_assert_eq!(last, pair.memory.revision().unwrap());
         }
         agree(&pair.store, &pair.memory, &mut questions);
+        settled_is_its_time(&pair.folder);
     }
 
     /// One writer for all of them, as a daemon is for days. It remembers whose each session's
