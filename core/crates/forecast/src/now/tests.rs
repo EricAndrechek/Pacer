@@ -174,9 +174,12 @@ fn a_reading_that_the_estimate_rounds_to_does_not_replace_it() {
     assert!(after.shown >= next && after.shown < next + 1.0, "{after:?}");
 }
 
-/// One that says otherwise replaces it at once, as every reading did before.
+/// One that says otherwise puts the estimate where it says, at once: the reading and its
+/// carry, with nothing kept of what was shown. It is still an estimate: with the first cent
+/// spent after the reading it was one again in any case, and until then every screen went back
+/// to the whole reading, with every reading of a limit that had run a point ahead.
 #[test]
-fn a_reading_that_says_otherwise_replaces_the_estimate() {
+fn a_reading_that_says_otherwise_moves_the_estimate_to_it() {
     for off in [-1.0, 2.0] {
         let mut meters = one(None);
         steady(&mut meters, 0, 0, 30, 0.0);
@@ -187,9 +190,24 @@ fn a_reading_that_says_otherwise_replaces_the_estimate() {
         assert!(!before.agrees(said, 1.0));
         meters.read(&0, &reading(at, said, RESETS));
         let after = meters.estimate(&0, UtcMs(at)).unwrap();
-        assert!(!after.is_estimate, "{after:?}");
-        assert_eq!((after.shown, after.whole), (said, said));
+        assert!(after.is_estimate && !after.is_added, "{after:?}");
+        assert_eq!((after.whole, after.added), (said, 0.0));
+        assert_eq!((after.reading, after.said), (said, after.exact));
+        assert!(after.shown >= said && after.shown < said + 1.0, "{after:?}");
+        // What it is with a cent spent since, less the cent.
+        meters.spend(&0, UtcMs(at + MIN), "claude-opus", &opus(0.01));
+        let then = meters.estimate(&0, UtcMs(at + MIN)).unwrap();
+        assert!(then.is_added && then.exact - after.exact < 0.05, "{then:?}");
     }
+    // A full limit is the reading.
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    estimated(&mut meters, last);
+    meters.read(&0, &reading(last + 10 * MIN, 100.0, RESETS));
+    let full = meters.estimate(&0, UtcMs(last + 10 * MIN)).unwrap();
+    assert!(!full.is_estimate, "{full:?}");
+    assert_eq!(full.shown, 100.0);
 }
 
 /// With nothing spent here for an hour, the next reading is the reading again: an estimate

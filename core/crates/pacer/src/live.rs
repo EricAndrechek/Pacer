@@ -136,6 +136,8 @@ struct State {
     asked: BTreeMap<Key, Asked>,
     /// What answers: the meters taken on to `at`, and the limits they are of.
     fresh: Option<Arc<Fresh>>,
+    /// How many copies of them the thread keeps beside ([`Rung`]).
+    rungs: usize,
     /// The earliest that a reading or a request was stored of since the thread last read.
     late: Option<i64>,
     /// Something changed since the thread last read.
@@ -353,13 +355,14 @@ impl Live {
         self.wake_if_asked();
     }
 
-    /// What it holds, about: some kilobytes a limit.
+    /// What it holds, about: the meters that answer and the copies that are kept of them,
+    /// which share their fitted hours.
     pub fn bytes(&self) -> usize {
         let state = lock(&self.shared.state);
-        state
-            .fresh
-            .as_ref()
-            .map_or(0, |fresh| fresh.meters.keys().count() * 16 * 1024)
+        state.fresh.as_ref().map_or(0, |fresh| {
+            let (shared, own) = fresh.meters.bytes();
+            shared + own * (1 + state.rungs)
+        })
     }
 
     fn wake_if_asked(&self) {
@@ -551,8 +554,11 @@ fn work_out(shared: &Shared, wake: &Receiver<()>) {
             }
             match worked {
                 Ok(Ok(Caught::Up(kept, fresh))) => {
+                    let mut state = lock(&shared.state);
+                    state.rungs = kept.rungs.len();
+                    state.fresh = Some(Arc::new(fresh));
+                    drop(state);
                     settled = Some(kept);
-                    lock(&shared.state).fresh = Some(Arc::new(fresh));
                     owed = (stale && !again).then_some(late);
                 }
                 // Asked otherwise meanwhile: what there was still answers.
@@ -575,16 +581,10 @@ fn work_out(shared: &Shared, wake: &Receiver<()>) {
         }
         next = tell(shared);
         if !rest.is_zero() {
-            // What comes meanwhile waits: `changed` keeps it. All of the rest: ended by the
-            // first thing stored, as it was, there was none while the store changed, which
-            // under use is always.
-            let until = watch.time().saturating_add(rest);
-            loop {
-                match wake.recv_timeout(until.saturating_sub(watch.time())) {
-                    Ok(()) if watch.time() < until => {}
-                    Ok(()) | Err(RecvTimeoutError::Timeout) => break,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
+            // What comes meanwhile waits: `changed` keeps it.
+            match wake.recv_timeout(rest) {
+                Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
             let now = shared.clock.now().0;
             next = Some(next.map_or(now, |at| at.min(now)));
@@ -743,9 +743,8 @@ fn not_past_said(
 ) -> StoreResult<UtcMs> {
     let mut to = time.end;
     for asked in asked.values() {
-        let said = |said: &&LimitReading| {
-            asked.limits.contains(&said.limit()) && time.contains(&said.at)
-        };
+        let said =
+            |said: &&LimitReading| asked.limits.contains(&said.limit()) && time.contains(&said.at);
         // Nearly always none: what is said again is of the last seconds.
         let Some(first) = said_again.iter().filter(said).map(|said| said.at).min() else {
             continue;

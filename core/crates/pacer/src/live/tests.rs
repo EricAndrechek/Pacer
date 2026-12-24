@@ -310,9 +310,10 @@ fn a_level_the_meters_have_not_read_has_no_estimate_until_they_have() {
     assert_eq!(world.ask(), None, "of the reading before");
     world.live.late(UtcMs(NOW));
     let live = until(|| world.ask());
-    assert!(!live.is_estimate, "nothing was spent since: {live:?}");
-    assert_eq!(live.percent, world.read.1);
-    assert_eq!(live.added, 0.0);
+    // Then it goes on from that reading, with nothing added to it yet.
+    assert!(live.is_estimate, "{live:?}");
+    assert_eq!((live.whole, live.added), (world.read.1, 0.0));
+    assert!(live.percent >= world.read.1 && live.percent < world.read.1 + 1.0);
 }
 
 /// A reading that agrees with the estimate does not take it off the screens, neither while the

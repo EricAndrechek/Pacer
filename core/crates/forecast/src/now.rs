@@ -229,7 +229,7 @@ pub struct Live {
     pub said: f64,
     /// Whether anything was added to the reading, or the window started again: what a reading
     /// can come in under (the runaway guard). An estimate that only goes on across a reading
-    /// that agreed with it has added nothing yet.
+    /// has added nothing yet.
     pub is_added: bool,
 }
 
@@ -412,6 +412,10 @@ struct Hour {
 
 const WATCHED: usize = 5;
 const FAMILIES: usize = 6;
+/// What a fitted hour holds, about: itself, its counts, and a dozen numbers apart.
+const HOUR_BYTES: usize = size_of::<Hour>() + 16 + 12 * size_of::<f64>() + 16;
+/// And a meter without its hours: some kilobytes.
+const OWN_BYTES: usize = 16 * 1024;
 
 impl Hour {
     fn spent(&self) -> f64 {
@@ -508,8 +512,9 @@ struct Last {
     resets: Option<UtcMs>,
     source: usize,
     spent: Arc<Spent>,
-    /// What the estimate said just before it, where it agreed with that ([`Live::agrees`]):
-    /// the estimate goes on from this reading, and what is shown does not go back under it.
+    /// Where an estimate stood when it came, which goes on from this reading: what that said
+    /// just before, where the reading agreed with it ([`Live::agrees`]), and what is shown
+    /// does not go back under it; and else the reading.
     kept: Option<f64>,
 }
 
@@ -799,18 +804,25 @@ impl Meter {
         } else {
             1.0
         };
-        // A reading that the estimate agreed with does not replace it: it goes on from here,
-        // for as long as something was spent here in the hour before. Of the window that was
-        // read before, or of the one that it started again in.
-        let kept = shown.filter(|shown| {
+        // A reading does not take an estimate off the screens that stood when it came: the
+        // estimate goes on from here, for as long as something was spent here in the hour
+        // before. Of the window that was read before, or of the one that it started again in.
+        let stood = shown.filter(|shown| {
             let spent_lately = reading.at.0.saturating_sub(self.spent_at.0) <= STANDS_MS;
             let is_its = shown.restarted
                 || self.last.as_ref().is_some_and(|last| {
                     is_same_window((last.resets, last.at), (reading.resets, reading.at), length)
                 });
-            spent_lately && is_its && shown.agrees(percent, step)
+            spent_lately && is_its && shown.is_estimate && percent < 100.0
         });
-        let kept = kept.map(|shown| shown.said.clamp(percent, percent + step - 1e-6));
+        // Where the reading agrees with it, what is shown does not go back under what was
+        // shown. Where it says otherwise, it is the reading and its carry: what the estimate
+        // was with the first cent spent after it, a moment later, when until then every screen
+        // had gone back to the whole reading.
+        let kept = stood.map(|shown| match shown.agrees(percent, step) {
+            true => shown.said.clamp(percent, percent + step - 1e-6),
+            false => percent,
+        });
         let carry = self.carry(reading, step, bound, &spent);
         let source = &mut self.sources[place];
         let chosen = source.chosen();
@@ -1100,6 +1112,15 @@ impl<K: Ord + Clone> Meters<K> {
         self.meters.keys()
     }
 
+    /// What they hold, about, in bytes: the fitted hours, which every copy of them shares, and
+    /// what each copy has of its own (the sums, the misses of each source, and a place for
+    /// every hour).
+    pub fn bytes(&self) -> (usize, usize) {
+        let hours: usize = self.meters.values().map(|it| it.meter.hours.len()).sum();
+        let own = self.meters.len() * OWN_BYTES + hours * size_of::<Arc<Hour>>();
+        (hours * HOUR_BYTES, own)
+    }
+
     /// What a request of `family` cost, at `at`: no earlier than what came before.
     pub fn spend(&mut self, key: &K, at: UtcMs, family: &str, parts: &Parts) {
         if let Some(entry) = self.meters.get_mut(key) {
@@ -1210,8 +1231,8 @@ impl<K: Ord + Clone> Meters<K> {
         let added = bound.points(rule, &spent);
         let exact = (level + carry + added).max(level);
         let is_added = (restarted || added > 0.0) && level < 100.0;
-        // It goes on across a reading that agreed with it, and what is shown then is never
-        // under what was shown before that reading. Its whole points are the estimate's own.
+        // It goes on across a reading, and across one that agreed with it what is shown is
+        // never under what was shown before. Its whole points are the estimate's own.
         let kept = last.kept.filter(|_| !restarted && level < 100.0);
         let is_estimate = is_added || kept.is_some();
         let (whole_points, said) = match is_estimate {
