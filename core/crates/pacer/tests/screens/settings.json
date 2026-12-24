@@ -37,6 +37,13 @@
     },
     {
       "here": false,
+      "name": "alert.login",
+      "value": {
+        "on": true
+      }
+    },
+    {
+      "here": false,
       "name": "alert.estimates",
       "value": {
         "on": false
@@ -61,6 +68,11 @@
     {
       "here": true,
       "name": "online.keychain",
+      "value": true
+    },
+    {
+      "here": true,
+      "name": "online.desktop",
       "value": false
     },
     {

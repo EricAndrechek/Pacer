@@ -67,6 +67,13 @@ lexopt = "0.3.2"
 # directions (crates/update/src/signature/openssl.rs).
 ed25519-dalek = { version = "3.0.0", default-features = false }
 ml-dsa = { version = "0.1.3", default-features = false }
+# Claude Desktop keeps its logins encrypted as Chromium keeps what an app gives it
+# (`safeStorage`): AES-128-CBC with a key made by PBKDF2-HMAC-SHA1 from a password in the
+# keychain. Ours only reads them. RustCrypto's, pure Rust, and no code of ours for any of it.
+aes = { version = "0.9.4", default-features = false }
+cbc = { version = "0.2.1", default-features = false, features = ["block-padding", "alloc"] }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+sha1 = { version = "0.11.0", default-features = false }
 # Signatures are bytes in a text file. ureq brings it already.
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 # HTTPS, with proxies, redirects and time limits. rustls offers the
@@ -75,6 +82,9 @@ base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
 # The certificates this machine trusts, so a company's own proxy works.
 rustls-native-certs = "0.8.5"
+# Pacer's own item in a Mac's keychain, for the tokens it keeps: without a dialog, as the
+# system trusts whoever made an item. rustls-native-certs brings it already.
+security-framework = { version = "3.7.0", default-features = false }
 # Reads the private keys that OpenSSL wrote. Only the signing tool uses it.
 pkcs8 = { version = "0.11.0", default-features = false, features = ["pem"] }
 # An HTTPS server for tests only, with certificates made on the spot.
@@ -90,6 +100,9 @@ toml_edit = { version = "0.25.17", default-features = false, features = ["parse"
 # A network's weights, read where they lie: the bytes of a buffer as the floats they are,
 # without `unsafe` in the crate that reads them and without a second copy. No dependency of its own.
 bytemuck = { version = "1.25.2", default-features = false }
+# Overwrites a token's bytes before its memory is given back, which the compiler may not
+# leave out as a write that nobody reads. rustls brings it already.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

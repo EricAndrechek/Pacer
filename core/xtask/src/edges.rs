@@ -35,7 +35,8 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-domain", &[])
     },
     Crate {
-        outside: Some(&["serde_json", "proptest"]),
+        // zeroize: a token is wiped from memory as it is dropped (`Secret`).
+        outside: Some(&["serde_json", "proptest", "zeroize"]),
         ..krate("pacer-ports", &["pacer-domain"])
     },
     krate("pacer-store-sqlite", PLAIN),
@@ -163,6 +164,11 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("objc2-foundation", "pacer-platform-native"),
     ("objc2-user-notifications", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
+    // What opens Claude Desktop's logins, which Electron encrypts so.
+    ("aes", "pacer-source-claude"),
+    ("cbc", "pacer-source-claude"),
+    ("pbkdf2", "pacer-source-claude"),
+    ("sha1", "pacer-source-claude"),
     ("zbus", "pacer-platform-native"),
     ("zbus", "pacer-window"), // in its tests, which stand in for a desktop's panel
     ("slint", "pacer-window"),

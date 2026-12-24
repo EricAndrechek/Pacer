@@ -8,6 +8,9 @@ export const LEAVE_ALONE_MS = 15 * 60_000
 // A look can take too long because the computer is busy, so that it gets another chance.
 const TRY_AGAIN_MS = 60_000
 
+// What `ask` says when Pacer says there is room. Nothing is what it says when Pacer has no answer.
+export const ROOM = Object.freeze({ room: true })
+
 let pacer
 // Nobody asks from the one moment to the other. A clock that is set back leaves that time.
 let leaveAlone = { from: 0, until: 0 }
@@ -62,7 +65,9 @@ export async function begins($) {
 /**
  * The pause `model` is in: its limit and when that resets, if Pacer could write them down, and
  * the command that waits for it.
- * Nothing when there is room, and nothing when Pacer is absent, broken or has no answer.
+ * `ROOM` when Pacer says there is room, or no limit of Pacer's is on this session. Nothing when
+ * Pacer is absent, broken, slow or has no answer, or is left alone for a while: that says
+ * nothing of the limit, so that it ends no pause.
  * `isNew` says that Pacer knows nothing of this session: it judged the login it knows, and
  * this can be another. `before` is the login that the session used before it was resumed,
  * where Pacer cannot tell whether it has that one now.
@@ -72,7 +77,7 @@ export async function ask($, model) {
   if (now >= leaveAlone.from && now < leaveAlone.until) return undefined
   try {
     // An API key or another provider is not under the limits that Pacer knows.
-    if ((await $.session.authorize())?.kind !== 'bearer') return undefined
+    if ((await $.session.authorize())?.kind !== 'bearer') return ROOM
     pacer ??= await find($)
     const session = await $.session.id()
     // A file of its own: the agent may run `pacer gate` too, with other settings.
@@ -83,6 +88,7 @@ export async function ask($, model) {
     const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
     const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
+    if (exitCode === 0) return ROOM
     if (exitCode !== 10) return undefined
     // The exit code is enough. Without the file nobody knows which limit it is, when it resets,
     // and whether Pacer knows this session: its first answer tells that.

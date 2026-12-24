@@ -36,10 +36,12 @@ Where the core reads a window differently from 0.9:
   changes, at the level then, but none in a stretch of more than 30 minutes that nobody read
   (0.9's `ReadingCoverage.maxGap`): 0.9 had no readings there either. A poll a minute came no
   closer to 0.9. `diurnal-rate` learns from the same polls, each counted as the minutes of
-  0.9's it stands for. And a reading up to two points under the level is taken as late here
-  and left out; 0.9 fit it.
-- **After a fall.** A limit given back early starts again where the fall was believed, ten
-  minutes after the first lower reading, with no zero before it; 0.9 started at the last
+  0.9's it stands for. And a reading under the level by no more than its rounding (two points
+  for a session's, one for a poll's, as the gate has it) is taken as the same level here and
+  left out; 0.9 fit it.
+- **After a fall.** A limit given back early starts again where the fall was believed (at
+  once from a poll or far enough under, else ten minutes after the first lower reading: [the
+  gate](gate.md), "A limit given back"), with no zero before it; 0.9 started at the last
   reading before the fall, at zero.
 - **`diurnal-rate`** learns its shape from every reading of the windows over before the
   moment, as 0.9 did, and its prior (how often the account used anything at each hour) only

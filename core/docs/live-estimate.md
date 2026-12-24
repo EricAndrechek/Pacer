@@ -253,6 +253,15 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   their own, like the forecasts' history; until then there is no estimate. On the replayed store
   that is 335,819 readings and 1,082,363 requests of all accounts; a Python prototype replayed all
   eight months, and scored 2.1 million moments, in under 20 s on one core.
+- **All of it is read once per change that needs it, and never at a go.** Reading the 70 days is
+  seconds of a core on a heavy user's store. The thread makes way for what the person works with
+  (utility work on macOS, nice elsewhere), works in turns with the forecasts' threads and never
+  beside them, 40 ms at a time with twice that of rest (`turns.rs`: a third of a core at most for
+  all of them together), and after all was read it is not read again for nine times as long as
+  that took; what is stored late or asked otherwise meanwhile goes on from what there is. What
+  has it read again is only something stored of more than an hour ago, as the store says how far
+  back each change reaches (`Reached`): a session saying whose it is, which every session does
+  when it starts, reaches nothing unless requests or readings became another account's by it.
 - **Nothing is stored.** The state is worked out from facts and can be thrown away.
 
 ## Where it lives

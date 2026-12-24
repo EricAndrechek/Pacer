@@ -124,6 +124,12 @@ impl Wanted {
             && fits(&self.folders, of.folder)
     }
 
+    /// Whether [`Wanted::each`] goes through the rows a slot after the other, none twice: where
+    /// it reads all of the table in one go, which SQLite is asked to do in that order.
+    fn in_turn(&self) -> bool {
+        self.sessions.is_none()
+    }
+
     /// Goes through the rows of `usage` that match. `columns` come after the first three.
     fn each(
         &self,
@@ -143,7 +149,10 @@ impl Wanted {
         };
         let span = "slot >= ?1 AND slot < ?2";
         let Some(sessions) = &self.sessions else {
-            let sql = format!("SELECT slot, work, account, {columns} FROM usage WHERE {span}");
+            // The order the table is in, so nothing is sorted: said for `in_turn`.
+            let sql = format!(
+                "SELECT slot, work, account, {columns} FROM usage WHERE {span} ORDER BY slot"
+            );
             let mut select = db.prepare_cached(&sql)?;
             let mut rows = select.query([self.from, self.to])?;
             while let Some(row) = rows.next()? {
@@ -241,6 +250,14 @@ pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
     let mut groups: BTreeMap<Bucket, HashMap<Vec<i64>, Group>> = BTreeMap::new();
     let mut before: Option<(Slot, Bucket)> = None;
     let mut key = Vec::new();
+    let mut answer = Vec::new();
+    // By quarter of an hour, a slot's rows are told as soon as the next slot begins, where they
+    // come a slot after the other, and its sums are added up where the last one's were. Kept
+    // until the end, all that was ever used by quarter of an hour was 12,000 tables of a
+    // kilobyte each on one Mac, with their keys and sessions 15 MB, for the forecasts'
+    // reading of what was spent.
+    let in_turn = query.grain == Grain::Slot && wanted.in_turn();
+    let mut spare = None;
     let columns = concat!("first, last, ", usage_columns!());
     wanted.each(db, columns, |slot, mut of, row| {
         let bucket = match before {
@@ -254,13 +271,18 @@ pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
                 Grain::Whole => Bucket::Whole,
             },
         };
+        if in_turn && before.is_some_and(|(_, last)| last != bucket) {
+            tell(db, &mut names, &mut groups, &mut answer, &mut spare)?;
+        }
         before = Some((slot, bucket));
         of.project = folded.get(&of.project).copied().unwrap_or(of.project);
         key.clear();
         key.extend(query.by.iter().map(|dim| of.dim(*dim)));
         let (first, last): (i64, i64) = (row.get(3)?, row.get(4)?);
         let usage = sums::usage(row, 5)?;
-        let groups = groups.entry(bucket).or_default();
+        let groups = groups
+            .entry(bucket)
+            .or_insert_with(|| spare.take().unwrap_or_default());
         let group = match groups.get_mut(&key) {
             Some(group) => {
                 group.usage.add(&usage);
@@ -280,12 +302,25 @@ pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
         }
         Ok(())
     })?;
-    let mut answer = Vec::new();
-    for (bucket, groups) in groups {
-        let mut rows = Vec::with_capacity(groups.len());
-        for (key, group) in groups {
+    tell(db, &mut names, &mut groups, &mut answer, &mut spare)?;
+    Ok(answer)
+}
+
+/// Adds the rows of `groups` to `answer`, in the order of the buckets and of what each row is
+/// of, and leaves none. The last table is `spare` then, empty, for the next bucket.
+fn tell(
+    db: &Connection,
+    names: &mut Names,
+    groups: &mut BTreeMap<Bucket, HashMap<Vec<i64>, Group>>,
+    answer: &mut Vec<UsageRow>,
+    spare: &mut Option<HashMap<Vec<i64>, Group>>,
+) -> Result<()> {
+    while let Some((bucket, mut groups)) = groups.pop_first() {
+        let from = answer.len();
+        answer.reserve(groups.len());
+        for (key, group) in groups.drain() {
             let name = |id| (id != 0).then(|| names.name(db, id)).transpose();
-            rows.push(UsageRow {
+            answer.push(UsageRow {
                 bucket,
                 by: key.into_iter().map(name).collect::<Result<_>>()?,
                 usage: group.usage,
@@ -294,10 +329,10 @@ pub fn usage(db: &Connection, query: &UsageQuery) -> Result<Vec<UsageRow>> {
                 sessions: group.sessions.len() as u64,
             });
         }
-        rows.sort_by(|one, other| one.by.cmp(&other.by));
-        answer.append(&mut rows);
+        answer[from..].sort_by(|one, other| one.by.cmp(&other.by));
+        *spare = Some(groups);
     }
-    Ok(answer)
+    Ok(())
 }
 
 /// [`UsageQuery::folded`] in the store's numbers. A project that another one is told under

@@ -25,17 +25,20 @@ const settled = async () => {
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer' } = {}) {
-  const it = { now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+  const it = { holds: [], now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
   const answer = async (file, code = 10) => {
     it.asked++
-    if (it.gate instanceof Error) {
-      it.now += it.gate.after ?? 0
-      throw it.gate
+    // What it says is what the gate was when it was asked, however long the look takes.
+    const gate = it.gate
+    await it.holds.shift()
+    if (gate instanceof Error) {
+      it.now += gate.after ?? 0
+      throw gate
     }
-    if (typeof it.gate === 'number') return { exitCode: it.gate }
-    it.files[file] = typeof it.gate === 'string' ? it.gate : JSON.stringify({ status: 'paused', ...it.gate })
+    if (typeof gate === 'number') return { exitCode: gate }
+    it.files[file] = typeof gate === 'string' ? gate : JSON.stringify({ status: 'paused', ...gate })
     return { exitCode: code }
   }
   const $ = {
@@ -503,6 +506,100 @@ test('an agent is told once, stops, and is started again', async () => {
   await it.room()
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
   assert.deepEqual([it.children, it.line], [[], undefined])
+})
+
+// 2026-12-24: the gate said GO, and the next prompts still told the agent to start nothing new
+// until the wait here had ended and its sessions had been spread.
+test('no notice says paused once Pacer says there is room', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  const asked = it.asked
+  // Pacer is asked again before each notice, unless it was asked just now.
+  await it.pass(10_000)
+  assert.match(await it.prompt('task-notification'), /so work is paused/)
+  assert.match(await it.prompt('composer'), /The user wrote this/)
+  assert.equal(it.asked, asked + 1)
+  it.gate = 0
+  await it.pass(10_000)
+  assert.equal(await it.prompt('task-notification'), undefined)
+  assert.equal(await it.tool({ agentId: 'a' }), undefined)
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // The agent that was told to stop is started again, once.
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+// Review of 2026-12-24: a look that failed was taken for room, and woke the agent at once.
+test('a look that fails ends no pause: only Pacer saying there is room does', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  const line = it.line
+  const slow = () => Object.assign(new Error('timeout'), { after: 5_000 })
+  // No answer, then a look that takes too long, and the one after it a minute later.
+  for (const [agentId, gate, wait] of [['a', 2, 10_000], ['b', slow(), 10_000], ['c', slow(), MINUTE]]) {
+    it.gate = gate
+    await it.pass(wait)
+    assert.match(await it.prompt('task-notification'), /so work is paused/)
+    assert.match(await it.tool({ agentId }), /Stop here/)
+  }
+  assert.deepEqual([it.said, it.line], [[], line])
+  assert.notEqual(it.child('wait'), undefined)
+  // The wait still ends it when there is room.
+  it.gate = 0
+  await it.room()
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // And a run keeps a request back through a look that fails.
+  const other = await run()
+  const first = await other.request()
+  other.gate = 3
+  await other.pass(10_000)
+  const second = await other.request({ agentId: 'b', index: 0 })
+  assert.deepEqual([first.isSent, second.isSent], [false, false])
+  other.gate = 0
+  await other.room()
+  assert.deepEqual([first.isSent, second.isSent], [true, true])
+})
+
+// Review of 2026-12-24: the wait's own look, slow, answered full after another look had ended the
+// pause as room, and started a wait for a pause that was over.
+test('a pause that ended while the wait looked is not armed again', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  await it.child('wait').end(0)
+  // The look after the wait is slow, and will say full.
+  let release
+  it.holds.push(new Promise(done => (release = done)))
+  await it.children.find(child => child.argv[0] === 'sleep' && child.argv[1] <= 60).end(0)
+  // Meanwhile a prompt looks, and Pacer says there is room.
+  it.gate = 0
+  await it.pass(MINUTE)
+  assert.equal(await it.prompt('task-notification'), undefined)
+  assert.equal(it.line, undefined)
+  release()
+  await settled()
+  assert.deepEqual([it.children, it.line], [[], undefined])
+})
+
+test('a subagent is not told to stop, nor its first request kept back, once there is room', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  it.gate = 0
+  await it.pass(10_000)
+  assert.equal(await it.tool({ agentId: 'a' }), undefined)
+  assert.equal((await it.request({ agentId: 'b', index: 0 })).isSent, true)
+  assert.equal(it.line, undefined)
+})
+
+test('a run asks again before it keeps a request back', async () => {
+  const it = await run()
+  const first = await it.request()
+  assert.equal(first.isSent, false)
+  it.gate = 0
+  await it.pass(10_000)
+  // The first goes when the pause is over; the next is not kept back by the pause of before.
+  assert.equal((await it.request({ agentId: 'b', index: 0 })).isSent, true)
+  assert.equal(await first.answer, 'answer')
+  assert.equal(it.children.length, 0)
 })
 
 test('a person who types is never held, and the agent is told to do it', async () => {

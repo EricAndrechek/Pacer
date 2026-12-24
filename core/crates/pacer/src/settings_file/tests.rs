@@ -152,6 +152,9 @@ on = true
 on = true
 at = [75, 90]
 
+[alert.login]
+on = false
+
 [alert.reset]
 on = true
 
@@ -216,7 +219,7 @@ folders = ["/w/acme", "/w/**/acme-*"]
 folders = ["/w/Claude-Acme"]
 
 [computer."Acme laptop".online]
-keychain = false
+desktop = true
 "##;
 
 /// The page's examples, in a store.
@@ -268,6 +271,26 @@ fn a_file_that_is_not_there_is_written_from_the_store() {
         place.text()
     );
     assert_eq!(shown.path, place.file().display().to_string());
+}
+
+#[test]
+fn leaving_takes_away_a_file_nobody_set_anything_in_and_keeps_any_other() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.look(&mut keeping);
+    assert_eq!(place.text(), form::HEADER);
+    super::remove_if_untouched(&place.here());
+    assert!(!place.file().exists());
+    assert!(!place.file().parent().unwrap().exists());
+
+    place.set(reset(), Some(json!({ "on": false })));
+    let mut keeping = place.keeping();
+    place.look(&mut keeping);
+    super::remove_if_untouched(&place.here());
+    assert!(place.text().contains("[alert.reset]"));
+    place.write("# mine\n");
+    super::remove_if_untouched(&place.here());
+    assert_eq!(place.text(), "# mine\n");
 }
 
 #[test]
@@ -838,6 +861,8 @@ fn a_mute_is_not_kept_in_the_file() {
 #[test]
 fn no_setting_in_the_file_is_a_credential() {
     let words = pacer_domain::settings::words().map(|(word, _)| word);
+    // A switch for the notices about logins: it holds whether it is on, and nothing else.
+    let words = words.filter(|word| *word != "alert.login");
     for word in words {
         for secret in ["token", "secret", "password", "login", "credential"] {
             assert!(!word.contains(secret), "{word}");

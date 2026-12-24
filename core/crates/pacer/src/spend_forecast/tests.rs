@@ -134,6 +134,8 @@ fn write(store: &MemoryStore, facts: Vec<Fact>) -> News {
         to: changes.revision,
         topics: changes.topics.into_iter().collect(),
         oldest,
+        moved: changes.reach.moved,
+        reread: changes.reach.reread,
         ends: None,
         read: None,
         looked: 0,
@@ -206,6 +208,7 @@ impl Daemon {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let reply = pacer_daemon::reply(&answers, target).unwrap();
         assert_eq!(reply.status, 200, "{}", reply.body);

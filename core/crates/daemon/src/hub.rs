@@ -11,7 +11,7 @@ use pacer_api::{
     StoreNow, Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
+use pacer_domain::{Fact, LimitReading, LoginEnd, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{
     Clock, Forecasts, Revision, SpendForecasts, Store, StoreError, StoreResult, Topic, WriterRole,
@@ -25,6 +25,7 @@ use crate::online::LimitsOnline;
 use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
+use crate::tokens::TokenDesk;
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -84,6 +85,7 @@ pub struct Hub {
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
+    tokens: OnceLock<Box<dyn TokenDesk>>,
     /// What tells Pacer's makers, where there is that.
     reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
@@ -109,6 +111,9 @@ pub(crate) struct Times {
     pub forecasts: u64,
     /// The same of today's spend.
     pub spend: u64,
+    /// When a login ends, how it is renewed, or whether an account is signed out is
+    /// different: what `/v1/accounts` says of logins, which is of no revision.
+    pub logins: u64,
     /// Something in the settings file's folder changed, which may be the file.
     pub touched: u64,
     /// What the settings file has that cannot be used is different, or where it is.
@@ -132,6 +137,8 @@ struct State {
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
     online: Arc<LimitsOnline>,
+    /// As whoever asks for limits said them last. `None` until then, and while limits are off.
+    logins: Option<Arc<Vec<LoginEnd>>>,
     said_again: Arc<Vec<LimitReading>>,
     notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
@@ -193,6 +200,7 @@ impl Hub {
             told: Condvar::new(),
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
+            tokens: OnceLock::new(),
             reports: OnceLock::new(),
             asking: Mutex::new(()),
         })
@@ -323,6 +331,16 @@ impl Hub {
     /// Who knows what the store takes on the disk. Said once, before anybody asks.
     pub fn on_disk(&self, look: LookOnDisk) {
         let _ = self.on_disk.set(look);
+    }
+
+    /// Who keeps the tokens that limits are asked for with, for `/v1/tokens`. Said once,
+    /// before anybody asks.
+    pub fn tokens_with(&self, desk: Box<dyn TokenDesk>) {
+        let _ = self.tokens.set(desk);
+    }
+
+    pub(crate) fn desk(&self) -> Option<&dyn TokenDesk> {
+        self.tokens.get().map(Box::as_ref)
     }
 
     /// What tells Pacer's makers, said once before anybody asks: without it, a switch that is
@@ -528,6 +546,26 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// When each account's login ends and whether it is signed out, from whoever asks for
+    /// limits: `None` while nothing is said of them, as with limits off.
+    pub fn logins_now(&self, logins: Option<Vec<LoginEnd>>) {
+        let mut state = self.state();
+        if state.logins.as_deref() == logins.as_ref() {
+            return;
+        }
+        // Nothing said and no login known show the same: no field of an account changes, and
+        // nobody has to ask again, as somebody who comes back would on every new start.
+        let none: &[LoginEnd] = &[];
+        let was = state.logins.as_deref().map_or(none, Vec::as_slice);
+        let is_news = was != logins.as_deref().unwrap_or(none);
+        state.logins = logins.map(Arc::new);
+        if is_news {
+            state.times.logins += 1;
+        }
+        drop(state);
+        self.told.notify_all();
+    }
+
     /// What was heard last of limits that did not move since they were stored. Every answer says
     /// from now on when that was. It is no news: nobody who shows them has to ask again.
     pub fn limits_said_again(&self, last: Vec<LimitReading>) {
@@ -631,9 +669,14 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
-        let (online, said_again) = {
+        let (online, said_again, logins) = {
             let state = self.state();
-            (Arc::clone(&state.online), Arc::clone(&state.said_again))
+            let logins = state.logins.clone();
+            (
+                Arc::clone(&state.online),
+                Arc::clone(&state.said_again),
+                logins,
+            )
         };
         ask(&Answers {
             store: self.parts.store.as_ref(),
@@ -646,6 +689,7 @@ impl Hub {
             said_again: &said_again,
             version: &self.parts.about.version,
             switcher: &self.parts.switcher,
+            logins: logins.as_deref().map(Vec::as_slice),
         })
     }
 

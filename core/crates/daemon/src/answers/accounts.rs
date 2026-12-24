@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{
-    Account, AccountLimits, Accounts, Activity, Client, Moment, SCHEMA_VERSION, UNATTRIBUTED,
-    public_id,
+    Account, AccountLimits, Accounts, Activity, Client, Moment, RenewWith, SCHEMA_VERSION,
+    UNATTRIBUTED, public_id,
 };
-use pacer_domain::{AccountId, LimitReading, ProviderId, Switcher, UtcMs};
+use pacer_domain::{AccountId, LimitReading, LoginEnd, ProviderId, Renew, Switcher, UtcMs};
 use pacer_engine::limits::LimitNow;
 use pacer_engine::{Heard, KnownAccounts, SessionNow};
 use pacer_ports::StoreResult;
@@ -97,6 +97,7 @@ impl Answers<'_> {
             let described = known.described.get(id).cloned().unwrap_or_default();
             let word = |name: &str| described.words.get(name).cloned();
             let overage = self.overage(&latest, id);
+            let login = self.login_of(id);
             accounts.push(Account {
                 id: public_id(id).to_owned(),
                 label: label(Some(id), &known),
@@ -117,6 +118,9 @@ impl Answers<'_> {
                 overage_usd: overage.map(|(usd, _)| usd),
                 overage_at: overage.map(|(_, at)| Moment(at)),
                 clients: in_use(clients.remove(id).unwrap_or_default()),
+                login_ends_at: login.map(|it| Moment(it.ends)),
+                renew_with: login.map(|it| renew_with(it.renew)),
+                signed_out: login.map(|it| it.signed_out),
             });
         }
         if let Some(used) = usage.remove(&None) {
@@ -135,6 +139,12 @@ impl Answers<'_> {
             },
             accounts,
         })
+    }
+
+    /// When the login of `account` ends, as whoever asks for limits said last.
+    pub(super) fn login_of(&self, account: &AccountId) -> Option<&LoginEnd> {
+        let logins = self.logins.unwrap_or_default();
+        logins.iter().find(|it| it.account == *account)
     }
 
     /// What `account` spent beyond its plan this month, and when that was said, of the newest
@@ -200,6 +210,28 @@ fn app(session: &SessionNow, known: &KnownAccounts) -> &'static str {
     match known.is_apart(&session.session) {
         true => "claude-desktop",
         false => "claude-code",
+    }
+}
+
+/// In the words of the API.
+fn renew_with(renew: Renew) -> RenewWith {
+    match renew {
+        Renew::Agent => RenewWith {
+            kind: "claude-code",
+            slot: None,
+        },
+        Renew::Switcher(slot) => RenewWith {
+            kind: "claude-swap",
+            slot: Some(slot),
+        },
+    }
+}
+
+/// How a login is renewed, as a person is told: also in the Mac app's hover.
+pub(super) fn renew_sentence(renew: Renew) -> String {
+    match renew {
+        Renew::Agent => "Sign in again with /login in Claude Code".to_owned(),
+        Renew::Switcher(slot) => format!("Renew with `cswap login {slot}`"),
     }
 }
 
@@ -285,5 +317,8 @@ fn nobody(usage: pacer_api::AccountUsage) -> Account {
         overage_usd: None,
         overage_at: None,
         clients: vec![],
+        login_ends_at: None,
+        renew_with: None,
+        signed_out: None,
     }
 }

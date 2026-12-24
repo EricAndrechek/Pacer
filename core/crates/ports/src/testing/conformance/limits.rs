@@ -396,9 +396,11 @@ pub fn a_long_history_comes_in_pages_that_are_one_read(open: Open) {
         writer: WriterId::new("w2"),
         ..generate::reading(at(minute, 30), percent)
     };
+    // Each heard by another machine, so that a copy that is left out shows.
     let in_session = |n, second, percent| LimitReading {
         account: None,
         session: Some(generate::session(n)),
+        writer: WriterId::new(["w3", "w4"][usize::from(n)]),
         ..generate::reading(at(2, second), percent)
     };
     let mut undated = generate::reading(at(3, 40), 50);
@@ -470,4 +472,21 @@ pub fn a_long_history_comes_in_pages_that_are_one_read(open: Open) {
     };
     let none = ok(store.limit_page(&unknown.limit(), UtcMs(0)..FOREVER, 1)).value;
     assert_eq!(none, Readings::default());
+    // All that the limits of an account said comes in pages too, and they are one read as
+    // well: the next begins where the minute after a page begins, not with the reading that
+    // the copies of that minute make, which is later than some of them (on 2026-12-24 the
+    // store that tests count against left those out, and with them who else had heard it).
+    let all = UtcMs(0)..FOREVER;
+    let whole = ok(store.readings(Some(&account), all.clone(), usize::MAX)).value;
+    assert_eq!(whole.more_from, None);
+    assert_eq!(whole.readings.len(), 9);
+    for most in [1, 2, 3, 4, 100] {
+        let (mut paged, mut from) = (Vec::new(), Some(all.start));
+        while let Some(start) = from {
+            let page = ok(store.readings(Some(&account), start..all.end, most)).value;
+            paged.extend(page.readings);
+            from = page.more_from;
+        }
+        assert_eq!(paged, whole.readings, "of {most}");
+    }
 }

@@ -47,6 +47,7 @@ use pacer_ports::{
 };
 
 use crate::foresight::{Catching, FORECASTS, caught};
+use crate::turns;
 
 /// Reads what was used, as [`pacer_ports::Views::usage`] has it.
 pub type Read<'a> = &'a dyn Fn(&UsageQuery) -> StoreResult<Vec<UsageRow>>;
@@ -163,24 +164,28 @@ fn spent_days_of(
 }
 
 /// Every row of `asked`, by quarter of an hour, of the days of `span`: so many days of them at
-/// a time.
-fn paged(
+/// a time, from the first day that has any to the last. Whoever takes them holds a page of
+/// rows at once, however long the history: a row is some hundred bytes and a text for each
+/// thing it is by, and all of them at once were the most the daemon ever held.
+pub(crate) fn paged(
     read: Read<'_>,
     zone: &Zone,
     span: SlotSpan,
     asked: &UsageQuery,
     take: &mut dyn FnMut(UsageRow),
 ) -> StoreResult<()> {
-    let until = span.to;
     let whole = UsageQuery {
         span: Some(span),
         zone: zone.clone(),
         filter: asked.filter.clone(),
         ..UsageQuery::default()
     };
-    let Some(first) = read(&whole)?.first().map(|row| row.first) else {
+    let Some((first, last)) = read(&whole)?.first().map(|row| (row.first, row.last)) else {
         return Ok(());
     };
+    // Nothing is after the day of the last of it: a span without an end ends there.
+    let after = Day(zone.day_of(last).0.saturating_add(1));
+    let until = span.to.min(zone.slots_of(after).from);
     let mut day = zone.day_of(first);
     loop {
         let from = zone.slots_of(day).from.max(span.from);
@@ -647,9 +652,11 @@ fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
         let Some(job) = waiting.remove(&whose) else {
             continue;
         };
-        let took = Stopwatch::start();
-        let done = work_on(shared, &job);
-        let rest = took.time() * shared.resting;
+        // In its turn with the live estimates and the forecasts of the limits, as they are.
+        let before = turns::worked();
+        let rests = if shared.resting == 0 { 0 } else { turns::RESTS };
+        let done = turns::working(rests, || work_on(shared, &job));
+        let rest = turns::worked().saturating_sub(before) * shared.resting;
         let rest = match done {
             Done::Nothing => continue,
             Done::Worked => rest,

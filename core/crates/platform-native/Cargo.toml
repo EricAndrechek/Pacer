@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# What tests of other crates count of the allocator (`memory::counted`, `core/docs/cost.md`).
+testing = []
+
 [dependencies]
 pacer-domain.workspace = true
 pacer-ports.workspace = true
@@ -29,6 +33,7 @@ block2.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-user-notifications.workspace = true
+security-framework.workspace = true
 
 # It is about the main thread, and the usual harness gives a test any other.
 [[test]]
