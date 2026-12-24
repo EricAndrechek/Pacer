@@ -61,12 +61,15 @@ import Testing
     // MARK: - The ladder
 
     @Test func theLadderIsZeroFilledAsIn09() {
-        let day = "Thursday"
-        func said(_ percentile: Double) -> String { PaceLadder.words(step: PaceLadder.step(percentile), day: day) }
-        #expect(said(0) == "a quiet Thursday so far")
-        #expect(said(0.2499) == "a quiet Thursday so far")
-        #expect(said(0.25) == "tracking a typical Thursday")
-        #expect(said(0.6) == "ahead of your usual Thursday")
+        func said(_ percentile: Double, _ set: PaceLadder.DaySet = .weekdays) -> String {
+            PaceLadder.words(step: PaceLadder.step(percentile), set: set)
+        }
+        #expect(said(0) == "a quiet weekday so far")
+        #expect(said(0.2499) == "a quiet weekday so far")
+        #expect(said(0.25) == "tracking a typical weekday")
+        #expect(said(0.6) == "ahead of your usual weekday")
+        #expect(said(0.6, .weekend) == "ahead of your usual weekend day")
+        #expect(said(0, .weekend) == "a quiet weekend day so far")
         #expect(said(0.85) == "one of your heavier days")
         #expect(said(0.95) == "your heaviest pace in weeks")
         #expect(said(1) == "your heaviest pace in weeks")
@@ -88,10 +91,10 @@ import Testing
         """
     private static let early = #"{"date":"2026-10-15","endsAt":"2026-10-16T00:00:00Z","costUSD":3.1,"why":"early"}"#
 
-    private static func compared(_ percentile: Double?) -> String {
+    private static func compared(_ percentile: Double?, days: Int = 12) -> String {
         let place = percentile.map { #","percentile":\#($0)"# } ?? ""
         return """
-        {"today":{"date":"2026-10-15","costUsd":3.1,"usualByNowUsd":4,"ratio":0.78,"days":12\(place)}}
+        {"today":{"date":"2026-10-15","costUsd":3.1,"usualByNowUsd":4,"ratio":0.78,"days":\(days)\(place)}}
         """
     }
 
@@ -103,11 +106,37 @@ import Testing
     }
 
     @Test func beforeThatItIsWhereTodayStands() async throws {
-        let day = Self.now.formatted(Date.FormatStyle(timeZone: Say.calendar.timeZone).weekday(.wide))
         let asked = try await outlook(forecast: Self.early, compared: Self.compared(0.5))
-        #expect(asked.value.value == "tracking a typical \(day)")
-        #expect(asked.value.help == "Today's spend so far sits at the 50th percentile of your \(day)s by this hour.")
+        #expect(asked.value.value == "busier than 50% of weekdays")
+        #expect(asked.value.help == "Today's spend so far sits at the 50th percentile of your weekdays by this hour.")
         #expect(asked.questions == ["/v1/usage/forecast", "/v1/usage/compared"])
+    }
+
+    @Test func theRowSaysTheShareOfLikeDays() async throws {
+        func said(_ percentile: Double, days: Int = 12) async throws -> String {
+            try await outlook(forecast: Self.early, compared: Self.compared(percentile, days: days)).value.value
+        }
+        #expect(try await said(0) == "the quietest of your last 12 weekdays")
+        #expect(try await said(0.4) == "quieter than 60% of weekdays")
+        #expect(try await said(0.4999) == "quieter than 50% of weekdays")
+        #expect(try await said(0.0833) == "quieter than 91% of weekdays")
+        #expect(try await said(0.5) == "busier than 50% of weekdays")
+        #expect(try await said(0.29) == "quieter than 71% of weekdays")
+        #expect(try await said(0.85) == "busier than 85% of weekdays")
+        #expect(try await said(0.9091, days: 44) == "busier than 90% of weekdays")
+        #expect(try await said(1, days: 44) == "the busiest of your last 44 weekdays")
+        // Of fewer than ten days, the ladder's words.
+        #expect(try await said(0.9091, days: 9) == "one of your heavier days")
+        #expect(try await said(0.5, days: 9) == "tracking a typical weekday")
+        #expect(try await said(1, days: 9) == "your heaviest pace in weeks")
+    }
+
+    @Test func theSetIsTheEnginesNotTheWeekday() {
+        #expect(PaceLadder.set(Self.now, Say.calendar) == .weekdays)
+        // 2026-10-17 is a Saturday.
+        #expect(PaceLadder.set(Say.at("17 12:00"), Say.calendar) == .weekend)
+        #expect(PaceLadder.set(Say.at("18 12:00"), Say.calendar).plural == "weekend days")
+        #expect(PaceLadder.set(Say.at("19 12:00"), Say.calendar) == .weekdays)
     }
 
     @Test func untilEitherIsKnownItIsADash() async throws {

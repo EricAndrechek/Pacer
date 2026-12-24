@@ -429,7 +429,7 @@ to say it.
 | --- | --- |
 | `today.usualByNowUsd` | The median of what other days had cost by the end of this hour. These are days like today, on weekends or from Monday to Friday, of the last 60 on which anything was used; and all of those 60 as long as fewer than five are like it. |
 | `today.ratio`, `days` | `costUsd`, which is what today has cost so far, by that; and how many days it is the median of. |
-| `today.percentile` | Where today stands among those same days so far: the share of them that had cost less by the end of this hour, from 0 to 1, to four places. A day that had cost as much is not less, so today is at 0 while nothing is spent. The Mac app's pace chips go by it, as Pacer 0.9's did: "Heavier day than usual" from 0.85 on, "Heaviest pace in weeks" from 0.95. |
+| `today.percentile` | Where today stands among those same days so far: the share of them that had cost less by the end of this hour, from 0 to 1, to four places. A day that had cost as much is not less, so today is at 0 while nothing is spent. The Mac app's pace chip, Outlook row and spending-pace Shortcut say it as "Busier than 90% of weekdays" (or weekend days) with ten or more `days`; with fewer they keep Pacer 0.9's ladder words. |
 | `today` | Absent with fewer than seven such days, and where `usualByNowUsd` is below a dollar or a fiftieth of the median of whole days: in the early morning anything at all would be many times the usual. |
 | `yesterday.rank`, `of` | Its place among all days since the first on which anything was used, with those on which nothing was: 1 for the one that cost most. Two that cost the same have the same. |
 | `yesterday` | Absent in the first week. |

@@ -30,20 +30,34 @@ public struct DashboardRemarks: Equatable, Sendable {
         let compared = try await daemon.compared(account: account)
         remarks = [
             compared?.yesterday.flatMap(Self.rank),
-            compared?.today.flatMap { Self.pace($0, day: PaceLadder.day(now, calendar)) },
+            compared?.today.flatMap { Self.pace($0, set: PaceLadder.set(now, calendar)) },
             Self.premium(today, week: week), Self.cache(today),
         ].compactMap(\.self)
     }
 
     /// Today, from the top two steps of 0.9's ladder: among the heaviest of one's days so far. And
     /// above the usual by the Today tile's measure too, which would otherwise say "on your usual
-    /// pace" beside it of a week whose days were all alike.
-    static func pace(_ today: UsageCompared.Today, day: String) -> Remark? {
+    /// pace" beside it of a week whose days were all alike. It says the share of days it is busier
+    /// than, where the engine compared with ten or more; 0.9's two phrases otherwise.
+    static func pace(_ today: UsageCompared.Today, set: PaceLadder.DaySet) -> Remark? {
         guard let percentile = today.percentile, PaceLadder.step(percentile) >= 3, today.ratio >= 1.3
         else { return nil }
-        return Remark(
-            text: percentile >= 0.95 ? "Heaviest pace in weeks" : "Heavier day than usual",
-            symbol: "speedometer", tint: .orange, help: PaceLadder.help(percentile, day: day))
+        let sheet = PaceLadder.help(percentile, set: set)
+        switch PaceLadder.Place(today, set: set) {
+        case let .busiest(days, set)?:
+            return Remark(
+                text: "Busiest of your last \(days) \(set.plural)", symbol: "speedometer", tint: .orange,
+                help: "Today's spend by this hour is above \(days) of your last \(days) \(set.plural).")
+        case let .busier(percent, set)?:
+            let above = SafeInt.value(percentile * Double(today.days), rounding: .toNearestOrAwayFromZero)
+            return Remark(
+                text: "Busier than \(percent)% of \(set.plural)", symbol: "speedometer", tint: .orange,
+                help: "Today's spend by this hour is above \(above) of your last \(today.days) \(set.plural).")
+        default:
+            return Remark(
+                text: percentile >= 0.95 ? "Heaviest pace in weeks" : "Heavier day than usual",
+                symbol: "speedometer", tint: .orange, help: sheet)
+        }
     }
 
     /// Yesterday, when it was among the three that cost most or in the top tenth.
@@ -102,29 +116,29 @@ public struct TodaysPace: Equatable, Sendable {
 
     public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now,
                 calendar: Calendar = .current) async throws {
-        let day = PaceLadder.day(now, calendar)
-        remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, on: day) }
+        let set = PaceLadder.set(now, calendar)
+        remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, set: set) }
     }
 
     /// Beside the usual spend by now, as 0.9 put it first; where nothing was spent yet, where
     /// today stands on 0.9's ladder.
-    private static func remark(_ today: UsageCompared.Today, on day: String) -> Remark? {
+    private static func remark(_ today: UsageCompared.Today, set: PaceLadder.DaySet) -> Remark? {
         guard today.ratio > 0 else {
             guard let percentile = today.percentile else { return nil }
             return Remark(
-                text: PaceLadder.words(step: PaceLadder.step(percentile), day: day), symbol: "waveform.path.ecg",
-                tint: .secondary, help: PaceLadder.help(percentile, day: day))
+                text: PaceLadder.words(step: PaceLadder.step(percentile), set: set), symbol: "waveform.path.ecg",
+                tint: .secondary, help: PaceLadder.help(percentile, set: set))
         }
         let isLess = today.ratio <= 0.7 && today.costUSD > 1
         guard today.ratio >= 1.3 || isLess else {
             return Remark(
-                text: "on your usual \(day) pace", symbol: "equal", tint: .secondary,
-                help: "Spend so far vs the median spend by this hour on your \(day)s")
+                text: "on your usual \(set.singular) pace", symbol: "equal", tint: .secondary,
+                help: "Spend so far vs the median spend by this hour on your \(set.plural)")
         }
         let times = String(format: today.ratio >= 10 ? "%.0f×" : "%.1f×", today.ratio)
         return Remark(
-            text: "\(times) usual \(day) spend", symbol: isLess ? "arrow.down.right" : "arrow.up.right",
+            text: "\(times) usual \(set.singular) spend", symbol: isLess ? "arrow.down.right" : "arrow.up.right",
             tint: isLess ? .green : today.ratio >= 3 ? .red : .orange,
-            help: "Dollars spent so far today vs the median spent by this hour on your \(day)s")
+            help: "Dollars spent so far today vs the median spent by this hour on your \(set.plural)")
     }
 }
