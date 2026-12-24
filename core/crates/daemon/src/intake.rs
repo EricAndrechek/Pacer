@@ -25,6 +25,7 @@ use pacer_api::{Moment, Telemetry};
 use pacer_ports::{Provider, PushSource, Secret};
 use serde::{Deserialize, Serialize};
 
+use crate::counted;
 use crate::door::{Door, Rules};
 use crate::http::{self, Line, Refused, Request, TOKEN};
 use crate::hub::Hub;
@@ -39,7 +40,7 @@ const FILE: &str = "telemetry.json";
 const HEADERS_FILE: &str = "pacer-headers.json";
 
 /// What OTLP calls the way in for logs. Claude Code's events are logs.
-const LOGS: &str = "/v1/logs";
+pub const LOGS: &str = "/v1/logs";
 
 /// The app's API has 7223 and OpenTelemetry's own collectors 4318.
 const FIRST_PORT: u16 = 7224;
@@ -258,7 +259,7 @@ impl Letters {
 
     fn serve(&self, line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
         let mut request = match http::read(line, hub.clock()) {
-            Ok(request) => request,
+            Ok(request) => counted::request(rules, request),
             Err(refused) => {
                 return refused
                     .reply()

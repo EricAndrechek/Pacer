@@ -11,15 +11,18 @@
 //!   is the heap copy they are read into, aligned so that no second copy is made. This crate
 //!   never opens a file, and nothing maps one: a mapping that is cut short or written in place
 //!   ends the process or changes what a `&[u8]` promised would not change.
-//! - [`tensor`] has the few operations a network is made of: a product of matrices, norms,
-//!   softmax, activations.
+//! - [`tensor`] has the few operations a network is made of: products of matrices, norms,
+//!   softmax, activations. The products are [`tensor::Kernels`], plain functions that a network
+//!   is given: ours, or faster ones that the program chooses for the machine.
 //! - [`timestral`] is the network, its scaler and the forecaster around it.
 //! - [`meter`] turns a limit's readings into the series the network reads, and its quantiles
 //!   into where the limit stands at any time to its reset.
 //! - [`pins`] says which weights are the ones that were measured, and under what licence.
 //!
-//! Single-threaded, with a fixed order of sums: one machine gives the same bits every time.
-//! Machines of another kind of processor may differ in the last bits.
+//! Single-threaded. Our kernels sum in a fixed order, so one machine gives the same bits every
+//! time; machines of another kind of processor may differ in the last bits, and the system's
+//! kernels (Accelerate) from one version of the system to the next. Nothing may depend on an
+//! answer's bits: what every kernel is held to is PyTorch's numbers.
 //!
 //! No window is named here: a limit is its length, and the shape of what the network reads
 //! is chosen from that ([`meter::Shape::of_window`]).

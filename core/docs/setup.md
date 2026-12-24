@@ -172,8 +172,8 @@ so does one whose folder has too long a path for a socket.
 
 Each part of the daemon (a thread with a name, as `errands` or `renew`) that panics ends all of it with
 101, and the service starts it again: a part that was only missing would mean no limits, prices or
-updates with all else looking well. A connection's thread is not one of them, as whoever asks must not
-be able to end the daemon. After 10 starts within 10 minutes systemd leaves it down
+updates with all else looking well. A thread that answers (`guest`) is not one of them, as whoever asks
+must not be able to end the daemon. After 10 starts within 10 minutes systemd leaves it down
 (`StartLimitBurst`). `pacer doctor` then says so, with the reason from the last run in the journal (of
 a panic only the place, as the rest can hold anything), and has `reset-failed` before the restart,
 without which systemd would say no. Commands need no service and go on.

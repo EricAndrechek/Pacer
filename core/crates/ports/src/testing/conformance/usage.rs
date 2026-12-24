@@ -481,3 +481,69 @@ pub fn folders_nobody_has_looked_at_are_listed(open: Open) {
         ]
     );
 }
+
+/// Each request once, as it is counted: the finished copy of one that was streamed, of the
+/// account it is known to be of, by when it was made, and in pages that end with a quarter hour.
+pub fn the_counted_requests_come_by_when_they_were_made(open: Open) {
+    let store = open();
+    let quarter = 15 * 60_000;
+    let mut streaming = generate::request(START + 1000, id("r1"), 2);
+    streaming.finished = false;
+    let finished = generate::request(START + 1000, id("r1"), 9);
+    let later = generate::request(START + quarter + 5, id("r2"), 4);
+    let mut nobodys = generate::request(START + 2 * quarter, id("r3"), 3);
+    nobodys.session = None;
+    apply(
+        &*store,
+        batch([
+            streaming.into(),
+            later.into(),
+            nobodys.into(),
+            Fact::from(generate::link(
+                START,
+                generate::account(0),
+                Some(generate::session(0)),
+            )),
+        ]),
+    );
+    apply(&*store, batch([finished.into()]));
+    let all = |time: std::ops::Range<UtcMs>, most| {
+        let page = ok(store.counted(time, most)).value;
+        let said = page.requests.iter().map(|one| {
+            let output = one.request.tokens.output;
+            (one.request.at.0 - START, output, one.account.clone())
+        });
+        (
+            said.collect::<Vec<_>>(),
+            page.more_from.map(|at| at.0 - START),
+        )
+    };
+    let acme = Some(generate::account(0));
+    let everything = UtcMs(START)..UtcMs(START + 3 * quarter);
+    assert_eq!(
+        all(everything.clone(), 10),
+        (
+            vec![
+                (1000, Some(9), acme.clone()),
+                (quarter + 5, Some(4), acme.clone()),
+                (2 * quarter, Some(3), None)
+            ],
+            None
+        )
+    );
+    // A page ends with a quarter hour, and the next begins with the one after.
+    assert_eq!(
+        all(everything.clone(), 1),
+        (vec![(1000, Some(9), acme.clone())], Some(quarter))
+    );
+    assert_eq!(
+        all(UtcMs(START + quarter)..everything.end, 1),
+        (vec![(quarter + 5, Some(4), acme)], Some(2 * quarter))
+    );
+    // Only what was made in the stretch asked for.
+    assert_eq!(
+        all(UtcMs(START + 1001)..UtcMs(START + quarter + 5), 10),
+        (vec![], None)
+    );
+    assert_eq!(all(UtcMs(START)..UtcMs(START), 10), (vec![], None));
+}

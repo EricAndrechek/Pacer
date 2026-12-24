@@ -164,7 +164,6 @@ pub fn word(left: Left) -> &'static str {
         Left::Unreadable => "unreadable",
         Left::OfDesktops => "desktop_transcripts",
         Left::Pace => "pace_alerts",
-        Left::Estimates => "estimate_alerts",
         Left::Muted => "muted_alerts",
     }
 }
@@ -196,7 +195,6 @@ fn not_set_up(set_up: &SetUp) -> Vec<String> {
                  CLAUDE_CONFIG_DIR names them"
             }
             Left::Pace => "left out: alerts that a limit will be full before it resets",
-            Left::Estimates => "left out: alerts by estimates between two readings",
             Left::Muted => "left out: alerts that were muted until a reset, and are not any more",
         };
         (names.len() as u64, why)

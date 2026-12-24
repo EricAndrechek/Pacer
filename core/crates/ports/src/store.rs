@@ -394,6 +394,13 @@ pub trait Views: Send + Sync {
         most: usize,
     ) -> StoreResult<Answer<Readings>>;
 
+    /// The requests that are counted and were made in this stretch of time, the oldest first:
+    /// each as [`pacer_domain::settle`] makes it of its copies, with the account it counts for
+    /// now. What a live estimate adds up, priced by whoever asks. A long stretch comes in pages
+    /// of about `most`, which never end within a quarter hour ([`pacer_domain::SLOT_MS`]), so
+    /// that pages that follow each other give what one read of all of them gives.
+    fn counted(&self, time: Range<UtcMs>, most: usize) -> StoreResult<Answer<CountedPage>>;
+
     /// Sessions that made a request the query matches, the latest first.
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
 
@@ -447,6 +454,22 @@ pub struct Readings {
     /// Where the next page begins, if there is one. Copies of one reading are of one minute,
     /// which a page never ends in the middle of.
     pub more_from: Option<UtcMs>,
+}
+
+/// A page of [`Views::counted`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CountedPage {
+    pub requests: Vec<CountedRequest>,
+    /// Where the next page begins, if there is one: the beginning of a quarter hour.
+    pub more_from: Option<UtcMs>,
+}
+
+/// A request that is counted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CountedRequest {
+    /// The account it counts for now: `None` where none is known.
+    pub account: Option<AccountId>,
+    pub request: Request,
 }
 
 /// A place in a store's order of changes. Means nothing to another store.

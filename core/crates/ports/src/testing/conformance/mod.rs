@@ -58,6 +58,7 @@ pub fn check(open: Open) {
         usage::a_total_never_adds_to_requests_it_covers,
         usage::a_total_is_what_its_kept_copy_says,
         usage::projects_that_are_one_make_one_list,
+        usage::the_counted_requests_come_by_when_they_were_made,
         screens::one_question_has_many_shapes,
         screens::projects_that_are_one_are_one_before_they_are_counted,
         screens::a_session_has_the_version_it_ended_with,
