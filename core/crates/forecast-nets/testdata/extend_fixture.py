@@ -38,7 +38,7 @@ sys.path.insert(0, str(ARENA))
 import pyarrow as pa  # noqa: E402
 from arena.snapshot.schema import TABLES  # noqa: E402
 from arena.types import Target  # noqa: E402
-from kit.fm.meter_model import MeterModel  # noqa: E402
+from kit.fm.meter_model import WINDOW_FOR, MeterModel  # noqa: E402
 
 MIN = 60_000
 HOUR = 60 * MIN
@@ -63,6 +63,11 @@ def arr(a):
     return [arr(x) for x in a] if a.ndim > 1 else [num(x) for x in a]
 
 
+def target_of(case):
+    """Which of the arena's meters a case is: its window is hours or days long."""
+    return Target.METER_5H if case["window_ms"] < 24 * HOUR else Target.METER_7D
+
+
 def frame(case):
     """The readings of a case as the arena's meter_readings table."""
     r = case["readings"]
@@ -73,7 +78,7 @@ def frame(case):
         "t_known": [r["known"][i] for i in keep],
         "t_known_src": ["observed"] * n,
         "account": ["a"] * n,
-        "window_kind": ["five_hour" if case["window_ms"] < 24 * HOUR else "seven_day"] * n,
+        "window_kind": [WINDOW_FOR[target_of(case)]] * n,
         "util_pct": [r["percent"][i] for i in keep],
         "resets_at": [r["resets"][i] for i in keep],
         "state": ["active" if r["active"][i] else "idle" for i in keep],
@@ -94,10 +99,10 @@ MODEL = MeterModel(SimpleNamespace(config=CONFIG, rng=np.random.default_rng(0)))
 
 
 def compute(case):
-    five = case["window_ms"] < 24 * HOUR
-    wk = "five_hour" if five else "seven_day"
+    target = target_of(case)
+    wk = WINDOW_FOR[target]
     grid = np.asarray(case["grid"], dtype=np.int64)
-    tr = SimpleNamespace(target=Target.METER_5H if five else Target.METER_7D, accounts=("a",),
+    tr = SimpleNamespace(target=target, accounts=("a",),
                          reset_at=int(case["resets"]), grid=grid, cap=None, n_paths=200)
     mq = MODEL.meter_quantiles(frame(case), int(case["now"]), tr, wk)
     lv = np.asarray(LEVELS)
