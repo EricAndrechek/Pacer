@@ -1,5 +1,5 @@
 use pacer_api::write;
-use pacer_domain::{AccountId, Fact, Request, SessionId, Switcher, WriterId, Zone};
+use pacer_domain::{AccountId, Fact, Request, SessionId, SourceId, Switcher, WriterId, Zone};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, DaysFrom, Views, WriterRole};
 
@@ -123,6 +123,15 @@ fn reading(account: &str, minutes: i64, percent: u32) -> Fact {
     fact
 }
 
+/// As Pacer's own question to the server has it: the level of its moment.
+fn polled(account: &str, minutes: i64, percent: u32) -> Fact {
+    let mut fact = testing::reading(account, NOW - minutes * 60_000, percent, NOW + HOUR);
+    if let Fact::Limit(reading) = &mut fact {
+        reading.source = SourceId::new("usage-endpoint");
+    }
+    fact
+}
+
 /// Of the week that ended so many weeks before the one that is open.
 fn of_old(account: &str, weeks: i64, percent: u32) -> Fact {
     let ends = NOW + HOUR - weeks * 168 * HOUR;
@@ -153,6 +162,10 @@ fn what_is_kept_is_never_wrong() {
         // Weeks that were over are heard of for the first time, the older one last.
         vec![of_old("acme", 1, 95)],
         vec![of_old("acme", 2, 60), reading("acme", 1, 40)],
+        // Some of a week is given back, a poll says so, and a session's answer from before
+        // comes late; then what is used since.
+        vec![polled("globex", 1, 30), reading("globex", 0, 69)],
+        vec![polled("globex", 0, 32)],
         // And somebody says more of one that was looked at.
         vec![testing::reading(
             "acme",
@@ -195,6 +208,9 @@ fn limits_are_looked_at_once_for_several_questions() {
     assert!(!Arc::ptr_eq(&limits(NOW + 1000), &limits(NOW)));
     world.store([reading("acme", 1, 25)]);
     assert_eq!(limits(NOW)[0].window.percent, 25.0);
+    // A poll's lower level is the level now: it is looked at again for it.
+    world.store([polled("acme", 0, 10)]);
+    assert_eq!(limits(NOW)[0].window.percent, 10.0);
 }
 
 /// Whose each session is, which every look at the limits reads in full, is read once for each

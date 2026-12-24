@@ -42,8 +42,8 @@ pub use ids::{
     WindowId, WriterId,
 };
 pub use limit::{
-    Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, LimitScope, WindowKind,
-    same_cycle, settle_limits,
+    ASKING_SOURCES, Amount, AtEnd, LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, LimitScope,
+    WindowKind, same_cycle, settle_limits,
 };
 pub use machine::{MachineObservation, StoreFile};
 pub use model_name::model_display_name;

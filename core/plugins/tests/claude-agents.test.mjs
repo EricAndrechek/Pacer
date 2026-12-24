@@ -525,6 +525,38 @@ test('no notice says paused once Pacer says there is room', async () => {
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
 })
 
+// Review of 2026-12-24: a look that failed was taken for room, and woke the agent at once.
+test('a look that fails ends no pause: only Pacer saying there is room does', async () => {
+  const it = await session()
+  assert.match(await it.tool(), /Stop here/)
+  const line = it.line
+  const slow = () => Object.assign(new Error('timeout'), { after: 5_000 })
+  // No answer, then a look that takes too long, and the one after it a minute later.
+  for (const [agentId, gate, wait] of [['a', 2, 10_000], ['b', slow(), 10_000], ['c', slow(), MINUTE]]) {
+    it.gate = gate
+    await it.pass(wait)
+    assert.match(await it.prompt('task-notification'), /so work is paused/)
+    assert.match(await it.tool({ agentId }), /Stop here/)
+  }
+  assert.deepEqual([it.said, it.line], [[], line])
+  assert.notEqual(it.child('wait'), undefined)
+  // The wait still ends it when there is room.
+  it.gate = 0
+  await it.room()
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // And a run keeps a request back through a look that fails.
+  const other = await run()
+  const first = await other.request()
+  other.gate = 3
+  await other.pass(10_000)
+  const second = await other.request({ agentId: 'b', index: 0 })
+  assert.deepEqual([first.isSent, second.isSent], [false, false])
+  other.gate = 0
+  await other.room()
+  assert.deepEqual([first.isSent, second.isSent], [true, true])
+})
+
 test('a subagent is not told to stop, nor its first request kept back, once there is room', async () => {
   const it = await session()
   assert.match(await it.tool(), /Stop here/)

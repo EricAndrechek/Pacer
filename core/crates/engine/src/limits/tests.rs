@@ -301,7 +301,7 @@ fn of_two_sessions_in_one_second_the_higher_level_counts() {
 #[test]
 fn a_limit_given_back_is_told_as_soon_as_a_poll_says_so() {
     let polled = |ago, percent| LimitReading {
-        source: SourceId::new("poll"),
+        source: SourceId::new("usage-endpoint"),
         session: None,
         low_by: None,
         ..of("one", week(ago, percent, ""))
@@ -324,11 +324,73 @@ fn a_limit_given_back_is_told_as_soon_as_a_poll_says_so() {
         heard(1, 50.0),
     ];
     assert_eq!(shown(&after), week(50.0));
+    // A session's answer to a request from before the poll says the level of then.
+    let late = [polled(5, 97.0), polled(2, 50.0), heard(1, 98.0)];
+    assert_eq!(shown(&late), week(50.0));
     // Without the poll, a session's lower answer may be one that took long, for ten minutes.
     assert_eq!(
         shown(&[polled(5, 97.0), heard(3, 98.0), heard(1, 50.0)]),
         week(98.0)
     );
+    // Nor is it one where its session is not named: what came with an answer is never a poll.
+    let unnamed = |ago, percent| LimitReading {
+        session: None,
+        ..heard(ago, percent)
+    };
+    assert_eq!(
+        shown(&[polled(5, 97.0), unnamed(3, 98.0), unnamed(1, 50.0)]),
+        week(98.0)
+    );
+}
+
+/// Believed in parts, each from where the one before stopped, the readings of a limit give
+/// what all of them at once do: whoever said them, polls or sessions, a point or two apart,
+/// late, with no date, of the next window; and over more than twenty minutes, so that the
+/// levels long before and the last fall that was asked for count.
+#[test]
+fn a_limit_believed_on_from_before_is_believed_as_all_at_once() {
+    // A small generator of its own: the same cases every time.
+    let mut seed: u64 = 0x5eed_1e55;
+    let mut next = |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    for _ in 0..400 {
+        let count = 1 + next(60);
+        let mut ago = 120;
+        let mut readings = vec![];
+        for _ in 0..count {
+            ago -= i64::try_from(next(4)).unwrap();
+            let percent = 40.0 + next(60) as f64;
+            let session = ["s1", "s2", "s3"][usize::try_from(next(3)).unwrap()];
+            let mut reading = of("one", week(ago, percent, session));
+            match next(6) {
+                0 | 1 => {
+                    reading.source = SourceId::new("usage-endpoint");
+                    (reading.session, reading.low_by) = (None, None);
+                }
+                2 => reading.undated = true,
+                3 => reading.resets = Some(UtcMs(NOON + 218 * HOUR)),
+                _ => {}
+            }
+            readings.push(reading);
+        }
+        let all: Vec<&LimitReading> = readings.iter().collect();
+        let whole = levels_after(&mut Believed::default(), &all);
+        let (mut belief, mut parts, mut from) = (Believed::default(), vec![], 0);
+        let mut cuts: Vec<usize> = (0..next(4)).map(|_| next(count + 1) as usize).collect();
+        cuts.push(all.len());
+        cuts.sort_unstable();
+        for cut in cuts {
+            for heard in heard_after(&mut belief, &all[from..cut]) {
+                heard.onto(&mut parts);
+            }
+            from = cut;
+        }
+        assert_eq!(parts, whole, "{readings:#?}");
+    }
 }
 
 #[test]

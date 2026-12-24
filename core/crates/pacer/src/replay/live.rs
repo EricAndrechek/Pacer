@@ -24,7 +24,7 @@ use std::rc::Rc;
 use pacer_domain::gate::{self, names_match, reach_ms};
 use pacer_domain::{AccountId, LimitReading, LimitScope, UtcMs, Zone, same_cycle};
 use pacer_engine::Rules;
-use pacer_engine::limits::levels_after;
+use pacer_engine::limits::levels;
 use pacer_forecast::now::{self, Basis, Frozen, Meters, Reading, Rule, Spent};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{Deriver, StoreResult, Views};
@@ -210,7 +210,7 @@ pub fn run(
         let refs: Vec<&LimitReading> = history.iter().collect();
         let group = groups.len();
         let mut end = UtcMs(0);
-        for level in levels_after(None, &refs) {
+        for level in levels(&refs) {
             let told = refs.iter().rfind(|it| it.at == level.at).copied();
             let name = told.map_or("", |it| it.source.as_str());
             let source = match sources.iter().position(|it| it == name) {

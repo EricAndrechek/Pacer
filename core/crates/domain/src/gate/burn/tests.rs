@@ -121,3 +121,51 @@ fn a_limit_given_back_burns_on_as_fast() {
     ]);
     assert_eq!(burn(&other, NOW, 5 * HOUR_MS).half_hour, Some(40.0));
 }
+
+/// The review's probe: a week rising 36 points an hour, a poll says 97.4 and then 50, a session's
+/// answer from before says 98 half a minute later, and sessions say 50.6 and on. The late
+/// answer is no climb: the burn stays near the real slope for the half hour after.
+#[test]
+fn a_late_answer_between_two_falls_is_no_climb() {
+    let week = 7 * 24 * HOUR_MS;
+    let resets = Some(UtcMs(NOW.0 + 5 * 24 * HOUR_MS));
+    let fell = NOW.0 - 30 * MINUTE_MS;
+    let at = |seconds: i64| UtcMs(fell + seconds * SECOND_MS);
+    let level = |seconds: i64, percent: f64| Reading {
+        at: at(seconds),
+        percent,
+        resets,
+    };
+    // Every minute for the half hour before, up to 97.4.
+    let mut told: Vec<Reading> = (1..=40)
+        .rev()
+        .map(|ago| level(-60 * ago, 97.4 - 0.6 * (ago - 1) as f64))
+        .collect();
+    told.push(level(0, 50.0));
+    told.push(level(30, 98.0));
+    told.extend((1..=30).map(|minute| level(60 * minute, 50.0 + 0.6 * minute as f64)));
+    for minute in 1..=30 {
+        let now = at(60 * minute);
+        let seen = &told[..told.partition_point(|it| it.at <= now)];
+        let burn = burn(seen, now, week).half_hour.expect("a burn");
+        assert!((30.0..=42.0).contains(&burn), "{minute} min after: {burn}");
+    }
+    // And with what the gate believes of what was said: the late answer is left out.
+    let said = told.iter().enumerate().map(|(nth, reading)| {
+        // Before the fall and the fall: polls; the rest: sessions.
+        let asked = reading.at <= at(0);
+        crate::gate::Told {
+            who: nth % 2,
+            reading: *reading,
+            undated: false,
+            asked,
+            by_at_most: if asked { 1.0 } else { 2.0 },
+        }
+    });
+    let believed = crate::gate::believe(said, week);
+    assert!(!believed.iter().any(|it| it.at == at(30)));
+    let now = at(60 * 15);
+    let seen = &believed[..believed.partition_point(|it| it.at <= now)];
+    let burn = burn(seen, now, week).half_hour.expect("a burn");
+    assert!((30.0..=42.0).contains(&burn), "{burn}");
+}

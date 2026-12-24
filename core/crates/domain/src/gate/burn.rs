@@ -1,5 +1,6 @@
 //! How fast a limit fills, from its readings (B1 to B4).
 
+use super::told::LONGEST_ANSWER_MS;
 use super::{MINUTE_MS, SECOND_MS};
 use crate::{UtcMs, same_cycle};
 
@@ -79,38 +80,84 @@ fn unbroken(readings: &[Reading]) -> &[Reading] {
 /// before is moved up to the reading after the fall and down by what fell, so that the stretch
 /// in which it fell is left out: what was used in it is not known, and the step is no rate,
 /// never one below nothing.
+///
+/// What rose after a fall within the time an answer can take, and fell again, was an answer
+/// from before it that came late ([`without_late`]): only what fell in all is given back.
 fn this_cycle(readings: &[Reading], length_ms: i64) -> Vec<Reading> {
-    let Some(newest) = readings.last() else {
-        return vec![];
-    };
-    let mut cycle = newest.resets;
+    let readings = without_late(&readings[cycle_start(readings, length_ms)..]);
     // Given back since, and the stretches it was given back in.
     let (mut back, mut left_out) = (0.0, 0);
-    let mut kept = vec![*newest];
-    for pair in readings.windows(2).rev() {
+    let mut kept = readings.clone();
+    for (nth, pair) in readings.windows(2).enumerate().rev() {
         let (earlier, later) = (pair[0], pair[1]);
-        if let Some(resets) = earlier.resets {
-            let over = resets <= newest.at;
-            if over || cycle.is_some_and(|cycle| !same_cycle(Some(resets), cycle, length_ms)) {
-                break;
-            }
-            cycle = cycle.or(Some(resets));
-        }
         if earlier.percent > later.percent {
-            let ends = earlier.resets.zip(later.resets);
-            if !ends.is_some_and(|(earlier, later)| same_cycle(Some(earlier), later, length_ms)) {
-                break;
-            }
             back += earlier.percent - later.percent;
             left_out += later.at.0 - earlier.at.0;
         }
-        kept.push(Reading {
+        kept[nth] = Reading {
             at: UtcMs(earlier.at.0 + left_out),
             percent: earlier.percent - back,
             ..earlier
-        });
+        };
     }
-    kept.reverse();
+    kept
+}
+
+/// Where the readings of the window that is open now begin.
+fn cycle_start(readings: &[Reading], length_ms: i64) -> usize {
+    let Some(newest) = readings.last() else {
+        return 0;
+    };
+    let mut cycle = newest.resets;
+    for later in (1..readings.len()).rev() {
+        let earlier = readings[later - 1];
+        if let Some(resets) = earlier.resets {
+            let over = resets <= newest.at;
+            if over || cycle.is_some_and(|cycle| !same_cycle(Some(resets), cycle, length_ms)) {
+                return later;
+            }
+            cycle = cycle.or(Some(resets));
+        }
+        if earlier.percent > readings[later].percent {
+            let ends = earlier.resets.zip(readings[later].resets);
+            if !ends.is_some_and(|(earlier, later)| same_cycle(Some(earlier), later, length_ms)) {
+                return later;
+            }
+        }
+    }
+    0
+}
+
+/// Of the readings of one window, without what rose after a fall and fell again, where the
+/// highest of it came within [`LONGEST_ANSWER_MS`] of the fall: so soon after it, that was an
+/// answer to a request made before it. So a fall, a late answer as high as before and the
+/// fall again are one fall, of what fell in all, and never a climb.
+fn without_late(readings: &[Reading]) -> Vec<Reading> {
+    let mut kept: Vec<Reading> = Vec::with_capacity(readings.len());
+    // Where the last fall ended.
+    let mut low: Option<usize> = None;
+    for reading in readings {
+        let Some(last) = kept.last().copied() else {
+            kept.push(*reading);
+            continue;
+        };
+        if reading.percent < last.percent {
+            let is_late = low.is_some_and(|low| last.at.0 - kept[low].at.0 < LONGEST_ANSWER_MS);
+            if let Some(low) = low.filter(|_| is_late) {
+                kept.truncate(low + 1);
+            }
+            // A fall from where the one before ended, if it is one.
+            let fell = kept
+                .last()
+                .is_some_and(|last| reading.percent < last.percent);
+            kept.push(*reading);
+            if fell {
+                low = Some(kept.len() - 1);
+            }
+            continue;
+        }
+        kept.push(*reading);
+    }
     kept
 }
 

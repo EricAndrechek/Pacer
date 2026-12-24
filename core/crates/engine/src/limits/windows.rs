@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::gate::{Counts, Reading, Told, Window, believe, burn, names_match};
+use pacer_domain::gate::{self, Belief, Counts, Reading, Told, Window, burn, names_match};
 use pacer_domain::{
     Amount, LimitReading, LimitScope, ProviderId, SourceId, UtcMs, WindowKind, same_cycle,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Whose, is_same_moment, length, limit, teller};
+use super::logins::{Limit, Teller, Whose, is_same_moment, length, limit, teller};
 use super::name_of;
 use super::owners::Owners;
 
@@ -291,12 +291,27 @@ fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -
 
 /// Of one limit, the oldest reading first: the levels to go by.
 pub fn levels(history: &[&LimitReading]) -> Vec<Reading> {
-    levels_after(None, history)
+    levels_after(&mut Believed::default(), history)
 }
 
-/// [`levels`] of the readings that came after `before`, the level that was gone by last: what
-/// is believed of each depends on the one before it. Without it.
-pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<Reading> {
+/// What [`levels_after`] goes on from: what was believed of a limit's readings so far.
+pub type Believed = Belief<Teller>;
+
+/// [`levels`] of the readings that came after those `belief` heard, which it has heard too
+/// then: what is believed of each depends on those before it, so one that goes on from where
+/// another stopped believes what one of all of them would. A level that was raised is in place
+/// of the one before, and where that was believed before these, it is the first, with the date
+/// of that one ([`Believed`]).
+pub fn levels_after(belief: &mut Believed, history: &[&LimitReading]) -> Vec<Reading> {
+    let mut levels = vec![];
+    for heard in heard_after(belief, history) {
+        heard.onto(&mut levels);
+    }
+    levels
+}
+
+/// What `belief` makes of each of the readings that came after those it heard.
+pub fn heard_after(belief: &mut Believed, history: &[&LimitReading]) -> Vec<gate::Believed> {
     let Some(newest) = history.last() else {
         return vec![];
     };
@@ -311,25 +326,17 @@ pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<R
             reading: level,
             undated: reading.undated,
             asked: reading.is_asked(),
+            by_at_most: reading.by_at_most(),
         })
     });
     if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
-        return told.map(|told| told.reading).collect();
+        return told
+            .map(|told| gate::Believed::Level(told.reading))
+            .collect();
     }
-    let by_at_most = points(newest.step) + points(newest.low_by);
-    let carried = before.map(|reading| Told {
-        who: teller(newest),
-        reading,
-        undated: false,
-        asked: false,
-    });
-    let is_carried = carried.is_some();
-    // The first is always taken: there is nothing yet that it could be lower than.
-    let mut believed = believe(carried.into_iter().chain(told), length(newest), by_at_most);
-    if is_carried && !believed.is_empty() {
-        believed.remove(0);
-    }
-    believed
+    let length_ms = length(newest);
+    told.filter_map(|told| belief.hear(told, length_ms))
+        .collect()
 }
 
 fn points(fraction: Option<f64>) -> f64 {

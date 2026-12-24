@@ -11,23 +11,24 @@
 
 use std::cmp::Ordering;
 
-use pacer_domain::gate::{AGREES_MS, FAR_UNDER, PAST_ANSWERS_MS};
+use pacer_domain::gate::{FAR_UNDER, PAST_ANSWERS_MS, is_from_before_fall};
 use pacer_domain::{LimitReading, UtcMs, WindowKind, same_cycle};
 
 use crate::MINUTE_MS;
 
-/// Lower than the level by at most this, a reading only arrived late: a session's answer
-/// has the level from when its request was made. Two whole percents: the step that they are
-/// said in, and the one by which they are said low.
-const NOISE: f64 = 2.0;
+/// Lower than the level by no more than its own [`LimitReading::by_at_most`], a reading says
+/// the same level, as the gate has it: a session's answer has the level from when its request
+/// was made, and is said in whole percents and a point low; the server's own answer is a point.
+///
 /// Lower by more, for this long, it fell: the limit was given back before its time, and the
 /// moment of its reset stayed where it was. A request that took long explains less. And of a
 /// later window, for this long, that window began before this one was due to end: one reading
 /// that says so may be a stray.
 ///
 /// A fall is sure at once where the gate believes it at once (`pacer_domain::gate::believe`):
-/// somebody asked for the reading, a session says what was asked for lately, or no answer that
-/// came late can be that low.
+/// somebody asked for the reading, or no answer that came late can be that low. And after one
+/// that was asked for, a session that says about as much as before it is an answer from before
+/// it, as there.
 const SURE_MS: i64 = 10 * MINUTE_MS;
 /// Readings of a window further apart than this leave a stretch that nobody read: what it
 /// rose by in it is known after it, not when. 0.9's `ReadingCoverage.maxGap`: six polls at
@@ -45,6 +46,8 @@ struct Said {
     undated: bool,
     /// Somebody asked for it: the level of its moment ([`LimitReading::is_asked`]).
     asked: bool,
+    /// By how many points it can be under the level and say the same.
+    noise: f64,
     /// How long its window is, if it said.
     length: Option<i64>,
     percent: f64,
@@ -64,6 +67,7 @@ impl Said {
             resets: reading.resets.map(|resets| resets.0),
             undated: reading.undated,
             asked: reading.is_asked(),
+            noise: reading.by_at_most(),
             length: reading.length_ms.filter(|length| *length > 0),
             percent: fraction * 100.0,
             refusing: reading.refusing == Some(true),
@@ -82,6 +86,7 @@ impl Said {
             .then_with(|| self.percent.total_cmp(&other.percent))
             .then_with(|| self.refusing.cmp(&other.refusing))
             .then_with(|| self.asked.cmp(&other.asked))
+            .then_with(|| self.noise.total_cmp(&other.noise))
     }
 }
 
@@ -95,6 +100,8 @@ struct Point {
     undated: bool,
     /// Somebody asked for it.
     asked: bool,
+    /// By how many points it can be under the level and say the same.
+    noise: f64,
     /// How long its window is, as the newest reading by then that said so had it.
     length_ms: i64,
     /// It says the limit is reached: all of it used, or requests refused.
@@ -470,16 +477,16 @@ impl Window {
     }
 
     /// Whether `percent`, said at `at`, is under the level of [`PAST_ANSWERS_MS`] before, and
-    /// under every level since, by more than an answer that came late can be. Not where that
-    /// level is not known, or where the window began since.
-    fn is_past_answers(&self, at: i64, percent: f64) -> bool {
+    /// under every level since, by more than an answer that came late can be: more than `noise`
+    /// and [`FAR_UNDER`]. Not where that level is not known, or where the window began since.
+    fn is_past_answers(&self, at: i64, percent: f64, noise: f64) -> bool {
         let since = at - PAST_ANSWERS_MS;
         let Some(then) = self.level(since) else {
             return false;
         };
         let later = self.levels.iter().filter(|(when, _)| *when > since);
         let lowest = later.map(|(_, level)| *level).fold(then, f64::min);
-        percent < lowest - NOISE - FAR_UNDER
+        percent < lowest - noise - FAR_UNDER
     }
 
     /// The stretches nobody read, the oldest first: see [`UNREAD_MS`].
@@ -536,6 +543,7 @@ impl Reader {
             resets: said.resets,
             undated: said.undated,
             asked: said.asked,
+            noise: said.noise,
             length_ms,
             full: said.percent >= FULL || said.refusing,
         };
@@ -595,8 +603,8 @@ struct Open {
     /// Of a later window since then: when that one resets, as the first of them said, and the
     /// highest they said.
     later: Option<(i64, i64, f64)>,
-    /// The last that was asked for of it: when, and how full.
-    asked: Option<(i64, f64)>,
+    /// The last fall that was asked for: when, and the level before it.
+    asked_fall: Option<(i64, f64)>,
     /// It is reached, and did not fall since.
     full: bool,
 }
@@ -617,7 +625,7 @@ impl Open {
             },
             lower: None,
             later: None,
-            asked: None,
+            asked_fall: None,
             full: false,
         };
         open.reached(at, point.full || percent >= FULL);
@@ -629,6 +637,13 @@ impl Open {
             self.window.unread.push((self.window.heard, point.at));
         }
         self.window.heard = point.at;
+        // Of a request from before the last fall that was asked for, and so not of the window now.
+        let is_from_before = self.asked_fall.is_some_and(|(fell, from)| {
+            is_from_before_fall(fell, from, point.at, point.percent, point.noise)
+        });
+        if !point.asked && is_from_before {
+            return;
+        }
         let level = self.window.last();
         // From whenever: it can only show that more was used than anyone knew.
         if point.undated {
@@ -640,13 +655,7 @@ impl Open {
         }
         // Of this window again: whatever said that the next one began was a stray.
         self.later = None;
-        let agrees = self.asked.is_some_and(|(at, percent)| {
-            (0..=AGREES_MS).contains(&(point.at - at)) && (percent - point.percent).abs() <= NOISE
-        });
-        if point.asked {
-            self.asked = Some((point.at, point.percent));
-        }
-        if point.percent >= level - NOISE {
+        if point.percent >= level - point.noise {
             self.lower = None;
             if point.percent > level {
                 self.set(point.at, point.percent);
@@ -659,9 +668,15 @@ impl Open {
             None => (point.at, point.percent),
         };
         self.lower = Some((since, highest));
-        let at_once = point.asked || agrees || self.window.is_past_answers(point.at, point.percent);
+        let is_far = self
+            .window
+            .is_past_answers(point.at, point.percent, point.noise);
+        let at_once = point.asked || is_far;
         if at_once || point.at - since >= SURE_MS {
             let to = if at_once { point.percent } else { highest };
+            if point.asked {
+                self.asked_fall = Some((point.at, level));
+            }
             self.set(point.at, to);
             self.window.fell = Some(point.at);
             self.lower = None;

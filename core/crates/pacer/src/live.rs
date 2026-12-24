@@ -29,9 +29,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pacer_domain::gate::{self, names_match};
+use pacer_domain::gate::names_match;
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs};
-use pacer_engine::limits::levels_after;
+use pacer_engine::limits::{Believed, levels_after};
 use pacer_forecast::now::{self, Down, HORIZON_MS, Live as Estimate, Meters, Reading};
 use pacer_platform_native::process::{Stopwatch, make_way_on_this_thread};
 use pacer_ports::{Clock, CountedPage, Deriver, Kind, LiveAsk, LiveNow, Readings, StoreResult};
@@ -135,6 +135,9 @@ struct Fresh {
     meters: Meters<Key>,
     at: UtcMs,
 }
+
+/// What was believed of each limit's readings so far, to believe the next ones by.
+type Beliefs = BTreeMap<Key, Believed>;
 
 /// What `/v1/changes` was told of an estimate.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -367,6 +370,8 @@ fn said(estimate: &Estimate, ask: &LiveAsk, fed: UtcMs) -> Option<LiveNow> {
 /// The meters, settled to an hour before the store was read, and what they are of.
 struct Settled {
     meters: Meters<Key>,
+    /// Of the readings that the meters took.
+    beliefs: Beliefs,
     until: UtcMs,
     asked: BTreeMap<Key, Asked>,
 }
@@ -550,6 +555,7 @@ fn catch_up(
             let from = UtcMs(now.0 - HORIZON_MS - DAY_MS);
             Settled {
                 meters,
+                beliefs: Beliefs::new(),
                 until: from,
                 asked: asked.clone(),
             }
@@ -563,14 +569,15 @@ fn catch_up(
         }
         let to = UtcMs((settled.until.0 + DAY_MS).min(until.0));
         let from = settled.until;
-        feed(shared, &mut settled.meters, asked, from..to, &[])?;
+        let taken = (&mut settled.meters, &mut settled.beliefs);
+        feed(shared, taken, asked, from..to, &[])?;
         settled.meters.advance(to);
         settled.until = to;
     }
-    let mut fresh = settled.meters.clone();
+    let (mut fresh, mut beliefs) = (settled.meters.clone(), settled.beliefs.clone());
     feed(
         shared,
-        &mut fresh,
+        (&mut fresh, &mut beliefs),
         asked,
         settled.until..UtcMs(now.0 + 1),
         said_again,
@@ -600,7 +607,7 @@ struct Read {
 /// since, which no store has.
 fn feed(
     shared: &Shared,
-    meters: &mut Meters<Key>,
+    (meters, beliefs): (&mut Meters<Key>, &mut Beliefs),
     asked: &BTreeMap<Key, Asked>,
     time: Range<UtcMs>,
     said_again: &[LimitReading],
@@ -633,16 +640,12 @@ fn feed(
         history.extend(again.cloned());
         history.sort_by_key(|it| it.at);
         let refs: Vec<&LimitReading> = history.iter().collect();
-        // Believed after what the meters believed last, as all of it in one go would be: else
-        // the first reading of each part is taken as it is, and a low one of a source that
-        // reads under another drops the level and makes a rise that never was.
-        let before = meters.last_read(keys[place].0);
-        let before = before.map(|(at, percent, resets)| gate::Reading {
-            at,
-            percent,
-            resets,
-        });
-        for level in levels_after(before, &refs) {
+        // Believed on from what was believed of the readings before, as all of it in one go
+        // would be: else the first reading of each part is taken as it is, a low one of a
+        // source that reads under another drops the level and makes a rise that never was, and
+        // a fall that a poll told minutes before is not known to the late answers after it.
+        let belief = beliefs.entry(keys[place].0.clone()).or_default();
+        for level in levels_after(belief, &refs) {
             let told = refs.iter().rfind(|it| it.at == level.at);
             reads.push(Read {
                 at: level.at,

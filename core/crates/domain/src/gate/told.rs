@@ -7,10 +7,7 @@ use super::{MINUTE_MS, Reading};
 use crate::{UtcMs, same_cycle};
 
 /// A request is told of when its answer is there, with the level from when it was made.
-const LONGEST_ANSWER_MS: i64 = 10 * MINUTE_MS;
-/// What was asked for this recently is the level now, as far as a session agrees with it: the
-/// longest that something which asks lets a limit go unread (`SLOWEST_READ`).
-pub const AGREES_MS: i64 = 5 * MINUTE_MS;
+pub const LONGEST_ANSWER_MS: i64 = 10 * MINUTE_MS;
 /// No answer comes later than this: twice the longest.
 pub const PAST_ANSWERS_MS: i64 = 2 * LONGEST_ANSWER_MS;
 /// No answer that came late is this many points under every level since [`PAST_ANSWERS_MS`]
@@ -30,19 +27,49 @@ pub struct Told<T> {
     /// whoever asked. Else a session's answer carried it, with the level from when its request
     /// was made.
     pub asked: bool,
+    /// By how many points it can be under the level and say the same
+    /// ([`crate::LimitReading::by_at_most`]): each reading by its own source's.
+    pub by_at_most: f64,
+}
+
+/// Whether what a session says, `percent` at `at`, is an answer that came late after a fall that
+/// was asked for at `fell`, from the level `from`: so soon after it, a level that high is one
+/// from before it. The gate and the forecasts' windows both go by this.
+pub fn is_from_before_fall(fell: i64, from: f64, at: i64, percent: f64, by_at_most: f64) -> bool {
+    (0..LONGEST_ANSWER_MS).contains(&(at - fell)) && percent >= from - by_at_most
+}
+
+/// What a reading made of what is believed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Believed {
+    /// A level of its own.
+    Level(Reading),
+    /// The last level is higher than was known, and keeps its date: one without a date said so.
+    Raised(Reading),
+}
+
+impl Believed {
+    /// Onto the levels believed so far: one that was raised takes the place of the last, and
+    /// is added where that was believed in a run before.
+    pub fn onto(self, levels: &mut Vec<Reading>) {
+        match (self, levels.last_mut()) {
+            (Self::Raised(level), Some(last)) => *last = level,
+            (Self::Level(level) | Self::Raised(level), _) => levels.push(level),
+        }
+    }
 }
 
 /// Of `told`, oldest first, the readings to go by.
 ///
-/// Within a cycle use does not fall. So one that is a little lower, by no more than
+/// Within a cycle use does not fall. So one that is a little lower, by no more than its
 /// `by_at_most`, says that the limit was looked at and did not move: it arrives before
 /// the session's own answer was counted. One that is lower by more is a fall: the plan
 /// became a larger one, or the provider gave all or some of the limit back early. It is
 /// believed at once:
 ///
-/// - when it was asked for, as it is the level of its moment;
-/// - when a session says what was asked for in the last [`AGREES_MS`], by no more than
-///   `by_at_most` either way: two who say it are not one answer that came late;
+/// - when it was asked for, as it is the level of its moment. For as long as a request can
+///   take after that, a session that says about as much as before the fall (by no more than
+///   its `by_at_most` less) tells what it was told before it, and is left out;
 /// - when it is under every level since [`PAST_ANSWERS_MS`] before by more than `by_at_most`
 ///   and [`FAR_UNDER`]: no request is that old, and the level of its start was no lower.
 ///
@@ -54,27 +81,101 @@ pub struct Told<T> {
 /// can only show that more is used than anyone knew: not when it is lower, and not when
 /// its session said the same before. Nor does it say when the limit was looked at, so a
 /// level that had a date keeps it.
-pub fn believe<T: Ord>(
-    told: impl IntoIterator<Item = Told<T>>,
-    length_ms: i64,
-    by_at_most: f64,
-) -> Vec<Reading> {
-    let mut believed: Vec<Reading> = vec![];
-    let mut is_dated = false; // the last of them
-    let mut last: BTreeMap<T, (f64, Option<UtcMs>)> = BTreeMap::new();
-    // The last that was asked for, as it was said.
-    let mut asked_last: Option<Reading> = None;
+pub fn believe<T: Ord>(told: impl IntoIterator<Item = Told<T>>, length_ms: i64) -> Vec<Reading> {
+    let mut belief = Belief::default();
+    let mut believed = vec![];
     for told in told {
+        if let Some(heard) = belief.hear(told, length_ms) {
+            heard.onto(&mut believed);
+        }
+    }
+    believed
+}
+
+/// What [`believe`] knows of what it heard, to go on from: one that goes on with the next
+/// readings believes of them what one run of all of them would.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Belief<T> {
+    /// The levels believed since [`PAST_ANSWERS_MS`] before the last of them, and the one
+    /// before those: the last is the level now.
+    levels: Vec<Reading>,
+    /// Whether the last of them has a date.
+    is_dated: bool,
+    /// What each said last.
+    last: BTreeMap<T, (f64, Option<UtcMs>)>,
+    /// When those of windows long over were last left out of `last`.
+    swept: i64,
+    /// The last fall that was asked for: when it was said, the level before it, and when its
+    /// window resets.
+    fell: Option<(UtcMs, f64, UtcMs)>,
+    /// Forgets nothing, to show that what is forgotten is never needed.
+    #[cfg(test)]
+    keeps_all: bool,
+}
+
+impl<T> Default for Belief<T> {
+    fn default() -> Self {
+        Self {
+            levels: vec![],
+            is_dated: false,
+            last: BTreeMap::new(),
+            swept: i64::MIN,
+            fell: None,
+            #[cfg(test)]
+            keeps_all: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<T> Belief<T> {
+    fn keeping_all() -> Self {
+        Self {
+            keeps_all: true,
+            ..Self::default()
+        }
+    }
+
+    fn forgets(&self) -> bool {
+        !self.keeps_all
+    }
+}
+
+#[cfg(not(test))]
+impl<T> Belief<T> {
+    fn forgets(&self) -> bool {
+        true
+    }
+}
+
+impl<T: Ord> Belief<T> {
+    /// The level believed last.
+    pub fn level(&self) -> Option<Reading> {
+        self.levels.last().copied()
+    }
+
+    /// Hears the next of what was told, in a window `length_ms` long: what it believes of it,
+    /// if anything. See [`believe`].
+    pub fn hear(&mut self, told: Told<T>, length_ms: i64) -> Option<Believed> {
         let Told {
             who,
             mut reading,
             undated,
             asked,
+            by_at_most,
         } = told;
-        let before = last.insert(who, (reading.percent, reading.resets));
+        self.sweep(reading.at, length_ms);
+        let before = self.last.insert(who, (reading.percent, reading.resets));
         let has_ended = reading.resets.is_some_and(|resets| resets <= reading.at);
-        let heard = reading;
-        if undated && let Some(level) = believed.last_mut() {
+        let is_asked = asked && !undated;
+        let is_from_before = self.fell.is_some_and(|(fell, from, resets)| {
+            let is_its = same_cycle(reading.resets, resets, length_ms);
+            is_its && is_from_before_fall(fell.0, from, reading.at.0, reading.percent, by_at_most)
+        });
+        if !is_asked && is_from_before {
+            return None;
+        }
+        if undated && let Some(level) = self.levels.last_mut() {
             let cycle = level.resets;
             let is_open = cycle.map_or(level.at.0 + length_ms, |at| at.0) > reading.at.0;
             let same = cycle.is_none_or(|cycle| same_cycle(reading.resets, cycle, length_ms));
@@ -88,21 +189,17 @@ pub fn believe<T: Ord>(
             });
             let is_old = is_before || has_ended || repeats;
             if is_open && (is_old || reading.percent <= level.percent) {
-                continue;
+                return None;
             }
-            if is_open && same && is_dated {
+            if is_open && same && self.is_dated {
                 level.percent = reading.percent;
-                continue;
+                return Some(Believed::Raised(*level));
             }
-        }
-        let is_asked = asked && !undated;
-        if is_asked {
-            asked_last = Some(heard);
         }
         // Only while the window is open that was read last. After its end anything goes.
-        let open = believed.last().and_then(|level| {
+        let open = self.levels.last().and_then(|level| {
             let resets = level.resets.filter(|resets| *resets > reading.at)?;
-            Some((level, resets))
+            Some((*level, resets))
         });
         if let Some((level, resets)) = open {
             let same = same_cycle(reading.resets, resets, length_ms);
@@ -114,23 +211,41 @@ pub fn believe<T: Ord>(
                 let is_lower = !is_next && (!same || lower_by > 0.0);
                 let is_late = reading.at.0 - level.at.0 < LONGEST_ANSWER_MS;
                 let fell = || {
-                    let agrees = asked_last.is_some_and(|it| {
-                        let is_recent = (0..=AGREES_MS).contains(&(reading.at.0 - it.at.0));
-                        let is_its = same_cycle(it.resets, resets, length_ms);
-                        is_recent && is_its && (it.percent - reading.percent).abs() <= by_at_most
-                    });
                     let far = by_at_most + FAR_UNDER;
-                    is_asked || agrees || is_past_answers(&believed, &reading, length_ms, far)
+                    is_asked || is_past_answers(&self.levels, &reading, length_ms, far)
                 };
                 if has_ended || is_lower && is_late && !(same && !undated && fell()) {
-                    continue;
+                    return None;
+                }
+                if is_asked && same && lower_by > 0.0 {
+                    self.fell = Some((reading.at, level.percent, resets));
                 }
             }
         }
-        believed.push(reading);
-        is_dated = !undated;
+        self.levels.push(reading);
+        self.is_dated = !undated;
+        // What a reading after this one can be compared with.
+        let since = reading.at.0 - PAST_ANSWERS_MS;
+        let first = self.levels.partition_point(|level| level.at.0 <= since);
+        if self.forgets() {
+            self.levels.drain(..first.saturating_sub(1));
+        }
+        Some(Believed::Level(reading))
     }
-    believed
+
+    /// Leaves out what each said last of a window that ended at least as long ago as it is
+    /// long, once in that time: what one of them says again is of a window over, whatever it
+    /// said before.
+    fn sweep(&mut self, at: UtcMs, length_ms: i64) {
+        if at.0.saturating_sub(self.swept) < length_ms || !self.forgets() {
+            return;
+        }
+        self.swept = at.0;
+        let is_kept = |resets: &Option<UtcMs>| {
+            resets.is_none_or(|resets| resets.0.saturating_add(length_ms) > at.0)
+        };
+        self.last.retain(|_, (_, resets)| is_kept(resets));
+    }
 }
 
 /// Whether `reading` is under the level of [`PAST_ANSWERS_MS`] before it, and under every level
@@ -169,14 +284,17 @@ mod tests {
                 percent: *percent,
                 resets: (*resets > 0).then_some(UtcMs(resets * MINUTE_MS)),
             };
+            let asked = who.ends_with('!');
             Told {
                 who: who.trim_end_matches(['?', '!']),
                 reading,
                 undated: who.ends_with('?'),
-                asked: who.ends_with('!'),
+                asked,
+                // As the server's own answer has it, and a session's, which reads a point low.
+                by_at_most: if asked { 1.0 } else { 2.0 },
             }
         });
-        let believed = believe(told, 5 * HOUR_MS, 2.0).into_iter();
+        let believed = believe(told, 5 * HOUR_MS).into_iter();
         believed
             .map(|reading| (reading.at.0 / MINUTE_MS, reading.percent))
             .collect()
@@ -334,8 +452,9 @@ mod tests {
             },
             undated: false,
             asked: who.ends_with('!'),
+            by_at_most: if who.ends_with('!') { 1.0 } else { 2.0 },
         });
-        let believed = believe(told, 7 * 24 * HOUR_MS, 2.0).into_iter();
+        let believed = believe(told, 7 * 24 * HOUR_MS).into_iter();
         let time = |at: UtcMs| {
             let seconds = (at.0 - DAY) / 1000;
             format!(
@@ -421,8 +540,8 @@ mod tests {
             ("b", 4, 51.0, 200),
         ]);
         assert_eq!(told, [(1, 98.0), (3, 50.0), (4, 50.0), (4, 51.0)]);
-        // A long request tells the level from before it: higher is believed. The next who
-        // says what was asked for puts it back.
+        // A long request tells the level from before it, as much as before the fall: that is
+        // left out for as long as a request can take, and what sessions say after it is kept.
         let late = by(&[
             ("a", 1, 98.0, 200),
             ("s!", 3, 50.0, 200),
@@ -430,10 +549,104 @@ mod tests {
             ("a", 5, 50.0, 200),
             ("b", 6, 51.0, 200),
         ]);
-        assert_eq!(
-            late,
-            [(1, 98.0), (3, 50.0), (4, 98.0), (5, 50.0), (6, 51.0)]
-        );
+        assert_eq!(late, [(1, 98.0), (3, 50.0), (5, 50.0), (6, 51.0)]);
+        // Also a point or two under it, which a session can read; not what is less than that.
+        let under = by(&[
+            ("a", 1, 98.0, 200),
+            ("s!", 3, 50.0, 200),
+            ("b", 4, 96.0, 200),
+            ("c", 4, 60.0, 200),
+        ]);
+        assert_eq!(under, [(1, 98.0), (3, 50.0), (4, 60.0)]);
+        // Once no request can have been made before the fall, it is what it says.
+        let after = by(&[
+            ("a", 1, 98.0, 200),
+            ("s!", 3, 50.0, 200),
+            ("b", 13, 98.0, 200),
+        ]);
+        assert_eq!(after, [(1, 98.0), (3, 50.0), (13, 98.0)]);
+        // Nor does it hold the next cycle back, or what was asked for.
+        let next = by(&[
+            ("a", 1, 98.0, 200),
+            ("s!", 3, 50.0, 200),
+            ("b", 4, 9.0, 500),
+        ]);
+        assert_eq!(next, [(1, 98.0), (3, 50.0), (4, 9.0)]);
+        let asked = by(&[
+            ("a", 1, 98.0, 200),
+            ("s!", 3, 50.0, 200),
+            ("t!", 4, 97.0, 200),
+        ]);
+        assert_eq!(asked, [(1, 98.0), (3, 50.0), (4, 97.0)]);
+    }
+
+    /// A session's late answer after the sessions that said the new level: what it says was the
+    /// level when its request was made, which is not lower than the level now.
+    #[test]
+    fn a_late_answer_does_not_take_back_what_sessions_said_since() {
+        let told = by(&[
+            ("a", -1, 98.0, 200),
+            ("s!", 0, 50.0, 200),
+            ("b", 1, 51.5, 200),
+            ("b", 2, 53.0, 200),
+            ("b", 3, 54.5, 200),
+            ("b", 4, 56.0, 200),
+            // Its request was made at minute 0.
+            ("c", 4, 50.0, 200),
+        ]);
+        assert_eq!(told.last(), Some(&(4, 56.0)));
+        // Without a fall before.
+        let told = by(&[
+            ("s!", 0, 50.0, 200),
+            ("b", 1, 51.5, 200),
+            ("b", 4, 56.0, 200),
+            ("c", 4, 50.0, 200),
+        ]);
+        assert_eq!(told.last(), Some(&(4, 56.0)));
+    }
+
+    /// What a belief leaves out as it goes, the levels of long before and what each session
+    /// said of windows long over, changes nothing of what it believes.
+    #[test]
+    fn what_a_belief_forgets_is_never_needed() {
+        use proptest::prelude::*;
+        let told = (0..60_u8, 0..5_u8, 0..3_u8, 0..4_u8, 0..40_i64);
+        let told = proptest::collection::vec(told, 1..120);
+        let mut runner = proptest::test_runner::TestRunner::default();
+        runner
+            .run(&told, |told| {
+                let mut at = 0;
+                let told: Vec<Told<u8>> = told
+                    .iter()
+                    .map(|(percent, who, how, cycle, after)| {
+                        at += after * 30_000;
+                        let asked = *how == 1;
+                        Told {
+                            who: *who,
+                            reading: Reading {
+                                at: UtcMs(at),
+                                percent: f64::from(*percent) * 1.7,
+                                // Mostly one window, now and then the next one, or none.
+                                resets: match cycle {
+                                    0 | 1 => Some(UtcMs(2 * HOUR_MS)),
+                                    2 => Some(UtcMs(4 * HOUR_MS)),
+                                    _ => None,
+                                },
+                            },
+                            undated: *how == 2,
+                            asked,
+                            by_at_most: if asked { 1.0 } else { 2.0 },
+                        }
+                    })
+                    .collect();
+                let (mut forgets, mut keeps) = (Belief::default(), Belief::keeping_all());
+                for one in told {
+                    let heard = forgets.hear(one, 2 * HOUR_MS);
+                    prop_assert_eq!(heard, keeps.hear(one, 2 * HOUR_MS));
+                }
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

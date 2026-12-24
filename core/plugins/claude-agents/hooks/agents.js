@@ -11,7 +11,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ask, begins } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -103,8 +103,9 @@ async function pauseOf($, model, isFresh = false) {
 }
 
 /**
- * `pause`, if it is in force and Pacer still says so, as Pacer says it now. Else nothing: what
- * Pacer says now is room, and the pause is over.
+ * `pause`, if it is in force and Pacer still says so, as Pacer says it now. Else nothing: Pacer
+ * says now that there is room, and the pause is over. A look that fails says nothing of the
+ * limit: the pause holds, and the wait that watches it ends it, as `lost` if Pacer stays silent.
  */
 async function stillOn($, pause) {
   if (pause?.state !== 'on') return undefined
@@ -113,7 +114,8 @@ async function stillOn($, pause) {
   pause.looking ??= ask($, pause.model).finally(() => void (pause.looking = undefined))
   const said = await pause.looking
   if (pause.state !== 'on') return undefined
-  if (!said) return void settle($, pause, 'over')
+  if (said === ROOM) return void settle($, pause, 'over')
+  if (!said) return pause
   // Full again, by this limit or another. The work was stopped when it was.
   Object.assign(pause, { ...said, since: pause.since })
   show($)
@@ -122,7 +124,7 @@ async function stillOn($, pause) {
 
 async function newPause($, model) {
   const said = await ask($, model)
-  if (!said || inForce(model)) return inForce(model)
+  if (!said || said === ROOM || inForce(model)) return inForce(model)
   // The limit of the login that Pacer knows. People start anew on another one when theirs is
   // full, and would wait for the old one. One request says which it is.
   if (said.isNew && !hasBegun) return void looks.delete(model)
@@ -186,8 +188,9 @@ async function outcome($, pause) {
     }
     await until($, pause, ['sleep', `${Math.ceil(Math.random() * SPREAD_S)}`], 2 * SPREAD_S * 1000)
     if (pause.state !== 'on') return pause.state
+    // The wait said there is room: a look that fails now takes nothing back of that.
     const said = await ask($, pause.model)
-    if (!said) return 'over'
+    if (!said || said === ROOM) return 'over'
     // Filled again, by this limit or another. The work was stopped when it was.
     Object.assign(pause, { ...said, since: pause.since })
     show($)
