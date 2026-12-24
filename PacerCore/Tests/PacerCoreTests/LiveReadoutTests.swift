@@ -12,9 +12,9 @@ struct LiveReadoutTests {
     static let readAt = now.addingTimeInterval(-180)
 
     static func live(_ percent: Double, isEstimate: Bool = true, until: TimeInterval? = 57 * 60,
-                     low: Double? = nil, high: Double? = nil) -> LiveEstimate? {
+                     low: Double? = nil, high: Double? = nil, asOf: TimeInterval? = nil) -> LiveEstimate? {
         LiveEstimate(percent: percent, isEstimate: isEstimate, until: until.map(now.addingTimeInterval),
-                     low: low, high: high)
+                     low: low, high: high, asOf: asOf.map(now.addingTimeInterval))
     }
 
     static func readout(_ reading: Double, _ live: LiveEstimate?, resetsIn: TimeInterval? = 3600,
@@ -105,6 +105,23 @@ struct LiveReadoutTests {
         #expect(Self.readout(97, Self.live(1.3)).restarted)
         // At the limit before the reset is not at the limit after it.
         #expect(Self.readout(100, Self.live(2.0), resetsIn: -60).isEstimate)
+        // Made after the reset, an estimate over the old reading is the new window's too.
+        let after = Self.readout(1, Self.live(1.3, asOf: -60), resetsIn: -600)
+        #expect(after.isEstimate && after.restarted && after.text == "1.3%")
+    }
+
+    /// Read at 97% twenty minutes before the reset and estimated a little over it, then nothing:
+    /// past the reset that is the old window's number, not the new one's (the review of
+    /// 2026-12-23). An engine from before it said so until an hour after the reading.
+    @Test func anEstimateMadeBeforeTheResetIsNotShownAfterIt() {
+        let before = Self.live(97.4, until: 3600, asOf: -1200)
+        let shown = Self.readout(97, before, resetsIn: -600)
+        #expect(!shown.isEstimate && !shown.restarted)
+        #expect(shown.text == "97%")
+        // Nor where the source does not say when it was made.
+        #expect(!Self.readout(97, Self.live(97.4, until: 3600), resetsIn: -600).isEstimate)
+        // Before the reset it is shown.
+        #expect(Self.readout(97, before, resetsIn: 600).text == "97.4%")
     }
 
     // MARK: - The menu's bars

@@ -138,7 +138,8 @@ import Testing
         let items = snapshot.limits.items
         #expect(items[0].usedPercentage == 42)
         #expect(items[0].live == LiveEstimate(
-            percent: 42.6, isEstimate: true, until: Self.at("2026-10-15T20:57:00Z"), low: 42, high: 44))
+            percent: 42.6, isEstimate: true, until: Self.at("2026-10-15T20:57:00Z"), low: 42, high: 44,
+            asOf: Self.at("2026-10-15T20:00:00Z")))
         #expect(items[1].live == nil)
         let row = items[0].fuelRow(now: Self.at("2026-10-15T20:00:00Z"))
         #expect(row.filled == 42 && row.estimate == 42.6)
