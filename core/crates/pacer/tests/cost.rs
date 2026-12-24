@@ -1262,7 +1262,7 @@ fn what_agents_at_work_cost() {
 const LIVE: &str = "live";
 
 /// The routes whose answers ask for the live estimates.
-const LIVE_ASKERS: [&str; 3] = ["/v1/limits", "/v1/snapshot", "/v1/metrics"];
+const LIVE_ASKERS: [&str; 2] = ["/v1/limits", "/v1/snapshot"];
 
 /// What the thread of the live estimates did since the byte `from` of the counts, once it did
 /// nothing more for a second and a half.
