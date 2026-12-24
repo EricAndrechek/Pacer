@@ -310,6 +310,7 @@ pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<R
             who: teller(reading),
             reading: level,
             undated: reading.undated,
+            asked: reading.is_asked(),
         })
     });
     if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
@@ -320,6 +321,7 @@ pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<R
         who: teller(newest),
         reading,
         undated: false,
+        asked: false,
     });
     let is_carried = carried.is_some();
     // The first is always taken: there is nothing yet that it could be lower than.

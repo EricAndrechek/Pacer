@@ -230,6 +230,15 @@ suite fails on any difference.
   more. Then it is of the one account whose windows reset when its do, or of a login that nobody
   named (`""`, then `unnamed2`). Two are one only if the longest window that either told of
   agrees. `engine/src/limits/logins.rs`.
+- **A limit given back** (no vector) A session passes on the level its request was answered with,
+  and a request can take ten minutes, so a lower level from a session is believed only once it
+  stays lower for that long. A poll (Pacer's, a switcher's or the Desktop app's) says the level of
+  its moment: lower is believed at once, and then a session's that says the same, within the
+  rounding of both. So is a session's that is lower than every level of the twenty minutes before
+  by more than that rounding and 3 points: on the owner's Mac no answer that came late was more
+  than a point under (1,030 of 4,025 session readings, 2026-12-20 to 24). On 2026-12-24 half of a
+  week was given back and the gate paused ten minutes past the poll that said so.
+  `domain/src/gate/told.rs`.
 - **A level without a date** (no vector) An old Claude Code does not say how old the limits are
   that it draws again. Such a level can raise what is known, never lower it or end a pause. If it
   is of another login than the session's, both are judged (W2).

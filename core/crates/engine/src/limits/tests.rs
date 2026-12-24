@@ -296,6 +296,41 @@ fn of_two_sessions_in_one_second_the_higher_level_counts() {
     }
 }
 
+/// 2026-12-24: half of a week was given back. A poll said so two minutes ago, and the sessions
+/// that answer since say what was asked before it, and then the same as the poll.
+#[test]
+fn a_limit_given_back_is_told_as_soon_as_a_poll_says_so() {
+    let polled = |ago, percent| LimitReading {
+        source: SourceId::new("poll"),
+        session: None,
+        low_by: None,
+        ..of("one", week(ago, percent, ""))
+    };
+    let heard = |ago, percent| of("one", week(ago, percent, "s1"));
+    let shown = |told: &[LimitReading]| {
+        let world = World::new(told.iter().cloned().map(Fact::from));
+        world.levels()
+    };
+    let week = |percent: f64| [format!("one w {percent}")];
+    assert_eq!(shown(&[polled(5, 97.0), heard(3, 98.0)]), week(98.0));
+    assert_eq!(
+        shown(&[polled(5, 97.0), heard(3, 98.0), polled(2, 50.0)]),
+        week(50.0)
+    );
+    let after = [
+        polled(5, 97.0),
+        heard(3, 98.0),
+        polled(2, 50.0),
+        heard(1, 50.0),
+    ];
+    assert_eq!(shown(&after), week(50.0));
+    // Without the poll, a session's lower answer may be one that took long, for ten minutes.
+    assert_eq!(
+        shown(&[polled(5, 97.0), heard(3, 98.0), heard(1, 50.0)]),
+        week(98.0)
+    );
+}
+
 #[test]
 fn a_switcher_takes_the_sessions_along() {
     let world = World::new([

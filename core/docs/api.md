@@ -141,7 +141,8 @@ They are the windows that `pacer report` judges, from one function (`windows::re
 endpoint. Here several sessions tell, at different times, so:
 
 - The level is the one to believe (`gate::believe`): an answer that came late, or a session that
-  says again what it was told an hour ago, does not lower it. A refusal without a number is 100.
+  says again what it was told an hour ago, does not lower it; a poll that says it is lower does,
+  at once ([the gate](gate.md), "A limit given back"). A refusal without a number is 100.
 - A session that does not say whose its limits are counts for the account whose windows reset
   at the same moments.
 - A window is left out once it ended and what reported it names others since, or when it ended

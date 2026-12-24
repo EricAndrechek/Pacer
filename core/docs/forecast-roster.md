@@ -38,8 +38,9 @@ Where the core reads a window differently from 0.9:
   closer to 0.9. `diurnal-rate` learns from the same polls, each counted as the minutes of
   0.9's it stands for. And a reading up to two points under the level is taken as late here
   and left out; 0.9 fit it.
-- **After a fall.** A limit given back early starts again where the fall was believed, ten
-  minutes after the first lower reading, with no zero before it; 0.9 started at the last
+- **After a fall.** A limit given back early starts again where the fall was believed (at
+  once from a poll or far enough under, else ten minutes after the first lower reading: [the
+  gate](gate.md), "A limit given back"), with no zero before it; 0.9 started at the last
   reading before the fall, at zero.
 - **`diurnal-rate`** learns its shape from every reading of the windows over before the
   moment, as 0.9 did, and its prior (how often the account used anything at each hour) only

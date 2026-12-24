@@ -231,6 +231,15 @@ impl LimitReading {
         Some((self.provider.clone(), session, self.at))
     }
 
+    /// Somebody asked the provider for it: Pacer, an account switcher or another app, with a
+    /// login's token. So it is the level as it was at `at`. What a session's answer carried
+    /// ([`Self::session`]) is the level from when its request was made, which can be minutes
+    /// earlier ([`crate::gate::believe`]). Every source that hands on what came with an answer
+    /// names its session.
+    pub fn is_asked(&self) -> bool {
+        self.session.is_none() && !self.undated
+    }
+
     /// See [`crate::Request::writers`].
     pub fn writers(&self) -> impl Iterator<Item = &WriterId> {
         std::iter::once(&self.writer).chain(&self.other_writers)
