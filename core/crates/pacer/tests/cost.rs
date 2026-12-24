@@ -1036,11 +1036,13 @@ impl Engine {
 }
 
 /// What `/v1/limits` costs when it works the limits out anew, as it does when no other route
-/// has within a second (`LimitsReuse`): 417 statements and 21,179 steps, where 168 and
-/// 6,578 when they were still kept (the store's windows are 10% through at every hour, `shaped`).
+/// has within a second (`LimitsReuse`): 456 statements and 15,951 steps on 2026-12-24 (36
+/// limits, of which each costs a dozen statements: its history of the last hour, its cycles,
+/// its texts), where 168 and 6,578 when they were still kept. The store's windows are 10%
+/// through at every hour (`shaped`), so neither depends on the time of day.
 const LIMITS_WORKED_OUT: Budget = Budget {
-    statements: 440,
-    steps: 22_500,
+    statements: 470,
+    steps: 17_000,
 };
 
 /// What the routes that are asked most may cost the first time, in this order, and asked again
@@ -1104,40 +1106,71 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
 ];
 
-/// Whether an answer is worked out anew when asked: the limits' window slides, so the daemon
-/// reuses them for `AS_THEY_WERE_MS` (1000 ms, `keep.rs`) only, and the accounts and the
-/// snapshot ask the same limits (`answers/accounts.rs`, `answers.rs`), so the three share one
-/// reuse that began when whichever of them last found it lapsed. Usage is kept by what was
-/// written, not by the time.
+/// Whether the limits were worked out anew for an ask. The limits slide with the clock, so the
+/// daemon reuses them for `AS_THEY_WERE_MS` (1000 ms, `keep.rs`) only, and `/v1/accounts`,
+/// `/v1/limits` and `/v1/snapshot` ask the same ones (`answers/accounts.rs`, `answers.rs`),
+/// so the three share one reuse that began when whichever of them last found it lapsed. Usage
+/// is kept by what was written, not by the time.
+///
+/// What the daemon did is read from its statements, not guessed from the test's clock: on a
+/// loaded runner the guess was wrong the other way twice (2026-12-24, Core (macOS)), the
+/// daemon having kept what the test took to have lapsed, and then worked them out where the
+/// test took them to be kept. The clock only says what must have happened where it is clear.
 struct LimitsReuse {
     /// When the ask that last worked the limits out began.
     worked_out: Option<Instant>,
 }
 
+/// What the limits do for an ask, as far as the clock says.
+#[derive(Debug, PartialEq)]
+enum Reuse {
+    Kept,
+    /// Whatever it did, the clock cannot say it was wrong: the daemon reads its own.
+    Either,
+}
+
 impl LimitsReuse {
-    /// How long before the end of its reuse an ask is still taken to be inside it: the daemon
-    /// reads its clock a little after the test did.
-    const MARGIN: Duration = Duration::from_millis(250);
+    /// What only working the limits out asks, once for each window of each of them (the
+    /// cycles that each reading belongs to). A kept answer, and the newest reading of each
+    /// limit that `/v1/snapshot` reads again, do not.
+    const WORKED_OUT_BY: &'static str = "max(at) FROM reading WHERE resets";
+    /// The daemon reads its clock a little after the test did, and a long ask reads it later
+    /// still: only an ask that begins within a quarter of a second of the limits being worked
+    /// out is told to have found them kept.
+    const MARGIN: Duration = Duration::from_millis(750);
     const REUSED_FOR: Duration = Duration::from_millis(1000);
 
     fn uses(path: &str) -> bool {
         matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
     }
 
-    /// An ask of `path` beginning now: how long since the limits were worked out, when it is
-    /// still inside the reuse, and otherwise it works them out and starts the reuse anew.
-    fn ask(&mut self, path: &str) -> Option<Duration> {
+    /// What an ask beginning now must find, by the clock.
+    fn expected(&self) -> Reuse {
+        match self.worked_out.map(|then| then.elapsed()) {
+            None => Reuse::Either,
+            Some(since) if since + Self::MARGIN < Self::REUSED_FOR => Reuse::Kept,
+            Some(_) => Reuse::Either,
+        }
+    }
+
+    /// An ask of `path` that began at `began`, and what it cost: whether it worked the limits
+    /// out, after checking that it did what the clock says it must.
+    fn saw(&mut self, path: &str, expected: &Reuse, began: Instant, counts: &Counts) -> bool {
         if !Self::uses(path) {
-            return None;
+            return false;
         }
-        let now = Instant::now();
-        match self.worked_out {
-            Some(then) if now - then + Self::MARGIN < Self::REUSED_FOR => Some(now - then),
-            _ => {
-                self.worked_out = Some(now);
-                None
-            }
+        let worked_out = counts
+            .each
+            .keys()
+            .any(|sql| sql.contains(Self::WORKED_OUT_BY));
+        assert!(
+            !(worked_out && *expected == Reuse::Kept),
+            "{path}: worked the limits out anew within their reuse"
+        );
+        if worked_out {
+            self.worked_out = Some(began);
         }
+        worked_out
     }
 }
 
@@ -1147,15 +1180,17 @@ fn what_an_answer_costs() {
     within("/: statements", engine.ask("/").statements, 0, String::new);
     // Each route is asked again right after its own first ask, so that what is kept is asked
     // within milliseconds and not after the other routes, which on a loaded runner took more
-    // than a second (2026-12-24, Core (macOS)). Where what is kept has lapsed by the time of
-    // an ask, the ask is judged as a first one and not failed on the reuse budget.
+    // than a second (2026-12-24, Core (macOS)). An ask in which the limits were worked out is
+    // judged by what that costs, and one in which they were kept by what is kept.
     let mut limits = LimitsReuse { worked_out: None };
     for (path, first, again) in ASKED {
-        let first = match (limits.ask(path), path) {
-            (None, "/v1/limits") => LIMITS_WORKED_OUT,
+        let expected = limits.expected();
+        let began = Instant::now();
+        let counts = engine.ask(path);
+        let first = match (limits.saw(path, &expected, began, &counts), path) {
+            (true, "/v1/limits") => LIMITS_WORKED_OUT,
             _ => first,
         };
-        let counts = engine.ask(path);
         // Nothing counted: the threads that answer have another name now than `GUEST`.
         assert!(counts.statements > 0, "{path}: nothing counted");
         let why = || counts.dearest(4);
@@ -1172,22 +1207,17 @@ fn what_an_answer_costs() {
             why,
         );
 
-        let inside = limits.ask(path);
-        let (budget, time) = if LimitsReuse::uses(path) && inside.is_none() {
-            println!("cost: {path}, again: past its reuse, judged as a first ask");
+        let expected = limits.expected();
+        let began = Instant::now();
+        let counts = engine.ask(path);
+        let worked_out = limits.saw(path, &expected, began, &counts);
+        let (budget, time) = if worked_out {
+            println!("cost: {path}, again: the limits were worked out anew, judged as a first ask");
             (first, "first")
         } else {
-            if let Some(since) = inside {
-                println!(
-                    "cost: {path}, again: {} ms after the limits were worked out",
-                    since.as_millis()
-                );
-            } else {
-                println!("cost: {path}, again: kept by what was written, not by the time");
-            }
+            println!("cost: {path}, again: kept, by the time or by what was written");
             (again, "again")
         };
-        let counts = engine.ask(path);
         let why = || counts.dearest(4);
         within(
             &format!("{path}, {time}: statements"),
