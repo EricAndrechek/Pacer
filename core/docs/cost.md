@@ -223,7 +223,10 @@ stored, and nearly nothing that is stored is one. Until 2026-12-24 every write h
 so a widgets' file that came first after one read all 33,336 (233,000 steps, five times the
 budget). Over a copy of a real store, fed what real sessions sent in 15 minutes (285 messages of the
 plugin, and their transcripts), the daemon read its 1,551 links 160 times in the last 13 (1.6 ms
-each, 14 times for the widgets' file), and now reads them 7 times.
+each, 14 times for the widgets' file), and now reads them 7 times. Nor is it the 90 days before
+today again after a look at a folder that found it as it was, as nearly every look does (each
+folder is looked at once a day, and whenever a session begins in it): until then the next file read
+them all, 8,768 statements and 443,770 steps.
 
 ### A cold read (Linux, with `strace`)
 

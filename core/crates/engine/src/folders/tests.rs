@@ -25,7 +25,8 @@ fn a_folder_is_looked_at_once_a_day_while_it_is_there_and_once_when_it_is_gone()
         request("r1", NOON, "model-a", "/w/acme"),
         request("r2", NOON, "model-a", "/w/gone"),
     ]]);
-    assert_eq!(machine.catch_up().folders_left, 0);
+    let fresh = machine.catch_up();
+    assert_eq!((fresh.folders_left, fresh.news.looked), (0, 2));
     assert_eq!(machine.disk.looked_at(), ["/w/acme", "/w/gone"]);
     assert_eq!(stored(&machine, "/w/acme"), 1);
     assert_eq!(stored(&machine, "/w/gone"), 1);
@@ -34,10 +35,10 @@ fn a_folder_is_looked_at_once_a_day_while_it_is_there_and_once_when_it_is_gone()
     machine.catch_up();
     assert_eq!(machine.disk.looked_at(), [""; 0]);
 
-    // A day later, and found as it was: nothing to store, and nothing to do until
-    // another day has passed.
+    // A day later, and found as it was: nothing to store, no news of its project, and nothing
+    // to do until another day has passed.
     machine.later(HOUR);
-    machine.catch_up();
+    assert_eq!(machine.catch_up().news.looked, 0);
     assert_eq!(machine.disk.looked_at(), ["/w/acme"]);
     assert_eq!(stored(&machine, "/w/acme"), 1);
     machine.catch_up();
@@ -48,7 +49,7 @@ fn a_folder_is_looked_at_once_a_day_while_it_is_there_and_once_when_it_is_gone()
         .disk
         .put("/w/acme", Some("git@git.example:acme/web.git"));
     machine.later(24 * HOUR);
-    machine.catch_up();
+    assert_eq!(machine.catch_up().news.looked, 1);
     assert_eq!(machine.disk.looked_at(), ["/w/acme"]);
     assert_eq!(stored(&machine, "/w/acme"), 2);
 }

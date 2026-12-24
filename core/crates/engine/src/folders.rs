@@ -158,13 +158,16 @@ impl Engine<'_> {
             std::cmp::Reverse((is_due(known), newest))
         });
         let due = folders.iter().filter(|known| is_due(known)).count();
-        let done = if due == 0 {
-            0
+        let (done, found) = if due == 0 {
+            (0, 0)
         } else {
             progress(Progress::Looking { folders: due });
             self.look_at(ledger, agent, &mut folders[..due], now, most)?
         };
-        news.looked += done;
+        // Only what a look found out can give a project another name. Nearly every look finds
+        // its folder as it was (each is looked at once a day, and whenever a session begins in
+        // it), and told as news that had the widgets' file read its 90 days again.
+        news.looked += found;
 
         let left = due - done;
         if left == 0 {
@@ -210,8 +213,8 @@ impl Engine<'_> {
             .collect())
     }
 
-    /// Several looks at a time. Returns how many folders were looked at, and leaves
-    /// in each what is known of it now.
+    /// Several looks at a time. Returns how many folders were looked at and how many of them
+    /// were found otherwise than before, and leaves in each what is known of it now.
     fn look_at(
         &self,
         ledger: &mut dyn Ledger,
@@ -219,7 +222,7 @@ impl Engine<'_> {
         due: &mut [Known],
         now: i64,
         most: Duration,
-    ) -> StoreResult<usize> {
+    ) -> StoreResult<(usize, usize)> {
         let until = now.saturating_add(i64::try_from(most.as_millis()).unwrap_or(i64::MAX));
         let names: Vec<_> = due.iter().map(|known| known.folder.clone()).collect();
         let turn = AtomicUsize::new(0);
@@ -246,13 +249,14 @@ impl Engine<'_> {
             }
             drop(send);
 
-            let mut done = 0;
+            let (mut done, mut news) = (0, 0);
             let mut batch = Batch::default();
             for (index, at, found) in receive {
                 done += 1;
                 let known = &mut due[index];
                 match found.filter(|look| is_news(known.last.as_ref(), look)) {
                     Some(look) => {
+                        news += 1;
                         batch.facts.push(look.clone().into());
                         known.last = Some(look);
                     }
@@ -266,7 +270,7 @@ impl Engine<'_> {
                 }
             }
             ledger.apply(batch, self.rules)?;
-            Ok(done)
+            Ok((done, news))
         })
     }
 }
