@@ -91,7 +91,15 @@ enum OffscreenRenderer {
     static func hold(_ view: some View, width: CGFloat, for seconds: Double) async {
         let hosting = NSHostingView(rootView: AnyView(view.frame(width: width)))
         let window = mount(hosting, size: hosting.fittingSize, scheme: .dark)
-        await settle(seconds: seconds)
+        // As large as it is once its cards have their answers, as in `snapshot`: at the size of
+        // the page before them, most of what is drawn would be cut off and cost nothing.
+        let loading = min(seconds / 4, 5)
+        await settle(seconds: loading)
+        hosting.layoutSubtreeIfNeeded()
+        let loaded = NSSize(width: hosting.frame.width, height: ceil(hosting.fittingSize.height))
+        window.setContentSize(loaded)
+        hosting.frame = NSRect(origin: .zero, size: loaded)
+        await settle(seconds: seconds - loading)
         unmount(window)
     }
 

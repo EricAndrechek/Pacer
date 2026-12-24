@@ -110,6 +110,27 @@ final class LastAnswers {
     }
 }
 
+/// How often each `.reads` call was handed an answer that was another one, which is when its view
+/// is drawn again. For measuring (`make render-live HOLD=…` prints the most frequent); nothing in
+/// the app goes by it.
+@MainActor
+public final class ReadsDrawn {
+    public static let shared = ReadsDrawn()
+
+    private var counts: [String: Int] = [:]
+
+    func count(_ place: LastAnswers.Place) {
+        // The file's name is enough to find it by.
+        counts["\(place.file.split(separator: "/").last ?? ""):\(place.line)", default: 0] += 1
+    }
+
+    /// By the place of the call, as "PaceChartCard.swift:66", the most frequent first, and all are forgotten.
+    public func take() -> [(place: String, times: Int)] {
+        defer { counts = [:] }
+        return counts.map { (place: $0.key, times: $0.value) }.sorted { ($1.times, $0.place) < ($0.times, $1.place) }
+    }
+}
+
 private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable>: ViewModifier {
     @Binding var answer: Answer<Value>
     let topics: Set<Topic>
@@ -156,7 +177,10 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
             await reading.run { result in
                 switch result {
                 case .success(let value):
-                    if answer.value != value { answer.value = value }
+                    if answer.value != value {
+                        answer.value = value
+                        ReadsDrawn.shared.count(place)
+                    }
                     LastAnswers.shared.keep(value, at: place, for: key)
                     if answer.isOfAnother { answer.isOfAnother = false }
                     if answer.trouble != nil { answer.trouble = nil }

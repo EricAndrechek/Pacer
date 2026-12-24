@@ -94,7 +94,7 @@ private struct LimitSourceChip: View {
 }
 
 /// The three cards about today. One question for all of them, so that they add up to the same.
-private struct TodayCards: View {
+struct TodayCards: View {
     let account: String?
     let onToday: () -> Void
     @State private var today = Answer<TodaysParts>()
@@ -127,7 +127,7 @@ private struct TodayCards: View {
 }
 
 /// The three cards about the days before.
-private struct LastDaysCards: View {
+struct LastDaysCards: View {
     let account: String?
     let onDay: (String) -> Void
     @State private var last = Answer<LastDays>()
