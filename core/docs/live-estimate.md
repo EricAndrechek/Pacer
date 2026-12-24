@@ -136,9 +136,10 @@ from it as from any other.
 
 Until 2026-12-24 every reading took the estimate off the screens: each showed the whole reading,
 and the estimate again with the next request, seconds later. A limit in use is read with every
-answer of every session, so that was ten times a minute for each of the two limits of the account
-that 32 sessions worked on, and the number that was drawn went back each time and then forward
-again.
+answer of every session, so with some thirty sessions at work a screen went between the two six
+times a minute for each limit of their account (nine to ten, looked at twice a second), showed an
+estimate a quarter to a half of the time, and the number that it drew went back each time and
+then forward again. Now it goes between them when the estimate starts, and no more.
 
 Now an estimate goes on across a reading, where one stood when the reading came, something was
 spent here in the hour before it, and the reading is of the same window (or of the one that the
@@ -296,9 +297,9 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   a reading for the range), and the ring; and its fitted hours, at most 1,680 of them in 70 days,
   some 170 bytes each, which every copy of the meters shares. The thread keeps up to five copies
   beside the one that answers (below): each is the 10 kB and a pointer for every hour. With ten
-  limits that is under 3 MB, and the daemon held less than before there were copies to go on from
-  (29 MB against 36 MB after five minutes under 32 sessions), as the copy that answers no longer
-  has hours of its own.
+  limits that is under 3 MB, and the daemon holds what it did before there were copies to go on
+  from (a footprint of 52 MB against 53 MB five minutes into ten under some thirty sessions, and
+  44 MB against 42 MB at their end), as the copy that answers no longer has hours of its own.
 - **Years of history are never walked.** At start, the last 70 days are read once on a thread of
   their own, like the forecasts' history; until then there is no estimate. On the replayed store
   that is 335,819 readings and 1,082,363 requests of all accounts; a Python prototype replayed all
@@ -319,10 +320,10 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   the next and none older than 9 days. The meters that answer are a copy of the newest that
   still holds, taken on to now. Nearly everything is stored of the last minutes, so a change
   reads the requests and readings of 5 to 6 minutes; something stored of 20 minutes ago reads an
-  hour; of 3 hours ago, some hours, and not the 70 days. Before 2026-12-24 there was one such
-  copy, of an hour ago, and every change read the requests of 60 to 75 minutes again: 27 s of a
-  core in ten minutes under 32 sessions, two thirds of all that the daemon did, against under a
-  second now, after the first read.
+  hour; of 3 hours ago, the hours since the copy before it, and not the 70 days. Before
+  2026-12-24 there was one such copy, of an hour ago, and every change read the requests of 60 to
+  75 minutes again: after the first read, 15 s of a core in nine minutes under some thirty
+  sessions, most of what the daemon did, against 1 s now.
 - **What a session says again goes to the copy that answers, and to none that is kept.** Nobody
   stores a reading that says the same as the one before, so it can be gone, or no longer the
   newest, the next time: a kept copy that took one would answer otherwise than one that read
@@ -517,3 +518,16 @@ The owner took each answer above (2026-12-23). Two more came from the build:
     down shows the reading, which is further off still; what it changes is only that the gate pads
     the reading for its burn (L3). Where the estimate stands there, it goes by `young` rates, which
     L5 pads a point more (the gate, above). The switch was taken out of the replay and the product.
+
+And two from the work on what it costs (2026-12-24), which are not his yet:
+
+12. **Should an estimate stay on the screens across a reading that agrees with it, showing no less
+    than it showed before, for as long as this computer spent something in the hour before that
+    reading?** Yes ("Across a reading"). 97 in 100 of the readings that met an estimate in 70 days
+    agreed with it, and each of them took it off every screen for some seconds.
+13. **And across a reading that says otherwise, as the reading and its carry at once, where it was
+    the whole reading until the next request?** Yes. It is the number that the next request showed
+    in any case. Going on only across readings that agree, the week of the account in use still
+    showed the bare reading 6% of the time and went between the two 0.7 times a minute; across
+    every reading, never, on five minutes each beside the daemon of before on the same input. To
+    go back to the first alone is one line of `Meter::read`.
