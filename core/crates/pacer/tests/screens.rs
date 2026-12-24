@@ -288,6 +288,17 @@ impl TokenDesk for Desk {
                 next_ask_at: at(4),
                 ..token("3f2a9c1b04de", signed_in, "keychain")
             },
+            // Kept by Pacer 0.9 without saying where from, and asked with while the keychain switch is on.
+            HeldToken {
+                last_asked_at: at(-1),
+                next_ask_at: at(5),
+                ..token("0f9e8d7c6b5a", signed_in, "imported")
+            },
+            // Written by a newer Pacer with a source this one does not know: kept, listed, never asked with.
+            HeldToken {
+                last_answer: None,
+                ..token("d00dfeed0001", None, "unknown")
+            },
             // Added by somebody, and over.
             HeldToken {
                 ends_at: at(-60),

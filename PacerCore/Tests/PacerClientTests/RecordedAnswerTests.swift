@@ -180,7 +180,7 @@ import Testing
         let answer = try await client.tokens()
         #expect(daemon.questions == ["/v1/tokens"])
         #expect(answer.canAdd && answer.generatedAt == date("2026-10-15T20:00:00Z"))
-        #expect(answer.tokens.map(\.source) == ["claude-code", "keychain", "desktop", "keychain", "added", "claude-swap"])
+        #expect(answer.tokens.map(\.source) == ["claude-code", "keychain", "desktop", "keychain", "imported", "unknown", "added", "claude-swap"])
         let unknown = try #require(answer.tokens.first)
         #expect(unknown.account == nil && unknown.lastAnswer == nil && !unknown.isRemovable && !unknown.isKept)
         let kept = answer.tokens[1]
@@ -188,7 +188,7 @@ import Testing
         #expect(kept.lastAnswer == "too-often" && kept.endsAt == date("2026-10-15T21:30:00Z"))
         #expect(kept.lastAskedAt == date("2026-10-15T19:57:00Z"))
         #expect(answer.tokens[2].plan == "Max 20x")
-        let added = answer.tokens[4]
+        let added = answer.tokens[6]
         #expect(added.lastAnswer == "signed-out" && added.nextAskAt == nil)
         #expect(answer.tokens.allSatisfy { $0.fingerprint.count == 12 })
         // `/v1/changes` tells of none, so each question is asked, and none is kept.

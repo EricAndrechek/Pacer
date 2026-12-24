@@ -42,11 +42,12 @@ struct TokensTests {
         // Those the daemon has no account for are not one.
         #expect(said.accounts.map(\.name) == ["Account 00a1", "Account 00b2"])
         let list = TokenList(held, accounts: said.accounts)
-        #expect(list.canAdd && list.count == 6)
+        #expect(list.canAdd && list.count == 8)
         #expect(list.groups.map(\.title) == ["ACCOUNT 00A1  ·  SIGNED IN", "ACCOUNT 00B2", "CHECKING…"])
         // In each, in the order that they are asked with.
         #expect(list.groups.map { $0.rows.map(\.fingerprint) } == [
-            ["5d0e7a2c9b31", "77aa00bb11cc", "3f2a9c1b04de"], ["1a2b3c4d5e6f", "c0ffee123456"], ["9e8d7c6b5a40"],
+            ["5d0e7a2c9b31", "77aa00bb11cc", "3f2a9c1b04de", "0f9e8d7c6b5a"], ["1a2b3c4d5e6f", "c0ffee123456"],
+            ["9e8d7c6b5a40", "d00dfeed0001"],
         ])
         #expect(list.name(of: "bbbbbbbb-2222-4222-8222-0000000000b2") == "Account 00b2")
         #expect(list.name(of: nil) == nil)
@@ -100,6 +101,30 @@ struct TokensTests {
         let later = now.addingTimeInterval(3600)
         #expect(keychain.nextAsk(at: later) == "Asked with next now")
         #expect(keychain.status(at: later).text == "answered")
+    }
+
+    @Test("Pacer 0.9's copies and a newer Pacer's entries are named, removable, and kept but not asked with says so")
+    func newSources() throws {
+        func list(_ tokens: String) throws -> TokenList {
+            TokenList(try Recorded.read(#"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":true,"tokens":[\#(tokens)]}"#), accounts: [])
+        }
+        let now = Self.look
+        let rows = try list(#"""
+            {"fingerprint":"0f9e8d7c6b5a","source":"imported","isKept":true,"isRemovable":true,"lastAnswer":"answered","lastAskedAt":"2026-10-15T19:59:00Z","nextAskAt":"2026-10-15T20:05:00Z"},
+            {"fingerprint":"d00dfeed0001","source":"unknown","isKept":true,"isRemovable":true},
+            {"fingerprint":"77aa00bb11cc","source":"desktop","isKept":true,"isRemovable":true,"lastAnswer":"answered","lastAskedAt":"2026-10-15T19:58:00Z"}
+            """#).groups.flatMap(\.rows)
+        let imported = rows[0], unknown = rows[1], idle = rows[2]
+        #expect(imported.source == .imported && imported.name == "From Pacer 0.9" && imported.icon == "clock.arrow.circlepath")
+        #expect(imported.detail == "kept by Pacer 0.9 · 0f9e8d7c6b5a" && imported.isRemovable)
+        #expect(imported.status(at: now) == .init(text: "answered", tone: .good))
+        #expect(unknown.source == .unknown && unknown.name == "Other" && unknown.icon == "questionmark.circle")
+        #expect(unknown.detail == "kept by a newer Pacer · d00dfeed0001" && unknown.isRemovable)
+        // Kept with no next ask: not asked with now, said plainly and not as a trouble.
+        #expect(unknown.status(at: now) == .init(text: "not asked", tone: .notAsked))
+        #expect(idle.status(at: now) == .init(text: "not asked", tone: .notAsked))
+        #expect(idle.updated(at: now) == PacerReadAge.string(idle.lastAskedAt!, now: now))
+        #expect(TokenList.Row.notAskedHelp == "Kept. Not asked with while its switch or limits are off.")
     }
 
     @Test("A daemon that asks with none lists none, and nothing can be added")

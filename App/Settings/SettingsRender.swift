@@ -90,6 +90,21 @@ struct SettingsRender: View {
             {"fingerprint":"9e8d7c6b5a40","account":"\#(signedIn)","source":"added","isKept":true,"isRemovable":true,
              "lastAnswer":"answered","lastAskedAt":\#(at(0)),"nextAskAt":\#(at(5))}
             """#
+        let swap = #"""
+            {"fingerprint":"c0ffee123456","account":"\#(signedIn)","plan":"Pro","source":"claude-swap","isKept":true,
+             "isRemovable":false,"endsAt":\#(at(200)),"lastAnswer":"answered","lastAskedAt":\#(at(-2)),"nextAskAt":\#(at(3))}
+            """#
+        let imported = #"""
+            {"fingerprint":"1a2b3c4d5e6f","account":"\#(signedIn)","plan":"Max 20x","source":"imported","isKept":true,
+             "isRemovable":true,"lastAnswer":"answered","lastAskedAt":\#(at(-4)),"nextAskAt":\#(at(1))}
+            """#
+        let unknown = #"""
+            {"fingerprint":"d00dfeed0001","source":"unknown","isKept":true,"isRemovable":true}
+            """#
+        /// Kept, and not asked with now: the same tokens with their switch or limits off.
+        func idle(_ token: String) -> String {
+            token.replacingOccurrences(of: #",\s*"nextAskAt":"[^"]*""#, with: "", options: .regularExpression)
+        }
         let three = [kept, desktop, keychain]
         let requestsOnly = "That token is for requests only, as `claude setup-token` makes them: Anthropic does not tell it the limits, so it cannot give readings. It was not kept."
         return [
@@ -101,6 +116,9 @@ struct SettingsRender: View {
             ("desktop-off", .init(said: settings(desktop: false), list: list([kept, keychain]))),
             ("desktop-on", .init(said: settings(desktop: true), list: list(three))),
             ("limits-off", .init(said: settings(desktop: true, limits: false), list: list(three, canAdd: false))),
+            ("sources", .init(said: settings(desktop: true), list: list([keychain, swap, desktop, added, kept, imported, unknown]))),
+            ("not-asked", .init(said: settings(desktop: true, limits: false),
+                                list: list([keychain, swap, desktop, added, kept, imported].map(idle), canAdd: false))),
         ]
     }
 

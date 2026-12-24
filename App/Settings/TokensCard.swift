@@ -304,15 +304,28 @@ private struct TokenRow: View {
                 .truncationMode(.tail)
                 .frame(width: TokenColumn.plan, alignment: .leading)
 
-            Text(status.text)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(color(status.tone))
-                .lineLimit(1)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(Capsule().fill(color(status.tone).opacity(0.14)))
-                .help(row.nextAsk(at: now))
-                .frame(width: TokenColumn.status, alignment: .leading)
+            Group {
+                if status.tone == .notAsked {
+                    // Plain, as the other columns: nothing is wrong, it is just not asked with.
+                    Text(status.text)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .help(TokenList.Row.notAskedHelp)
+                } else {
+                    Text(status.text)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(color(status.tone))
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(color(status.tone).opacity(0.14)))
+                        .help(row.nextAsk(at: now))
+                }
+            }
+            .frame(width: TokenColumn.status, alignment: .leading)
 
             Text(row.expires(at: now))
                 .font(.system(size: 11))
@@ -360,7 +373,7 @@ private struct TokenRow: View {
         case .good: .green
         case .trouble: .red
         case .waiting: .orange
-        case .quiet: .gray
+        case .quiet, .notAsked: .gray
         }
     }
 }

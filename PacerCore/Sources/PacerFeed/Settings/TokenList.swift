@@ -116,6 +116,12 @@ extension TokenList {
             /// A copy that Pacer kept of one of Claude Code's or claude-swap's, which they have no
             /// more: the login that a newer one took the place of gives readings until it ends.
             case kept(wasOf: String)
+            /// A copy that the old Mac app (Pacer 0.9) kept without saying where from. Asked with
+            /// only while the keychain switch is on.
+            case imported
+            /// An entry that a newer Pacer wrote with a source this build does not know: kept as it
+            /// was, listed, never asked with, and removable.
+            case unknown
             /// A word of a newer engine.
             case other(String)
         }
@@ -123,12 +129,17 @@ extension TokenList {
         /// What the colour of the status says.
         public enum Tone: Equatable, Sendable {
             case good, trouble, waiting, quiet
+            /// Kept, but not asked with now: its switch or limits are off. Drawn as plain text, not a pill.
+            case notAsked
         }
 
         public struct Status: Equatable, Sendable {
             public let text: String
             public let tone: Tone
         }
+
+        /// Why a kept token is not asked with now, as its status says "not asked".
+        public static let notAskedHelp = "Kept. Not asked with while its switch or limits are off."
 
         /// When it is asked with next.
         public enum Next: Equatable, Sendable {
@@ -149,6 +160,8 @@ extension TokenList {
         public let lastAskedAt: Date?
         public let next: Next
         public let isRemovable: Bool
+        /// Pacer holds a copy.
+        public let isKept: Bool
         /// As the source is called, in its row.
         public let name: String
         /// An SF Symbol.
@@ -169,6 +182,8 @@ extension TokenList {
             case "claude-swap": source = isPacers ? .kept(wasOf: "claude-swap") : .claudeSwap
             case "desktop": source = .desktop
             case "added": source = .added
+            case "imported": source = .imported
+            case "unknown": source = .unknown
             case let word: source = .other(word)
             }
             plan = token.plan
@@ -184,12 +199,15 @@ extension TokenList {
             // One that is due is due at each look, which would make each a new answer.
             next = token.nextAskAt.map { $0 <= look ? .now : .at($0) } ?? .never
             isRemovable = token.isRemovable
+            isKept = token.isKept
             let (name, icon) = Self.named(source)
             self.name = name
             self.icon = icon
             let place: String? = switch source {
             case .claudeCode(let inKeychain): inKeychain ? "keychain" : "file"
             case .kept(let whose): "was \(whose)'s"
+            case .imported: "kept by Pacer 0.9"
+            case .unknown: "kept by a newer Pacer"
             case .claudeSwap, .desktop, .added, .other: nil
             }
             detail = [place, fingerprint].compactMap { $0 }.joined(separator: " · ")
@@ -203,6 +221,8 @@ extension TokenList {
             case .desktop: ("Claude Desktop", "desktopcomputer")
             case .added: ("Manual", "key.fill")
             case .kept: ("Saved by Pacer", "lock.fill")
+            case .imported: ("From Pacer 0.9", "clock.arrow.circlepath")
+            case .unknown: ("Other", "questionmark.circle")
             case .other(let word): (word, "key")
             }
         }
@@ -211,6 +231,8 @@ extension TokenList {
         /// says nothing: "expired", and "pending" before the first answer.
         public func status(at now: Date) -> Status {
             if let endsAt, endsAt <= now { return Status(text: "expired", tone: .trouble) }
+            // Kept with no next ask and not ended: its switch or limits are off.
+            if isKept, next == .never { return Status(text: "not asked", tone: .notAsked) }
             guard let lastAnswer else { return Status(text: "pending", tone: .quiet) }
             return Status(text: lastAnswer, tone: tone)
         }
