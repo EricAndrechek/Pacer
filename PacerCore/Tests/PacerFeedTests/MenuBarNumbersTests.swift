@@ -62,6 +62,28 @@ import Testing
         #expect(limits.pinned[Self.first]?.windows.count == limits.windows.count)
     }
 
+    /// Settings lists the limits to pick from with their whole percent. A reading that moves none
+    /// of them is the same list, so the card is left alone: it was drawn with each one before.
+    @Test func whatSettingsOffersIsTheSameUntilAWholePercentMoves() async throws {
+        func choices(_ used: Double, readAt minute: Int) async throws -> MenuBarChoices {
+            let week = #"""
+                {"identity":"seven_day","label":"Week","group":"weekly","usedPercent":\#(used),
+                "sampledAt":"2026-10-15T19:\#(minute):00Z","resetsAt":"2026-10-1\#(minute % 10)T00:00:00Z",
+                "livePercentage":\#(used + 0.3),"liveIsEstimate":true,"liveUntil":"2026-10-15T20:\#(minute):00Z"}
+                """#
+            return try await asking({ request in
+                request.answer(body: request.path == "/v1/accounts" ? Say.accounts(["Acme", "Globex"])
+                    : Self.snapshot(#""sevenDay":\#(week)"#))
+            }) { try await MenuBarChoices($0) }.0
+        }
+        let first = try await choices(41.2, readAt: 51)
+        #expect(first.windows.map(\.key) == ["seven_day"])
+        #expect(first.windows.first?.usedPercentage == 41)
+        #expect(first.accounts.map(\.name) == ["Acme", "Globex"])
+        #expect(try await choices(41.4, readAt: 58) == first)
+        #expect(try await choices(41.6, readAt: 58) != first)
+    }
+
     private func items(_ windows: String) async throws -> [MenuBarWindowItem] {
         try await asking({ $0.answer(body: Self.snapshot(windows)) }) { try await $0.snapshot().limits.items }.0
     }

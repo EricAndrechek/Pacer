@@ -1,5 +1,5 @@
 import Foundation
-import PacerClient
+@testable import PacerClient
 import PacerTestSandbox
 import Synchronization
 import Testing
@@ -163,9 +163,9 @@ struct SettingsValuesTests {
         #expect(made.json == ["above": 5, "metric": "day_tokens", "name": "Mine", "on": true])
     }
 
-    @Test("Every limit there is can be told of, also one that is gone and has an alert")
-    func limits() async throws {
-        let daemon = FakeDaemon { request in
+    /// Two accounts with their limits, `used` percent of each, and what was said of alerts.
+    private static func withAlerts(used: Int = 10) -> FakeDaemon {
+        FakeDaemon { request in
             switch request.path {
             case "/": request.answer(body: #"{"name":"pacer","version":"1","schemaVersion":1,"notices":"shown"}"#)
             case "/v1/accounts": request.answer(body: #"{"generatedAt":"2026-01-01T10:00:00Z","accounts":[]}"#)
@@ -179,7 +179,7 @@ struct SettingsValuesTests {
                 // The account that is signed in has no session limit, as Ultra, and the other one has
                 // a limit of its own.
                 func window(_ identity: String, _ label: String, _ group: String) -> String {
-                    #"{"identity":"\#(identity)","label":"\#(label)","group":"\#(group)","usedPercent":10,"sampledAt":"2026-10-15T19:59:00Z"}"#
+                    #"{"identity":"\#(identity)","label":"\#(label)","group":"\#(group)","usedPercent":\#(used),"sampledAt":"2026-10-15T19:5\#(used % 10):00Z"}"#
                 }
                 let week = window("seven_day", "Week", "weekly")
                 request.answer(body: #"""
@@ -192,6 +192,12 @@ struct SettingsValuesTests {
             default: request.answer(body: #"{"name":"alert.limit","about":["claude-code","x"],"here":false,"value":{"at":[75],"on":true}}"#)
             }
         }
+    }
+
+    @Test("Every limit there is can be told of, also one that is gone and has an alert")
+    func limits() async throws {
+        let daemon = Self.withAlerts()
+        defer { daemon.stop() }
         let alerts = try await AlertSettings(PacerClient(socket: daemon.socket))
         #expect(alerts.notices == "shown")
         #expect(alerts.limits.map(\.title) == ["5-hour window", "7-day window", "Fable", "Saga", "Old"])
@@ -199,6 +205,33 @@ struct SettingsValuesTests {
         let gone = try #require(alerts.limits.last)
         #expect(gone.title == "Old" && !gone.isPresent && gone.isOfOneModel)
         #expect(!alerts.limits.contains { $0.title == "Older" })
+    }
+
+    /// The settings are 160 kB on a Mac in use and change when somebody changes one; the limits
+    /// are read many times a minute. So each is asked for by itself, and what the alerts are about
+    /// is the same answer after a new reading.
+    @Test("What the alerts are about is asked for apart from the settings, and is the same after a reading")
+    func alertSubjects() async throws {
+        let daemon = Self.withAlerts()
+        defer { daemon.stop() }
+        let client = PacerClient(socket: daemon.socket, memo: nil)
+        let subjects = try await AlertSubjects(client)
+        #expect(subjects.windows.map(\.title) == ["5-hour window", "7-day window", "Fable", "Saga"])
+        #expect(subjects.windows.map(\.key) == ["five_hour", "seven_day", "weekly_scoped|Fable|", "weekly_scoped|Saga|"])
+        #expect(Set(daemon.questions) == ["/v1/accounts", "/v1/limits"])
+
+        let asked = daemon.questions.count
+        let alerts = try await AlertSettings(client, about: subjects)
+        let after = daemon.questions.dropFirst(asked)
+        #expect(!after.contains("/v1/limits") && !after.contains("/v1/accounts"))
+        #expect(after.contains("/v1/settings"))
+        // The same as when all of it is asked in one go.
+        #expect(try await AlertSettings(client) == alerts)
+
+        // A new reading of each limit.
+        let later = Self.withAlerts(used: 37)
+        defer { later.stop() }
+        #expect(try await AlertSubjects(PacerClient(socket: later.socket, memo: nil)) == subjects)
     }
 
     @Test("The address is a draft until it is one")

@@ -340,6 +340,58 @@ struct ReadsTests {
         rig.feed.stop()
     }
 
+    /// A card that asks what something is about, and then about that: as the alerts in Settings
+    /// ask which limits there are, and then the settings of those.
+    private struct Chained: View {
+        let stage: Stage
+        let feed: CoreFeed
+        @State private var about = Answer<String>()
+        @State private var name = Answer<String?>()
+
+        var body: some View {
+            let shown = (name.value ?? nil) ?? "—"
+            stage.drawn.append(Answer(shown))
+            return Text(shown)
+                .reads($name, on: [.settings], for: about.value, feed: feed, line: stage.line) { daemon, about in
+                    guard let about else { return nil }
+                    _ = try await daemon.about()
+                    return "of " + about
+                }
+                .background {
+                    Color.clear.reads($about, on: [.accounts], for: 0, feed: feed, line: stage.line + 1) { daemon, _ in
+                        _ = try await daemon.about()
+                        return "acme"
+                    }
+                }
+        }
+    }
+
+    /// Built again, it knows its question only once the first of the two has its last answer
+    /// back. That one is in its background, appears first and has it before this one looks for
+    /// its own, so both are there in the first frame, with nothing asked.
+    @Test func aCardThatAsksAboutAnotherAnswerIsBuiltAgainWithBoth() async {
+        let rig = Rig()
+        await rig.start()
+        let first = Stage(line: #line)
+        let window = NSWindow(contentRect: NSRect(x: -60_000, y: -60_000, width: 200, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: Chained(stage: first, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(await until { first.drawn.last?.value == "of acme" })
+
+        // With no daemon to ask, what it draws can only be what was kept.
+        window.contentView = nil
+        rig.daemon.stop()
+        rig.changes.hangUp()
+        let again = Stage(line: first.line)
+        window.contentView = NSHostingView(rootView: Chained(stage: again, feed: rig.feed))
+        window.layoutIfNeeded()
+        #expect(again.drawn.last?.value == "of acme")
+        window.contentView = nil
+        rig.feed.stop()
+    }
+
     /// As the welcome banner asks: often until there is something, and then hardly ever.
     private struct Banner: View {
         let stage: Stage

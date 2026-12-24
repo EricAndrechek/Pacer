@@ -3,6 +3,41 @@ import PacerClient
 import PacerCore
 import PacerUI
 
+/// What the alerts can be about: the limits that any account has, and the accounts.
+///
+/// By itself, as it is asked for when limits are read and accounts change, and is then mostly what
+/// it was: which limits there are, and not how full. The settings (`AlertSettings`) are asked for
+/// when somebody changed one.
+public struct AlertSubjects: Equatable, Sendable {
+    /// A limit, as its row is headed.
+    public struct Window: Equatable, Sendable {
+        public let key: String
+        public let title: String
+    }
+
+    /// The two that every plan has first, then those of one model.
+    public let windows: [Window]
+    public let accounts: [ScopeChoice]
+
+    public init(_ daemon: PacerClient) async throws {
+        async let accounts = daemon.accounts().accounts.filter { !$0.unattributed }
+        async let everybodys = daemon.limits().accounts
+        // Of every account, as alerts are about all of them: one can have a limit that the one that
+        // is signed in has not.
+        var windows: [MenuBarWindowItem] = []
+        for window in try await everybodys.flatMap(\.limits.items) where !windows.contains(where: { $0.key == window.key }) {
+            windows.append(window)
+        }
+        if windows.isEmpty { windows = MenuBarWindows.unread }
+        let fixed = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay]
+        let ordered = fixed.compactMap { key in windows.first { $0.key == key } } + MenuBarWindows.ordered(windows.filter(\.isScoped))
+        self.windows = ordered.map { window in
+            Window(key: window.key, title: window.isScoped ? window.displayName : window.displayName + " window")
+        }
+        self.accounts = try await accounts.map { ScopeChoice(id: $0.id, name: $0.label, isSignedIn: $0.isActive) }
+    }
+}
+
 /// What Settings shows of the alerts: the daemon's settings, and the limits and accounts that they
 /// can be about.
 public struct AlertSettings: Equatable, Sendable {
@@ -31,28 +66,24 @@ public struct AlertSettings: Equatable, Sendable {
     /// The one agent there is so far.
     static let agent = "claude-code"
 
+    /// All of it in one go, for whoever asks once.
     public init(_ daemon: PacerClient) async throws {
+        try await self.init(daemon, about: try await AlertSubjects(daemon))
+    }
+
+    /// The settings as they are, about `subjects` as they were last asked for.
+    public init(_ daemon: PacerClient, about subjects: AlertSubjects) async throws {
         async let settings = daemon.settings()
         async let about = daemon.about()
-        async let accounts = daemon.accounts().accounts.filter { !$0.unattributed }
-        async let everybodys = daemon.limits().accounts
-        let (said, known) = try await (settings, accounts)
+        let said = try await settings
         var limits: [Limit] = []
-        // Of every account, as alerts are about all of them: one can have a limit that the one that
-        // is signed in has not.
-        var windows: [MenuBarWindowItem] = []
-        for window in try await everybodys.flatMap(\.limits.items) where !windows.contains(where: { $0.key == window.key }) {
-            windows.append(window)
-        }
-        if windows.isEmpty { windows = MenuBarWindows.unread }
         let fixed = [RateLimitWindowName.fiveHour, RateLimitWindowName.sevenDay]
-        for window in fixed.compactMap({ key in windows.first { $0.key == key } }) + MenuBarWindows.ordered(windows.filter(\.isScoped)) {
+        for window in subjects.windows {
             let name = SettingName.alertLimit(agent: Self.agent, limit: window.key)
             // Where nothing was said, the daemon knows what holds of this one.
             var holds = said[name]?.value
             if holds == nil { holds = try await daemon.setting(name).value }
-            let title = window.isScoped ? window.displayName : window.displayName + " window"
-            limits.append(Limit(name: name, title: title, isPresent: true, said: holds))
+            limits.append(Limit(name: name, title: window.title, isPresent: true, said: holds))
         }
         for setting in said.named("alert.limit") where !limits.contains(where: { $0.name == setting.name }) {
             guard let limit = setting.name.about.last, !fixed.contains(limit), setting.value?["at"]?.list?.isEmpty == false
@@ -62,7 +93,7 @@ public struct AlertSettings: Equatable, Sendable {
         }
         self.settings = said
         self.limits = limits
-        self.accounts = known.map { ScopeChoice(id: $0.id, name: $0.label, isSignedIn: $0.isActive) }
+        self.accounts = subjects.accounts
         notices = try await about.notices
     }
 }

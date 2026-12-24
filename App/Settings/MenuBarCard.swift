@@ -29,7 +29,7 @@ struct MenuBarCard: View {
     /// that the window shows, as these are about the menu bar. And every account, for its own chips.
     @State private var choices = Answer<MenuBarChoices>()
     private var windows: [MenuBarWindowItem] { choices.value?.windows ?? MenuBarWindows.unread }
-    private var accounts: [AccountSettings.Account] { choices.value?.accounts ?? [] }
+    private var accounts: [MenuBarChoices.Account] { choices.value?.accounts ?? [] }
 
     /// Local mutable mirror of the persisted chip order (fixed + scoped). We
     /// re-derive from the @AppStorage on every read and write back via
@@ -219,7 +219,8 @@ struct MenuBarCard: View {
             }
         })
         .onAppear(perform: reload)
-        .reads($choices, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(5)) { daemon, _ in
+        // What can be chosen, with how full it is in whole percent: a list to pick from.
+        .reads($choices, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(10)) { daemon, _ in
             try await MenuBarChoices(daemon)
         }
         // This card is the only writer of the label's four settings: it tells

@@ -7,12 +7,14 @@ import SwiftUI
 /// Everything that Pacer can tell somebody of. What there is to say is a setting in the daemon,
 /// which says it also while the app is closed; the app asks macOS whether it may.
 struct AlertCards: View {
-    @State private var read = Answer<AlertSettings>()
+    /// Nil in it while nobody knows yet what the alerts can be about.
+    @State private var read = Answer<AlertSettings?>()
+    @State private var subjects = Answer<AlertSubjects>()
     @State private var edits = SettingEdits.ofTheApp()
     @State private var permission: NoticePermission?
 
     var body: some View {
-        let alerts = read.value
+        let alerts = read.value ?? nil
         VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
             LimitAlertsCard(alerts: alerts, edits: edits, permission: permission) {
                 Task { permission = await Notices.ask() }
@@ -27,8 +29,18 @@ struct AlertCards: View {
             .disabled(!edits.isOn(.alertsOn, in: alerts?.settings))
             NoticeTestCard()
         }
-        .reads($read, on: [.settings, .limits, .accounts], for: 0, atMostEvery: .seconds(2)) { daemon, _ in
-            try await AlertSettings(daemon)
+        // The settings when somebody changed one, and when the limits or accounts they are about
+        // are others. They came with every reading before: 160 kB, 22 times a minute, each another
+        // answer by its revision alone, so that all of these cards were drawn again each time.
+        .reads($read, on: [.settings], for: subjects.value, atMostEvery: .seconds(2)) { daemon, subjects in
+            guard let subjects else { return nil }
+            return try await AlertSettings(daemon, about: subjects)
+        }
+        // Which limits and accounts there are: asked as they are read, and mostly what it was.
+        .background {
+            Color.clear.reads($subjects, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(30)) { daemon, _ in
+                try await AlertSubjects(daemon)
+            }
         }
         .onReturn {
             guard !LaunchMode.isDiagnosticRun else { return }

@@ -292,12 +292,17 @@ import Testing
 
     @Test func settingsSaysWhichOtherProgramsUseEachOfSeveral() async throws {
         let desktop = #","clients":[{"app":"claude-desktop","lastAt":"2026-10-15T19:50:00Z"}]"#
-        func accounts(_ names: [String]) async throws -> [AccountSettings.Account] {
+        func asked(_ names: [String]) async throws -> Asked<AccountSettings> {
             try await Asked({ request in
-                request.answer(body: request.path.hasPrefix("/v1/settings") ? #"{"revision":1,"settings":[]}"#
-                    : Say.accounts(names, more: ["Globex": desktop, "Acme": desktop]))
-            }) { try await AccountSettings($0) }.value.accounts
+                request.answer(body: Say.accounts(names, more: ["Globex": desktop, "Acme": desktop]))
+            }) { try await AccountSettings($0) }
         }
+        func accounts(_ names: [String]) async throws -> [AccountSettings.Account] {
+            try await asked(names).value.accounts
+        }
+        // The accounts alone: what was said of them is asked for when somebody says something,
+        // and not with every reading.
+        #expect(try await asked(["Acme", "Globex"]).questions == ["/v1/accounts"])
         let two = try await accounts(["Acme", "Globex"])
         #expect(two.map { $0.clients.labels(at: Self.now) } == [["Desktop"], ["Desktop"]])
         // With one there is nothing to tell apart.
