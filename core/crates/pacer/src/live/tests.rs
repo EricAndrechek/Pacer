@@ -30,9 +30,13 @@ fn account() -> AccountId {
 }
 
 fn reading(at: i64, percent: f64) -> LimitReading {
+    resetting(at, percent, RESETS)
+}
+
+fn resetting(at: i64, percent: f64, resets: i64) -> LimitReading {
     let reading = json!({ "provider": "agent-a", "writer": "w1", "at": at, "source": "plugin",
         "account": "maker/acme", "window": "week", "window_kind": "fixed", "length_ms": WEEK,
-        "scope": "account", "fraction": percent / 100.0, "resets": RESETS });
+        "scope": "account", "fraction": percent / 100.0, "resets": resets });
     serde_json::from_value(reading).unwrap()
 }
 
@@ -55,12 +59,18 @@ struct World {
     /// What the limit truly is, and the last reading of it.
     level: f64,
     read: (i64, f64),
+    resets: i64,
 }
 
 impl World {
     /// A limit that rose a quarter point a dollar for 30 hours to 5 minutes ago, spent each
     /// minute, more in some hours than in others, read every 5 minutes in whole points.
     fn new() -> Self {
+        Self::resetting(RESETS)
+    }
+
+    /// The same, of a window that resets at `resets`.
+    fn resetting(resets: i64) -> Self {
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let readings: Arc<Mutex<Vec<LimitReading>>> = Arc::default();
         let requests: Arc<Mutex<Vec<CountedRequest>>> = Arc::default();
@@ -110,6 +120,7 @@ impl World {
             live,
             level: 10.0,
             read: (0, 0.0),
+            resets,
         };
         let from = NOW - 30 * HOUR - 5 * MINUTE;
         for minute in 0..30 * 60 {
@@ -138,7 +149,7 @@ impl World {
 
     fn reads(&mut self, at: i64) {
         let percent = self.level.floor();
-        lock(&self.readings).push(reading(at, percent));
+        lock(&self.readings).push(resetting(at, percent, self.resets));
         self.read = (at, percent);
     }
 
@@ -147,7 +158,7 @@ impl World {
             holder: 0,
             percent: self.read.1,
             read_at: UtcMs(self.read.0),
-            resets: Some(UtcMs(RESETS)),
+            resets: Some(UtcMs(self.resets)),
             length_ms: WEEK,
             models: vec![],
             plan: None,
@@ -265,4 +276,19 @@ fn it_stops_an_hour_after_its_reading_unless_the_level_was_said_again() {
     assert_eq!(live.until, UtcMs(again + HOUR));
     world.clock.set(UtcMs(again + 45 * MINUTE));
     assert!(world.ask().is_some());
+}
+
+/// Read at a level, an estimate over it, and the reset 20 minutes later: the estimate ends there,
+/// and whoever waits for it to stop is told of it then, not an hour after the reading.
+#[test]
+fn an_estimate_of_the_window_that_was_read_ends_at_its_reset() {
+    let resets = NOW + 15 * MINUTE;
+    let mut world = World::resetting(resets);
+    world.spend(NOW - 2 * MINUTE, 6.0);
+    world.ask();
+    let live = until(|| world.ask());
+    assert!(live.is_estimate, "{live:?}");
+    assert!(world.read.0 + HOUR > resets);
+    assert_eq!(live.until, UtcMs(resets));
+    assert_eq!(tell(&world.live.shared), Some(resets + 1));
 }

@@ -1053,7 +1053,11 @@ impl<K: Ord + Clone> Meters<K> {
             }
             false => (whole(level), level),
         };
+        // An estimate of the window that was read ends at its reset, where the next one starts
+        // from 0: whoever waits for it to stop looks again then, and does not show the old
+        // window's number as the new one's.
         let until = match last.resets {
+            Some(end) if !restarted => UtcMs((last.at.0 + STANDS_MS).min(end.0)),
             Some(end) => UtcMs((last.at.0 + STANDS_MS).min(end.0 + length)),
             None => UtcMs(last.at.0 + STANDS_MS),
         };

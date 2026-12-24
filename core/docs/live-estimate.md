@@ -116,7 +116,11 @@ the week, 10% against 5% on the short window), which is the side that is safe fo
 ### Resets
 
 When the reading's window has reset since, the estimate starts at 0 and adds what was spent after
-the reset, for that one window. After a window more there is no estimate. A window given back early
+the reset, for that one window. An estimate of the window that was read ends at its reset, so that
+whoever waits for it to stop looks again then: one that ran on to an hour after its reading showed
+the old window's number as the new one's when nothing came across the reset (the review of
+2026-12-23). The app also shows an estimate past the reset only where it was made after it
+(`liveAsOf`). After a window more there is no estimate. A window given back early
 (`resetEarlyAt`) was read low, so the newest reading is already the low one, and the estimate starts
 from it as from any other.
 
@@ -156,7 +160,7 @@ reading.
 | `liveAsOf` | The moment it is of: when the answer was made |
 | `liveAddedPoints` | `liveWholePercentage` less the reading, or less 0 after a reset |
 | `liveBasis` | `own` (this account's rates, on 24 hours with a rise or spend or more), `young` (on fewer), `tier` (borrowed). 0.9's `early`, a fit made in the middle of a day, has no counterpart, as every hour is fitted. There can be new ones; the gate takes any other word as not `own` |
-| `liveUntil` | New: when it stops on its own, with nothing new: an hour after its reading, or the reset |
+| `liveUntil` | New: when it stops on its own, with nothing new: an hour after its reading, or the reset of the window that was read, whichever comes first; once that window has reset, the end of the new one |
 | `liveRule` | New: the rule the record chose, `per-model`, `per-kind` or `pooled`. There can be new ones |
 | `liveLowPercent`, `liveHighPercent` | New: where the next reading will likely be: `liveWholePercentage` plus the tenth and the ninetieth of this limit's own last 200 misses at this age of a reading, in whole points. Absent until 40 are known |
 

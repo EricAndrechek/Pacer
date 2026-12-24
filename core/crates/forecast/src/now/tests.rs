@@ -170,6 +170,43 @@ fn after_a_reset_it_starts_from_nothing_and_after_a_window_more_it_says_nothing(
     assert_eq!(meters.estimate_at(&0, over, false), Err(Down::Over));
 }
 
+/// Read at 97%, an estimate a little over it, and then nothing until after the reset: the old
+/// window's number is not shown as the new one's (the review of 2026-12-23).
+#[test]
+fn an_estimate_of_the_window_that_was_read_ends_at_its_reset() {
+    let mut meters = Meters::default();
+    let length = 5 * HOUR_MS;
+    meters.add(0u8, "short", None, length);
+    let resets = 30 * HOUR_MS;
+    let (mut level, mut end): (f64, i64) = (0.0, length);
+    let mut last = 0;
+    // Read for the last time 20 minutes before the reset.
+    for minute in 0..30 * 60 - 20 {
+        let at = minute * MIN;
+        if at >= end {
+            end += length;
+            level = 0.0;
+        }
+        let spent = per_minute(at / HOUR_MS) * 4.0;
+        meters.spend(&0, UtcMs(at), "claude-opus", &opus(spent));
+        level += RATE * spent;
+        if minute % 5 == 4 {
+            meters.read(&0, &reading(at + 1, level.floor(), end));
+            last = at + 1;
+        }
+    }
+    meters.spend(&0, UtcMs(last + MIN), "claude-opus", &opus(2.0));
+    let before = meters.estimate(&0, UtcMs(resets - 10 * MIN)).unwrap();
+    assert!(before.is_estimate && !before.restarted, "{before:?}");
+    assert!(last + STANDS_MS > resets);
+    assert_eq!(before.until, UtcMs(resets), "{before:?}");
+    // Nothing spent across it: the new window's, from nothing.
+    let after = meters.estimate(&0, UtcMs(resets + MIN)).unwrap();
+    assert!(after.restarted, "{after:?}");
+    assert_eq!((after.whole, after.added), (0.0, 0.0));
+    assert_eq!(after.until, UtcMs(last + STANDS_MS));
+}
+
 #[test]
 fn a_limit_that_rose_with_nothing_spent_here_has_none() {
     let mut meters = one(None);
