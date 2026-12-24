@@ -78,7 +78,11 @@ public struct TokenList: Equatable, Sendable {
             let account = byId[id]
             let title: String
             if id.isEmpty {
-                title = "CHECKING…"
+                // Tokens with no account yet are being checked, unless none of them is asked with
+                // (their switch is off): that would never end, so it says what it is.
+                let rowsHere = rows[id] ?? []
+                let none = !rowsHere.isEmpty && rowsHere.allSatisfy { $0.status(at: held.generatedAt).tone == .notAsked }
+                title = none ? "NOT ASKED" : "CHECKING…"
             } else {
                 // As the daemon calls an account that nobody named.
                 let name = account?.name ?? "Account \(id.suffix(4))"

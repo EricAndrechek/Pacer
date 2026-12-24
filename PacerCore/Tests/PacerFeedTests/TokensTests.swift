@@ -127,6 +127,18 @@ struct TokensTests {
         #expect(TokenList.Row.notAskedHelp == "Kept. Not asked with while its switch or limits are off.")
     }
 
+    @Test("Tokens with no account are checked, unless none is asked with: then the group says so")
+    func uncheckedGroupTitle() throws {
+        func title(_ tokens: String) throws -> String {
+            TokenList(try Recorded.read(#"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":true,"tokens":[\#(tokens)]}"#), accounts: [])
+                .groups[0].title
+        }
+        let idle = #"{"fingerprint":"77aa00bb11cc","source":"desktop","isKept":true,"isRemovable":true,"lastAnswer":"answered","lastAskedAt":"2026-10-15T19:58:00Z"}"#
+        let due = #"{"fingerprint":"0f9e8d7c6b5a","source":"added","isKept":true,"isRemovable":true,"nextAskAt":"2026-10-15T20:05:00Z"}"#
+        #expect(try title(idle) == "NOT ASKED")
+        #expect(try title(idle + "," + due) == "CHECKING…")
+    }
+
     @Test("A daemon that asks with none lists none, and nothing can be added")
     func none() throws {
         let held: HeldTokens = try Recorded.read(#"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":false,"tokens":[]}"#)
