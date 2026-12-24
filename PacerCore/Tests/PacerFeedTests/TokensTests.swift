@@ -109,6 +109,36 @@ struct TokensTests {
         #expect(list.groups.isEmpty && list.count == 0 && !list.canAdd)
     }
 
+    @Test("The dot says green only when a token answered lately, and not with none or limits off")
+    func dot() throws {
+        func list(canAdd: Bool, _ tokens: String) throws -> TokenList {
+            let held: HeldTokens = try Recorded.read(
+                #"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":\#(canAdd),"tokens":[\#(tokens)]}"#)
+            return TokenList(held, accounts: [])
+        }
+        func token(_ answer: String, asked: String, ends: String? = nil) -> String {
+            #"{"fingerprint":"0123456789ab","source":"added","isKept":true,"isRemovable":true,"lastAnswer":"\#(answer)","lastAskedAt":"\#(asked)"\#(ends.map { #","endsAt":"\#($0)""# } ?? "")}"#
+        }
+        #expect(try !list(canAdd: true, "").isAnswering)
+        #expect(try list(canAdd: true, token("answered", asked: "2026-10-15T19:58:00Z")).isAnswering)
+        #expect(try !list(canAdd: false, token("answered", asked: "2026-10-15T19:58:00Z")).isAnswering)
+        #expect(try !list(canAdd: true, token("refused", asked: "2026-10-15T19:58:00Z")).isAnswering)
+        #expect(try !list(canAdd: true, token("answered", asked: "2026-10-15T18:00:00Z")).isAnswering)
+        #expect(try !list(canAdd: true, token("answered", asked: "2026-10-15T19:58:00Z", ends: "2026-10-15T19:59:00Z")).isAnswering)
+    }
+
+    @Test("An engine sentence draws its code as code, and without backticks if the Markdown fails")
+    func sentence() {
+        let said = EngineSentence(requestsOnly)
+        #expect(!said.plain.contains("`") && said.plain.contains("as claude setup-token makes them"))
+        let codeRuns = said.styled.runs.filter { $0.inlinePresentationIntent?.contains(.code) == true }
+        // The space is kerned, so the span is more than one run: together they are the one span.
+        #expect(codeRuns.map { String(said.styled[$0.range].characters) }.joined() == "claude setup-token")
+        #expect(said.raw == requestsOnly)
+        // Plain words stay as they are.
+        #expect(EngineSentence("It was not kept.").plain == "It was not kept.")
+    }
+
     // MARK: - Adding one
 
 
@@ -157,8 +187,8 @@ struct TokensTests {
             return desk.added
         }
         #expect(await add("soon") == .kept(fingerprint: "0123456789ab", account: "aaaa", isNow: false))
-        #expect(await add("setup") == .refused(requestsOnly))
-        #expect(await add("often") == .refused("Anthropic says that it was asked too often with that token. It was not kept; try again in a few minutes."))
+        #expect(await add("setup") == .refused(EngineSentence(requestsOnly)))
+        #expect(await add("often") == .refused(EngineSentence("Anthropic says that it was asked too often with that token. It was not kept; try again in a few minutes.")))
         // Something new typed takes away what was said of the last.
         desk.typed()
         #expect(desk.added == nil)
@@ -196,7 +226,7 @@ struct TokensTests {
         var field = "token"
         desk.add(from: &field)
         #expect(await until { desk.added != .asking })
-        #expect(desk.added == .refused("Pacer's engine is not running, so nothing was added."))
+        #expect(desk.added == .refused(EngineSentence("Pacer's engine is not running, so nothing was added.")))
     }
 
     /// The log is a file anybody may read, and goes into what is sent with feedback.
@@ -259,7 +289,7 @@ struct TokensTests {
 
         desk.remove("3f2a9c1b04de")
         #expect(await until { desk.changes == 3 })
-        #expect(desk.trouble == notRemovable)
+        #expect(desk.trouble == EngineSentence(notRemovable))
         #expect(!desk.removing.contains("3f2a9c1b04de"))
 
         // The list that comes next has them still, as after a 202, and then not.

@@ -22,6 +22,9 @@ struct TokensCard: View {
 
     var sample: Sample?
 
+    /// Parsed once, here, and not at each draw.
+    private static let pasteLine = EngineSentence("…then paste the result above. It must be a `user:profile` token: one from `claude setup-token` can't give readings. A token for a *different* account is kept too, and listed under it.")
+
     @State private var said = Answer<TokenSettings>()
     @State private var listed = Answer<TokenList>()
     @State private var edits = SettingEdits.ofTheApp()
@@ -79,7 +82,7 @@ struct TokensCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 4)
                 }
-                TroubleLine(text: desk.trouble).padding(.top, 4)
+                TroubleLine(sentence: desk.trouble).padding(.top, 4)
                 addRow(added: added, list: list)
                 Divider().opacity(0.4).padding(.vertical, 12)
                 switches(settings, limitsOn: limitsOn)
@@ -91,7 +94,7 @@ struct TokensCard: View {
                     .padding(.top, 2)
                 CopyableCommand("security find-generic-password -s 'Claude Code-credentials' -w | jq -r .claudeAiOauth.accessToken")
                     .padding(.vertical, 6)
-                Text("…then paste the result above. It must be a `user:profile` token: one from `claude setup-token` can't give readings. A token for a *different* account is kept too, and listed under it.")
+                Text(Self.pasteLine.styled)
                 Text("Pacer keeps a copy of each in a keychain item of its own. It never renews one.")
                     .padding(.top, 2)
             }
@@ -117,7 +120,7 @@ struct TokensCard: View {
     private func countLine(_ list: TokenList) -> some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(list.canAdd ? Color.green : Color.secondary.opacity(0.6))
+                .fill(list.isAnswering ? Color.green : Color.secondary.opacity(0.6))
                 .frame(width: 7, height: 7)
             Text("\(list.count) token\(list.count == 1 ? "" : "s")")
                 .font(.caption)
@@ -157,7 +160,9 @@ struct TokensCard: View {
     // MARK: - Adding one
 
     private func addRow(added: TokenDesk.Added?, list: TokenList?) -> some View {
-        let canAdd = list?.canAdd == true && sample == nil
+        // Not on whether this is a picture: that only keeps `add` from sending, and a picture of
+        // limits that are off must look as it does for a person.
+        let canAdd = list?.canAdd == true
         return VStack(alignment: .leading, spacing: 6) {
             Divider().opacity(0.35).padding(.top, 4)
             HStack(spacing: 8) {
@@ -169,12 +174,14 @@ struct TokensCard: View {
                     // Not on the field's own emptying, which would take the answer away with it.
                     .onChange(of: draft) { _, typed in if !typed.isEmpty { desk.typed() } }
                     .disabled(!canAdd || added == .asking)
+                    .opacity(canAdd ? 1 : 0.5)
                 if added == .asking {
                     ProgressView().pacerDenseControl()
                 } else {
                     Button("Add", action: add)
                         .pacerDenseControl()
                         .disabled(!canAdd || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(canAdd ? 1 : 0.5)
                 }
             }
             if let added { answer(added, list: list) }
@@ -193,9 +200,9 @@ struct TokensCard: View {
         // daemon keeps at its next look is in the list within seconds, as one kept now is.
         case .kept(_, let account, _):
             AddedLine(icon: "checkmark.circle.fill", color: .green,
-                      text: (["Added"] + [list?.name(of: account)].compactMap { $0 }).joined(separator: " · "))
+                      text: AttributedString((["Added"] + [list?.name(of: account)].compactMap { $0 }).joined(separator: " · ")))
         case .refused(let why):
-            AddedLine(icon: "xmark.circle.fill", color: .red, text: why)
+            AddedLine(icon: "xmark.circle.fill", color: .red, text: why.styled)
         }
     }
 
@@ -362,7 +369,7 @@ private struct TokenRow: View {
 private struct AddedLine: View {
     let icon: String
     let color: Color
-    let text: String
+    let text: AttributedString
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {

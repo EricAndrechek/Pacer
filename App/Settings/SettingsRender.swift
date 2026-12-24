@@ -95,7 +95,7 @@ struct SettingsRender: View {
         return [
             ("empty", .init(said: settings(desktop: false), list: list([]))),
             ("three", .init(said: settings(desktop: true), list: list(three))),
-            ("refused", .init(said: settings(desktop: true), list: list(three), added: .refused(requestsOnly))),
+            ("refused", .init(said: settings(desktop: true), list: list(three), added: .refused(EngineSentence(requestsOnly)))),
             ("kept", .init(said: settings(desktop: true), list: list(three + [added]),
                            added: .kept(fingerprint: "9e8d7c6b5a40", account: signedIn, isNow: true))),
             ("desktop-off", .init(said: settings(desktop: false), list: list([kept, keychain]))),

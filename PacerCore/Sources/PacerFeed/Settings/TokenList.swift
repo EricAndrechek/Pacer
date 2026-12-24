@@ -49,6 +49,9 @@ public struct TokenList: Equatable, Sendable {
     /// Whether one can be added: limits are asked for, and the daemon has the code that asks.
     public let canAdd: Bool
     public let count: Int
+    /// Whether at least one token has answered lately: what the count's dot says. Grey with no
+    /// tokens, and while limits are not asked for (`canAdd` false), whatever the tokens last said.
+    public let isAnswering: Bool
     /// The names of the accounts, for what is said of one that was added.
     private let names: [String: String]
 
@@ -87,6 +90,7 @@ public struct TokenList: Equatable, Sendable {
         self.names = names
         canAdd = held.canAdd
         count = held.tokens.count
+        isAnswering = held.canAdd && rows.values.contains { $0.contains { $0.isAnswering(at: held.generatedAt) } }
     }
 
     public var fingerprints: Set<String> {
@@ -209,6 +213,15 @@ extension TokenList {
             if let endsAt, endsAt <= now { return Status(text: "expired", tone: .trouble) }
             guard let lastAnswer else { return Status(text: "pending", tone: .quiet) }
             return Status(text: lastAnswer, tone: tone)
+        }
+
+        /// How long an answer counts as lately: tokens are asked with every few minutes.
+        static let lately: TimeInterval = 15 * 60
+
+        /// Answered, not ended, and asked with within `lately` of `now`.
+        public func isAnswering(at now: Date) -> Bool {
+            guard tone == .good, endsAt.map({ $0 > now }) ?? true, let asked = lastAskedAt else { return false }
+            return now.timeIntervalSince(asked) <= Self.lately
         }
 
         public func expires(at now: Date) -> String {

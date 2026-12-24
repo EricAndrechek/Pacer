@@ -18,14 +18,14 @@ public final class TokenDesk {
         /// `isNow` false: Anthropic answered, and the daemon keeps it at its next look.
         case kept(fingerprint: String, account: String?, isNow: Bool)
         /// In the daemon's words, as that a token from `claude setup-token` cannot give readings.
-        case refused(String)
+        case refused(EngineSentence)
     }
 
     public private(set) var added: Added?
     /// Those on their way out: each keeps its row until the daemon has let it go.
     public private(set) var removing: Set<String> = []
     /// Why the last one was not taken away.
-    public private(set) var trouble: String?
+    public private(set) var trouble: EngineSentence?
     /// One more with each change made here, so that the list is asked for again at once.
     public private(set) var changes = 0
 
@@ -79,7 +79,7 @@ public final class TokenDesk {
             } catch {
                 let error = error as? PacerClientError ?? .unreadable
                 log("remove: not done (\(Self.word(error)))")
-                trouble = error.whyNotRemoved
+                trouble = EngineSentence(error.whyNotRemoved)
                 removing.remove(fingerprint)
             }
             changes += 1
@@ -103,7 +103,7 @@ public final class TokenDesk {
         } catch {
             let error = error as? PacerClientError ?? .unreadable
             log("add: not kept (\(word(error)))")
-            return .refused(error.whyNotAdded)
+            return .refused(EngineSentence(error.whyNotAdded))
         }
     }
 
