@@ -113,7 +113,10 @@ impl Readings {
         let Some(session) = texts::find(db, session.as_str())? else {
             return Ok(vec![]);
         };
-        let found = self.all(db, select!("session = ?1 AND open = 2"), &[&session])?;
+        // `open` again, as the index of open readings says it: SQLite does not take `open = 2`
+        // to say so, and read the whole table for every session it was asked about.
+        let sql = select!("open AND session = ?1 AND open = 2");
+        let found = self.all(db, sql, &[&session])?;
         let readings = found.iter().map(|stored| &stored.reading);
         Ok(readings.filter_map(LimitReading::unheard_session).collect())
     }
@@ -319,9 +322,7 @@ impl Writing<'_> {
     pub fn move_unheard(&mut self) -> Result<()> {
         let sessions = std::mem::take(&mut self.unheard).into_iter();
         let sessions: BTreeSet<_> = sessions.map(|(_, session, _)| session).collect();
-        if !sessions.is_empty() {
-            self.memory.owners.forget();
-        }
+        self.memory.owners.unheard(&sessions);
         for session in sessions {
             let Some(session) = texts::find(self.db, session.as_str())? else {
                 continue;

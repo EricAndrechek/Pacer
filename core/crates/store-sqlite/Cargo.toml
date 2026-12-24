@@ -17,6 +17,8 @@ serde_json.workspace = true
 [dev-dependencies]
 pacer-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# What each statement ran, and how far it stepped (src/tests/reads.rs). Tests only.
+rusqlite = { workspace = true, features = ["trace"] }
 
 [lints]
 workspace = true
