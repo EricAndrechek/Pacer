@@ -11,9 +11,9 @@ use pacer_domain::{
 use super::lock;
 use crate::{
     Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
-    Keychain, KeychainItem, Kind, LiveAsk, LiveNow, Notice, Notifier, OnChange, OnPressed, Outlook,
-    Pass, Permission, PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk,
-    SpendForecasts, SpendOutlook, SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake,
+    Keychain, KeychainItem, Kind, LiveAsk, LiveNow, MonthOutlook, Notice, Notifier, OnChange,
+    OnPressed, Outlook, Pass, Permission, PlatformError, Pressed, Revision, Secret, SourceError,
+    SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake,
     WatchGuard, Watcher,
 };
 
@@ -474,11 +474,12 @@ impl Forecasts for SetForecasts {
     }
 }
 
-/// What a test sets of today's spend, of each one asked about, and
+/// What a test sets of today's spend and this month's, of each one asked about, and
 /// [`SpendUnsaid::Building`] of all others. Every ask is written down.
 #[derive(Default)]
 pub struct SetSpend {
     said: Mutex<BTreeMap<Spender, SpendOutlook>>,
+    of_months: Mutex<BTreeMap<Spender, MonthOutlook>>,
     asked: Mutex<Vec<(SpendAsk, DaysFrom, UtcMs)>>,
 }
 
@@ -486,6 +487,11 @@ impl SetSpend {
     /// From now on, that is said of `whose` spend.
     pub fn set(&self, whose: Spender, outlook: SpendOutlook) {
         lock(&self.said).insert(whose, outlook);
+    }
+
+    /// From now on, that is said of `whose` month.
+    pub fn set_month(&self, whose: Spender, outlook: MonthOutlook) {
+        lock(&self.of_months).insert(whose, outlook);
     }
 
     /// What was asked, with the revision of the days before and the time.
@@ -505,6 +511,18 @@ impl SpendForecasts for SetSpend {
         lock(&self.asked).push((asked.clone(), days, now));
         let said = lock(&self.said).get(&asked.whose).cloned();
         said.unwrap_or(SpendOutlook::Unsaid(SpendUnsaid::Building))
+    }
+
+    fn at_month_end(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        _zone: &Zone,
+        now: UtcMs,
+    ) -> MonthOutlook {
+        lock(&self.asked).push((asked.clone(), days, now));
+        let said = lock(&self.of_months).get(&asked.whose).cloned();
+        said.unwrap_or(MonthOutlook::Unsaid(SpendUnsaid::Building))
     }
 
     fn bytes(&self) -> usize {

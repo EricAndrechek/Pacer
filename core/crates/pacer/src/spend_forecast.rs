@@ -1,10 +1,12 @@
-//! The forecast of `/v1/usage/forecast`: `pacer-forecast`'s [`DayHistory`], kept for each one
-//! whose spend is asked about.
+//! The forecasts of `/v1/usage/forecast` and `/v1/usage/forecast/month`: `pacer-forecast`'s
+//! [`DayHistory`] and [`MonthHistory`], kept for each one whose spend is asked about. Both are
+//! made of the same days, read once, and both take one more day in at midnight: what is said
+//! below of the time it takes is of both.
 //!
 //! What it goes by, every earlier day and what each rule said at its moments, is read and worked
 //! out on a thread of its own, which makes way for everything else, and nobody waits for it.
-//! The first time that takes about 1.8 s for two years of an account (`what_a_night_costs`, on
-//! a Mac, the engine and the store optimized). Until it is there the answer is "building", and
+//! The first time that takes about 2 s for two years of an account, a tenth of it the month's
+//! (`what_a_night_costs`, on a Mac, the engine and the store optimized). Until it is there the answer is "building", and
 //! whoever heard that is told once it is, with a change of usage. Each ask after that takes a
 //! millisecond: today so far, against what was worked out.
 //!
@@ -39,11 +41,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pacer_domain::{Day, Slot, SlotSpan, UtcMs, Zone};
-use pacer_forecast::{DayHistory, DayRule, QUARTERS, Silent, SpentDay};
+use pacer_forecast::{DayHistory, MonthHistory, MonthSilent, QUARTERS, Silent, SpentDay};
 use pacer_platform_native::process::{Stopwatch, make_way_on_this_thread};
 use pacer_ports::{
-    AtMidnight, Bucket, DaysFrom, Dim, Filter, Grain, Revision, SpendAsk, SpendForecasts,
-    SpendOutlook, SpendUnsaid, Spender, StoreResult, UsageQuery, UsageRow,
+    AtMidnight, AtMonthEnd, Bucket, DaysFrom, Dim, Filter, Grain, MonthOutlook, Revision, SpendAsk,
+    SpendForecasts, SpendOutlook, SpendUnsaid, Spender, StoreResult, UsageQuery, UsageRow,
 };
 
 use crate::foresight::{Catching, FORECASTS, caught};
@@ -347,10 +349,11 @@ struct Of {
     of: Revision,
 }
 
-/// What some days say, and those days in a number.
+/// What some days say, of a day's spend and of a month's, and those days in a number.
 struct Made {
     of: Of,
     history: Arc<DayHistory>,
+    month: Arc<MonthHistory>,
     digest: Digest,
 }
 
@@ -447,16 +450,23 @@ impl SpendSight {
         false
     }
 
-    fn answer(&self, asked: &SpendAsk, days: DaysFrom, zone: &Zone, now: UtcMs) -> SpendOutlook {
+    /// The model that answers `asked`, of the day and of the month, or why there is none; and
+    /// the work queued where it is to be done.
+    fn model(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+    ) -> Result<Arc<Model>, SpendUnsaid> {
         if asked.unpriced > 0 {
-            return SpendOutlook::Unsaid(SpendUnsaid::Unpriced);
+            return Err(SpendUnsaid::Unpriced);
         }
         let key = Key {
             today: asked.today,
             zone: as_far_as(zone, asked.today),
             days,
         };
-        let model = {
+        {
             let mut all = lock(&self.shared.kept);
             let kept = all.entry(asked.whose.clone()).or_default();
             // The days changed since: tried again.
@@ -487,15 +497,26 @@ impl SpendSight {
                 }
                 (None, false, _) => Err(SpendUnsaid::Failed),
             }
-        };
+        }
+    }
+
+    /// What `said` says of the model of `asked`, or why nothing is said.
+    fn answer<T>(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+        said: impl FnOnce(&Model) -> T,
+        unsaid: impl FnOnce(SpendUnsaid) -> T,
+    ) -> T {
         // Last, and with nothing held: what goes wrong in saying it leaves what it was asked
         // to work out queued.
-        match model {
+        match self.model(asked, days, zone) {
             Ok(model) => {
                 (self.shared.trial)("spend outlook");
-                say(&model.now.history, asked, zone, now)
+                said(&model)
             }
-            Err(unsaid) => SpendOutlook::Unsaid(unsaid),
+            Err(why) => unsaid(why),
         }
     }
 }
@@ -508,7 +529,8 @@ impl SpendForecasts for SpendSight {
         zone: &Zone,
         now: UtcMs,
     ) -> SpendOutlook {
-        let answer = || self.answer(asked, days, zone, now);
+        let said = |model: &Model| say(&model.now.history, asked, zone, now);
+        let answer = || self.answer(asked, days, zone, said, SpendOutlook::Unsaid);
         caught(Catching::Ask, answer).unwrap_or_else(|_| {
             // Of this ask: what was worked out stays, and answers the next.
             self.shared.asked_wrong(&asked.whose);
@@ -516,13 +538,36 @@ impl SpendForecasts for SpendSight {
         })
     }
 
+    fn at_month_end(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> MonthOutlook {
+        let said = |model: &Model| say_month(&model.now.month, asked, zone, now);
+        let answer = || self.answer(asked, days, zone, said, MonthOutlook::Unsaid);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| {
+            self.shared.asked_wrong(&asked.whose);
+            MonthOutlook::Unsaid(SpendUnsaid::Failed)
+        })
+    }
+
     fn bytes(&self) -> usize {
         let all = lock(&self.shared.kept);
         let models = all.values().filter_map(|kept| kept.model.as_deref());
         // Where both are the same, as when yesterday cost nothing, once.
-        let bytes = |model: &Model| match Arc::ptr_eq(&model.now.history, &model.before.history) {
-            true => model.now.history.bytes(),
-            false => model.now.history.bytes() + model.before.history.bytes(),
+        let bytes = |model: &Model| {
+            let (now, before) = (&model.now, &model.before);
+            let days = match Arc::ptr_eq(&now.history, &before.history) {
+                true => now.history.bytes(),
+                false => now.history.bytes() + before.history.bytes(),
+            };
+            let months = match Arc::ptr_eq(&now.month, &before.month) {
+                true => now.month.bytes(),
+                false => now.month.bytes() + before.month.bytes(),
+            };
+            days + months
         };
         models.map(bytes).sum()
     }
@@ -569,8 +614,8 @@ impl Shared {
     }
 }
 
-/// What `history` says of today as `asked` has it, at `now`.
-fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> SpendOutlook {
+/// Today as `asked` has it, and the share of it gone at `now`.
+fn today(asked: &SpendAsk, zone: &Zone, now: UtcMs) -> (SpentDay, f64) {
     #[allow(clippy::cast_precision_loss)] // dollars, and minutes of a day
     let today = {
         let dollars = asked.quarters.map(|nano| nano.0 as f64 / 1e9);
@@ -581,12 +626,18 @@ fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> Spend
     #[allow(clippy::cast_precision_loss)]
     let share = (zone.minute_of_day(now) as f64 + now.0.rem_euclid(60_000) as f64 / 60_000.0)
         / (24.0 * 60.0);
+    (today, share)
+}
+
+/// What `history` says of today as `asked` has it, at `now`.
+fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> SpendOutlook {
+    let (today, share) = today(asked, zone, now);
     let said = history.forecast(&today, share);
     match said.said {
         Ok(at) => SpendOutlook::Said(AtMidnight {
             usd: at.usd,
             range: at.range,
-            rule: word(at.by),
+            rule: word(at.by.name()),
             typical_miss: at.typical_miss,
             days: at.days,
         }),
@@ -599,9 +650,27 @@ fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> Spend
     }
 }
 
+/// What `history` says of this month, of which today is as `asked` has it, at `now`.
+fn say_month(history: &MonthHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> MonthOutlook {
+    let (today, share) = today(asked, zone, now);
+    match history.forecast(&today, share).said {
+        Ok(at) => MonthOutlook::Said(AtMonthEnd {
+            usd: at.usd,
+            range: at.range,
+            rule: word(at.by.name()),
+            typical_miss: at.typical_miss,
+        }),
+        Err(why) => MonthOutlook::Unsaid(match why {
+            MonthSilent::Unpriced => SpendUnsaid::Unpriced,
+            MonthSilent::FirstMonths => SpendUnsaid::FirstMonths,
+            MonthSilent::NoBetterThanPace => SpendUnsaid::NoBetterThanPace,
+        }),
+    }
+}
+
 /// `past, same kind of day` as `past-same-kind-of-day`.
-fn word(rule: DayRule) -> String {
-    let parts = rule.name().split(|c: char| !c.is_ascii_alphanumeric());
+fn word(name: &str) -> String {
+    let parts = name.split(|c: char| !c.is_ascii_alphanumeric());
     let parts: Vec<String> = parts
         .filter(|part| !part.is_empty())
         .map(str::to_ascii_lowercase)
@@ -714,8 +783,9 @@ fn work_on(shared: &Shared, job: &Job) -> Done {
 /// What a model can be made of with one more day, read again: the days before yesterday.
 struct Start {
     before: Made,
-    /// What they made with yesterday as it was, where that is known.
-    with: Option<(Vec<SpentDay>, Arc<DayHistory>)>,
+    /// What they made with yesterday as it was, where that is known: of the day, and of the
+    /// month.
+    with: Option<(Vec<SpentDay>, Arc<DayHistory>, Arc<MonthHistory>)>,
     /// They are what was before today when it was made: whether they still are is to be read.
     check: bool,
 }
@@ -727,10 +797,16 @@ impl Start {
         let reuse = |made: &Made| Made {
             of: made.of.clone(),
             history: Arc::clone(&made.history),
+            month: Arc::clone(&made.month),
             digest: made.digest,
         };
         if model.before.of == *before {
-            let with = (model.yesterday.clone(), Arc::clone(&model.now.history));
+            let now = &model.now;
+            let with = (
+                model.yesterday.clone(),
+                Arc::clone(&now.history),
+                Arc::clone(&now.month),
+            );
             return Some(Self {
                 before: reuse(&model.before),
                 with: Some(with),
@@ -749,7 +825,8 @@ impl Start {
 /// them, else all of them read; and yesterday read, and added unless it is as it was.
 fn make(shared: &Shared, job: &Job, start: Option<Start>) -> StoreResult<Model> {
     let zone = &job.key.zone;
-    let yesterday = zone.slots_of(Day(job.key.today.0 - 1));
+    let (today, the_day_before) = (job.key.today, Day(job.key.today.0 - 1));
+    let yesterday = zone.slots_of(the_day_before);
     let read_before = || {
         let until = ever_until(yesterday.from);
         spent_days_of(&*shared.read, zone, until, &job.whose, Digest::default())
@@ -757,6 +834,7 @@ fn make(shared: &Shared, job: &Job, start: Option<Start>) -> StoreResult<Model> 
     let made = |(days, digest): (Vec<SpentDay>, Digest)| Made {
         of: job.key.before(),
         history: Arc::new(DayHistory::of(&days)),
+        month: Arc::new(MonthHistory::of(&days, the_day_before)),
         digest,
     };
     let Start { before, with, .. } = match start {
@@ -783,22 +861,34 @@ fn make(shared: &Shared, job: &Job, start: Option<Start>) -> StoreResult<Model> 
         },
     };
     let (days, digest) = spent_days_of(&*shared.read, zone, yesterday, &job.whose, before.digest)?;
-    let history = match with {
+    let (history, month) = match with {
         // In the first hour of a day each request is news of yesterday, and seldom changes it.
-        Some((was, history)) if was == days => history,
-        _ if days.is_empty() => Arc::clone(&before.history),
+        Some((was, history, month)) if was == days => (history, month),
         _ => {
-            let mut history = DayHistory::clone(&before.history);
+            let history = match days.is_empty() {
+                true => Arc::clone(&before.history),
+                false => {
+                    let mut history = DayHistory::clone(&before.history);
+                    for day in &days {
+                        history.add(day);
+                    }
+                    Arc::new(history)
+                }
+            };
+            // Of a month, a day on which nothing was spent is one that cost nothing.
+            let mut month = MonthHistory::clone(&before.month);
             for day in &days {
-                history.add(day);
+                month.add(day);
             }
-            Arc::new(history)
+            month.fill_until(today);
+            (history, Arc::new(month))
         }
     };
     Ok(Model {
         now: Made {
             of: job.key.now(),
             history,
+            month,
             digest,
         },
         yesterday: days,

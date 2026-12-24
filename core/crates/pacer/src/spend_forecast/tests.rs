@@ -14,6 +14,8 @@ use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, QUARTERS_OF_A_DAY, Store, StoreError, Views, WriterRole};
 use serde_json::{Value, json};
 
+use pacer_forecast::{DayRule, MonthRule};
+
 use super::*;
 
 const MINUTE: i64 = 60_000;
@@ -140,12 +142,22 @@ fn write(store: &MemoryStore, facts: Vec<Fact>) -> News {
     }
 }
 
-/// What every day of `store` before `today` makes, worked out anew.
-fn anew(store: &MemoryStore, zone: &Zone, today: Day) -> DayHistory {
+/// What every day of `store` before `today` makes, worked out anew: of the day, and of the
+/// month.
+fn anew(store: &MemoryStore, zone: &Zone, today: Day) -> (DayHistory, MonthHistory) {
     let read = |query: &UsageQuery| Ok(store.usage(query)?.value);
     let until = ever_until(zone.slots_of(today).from);
     let read = spent_days_of(&read, zone, until, &Spender::Everybody, Digest::default());
-    DayHistory::of(&read.unwrap().0)
+    let days = read.unwrap().0;
+    (DayHistory::of(&days), MonthHistory::of(&days, today))
+}
+
+/// What `made` has, of the day and of the month.
+fn both(made: &Made) -> (DayHistory, MonthHistory) {
+    (
+        DayHistory::clone(&made.history),
+        MonthHistory::clone(&made.month),
+    )
 }
 
 struct Daemon {
@@ -257,11 +269,81 @@ fn of_a_today_with_a_request_of_no_price_nothing_is_said() {
     );
 }
 
+/// The month's forecast is worked out with the day's, from the same days: thirty days are too
+/// few to have a record, so it is not said, but what was spent and the pace are.
+#[test]
+fn the_month_route_answers_from_the_same_days() {
+    let daemon = Daemon::new(mornings());
+    let first = daemon.ask("/v1/usage/forecast/month");
+    assert_eq!(first["why"], "building", "{first}");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let answer = daemon.ask("/v1/usage/forecast/month");
+    // Six days of March at $160 and $112 by noon of the 7th: 6.5 days and a minute of 31.
+    let pace = 1072.0 * 31.0 / (6.0 + 721.0 / 1440.0);
+    let expected = json!({ "schemaVersion": 1, "generatedAt": "2026-03-07T12:00:00Z",
+        "revision": answer["revision"], "month": "2026-03", "endsAt": "2026-04-01T00:00:00Z",
+        "costUSD": 1072, "paceUSD": (pace * 100.0_f64).round() / 100.0, "why": "firstMonths" });
+    assert_eq!(answer, expected);
+    // The day's was worked out with it: nobody waits again.
+    assert_eq!(daemon.ask("/v1/usage/forecast")["atMidnightUSD"], 160.0);
+    assert!(daemon.told.try_recv().is_err());
+}
+
+/// Where only days of work cost anything, $160 each, for two hundred days: what is left of March
+/// is so many of them, and that is said, with the range of a rule that never missed.
+#[test]
+fn of_a_month_its_days_of_work_are_said() {
+    let mut facts = vec![];
+    for ago in 1..=200 {
+        let midnight = TODAY - ago * DAY;
+        // 2026-03-07 is a Saturday: of the days before it, the sixth and seventh of each week.
+        if ago % 7 == 0 || ago % 7 == 6 {
+            continue;
+        }
+        for quarter in 0..16 {
+            let at = midnight + 8 * 4 * QUARTER + quarter * QUARTER;
+            facts.push(request(&format!("w{ago}-{quarter}"), at, 10.0, "model-a"));
+        }
+    }
+    let daemon = Daemon::new(facts);
+    assert_eq!(daemon.ask("/v1/usage/forecast/month")["why"], "building");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let answer = daemon.ask("/v1/usage/forecast/month");
+    // March 2026 has 22 days of work, of which five were before the 7th: $800 so far, and the
+    // pace of 6.5 days and a minute carried on to 31.
+    assert_eq!(answer["costUSD"], 800.0, "{answer}");
+    let pace = 800.0 * 31.0 / (6.0 + 721.0 / 1440.0);
+    assert_eq!(answer["paceUSD"], (pace * 100.0_f64).round() / 100.0);
+    assert_eq!(answer["atMonthEndUSD"], 3520.0, "{answer}");
+    assert_eq!(
+        (&answer["lowUSD"], &answer["highUSD"]),
+        (&json!(3520), &json!(3520))
+    );
+    assert_eq!(answer["rule"], "by-kind-of-day", "{answer}");
+    // It missed only on the first days of all, which nothing went before.
+    assert!(
+        answer["typicalMissPercent"]
+            .as_f64()
+            .is_some_and(|it| it < 1.0),
+        "{answer}"
+    );
+    assert!(answer.get("why").is_none(), "{answer}");
+    // Of an account nobody knows of, the same days, worked out on their own.
+    let target = "/v1/usage/forecast/month?account=unattributed";
+    assert_eq!(daemon.ask(target)["why"], "building");
+    daemon.told.recv_timeout(WAIT).unwrap();
+    let nobody = daemon.ask(target);
+    assert_eq!(nobody["account"], "unattributed", "{nobody}");
+    assert_eq!(nobody["atMonthEndUSD"], 3520.0, "{nobody}");
+}
+
 #[test]
 fn a_rule_is_named_in_a_word() {
-    assert_eq!(word(DayRule::PastKind), "past-same-kind-of-day");
-    assert_eq!(word(DayRule::Pace), "average-pace");
-    assert_eq!(word(DayRule::Last), "last-eight-days");
+    assert_eq!(word(DayRule::PastKind.name()), "past-same-kind-of-day");
+    assert_eq!(word(DayRule::Pace.name()), "average-pace");
+    assert_eq!(word(DayRule::Last.name()), "last-eight-days");
+    assert_eq!(word(MonthRule::Weeks.name()), "last-four-weeks");
+    assert_eq!(word(MonthRule::Kind.name()), "by-kind-of-day");
 }
 
 /// Of what no account is known for: what an account used is not of it, today nor on the days
@@ -400,7 +482,7 @@ impl Sight {
     }
 
     /// What every day before `today` makes, worked out anew.
-    fn anew(&self, today: Day) -> DayHistory {
+    fn anew(&self, today: Day) -> (DayHistory, MonthHistory) {
         anew(&self.store, &self.zone, today)
     }
 }
@@ -431,7 +513,8 @@ fn at_midnight_only_the_day_that_ended_is_added() {
     sight.told.recv_timeout(WAIT).unwrap();
     let now = sight.model().unwrap();
     assert!(Arc::ptr_eq(&now.before.history, &was.now.history));
-    assert_eq!(*now.now.history, sight.anew(Day(today.0 + 1)));
+    assert!(Arc::ptr_eq(&now.before.month, &was.now.month));
+    assert_eq!(both(&now.now), sight.anew(Day(today.0 + 1)));
 }
 
 /// The daemon's keep and the forecast together, through its news and a midnight as the daemon
@@ -464,8 +547,9 @@ fn the_keep_and_the_forecast_go_through_a_midnight_together() {
     daemon.told.recv_timeout(WAIT).unwrap();
     let now = daemon.model().unwrap();
     assert!(Arc::ptr_eq(&now.before.history, &was.now.history));
+    assert!(Arc::ptr_eq(&now.before.month, &was.now.month));
     let next = Day(TODAY / DAY + 1);
-    assert_eq!(*now.now.history, anew(&daemon.store, &Zone::utc(), next));
+    assert_eq!(both(&now.now), anew(&daemon.store, &Zone::utc(), next));
     // Nobody heard "building" but at midnight: told once.
     assert!(daemon.told.try_recv().is_err());
 }
@@ -487,7 +571,7 @@ fn a_yesterday_changed_on_news_and_two_midnights_make_what_all_the_days_make() {
     };
     sight.ask(NOW, news);
     sight.wait_for(today, news);
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    assert_eq!(both(&sight.model().unwrap().now), sight.anew(today));
     let (mut was, mut days) = (sight.model().unwrap(), news);
     for ahead in 1..=2 {
         let next = DaysFrom {
@@ -499,7 +583,8 @@ fn a_yesterday_changed_on_news_and_two_midnights_make_what_all_the_days_make() {
         sight.wait_for(day, next);
         let now = sight.model().unwrap();
         assert!(Arc::ptr_eq(&now.before.history, &was.now.history));
-        assert_eq!(*now.now.history, sight.anew(day));
+        assert!(Arc::ptr_eq(&now.before.month, &was.now.month));
+        assert_eq!(both(&now.now), sight.anew(day));
         (was, days) = (now, next);
     }
 }
@@ -530,7 +615,7 @@ fn an_older_day_changed_unheard_is_found_at_midnight() {
     let now = sight.model().unwrap();
     assert!(!Arc::ptr_eq(&now.before.history, &was.now.history));
     assert_ne!(*now.before.history, *was.now.history);
-    assert_eq!(*now.now.history, sight.anew(next));
+    assert_eq!(both(&now.now), sight.anew(next));
 }
 
 /// A zone read further ahead, as the daemon reads it two days ahead, is the same zone to the
@@ -566,6 +651,7 @@ fn a_change_of_the_clocks_read_ahead_has_nothing_worked_out_again() {
         sight.wait_for(Day(today.0 + after), next);
         let now = sight.model().unwrap();
         assert!(Arc::ptr_eq(&now.before.history, &was.now.history));
+        assert!(Arc::ptr_eq(&now.before.month, &was.now.month));
         (was, days) = (now, next);
     }
 }
@@ -638,11 +724,13 @@ fn news_of_yesterday_reads_only_yesterday_and_the_same_day_answers_meanwhile() {
     let now = sight.model().unwrap();
     assert!(Arc::ptr_eq(&now.now.history, &was.now.history));
     assert!(Arc::ptr_eq(&now.before.history, &was.before.history));
+    assert!(Arc::ptr_eq(&now.now.month, &was.now.month));
+    assert!(Arc::ptr_eq(&now.before.month, &was.before.month));
     let older = DaysFrom::all(Revision(3));
     assert_eq!(sight.ask(NOW, older), said);
     sight.wait_for(today, older);
     assert!(sight.read_from().contains(&Slot(i64::MIN)));
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    assert_eq!(both(&sight.model().unwrap().now), sight.anew(today));
     // Nobody heard "building" of either: nobody is told.
     assert!(sight.told.try_recv().is_err());
 }
@@ -742,7 +830,7 @@ fn days_of_23_and_25_hours_are_read_whole() {
     let first = SpendOutlook::Unsaid(SpendUnsaid::FirstDays);
     assert_eq!(sight.ask(now, days), first);
     let today = zone.day_of(UtcMs(now));
-    assert_eq!(*sight.model().unwrap().now.history, sight.anew(today));
+    assert_eq!(both(&sight.model().unwrap().now), sight.anew(today));
 }
 
 /// What a night costs, of eight accounts of two years in a store on disk: the work on each
@@ -811,6 +899,8 @@ fn what_a_night_costs() {
     };
     let (today, zone) = (Day(TODAY / DAY), Zone::utc());
     let [mut anew, mut midnight, mut same, mut changed] = [Duration::ZERO; 4];
+    // Of the work anew, what the day's history and the month's take of the days read.
+    let [mut of_days, mut of_months] = [Duration::ZERO; 2];
     for account in 0..ACCOUNTS {
         let whose = Spender::Account(AccountId::new(format!("maker/a{account}")));
         let job = |today: Day, days: DaysFrom| Job {
@@ -829,6 +919,15 @@ fn what_a_night_costs() {
         };
         let first = job(today, DaysFrom::all(Revision(1)));
         let model = timed(&first, None, &mut anew);
+        let until = ever_until(zone.slots_of(Day(today.0 - 1)).from);
+        let (days, _) =
+            spent_days_of(&*shared.read, &zone, until, &whose, Digest::default()).unwrap();
+        let watch = Stopwatch::start();
+        drop(DayHistory::of(&days));
+        of_days += watch.time();
+        let watch = Stopwatch::start();
+        drop(MonthHistory::of(&days, Day(today.0 - 1)));
+        of_months += watch.time();
         let next = DaysFrom {
             before_today: Revision(2),
             before_yesterday: Revision(1),
@@ -854,11 +953,14 @@ fn what_a_night_costs() {
     let each = |sum: Duration| sum / u32::try_from(ACCOUNTS).unwrap();
     println!(
         "{ACCOUNTS} accounts of {DAYS} days, {requests} requests. Each: anew {:?}, at midnight \
-         {:?}, on news of a yesterday that did not change {:?}, and of one that did {:?}.",
+         {:?}, on news of a yesterday that did not change {:?}, and of one that did {:?}. Of \
+         the days read, the day's history takes {:?}, the month's {:?}.",
         each(anew),
         each(midnight),
         each(same),
-        each(changed)
+        each(changed),
+        each(of_days),
+        each(of_months)
     );
     // From 0:00 to 1:00, asked of each once a second, every ask with news of the first hour.
     // Before, each was worked out anew, at most a tenth of the time: of eight, eight tenths of
