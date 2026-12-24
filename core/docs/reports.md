@@ -63,11 +63,14 @@ next computer in the settings file as a "yes" that nobody said.
 **But until the app has carried its own switches, nothing is sent and nothing is noted.** Somebody
 may have said no to an older app, which kept its switches itself and only the app knows, and macOS
 may start this program before the app has run once. So the program in an app sends nothing until
-the app's first start of a build that keeps them in the settings has written each switch that was
-turned there into the settings, or found that there was none, and then said so
+the app's first start of a build that keeps them in the settings has written each no that was said
+there into the settings, or found that there was none, and then said so
 (`PUT /v1/reports/carried`, at the socket alone; a file `carried` in `reports/` keeps that). Only
-what somebody turned in the older app is carried: where it has no word, nothing is. A crash from
-before that moment is not told later either. Meanwhile both are off, also one that somebody turned
+a no that somebody said in the older app is carried, whatever the settings say already, as nobody
+can tell which came first; a yes is not, and where it has no word, nothing is. Nor is a switch that
+somebody turns in the app while it carries: theirs is the later word. Where the older app ran again
+and its switch says no again, the next start of the app carries that too. A crash from before that
+moment is not told later either. Meanwhile both are off, also one that somebody turned
 on, as a no that only the app knows may be the later word, and `pacer telemetry`, `pacer config`
 and `/v1/settings` say so.
 
@@ -75,8 +78,11 @@ and `/v1/settings` say so.
 under it, before it answers the one who turned it, whichever door that was, also while it is busy
 with the settings file, and also when the store cannot take the change then, as when somebody else
 holds it for longer than the daemon waits: it answers 503 then, the copy stays off, and its next
-start stores the no (above). The app keeps its own copy off from the click on, and sends nothing
-that the engine says is on until the engine has heard its "off".
+start stores the no (above). The app keeps its own copy off from the click on, also across a quit,
+and sends nothing that the engine says is on until the engine has stored its "off". It asks again
+every 45 seconds until then, and while the engine does not answer at all it runs `pacerd telemetry
+crashes off` (or `usage off`), as at a terminal. Only a later word of the engine's for that switch,
+as one typed at a terminal after the click, takes an "off" back that the engine has not stored.
 
 At a terminal `pacer telemetry` says what is so, and `pacer telemetry off` turns them off in the app
 too. `pacer setup` turns them off where it sees `DO_NOT_TRACK`, as on Linux.

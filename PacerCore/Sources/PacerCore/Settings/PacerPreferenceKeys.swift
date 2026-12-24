@@ -32,13 +32,18 @@ public enum PacerPreferenceKeys {
     public static let menuBarCopy            = "pacer.menuBar.fromEngine"
     /// In `PacerPreferences.privateStore`: set once what this Mac had of the menu bar, and of the two
     /// switches of Privacy, was carried to the engine, or the engine had its own. The keys above
-    /// and the two toggles' are not read after that.
+    /// are not read after that; the two toggles' are looked at once at each start
+    /// (`telemetryCarriedFrom`).
     public static let carriedMenuBar         = "pacer.engine.carriedMenuBar"
     public static let carriedTelemetry       = "pacer.engine.carriedTelemetry"
     /// In `PacerPreferences.privateStore`: the switches of Privacy that were turned off here and
-    /// that the engine has not stored yet, by their names. Until it has, they stay off here, also
-    /// across a quit, whatever an engine says.
+    /// that the engine has not stored yet, by their names, with when each was turned. Until it has,
+    /// they stay off here, also across a quit, whatever an engine says, unless it has a later word.
     public static let telemetryOffUnsent     = "pacer.engine.telemetryOffUnsent"
+    /// In `PacerPreferences.privateStore`: the two toggles of an app before the engine kept them, as
+    /// they were when the last of their noes was carried, by the switches' names. One that says no
+    /// again after somebody started that app once more is carried again.
+    public static let telemetryCarriedFrom   = "pacer.engine.telemetryCarriedFrom"
     /// A copy of the engine's `telemetry.crashes` and `telemetry.usage` as the app read them last,
     /// which every send checks (`TelemetryConsent`). Missing until they were read once: until then
     /// nothing is sent.

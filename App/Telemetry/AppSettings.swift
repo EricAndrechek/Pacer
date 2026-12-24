@@ -1,4 +1,5 @@
 import Foundation
+import PacerClient
 import PacerCore
 import PacerFeed
 
@@ -12,6 +13,12 @@ extension AppSettingsFollower {
         // The README's pictures choose what the label shows, and an engine's look must not land
         // over that.
         drawsLook: !LaunchMode.current.contains(.screenshot),
+        // An "off" while the engine does not answer, as at a terminal. Only in the Pacer that
+        // somebody uses: a diagnostic run is beside it.
+        program: { words in
+            guard LaunchMode.isNormalLaunch else { return false }
+            return (try? await MacSetup.program.run(words))?.code == 0
+        },
         switchesChanged: { crashesTurnedOn in
             // What macOS kept of crashes while they were off is not told now.
             if crashesTurnedOn { CrashReportForwardingService.beginAnew() }

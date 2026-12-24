@@ -31,8 +31,8 @@ the app's copy of what the engine said last ("The engine's switches"):
 | Usage data | `telemetry.usage` | `pacer.telemetry.usage` | PostHog | every event in "PostHog" |
 
 Until 1.0 the keys were `pacer.telemetry.crashReports` and `pacer.telemetry.usageData`, which the
-app kept itself; they are read once more, to carry what was turned in them to the engine, and by the
-migration below.
+app kept itself; they are read once at each start, to carry a no that was said in them to the
+engine, and by the migration below.
 
 "Performance" inside the first toggle is `TelemetryConsent.State.performance`:
 the crash toggle, unless the migration hold is set.
@@ -85,17 +85,22 @@ launch of a new version is caught and waits for the engine's word.
 **A switch turned off in the card holds at once,** in the copy, before the engine answers, also
 while it is not running (the card lets an "off" be turned then; an "on" waits for it). Until a read
 of the engine has what was stored, nothing the engine says turns it back on, a read that was on its
-way included, and an "off" it has not stored yet is kept (`pacer.engine.telemetryOffUnsent`, in the
-app's private store) and sent first at the next launch. The engine turns its own copy off before it
-answers the change.
+way included, and an "off" it has not stored yet is kept with when it was turned
+(`pacer.engine.telemetryOffUnsent`, in the app's private store) and sent first at the next launch,
+unless the engine has a later word for that switch. It is sent again every 45 seconds until the
+engine has stored it, and while the engine does not answer at all, `pacerd telemetry … off` stores
+it; the card's line says which of the two it is waiting for. An "on" takes back an "off" that was
+not stored yet. The engine turns its own copy off before it answers the change.
 
 **Where nobody turned a switch it is on,** in the app as everywhere else (decided 2026-12-23): a
 switch that nobody turned is never written into the settings as said, so nobody's settings file
-carries a "yes" they did not give. The first start of 1.0 carries to the engine each toggle that
-somebody turned in the app before it (`telemetryBefore`: explicit values only, an absent key sends
-nothing), where the engine has nothing said yet, and then says it is done (`PUT
-/v1/reports/carried`, again at each read, for an engine whose data folder is new); after that the
-old keys are not read. **Until the engine has heard that, it
+carries a "yes" they did not give. Each start of 1.0 carries to the engine each "off" that somebody
+turned in the app before it (`telemetryBefore`: explicit values only, an absent key sends nothing),
+whatever the engine has said, as nobody can tell which came first, and then says it is done (`PUT
+/v1/reports/carried`, again at each read, for an engine whose data folder is new). An "on" there is
+never carried; a switch turned in the card while it carries is not carried over; and an old toggle
+is carried again only when it says no again after it was carried (`pacer.engine.telemetryCarriedFrom`
+keeps what they said then: the older app ran again). **Until the engine has heard that, it
 sends and notes nothing, and says both switches are off where nobody turned them,** so the copy is
 off too: nothing leaves for somebody whose old choice was off, not for a moment. That covers the
 first launch, an update from 0.9 with a toggle off, and an engine that macOS starts before the app

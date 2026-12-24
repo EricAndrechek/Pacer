@@ -20,12 +20,16 @@ import PacerCore
 ///
 /// **A switch turned off here is off at once,** in the copy, before the engine has heard it, and
 /// stays off whatever an engine says until a read has what was stored: also while the engine is
-/// not answering, and across a quit. One turned on waits for the engine's word.
+/// not answering, and across a quit. It is asked again every `pause` until the engine has stored
+/// it, and while the engine does not answer at all, `pacerd telemetry … off` stores it. Only a
+/// later word of the engine's for that switch, as one typed at a terminal after the click, takes
+/// it back. One turned on waits for the engine's word.
 ///
-/// **Once, what an app before this one had is carried to the engine,** where the engine has
-/// nothing said of it yet: the four keys of the menu bar, and each of the two toggles that somebody
-/// turned. One that nobody turned is not written as if somebody had. The old keys are not read
-/// after that.
+/// **What an app before this one had is carried to the engine:** the four keys of the menu bar
+/// once, where the engine has nothing said of them yet, and each "no" of its two toggles whatever
+/// the engine says, as nobody can tell which came first, and a no wins then. A "yes" is never
+/// carried, and nor is a switch that somebody turned in this app. A toggle that says no again
+/// after that app was started once more is carried again.
 @MainActor
 @Observable
 public final class AppSettingsFollower {
@@ -41,6 +45,10 @@ public final class AppSettingsFollower {
         }
     }
 
+    /// Runs the program in the app with these words, as `PacerProgram.run` does: whether it ended
+    /// well.
+    public typealias Program = @Sendable (_ words: [String]) async -> Bool
+
     /// The two of Privacy.
     public static let switches: [SettingName] = [.telemetryCrashes, .telemetryUsage]
 
@@ -51,11 +59,19 @@ public final class AppSettingsFollower {
     @ObservationIgnored private let mayWrite: Bool
     /// False where somebody else chooses what the label draws, as the README's pictures do.
     @ObservationIgnored private let drawsLook: Bool
+    /// How long an "off" that the engine did not take waits before it is sent again.
+    @ObservationIgnored private let pause: Duration
+    /// Stores an "off" while the engine does not answer. Nil where there is no program.
+    @ObservationIgnored private let program: Program?
     /// The switches' copy changed. `crashesTurnedOn`: crash reports were off and are on now.
     @ObservationIgnored private let switchesChanged: @MainActor (_ crashesTurnedOn: Bool) -> Void
     /// The menu bar's copy changed.
     @ObservationIgnored private let lookChanged: @MainActor () -> Void
     @ObservationIgnored private var following: Task<Void, Never>?
+    @ObservationIgnored private var retrying: Task<Void, Never>?
+    /// One read at a time, as the carry must see what the last one did.
+    @ObservationIgnored private var isReading = false
+    @ObservationIgnored private var isAskedAgain = false
     /// What the label is to draw once somebody can see it.
     @ObservationIgnored private var look: MenuBarLabelSettings.Values?
     @ObservationIgnored private var drawing: Task<Void, Never>?
@@ -64,17 +80,26 @@ public final class AppSettingsFollower {
     /// Why the last turn of one did not reach the engine, in a sentence.
     private var troubles: [SettingName: String] = [:]
     @ObservationIgnored private var sending: Set<SettingName> = []
+    /// Those that somebody turned in this app, in this run or in one whose "off" the engine had not
+    /// stored: theirs is a later word than any of an app before this one, so nothing is carried
+    /// over it.
+    @ObservationIgnored private var clicked: Set<SettingName> = []
+    /// Whether this run looked at what an app before this one had of the switches, and carried it.
+    @ObservationIgnored private var hasCarriedSwitches = false
     /// Whether this run told the engine that the switches were carried.
     @ObservationIgnored private var hasToldCarried = false
 
     private struct Turned: Equatable {
         var on: Bool
+        /// When. An "off" that a build before this one kept has no time, and is as late as can be:
+        /// no word of the engine's is known to be later, so it holds until it is stored.
+        var at: Date
         /// Of the store, once the engine has it: a read from then on has it too.
         var revision: Int?
     }
 
     public init(feed: CoreFeed, label: MenuBarLabelSettings, stores: Stores, mayWrite: Bool,
-                drawsLook: Bool = true,
+                drawsLook: Bool = true, pause: Duration = .seconds(45), program: Program? = nil,
                 switchesChanged: @escaping @MainActor (_ crashesTurnedOn: Bool) -> Void = { _ in },
                 lookChanged: @escaping @MainActor () -> Void = {}) {
         self.feed = feed
@@ -82,12 +107,14 @@ public final class AppSettingsFollower {
         self.stores = stores
         self.mayWrite = mayWrite
         self.drawsLook = drawsLook
+        self.pause = pause
+        self.program = program
         self.switchesChanged = switchesChanged
         self.lookChanged = lookChanged
-        // Turned off before a quit, and not heard by the engine then.
-        let unsent = stores.mine.stringArray(forKey: PacerPreferenceKeys.telemetryOffUnsent) ?? []
-        for name in Self.switches where unsent.contains(name.word) {
-            turned[name] = Turned(on: false)
+        // Turned off before a quit, and not stored by the engine then.
+        for (name, at) in Self.unsentOffs(in: stores.mine) {
+            turned[name] = Turned(on: false, at: at)
+            clicked.insert(name)
         }
     }
 
@@ -107,6 +134,8 @@ public final class AppSettingsFollower {
     public func stop() {
         following?.cancel()
         following = nil
+        retrying?.cancel()
+        retrying = nil
     }
 
     // MARK: - The switches, for Settings → Privacy
@@ -128,15 +157,16 @@ public final class AppSettingsFollower {
     public func turn(_ name: SettingName, _ on: Bool) {
         guard Self.switches.contains(name) else { return }
         troubles[name] = nil
-        turned[name] = Turned(on: on)
-        if !on {
-            unsent(name, true)
-            if mayWrite {
-                let crashes = name != .telemetryCrashes && copy(of: .telemetryCrashes) == true
-                let usage = name != .telemetryUsage && copy(of: .telemetryUsage) == true
-                if TelemetryConsent.follow(crashes: crashes, usage: usage, store: stores.shared) {
-                    switchesChanged(false)
-                }
+        clicked.insert(name)
+        let now = Date()
+        turned[name] = Turned(on: on, at: now)
+        // The last click is what holds: an "on" takes back an "off" that was not stored yet.
+        unsent(name, on ? nil : now)
+        if !on, mayWrite {
+            let crashes = name != .telemetryCrashes && copy(of: .telemetryCrashes) == true
+            let usage = name != .telemetryUsage && copy(of: .telemetryUsage) == true
+            if TelemetryConsent.follow(crashes: crashes, usage: usage, store: stores.shared) {
+                switchesChanged(false)
             }
         }
         Task { await send(name) }
@@ -144,20 +174,45 @@ public final class AppSettingsFollower {
 
     // MARK: - Reading
 
-    /// One read of the engine's settings, and what follows from it.
+    /// One read of the engine's settings, and what follows from it. One at a time: one asked for
+    /// meanwhile follows the one that runs.
     func read() async {
-        guard let settings = try? await feed.client.settings() else { return }
-        heard(settings)
-        // What was turned off here and has not reached it, before anything else.
+        guard !isReading else {
+            isAskedAgain = true
+            return
+        }
+        isReading = true
+        defer { isReading = false }
+        repeat {
+            isAskedAgain = false
+            await readNow()
+        } while isAskedAgain
+    }
+
+    private func readNow() async {
+        let settings = try? await feed.client.settings()
+        if let settings { heard(settings) }
+        // What was turned off here and has not reached it, before anything else: also while the
+        // engine does not answer, when the program stores it.
         for name in Self.switches where turned[name].map({ $0.revision == nil }) == true {
             await send(name)
         }
-        if mayWrite { await carry(settings) }
+        guard let settings, mayWrite else { return }
+        await carry(settings)
     }
 
     func heard(_ settings: Settings) {
         for name in Self.switches {
-            if let mine = turned[name], Self.has(settings, mine) { turned[name] = nil }
+            guard let mine = turned[name] else { continue }
+            if Self.has(settings, mine) {
+                turned[name] = nil
+            } else if mine.revision == nil, let said = settings[name]?.saidAt, said > mine.at {
+                // Somebody said something of it after the click and before the engine stored that,
+                // at a terminal or in their settings file: that holds.
+                turned[name] = nil
+                troubles[name] = nil
+                unsent(name, nil)
+            }
         }
         if mayWrite {
             let crashes = holds(.telemetryCrashes, settings)
@@ -225,31 +280,91 @@ public final class AppSettingsFollower {
             do {
                 let stored = try await feed.client.set(name, to: .bool(next.on))
                 // Else it was turned again meanwhile, and that is sent next.
-                guard turned[name] == next else { continue }
-                turned[name] = Turned(on: next.on, revision: stored.revision ?? 0)
-                unsent(name, false)
+                if turned[name] == next { landed(name, next, revision: stored.revision ?? 0) }
             } catch {
                 guard turned[name] == next else { continue }
-                troubles[name] = next.on ? SetupTrouble(error).sentence : Self.heldHere
-                // An "on" is the engine's to say; an "off" holds here and goes at the next read.
-                if next.on { turned[name] = nil }
+                if next.on {
+                    // An "on" is the engine's to say.
+                    troubles[name] = SetupTrouble(error).sentence
+                    turned[name] = nil
+                    return
+                }
+                let isAnswering = !Self.isNotAnswering(error)
+                if !isAnswering, await byTheProgram(name) {
+                    // Stored, so the engine has it when it answers again: any read from then on.
+                    if turned[name] == next { landed(name, next, revision: 0) }
+                    continue
+                }
+                guard turned[name] == next else { continue }
+                // It holds here all the same, and is sent again.
+                troubles[name] = isAnswering ? Self.notStored : Self.heldHere
+                tryAgain()
                 return
             }
         }
     }
 
     static let heldHere = "Off in the app now. Pacer's engine is not answering, and is told when it does."
+    static let notStored = "Off in the app now. Pacer's engine could not store it yet, and is asked again in a minute."
 
-    /// Kept for the next launch: an "off" that the engine has not stored yet.
-    private func unsent(_ name: SettingName, _ isUnsent: Bool) {
-        guard mayWrite else { return }
-        var words = Set(stores.mine.stringArray(forKey: PacerPreferenceKeys.telemetryOffUnsent) ?? [])
-        guard words.contains(name.word) != isUnsent else { return }
-        if isUnsent { words.insert(name.word) } else { words.remove(name.word) }
-        stores.mine.set(words.sorted(), forKey: PacerPreferenceKeys.telemetryOffUnsent)
+    /// Not an answer at all, unlike a refusal: then the program stores it.
+    private static func isNotAnswering(_ error: any Error) -> Bool {
+        switch error as? PacerClientError {
+        case .away, .noAnswer, .brokenOff: true
+        default: false
+        }
     }
 
-    /// What an app before this one had, into the engine where it has nothing said of it yet.
+    private func landed(_ name: SettingName, _ turn: Turned, revision: Int) {
+        turned[name] = Turned(on: turn.on, at: turn.at, revision: revision)
+        troubles[name] = nil
+        unsent(name, nil)
+    }
+
+    /// `pacerd telemetry crashes off`, as at a terminal: it turns the copy beside the store off and
+    /// stores it where the engine does not hold the store.
+    private func byTheProgram(_ name: SettingName) async -> Bool {
+        guard let program else { return false }
+        let word = name == .telemetryCrashes ? "crashes" : "usage"
+        return await program(["telemetry", word, "off"])
+    }
+
+    /// Reads again after `pause`, which sends what was not stored and carries what was not carried.
+    private func tryAgain() {
+        guard following != nil, retrying == nil else { return }
+        retrying = Task { [weak self, pause] in
+            try? await Task.sleep(for: pause)
+            guard !Task.isCancelled, let self else { return }
+            retrying = nil
+            await read()
+        }
+    }
+
+    /// Kept for the next launch: an "off" that the engine has not stored yet, with when it was
+    /// turned. Nil takes it out.
+    private func unsent(_ name: SettingName, _ at: Date?) {
+        guard mayWrite else { return }
+        var offs: [String: Date] = [:]
+        for (other, when) in Self.unsentOffs(in: stores.mine) where other != name { offs[other.word] = when }
+        if let at { offs[name.word] = at }
+        if offs.isEmpty {
+            stores.mine.removeObject(forKey: PacerPreferenceKeys.telemetryOffUnsent)
+        } else {
+            stores.mine.set(offs, forKey: PacerPreferenceKeys.telemetryOffUnsent)
+        }
+    }
+
+    private static func unsentOffs(in store: UserDefaults) -> [(SettingName, Date)] {
+        let key = PacerPreferenceKeys.telemetryOffUnsent
+        // A build before this one kept only their names.
+        let offs = store.dictionary(forKey: key)
+            ?? Dictionary((store.stringArray(forKey: key) ?? []).map { ($0, true) }) { first, _ in first }
+        return switches.compactMap { name in
+            offs[name.word].map { (name, $0 as? Date ?? .distantFuture) }
+        }
+    }
+
+    /// What an app before this one had, into the engine.
     private func carry(_ settings: Settings) async {
         let mine = stores.mine
         if !mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar) {
@@ -259,15 +374,13 @@ public final class AppSettingsFollower {
                 mine.set(true, forKey: PacerPreferenceKeys.carriedMenuBar)
             }
         }
-        if !mine.bool(forKey: PacerPreferenceKeys.carriedTelemetry) {
-            let had = PacerPreferences.telemetryBefore(from: stores.shared)
-            var isDone = true
-            let switches: [(SettingName, Bool?)] = [(.telemetryCrashes, had.crashes), (.telemetryUsage, had.usage)]
-            for (name, was) in switches where settings[name]?.saidAt == nil {
-                // Where nobody turned it, nothing is said for them.
-                isDone = await set(name, to: was.map(JSON.bool)) && isDone
+        if !hasCarriedSwitches {
+            hasCarriedSwitches = await carrySwitches()
+            if hasCarriedSwitches {
+                mine.set(true, forKey: PacerPreferenceKeys.carriedTelemetry)
+            } else {
+                tryAgain()
             }
-            if isDone { mine.set(true, forKey: PacerPreferenceKeys.carriedTelemetry) }
         }
         // At each read, as the engine's data may be new: it sends nothing until it has heard this.
         guard mine.bool(forKey: PacerPreferenceKeys.carriedTelemetry),
@@ -275,6 +388,40 @@ public final class AppSettingsFollower {
         hasToldCarried = true
         // What it says of the switches changes with that, and no setting did.
         if let settings = try? await feed.client.settings() { heard(settings) }
+    }
+
+    /// Each "no" of the toggles of an app before this one, once for each time it was said there:
+    /// whatever the engine says of that switch, as nobody can tell which came first, and a no wins
+    /// then. A "yes" is never carried: where nobody here turned it, it is the engine's to say.
+    /// Whether all were carried.
+    private func carrySwitches() async -> Bool {
+        let had = PacerPreferences.telemetryBefore(from: stores.shared)
+        var isDone = true
+        for (name, was) in [(SettingName.telemetryCrashes, had.crashes), (.telemetryUsage, had.usage)] {
+            guard carriedFrom(name) != was else { continue }
+            // Asked again for each, as somebody may turn one while the other is carried.
+            if was == false, !clicked.contains(name) {
+                sending.insert(name)
+                let isCarried = (try? await feed.client.set(name, to: .bool(false))) != nil
+                sending.remove(name)
+                // Turned while it was on its way: the click goes after it, and holds.
+                if turned[name].map({ $0.revision == nil }) == true { await send(name) }
+                guard isCarried || clicked.contains(name) else {
+                    isDone = false
+                    continue
+                }
+            }
+            var from = stores.mine.dictionary(forKey: PacerPreferenceKeys.telemetryCarriedFrom) ?? [:]
+            if let was { from[name.word] = was } else { from.removeValue(forKey: name.word) }
+            stores.mine.set(from, forKey: PacerPreferenceKeys.telemetryCarriedFrom)
+        }
+        return isDone
+    }
+
+    /// The older app's toggle as it was when it was last carried. Nil where it had none, or where
+    /// nothing was carried since this was kept.
+    private func carriedFrom(_ name: SettingName) -> Bool? {
+        stores.mine.dictionary(forKey: PacerPreferenceKeys.telemetryCarriedFrom)?[name.word] as? Bool
     }
 
     /// Whether it is in the engine now. Nothing to set is done.
