@@ -116,7 +116,9 @@ daemon. The steps are the links of this store (33,336, about 233,000 steps), rea
 gate and once for a status, however long either takes: they are kept for as long as the store's
 revision stays, which one small read tells before each later question (they were kept for a
 second, and on a loaded machine a gate read them three times, 711,966 steps). The daemon keeps
-them the same way, so a status beside it reads none. A status reads nothing of the limits. Which
+them the same way, so a status beside it reads none, and nor does a gate that comes after
+another while nothing was stored: the daemon's part of that one is 769 statements and 25,560
+steps. A status reads nothing of the limits. Which
 windows are open is found from one window to the next in the index (40 more statements here, and
 on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each look):
 `the_open_limits_are_found_however_many_readings_tell_of_them` in the store's tests holds that.
@@ -131,8 +133,9 @@ it, 1,083 statements for thirty where a whole look for each was 7,656
 (`news_of_a_limit_is_worked_out_once_for_all_who_wait`). An answer is its wait's next look when
 it is less than a second old; on a machine too busy for that the wait asks for a look of its own.
 
-A wait at rest keeps 2,300 kB of memory of its own on Linux over this test's store (three runs;
-the budget is 4,600). On a Mac under real use on 2026-12-24 (32 sessions), release builds, 29
+A wait at rest keeps 880 kB of memory of its own on Linux over this test's store (glibc, as CI
+builds it, three runs: 864 to 888; 176 with musl; the budget is 1,800). It was 2,300 while it
+kept a store open. On a Mac under real use on 2026-12-24 (32 sessions), release builds, 29
 waits beside one daemon over a copy of a real store, 30 minutes side by side with `main`; every
 wait said the same on both sides, as did 120 gates and statuses, and no command read the store
 for want of an answer:
