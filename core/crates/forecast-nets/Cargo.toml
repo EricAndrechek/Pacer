@@ -1,0 +1,21 @@
+[package]
+name = "pacer-forecast-nets"
+description = "Pretrained forecasting networks, ported by hand: from the bytes of their weights and a limit's readings to where it stands at its reset. No file, no thread, no operating system."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pacer-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bytemuck.workspace = true
+
+[dev-dependencies]
+# Whether the weights a test found are the ones pinned.
+sha2.workspace = true
+
+[lints]
+workspace = true

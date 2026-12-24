@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use pacer_domain::{Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone};
-use pacer_engine::limits::{LimitNow, limits_now};
-use pacer_engine::{KnownAccounts, KnownProjects, News};
+use pacer_domain::{AccountLink, Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone};
+use pacer_engine::limits::{LimitNow, limits_now_with};
+use pacer_engine::{KnownAccounts, KnownProjects, News, SessionNow, sessions_now};
 use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
@@ -95,6 +95,10 @@ impl Midnights {
     }
 }
 
+/// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
+/// a few `most`.
+const MOST_SESSIONS_KEPT: usize = 8;
+
 #[derive(Default)]
 pub struct Keep {
     kept: Mutex<Kept>,
@@ -145,6 +149,17 @@ struct Kept {
     filled: Filled,
     /// What the readings of each window said so far of a fall in it.
     watched: Watched,
+    /// These two are of this revision only. Every limit is worked out with all the links,
+    /// once a second while somebody asks.
+    links: Option<Arc<Vec<AccountLink>>>,
+    /// What [`sessions_now`] said: several answers ask after each write.
+    sessions: Vec<SessionsSince>,
+}
+
+struct SessionsSince {
+    since: UtcMs,
+    most: usize,
+    found: Arc<Vec<SessionNow>>,
 }
 
 impl Kept {
@@ -228,6 +243,13 @@ impl Keep {
         kept.heard = news.to;
         kept.roll(midnights);
         let midnight = midnights.today;
+        // A pass that took things in may have stored nothing (a statusline that only repeats a
+        // level, transcript lines with no new fact), and every change to links or sessions moves
+        // the revision: what was read at it holds.
+        if others || news.from != news.to {
+            kept.links = None;
+            kept.sessions.clear();
+        }
         // Or somebody gave one a name.
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
         if others || accounts.iter().any(|topic| news.topics.contains(topic)) {
@@ -327,7 +349,8 @@ impl Keep {
         if let Some(accounts) = &kept.accounts {
             return Ok(Arc::clone(accounts));
         }
-        let accounts = Arc::new(KnownAccounts::read(store, now)?);
+        let links = Self::links_in(&mut kept, store)?;
+        let accounts = Arc::new(KnownAccounts::read_with(store, &links, now)?);
         kept.accounts = Some(Arc::clone(&accounts));
         Ok(accounts)
     }
@@ -340,9 +363,57 @@ impl Keep {
         {
             return Ok(Arc::clone(limits));
         }
-        let limits = Arc::new(limits_now(store, now)?);
+        let links = Self::links_in(&mut kept, store)?;
+        let limits = Arc::new(limits_now_with(store, &links, now)?);
         kept.limits = Some((now, Arc::clone(&limits)));
         Ok(limits)
+    }
+
+    /// What [`pacer_ports::Views::account_links`] says, which only a write changes.
+    pub fn links(&self, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
+        Self::links_in(&mut *self.current(store)?, store)
+    }
+
+    fn links_in(kept: &mut Kept, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
+        if let Some(links) = &kept.links {
+            return Ok(Arc::clone(links));
+        }
+        let links = Arc::new(store.account_links()?.value);
+        kept.links = Some(Arc::clone(&links));
+        Ok(links)
+    }
+
+    /// What [`sessions_now`] says, from what it said before at this revision where that can
+    /// tell. It looks at whole quarters of an hour, and gives the sessions the last one first:
+    /// of a later `since` in the same quarter and a smaller `most` the answer is the same, but
+    /// for those used before `since` and those past `most`.
+    pub fn sessions_now(
+        &self,
+        store: &dyn Store,
+        since: UtcMs,
+        most: usize,
+    ) -> StoreResult<Vec<SessionNow>> {
+        let mut kept = self.current(store)?;
+        let is_of = |it: &&SessionsSince| {
+            it.since.slot() == since.slot() && it.since <= since && it.most >= most
+        };
+        let found = match kept.sessions.iter().find(is_of) {
+            Some(it) => Arc::clone(&it.found),
+            None => {
+                let found = Arc::new(sessions_now(store, since, most)?);
+                if kept.sessions.len() >= MOST_SESSIONS_KEPT {
+                    kept.sessions.remove(0);
+                }
+                kept.sessions.push(SessionsSince {
+                    since,
+                    most,
+                    found: Arc::clone(&found),
+                });
+                found
+            }
+        };
+        let found = found.iter().filter(|session| session.last >= since);
+        Ok(found.take(most).cloned().collect())
     }
 
     /// The projects, with `id` among them if the store has it.
