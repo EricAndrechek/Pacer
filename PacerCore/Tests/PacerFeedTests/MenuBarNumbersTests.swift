@@ -231,7 +231,8 @@ import Testing
         let (today, questions) = try await asking({ $0.answer(body: body) }) {
             try await TodaysUse($0, .init(account: "b"), now: Self.noon)
         }
-        #expect(questions == ["/v1/usage?from=\(DayKey.of(Self.noon))&grain=all&by=model&account=b"])
+        // Today's cards ask the same, to the letter, so the two are one question to the engine.
+        #expect(questions == ["/v1/usage?from=\(DayKey.of(Self.noon))&grain=hour&by=model&account=b"])
         #expect(today.costUSD == 1.25)
         #expect(today.tokens == 2 * 54_321)
         #expect(today.latestModel == "claude-new-1")

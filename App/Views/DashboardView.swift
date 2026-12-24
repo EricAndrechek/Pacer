@@ -87,7 +87,9 @@ private struct LimitSourceChip: View {
                 }
             }
         }
-        .reads($source, on: [.limits, .accounts], for: account, atMostEvery: .seconds(5)) {
+        // Who told and how many minutes ago, of a moment kept to the minute: every half minute
+        // while readings keep coming. Whose the limits are is `accounts`, and there at once.
+        .reads($source, on: [.limits, .accounts], for: account, atMostEvery: .seconds(30), butSoonOn: [.accounts]) {
             try await LimitSource.read($0, account: $1)
         }
     }

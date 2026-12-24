@@ -32,8 +32,10 @@ import Testing
             print("[AMinuteOfChanges] \(name): \(count.total) a minute (\(count.events) events) · \(routes) · asked by \(seats)")
         }
         // With answers kept 3 s (they were 30 s once: the daemon keeps limits 1 s, and what moves with
-        // the clock needs no event), the replay gives 113 asked against 71 kept at the usual pace and
-        // 113 against 67 at 5 s: about 40 a minute fewer, a third. (149 against 99 and 150 against
+        // the clock needs no event), the replay gives 81 asked against 57 kept at the usual pace and
+        // 81 against 58 at 5 s: about 24 a minute fewer, near a third. (113 against 71 and 113
+        // against 67 before the toolbar's pill, the limits' source and what was spent over the plan
+        // asked every 30 s, and today's sum asked what today's cards ask; 149 against 99 and 150 against
         // 94 before today's sum, its cards, the Now tile and the label's today all asked every 15 s
         // and the day's budget only when a setting changed; 181 against 128 and 166 against 116
         // before the Now tile asked every 10 s, the last days every 30 s, and the pace card kept
@@ -78,17 +80,17 @@ import Testing
             // The window: its title, the models' colours, the toolbar, the account picker.
             Seat("title", [.limits, .accounts], nil) { _ = try await ShownLimits($0, .init(account: nil, pinned: [])) },
             Seat("palette", [.usage], .seconds(600)) { _ = try await $0.usage(UsageQuestion(by: [.model])) },
-            Seat("freshness", [.usage, .limits], .seconds(10)) { _ = try await LastHeard($0, account: nil) },
+            Seat("freshness", [.usage, .limits], .seconds(30)) { _ = try await LastHeard($0, account: nil) },
             Seat("scope", [.accounts], .seconds(60)) { _ = try await ScopeChoice.read($0) },
             // The dashboard.
             Seat("remarks", [.usage], .seconds(60)) { _ = try await DashboardRemarks($0, account: nil, now: now) },
-            Seat("limit source", [.limits, .accounts], .seconds(5)) { _ = try await LimitSource.read($0, account: nil) },
+            Seat("limit source", [.limits, .accounts], .seconds(30)) { _ = try await LimitSource.read($0, account: nil) },
             Seat("welcome", [.usage, .limits], .seconds(3600)) { _ = try await LastHeard($0, account: nil) },
             Seat("now", [.usage], .seconds(15)) { _ = try await HappeningNow($0, .init(account: nil, minute: now)) },
             Seat("today", [.usage], .seconds(15)) { _ = try await TodaysUse($0, .init(account: nil), now: now) },
             Seat("budget", [.settings], .seconds(2)) { _ = try await DayBudget($0) },
             Seat("today's pace", [.usage], .seconds(30)) { _ = try await TodaysPace($0, account: nil, now: now) },
-            Seat("overage", [.limits, .accounts], .seconds(10)) { _ = try await Overage($0, account: nil) },
+            Seat("overage", [.limits, .accounts], .seconds(30)) { _ = try await Overage($0, account: nil) },
             Seat("pace", [.limits, .accounts], .seconds(5)) {
                 _ = try await PaceCard($0, scope: nil, lines: lines, now: now)
             },

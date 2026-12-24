@@ -211,8 +211,10 @@ private struct TodayTile: View {
         .reads($ahead, on: [.usage], for: account, atMostEvery: .seconds(30)) {
             try await TodaysForecast($0, account: $1)
         }
-        // Of the one signed in where all are shown: a switch of the login is `accounts`.
-        .reads($over, on: [.limits, .accounts], for: account, atMostEvery: .seconds(10)) {
+        // Of the one signed in where all are shown: a switch of the login is `accounts`, and
+        // there at once. What was spent beyond the plan comes with the answers of the provider's
+        // own server, and the readings that sessions tell of every few seconds have nothing of it.
+        .reads($over, on: [.limits, .accounts], for: account, atMostEvery: .seconds(30), butSoonOn: [.accounts]) {
             try await Overage($0, account: $1)
         }
     }
