@@ -400,7 +400,7 @@ impl Made {
                             links.push(Fact::Account(link));
                         }
                         Fact::Limit(mut reading) => {
-                            shaped(&mut reading, n, at);
+                            shaped(&mut reading, n, at, end);
                             reading.writer = writer.clone();
                             reading.account = Some(id.clone());
                             reading.session = Some(session.clone());
@@ -478,13 +478,19 @@ struct Planned {
 }
 
 /// How full a limit of account `n` is at `at`, and when it resets: it fills through each window
-/// and starts again when the window does.
-fn shaped(reading: &mut LimitReading, n: usize, at: i64) {
+/// and starts again when the window does. The windows are laid out from `end`, where the
+/// history ends and the clock stands, so that it is always 10% through each: windows on the
+/// calendar (a week begins at the epoch's Thursday) hold more of the readings the later in
+/// the day or the week a run is, and what an answer cost then changed with the hour
+/// (`/v1/limits` 5,240 steps in the morning, 5,681 in the evening of 2026-12-24).
+fn shaped(reading: &mut LimitReading, n: usize, at: i64, end: i64) {
     let length = reading.length_ms.unwrap();
+    let origin = end - length / 10;
+    let at_in = at - origin;
     let account = n as f64;
     let (cycle, through) = (
-        at.div_euclid(length),
-        at.rem_euclid(length) as f64 / length as f64,
+        at_in.div_euclid(length),
+        at_in.rem_euclid(length) as f64 / length as f64,
     );
     let fraction = match (&reading.kind, reading.scope_of.is_some()) {
         (WindowKind::Rolling, _) => through * (0.6 + 0.08 * account),
@@ -493,7 +499,7 @@ fn shaped(reading: &mut LimitReading, n: usize, at: i64) {
     };
     reading.at = UtcMs(at);
     reading.amount.fraction = Some((fraction.min(1.0) * 100.0).round() / 100.0);
-    reading.resets = Some(UtcMs((cycle + 1) * length));
+    reading.resets = Some(UtcMs(origin + (cycle + 1) * length));
 }
 
 /// What the program takes prices by, with no list of prices from a server: the same as the
@@ -615,7 +621,7 @@ fn message_of(made: &Made, writer: &WriterId, n: usize) -> Vec<Fact> {
             Fact::Account(link)
         }
         Fact::Limit(mut reading) => {
-            shaped(&mut reading, n, at);
+            shaped(&mut reading, n, at, made.end);
             reading.writer = writer.clone();
             reading.account = Some(id.clone());
             reading.session = Some(session.clone());
@@ -902,6 +908,14 @@ impl Engine {
     }
 }
 
+/// What `/v1/limits` costs when it works the limits out anew, as it does when no other route
+/// has within a second (`LimitsReuse`): 417 statements and 21,179 steps, where 168 and
+/// 6,578 when they were still kept (the store's windows are 10% through at every hour, `shaped`).
+const LIMITS_WORKED_OUT: Budget = Budget {
+    statements: 440,
+    steps: 22_500,
+};
+
 /// What the routes that are asked most may cost the first time, in this order, and asked again
 /// at once, when what was kept can serve. The routes of all time are the dearest there are.
 const ASKED: [(&str, Budget, Budget); 5] = [
@@ -940,12 +954,10 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
     (
         "/v1/limits",
-        // Worked out anew, which is what a first ask is when another route's answer (accounts
-        // and the snapshot ask the limits too) lapsed after its second: 409 statements and
-        // 18,600 steps on 2026-12-24, 160 and 1,730 when that one was still kept.
+        // Where they were still kept (see `LIMITS_WORKED_OUT`): 168 statements, 6,578 steps.
         Budget {
-            statements: 420,
-            steps: 19_500,
+            statements: 320,
+            steps: 6_900,
         },
         Budget {
             statements: 320,
@@ -1012,7 +1024,10 @@ fn what_an_answer_costs() {
     // an ask, the ask is judged as a first one and not failed on the reuse budget.
     let mut limits = LimitsReuse { worked_out: None };
     for (path, first, again) in ASKED {
-        limits.ask(path);
+        let first = match (limits.ask(path), path) {
+            (None, "/v1/limits") => LIMITS_WORKED_OUT,
+            _ => first,
+        };
         let counts = engine.ask(path);
         // Nothing counted: the threads that answer have another name now than `GUEST`.
         assert!(counts.statements > 0, "{path}: nothing counted");
