@@ -27,7 +27,7 @@ struct RLDisplayedParityTests {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("research/harness/fixtures/rl_displayed_parity.json")
+            .appendingPathComponent("core/testdata/forecast/0.9/rl_displayed_parity.json")
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 
