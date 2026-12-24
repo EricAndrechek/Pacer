@@ -39,7 +39,7 @@ FILTER=APIVectorTests`.
 ## How
 
 - `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  and nothing else, and `PUT` for [the app's switches](#v1reportscarried). One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -542,7 +542,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
-| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
+| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections`. Also when something is wrong with [the settings file](settings.md#the-file), or no more, which is in no store: whoever comes while something is hears it once |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
 | `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
@@ -565,8 +565,10 @@ they say where things are on this computer, and change what Pacer does.
 `GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
 `DELETE` it to take back what was said. A change is one request and one setting. **200 means that
 it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
-anything else nothing was changed. While a long history is read for the first time, the daemon
-lets go of that for a change.
+anything else nothing was changed, but for one thing: a `PUT` of `false` to `telemetry.crashes` or
+`telemetry.usage` holds at once, also when the store cannot take it and the answer is 503. Nothing
+more is sent under it from then on, and its next start stores it ([reports.md](reports.md)). While
+a long history is read for the first time, the daemon lets go of that for a change.
 
 Each part of what a setting is about is one part of the path, with what is special in a URL
 written as `%2F`:
@@ -595,10 +597,26 @@ curl --unix-socket … -X PUT -d '{"day_usd": 20}' \
 (`alert.day_cost`, `online.limits` and so on) also where nothing was. What holds of a limit that
 nobody said anything of, one has to ask for: `/v1/settings/alert.limit/claude-code/<identity>`.
 
+The first also has `file`, [the settings file](settings.md#the-file) as the daemon last read it,
+once it has:
+
+```json
+"file": { "path": "/home/acme/.config/pacer/settings.toml",
+  "problems": [ { "line": 12, "name": "alert.day_cost", "problem": "usd is not a number" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `path` | Where it is. |
+| `problems` | Each line that is not taken in, and why: `line` counts from 1, and `name` is the setting's where the line is one. Absent where there is none. What the store had of that setting holds. |
+| `trouble` | Why the file could not be read or written at all, in a sentence, as when it is read-only. Absent where nothing is wrong. |
+
+Whoever listens at `/v1/changes` is told `settings` when `problems` or `trouble` changes.
+
 - **A value is replaced whole.** To change one field, send back the value as it came with that one
   changed. So a field that you do not know stays.
-- **Accounts** are called here as everywhere in this API, in `account` of a rule and in the second
-  part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
+- **Accounts** are called here as everywhere in this API, in `account` of a rule and of a chip of
+  `menubar`, and in the second part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
   `anthropic/…`, and that is understood as well.
 - A name that a newer Pacer has and this one does not is left out.
 
@@ -614,6 +632,20 @@ takes it away. Each answers with how it is then:
 
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
+
+### `/v1/reports/carried`
+
+For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
+switches of what Pacer tells its makers into the settings. Until it has, the program in the app
+sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off, here and at
+`/v1/settings`, also where somebody turned one on: a no that only the app knows may be the later
+word. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
+that it has: once each switch that was off in the app is stored, or there was none. Outside an
+app it is always so.
+
+```json
+{ "schemaVersion": 1, "carried": true }
+```
 
 ### `/v1/store`
 

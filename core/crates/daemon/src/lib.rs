@@ -5,12 +5,13 @@
 //! what a command does, only at once and without being asked: with no daemon every
 //! command still catches up for itself.
 //!
-//! Threads that wait, and no async runtime. There are nine at rest, one more where the API has
+//! Threads that wait, and no async runtime. There are ten at rest, one more where the API has
 //! a port, one where telemetry comes in, one where the Mac's widgets are drawn
 //! ([`keep_widgets`]), one from the first time somebody asks where limits will stand at their
 //! resets ([`Hub::forecast_with`]), and those that answer: up to four that stay, one more for
 //! each request beyond what those are answering at the same time, and one for each stream
-//! (`crew.rs`). One of them tells somebody what there is to tell ([`say_alerts`]).
+//! (`crew.rs`). One of them tells somebody what there is to tell ([`say_alerts`]), and one keeps
+//! the settings file ([`keep_settings_file`]).
 //!
 //! [`follow`] takes in, on the thread it is called on. [`Server`] answers, on others: at the
 //! socket always, and at a port where somebody set one ([`keep_port`]).
@@ -37,10 +38,12 @@ mod online;
 mod own;
 mod port;
 mod renew;
+mod reports;
 mod routes;
 mod runs;
 mod server;
 mod settings;
+mod settings_file;
 #[cfg(test)]
 mod testing;
 mod token;
@@ -57,8 +60,10 @@ pub use keep::{Keep, Midnights, Writing};
 pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};
+pub use reports::{Reports, switch_as_done, switches_as_done};
 pub use routes::{Reply, decoded, reply};
 pub use runs::{OnlyOne, fell_over, is_running, kept_by, only_one};
 pub use server::{GUEST, Server, Standing, endpoints};
+pub use settings_file::{Set, SettingsFile, keep_settings_file};
 pub use token::{TokenFile, fitting};
 pub use widgets::{Put, keep_widgets};
