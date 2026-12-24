@@ -87,7 +87,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | B1 | Burn is points per hour from the first to the last reading of the past 30 minutes, if they climb 2 points over at least 5. None when the newest is over 30 minutes old. | now |
 | B2 | With a smaller climb it is measured between whole-point ticks, back to a tenth of the window (16.8 hours for a week), and is at most one point over the time since the last tick. No tick is a burn of 0, which is not the same as none. | now |
 | B3 | A second rate covers the 10 minutes up to the newest reading, if that is at most 10 minutes old and they climb 2 points over at least 5. | now |
-| B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset. Reset times less than half a window apart are one cycle: the server's jitter. | now |
+| B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset, unless the readings on both sides of it name the same reset: then some of the limit was given back, and the burn goes on across it, as fast as before and after, never from the step itself. A higher reading between two falls less than ten minutes apart is an answer that came late, and climbs nothing. Reset times less than half a window apart are one cycle: the server's jitter. | now |
 | L1 | With no burn, the limit is 98%. A GO from a reading older than `--max-age` says how old it is; it stays a GO. | now |
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
 | L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |
@@ -230,6 +230,21 @@ suite fails on any difference.
   more. Then it is of the one account whose windows reset when its do, or of a login that nobody
   named (`""`, then `unnamed2`). Two are one only if the longest window that either told of
   agrees. `engine/src/limits/logins.rs`.
+- **A limit given back** (no vector) A session passes on the level its request was answered with,
+  and a request can take ten minutes, so a lower level from a session is believed only once it
+  stays lower for that long. A poll says the level of its moment: lower is believed at once. A
+  poll is known by its source, the usage endpoint asked with any login's token (Claude Code's,
+  the Desktop app's, one added by hand) or a switcher's (`ASKING_SOURCES`), never by naming no
+  session: an old statusline names none. For ten minutes after a poll's fall, a session's level
+  about as high as before it (within its rounding) is an answer from before the fall, and left
+  out; what sessions say lower than that is kept, and one well above it is a climb, believed. A session's level is
+  believed at once too where it is lower than every level of the twenty minutes before by more
+  than its rounding and 3 points: on the owner's Mac no answer that came late was more than a
+  point under (1,030 of 4,025 session readings, 2026-12-20 to 24). The rounding is each
+  reading's own (its step and how far it reads low). The forecasts' windows, the live estimate and
+  the early-reset alert believe by the same rule, and what is believed in parts is what one go
+  would believe. On 2026-12-24 half of a week was given back and the gate paused ten minutes past
+  the poll that said so. `domain/src/gate/told.rs`.
 - **A level without a date** (no vector) An old Claude Code does not say how old the limits are
   that it draws again. Such a level can raise what is known, never lower it or end a pause. If it
   is of another login than the session's, both are judged (W2).

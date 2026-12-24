@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pacer_domain::early::Falls;
 use pacer_domain::{LimitId, LimitReading, UtcMs, same_cycle};
-use pacer_engine::limits::{LimitNow, levels_after};
+use pacer_engine::limits::{Believed, LimitNow, levels_after};
 use pacer_ports::StoreResult;
 
 use super::Answers;
@@ -22,6 +22,9 @@ pub struct Watch {
     /// Every reading before this was heard. Later ones can still be stored with a time
     /// before the newest, so they are heard again each time.
     until: UtcMs,
+    /// What was believed of them, to believe those after them by as all of them at once would
+    /// be ([`levels_after`]).
+    belief: Believed,
     falls: Falls,
 }
 
@@ -51,6 +54,7 @@ impl Answers<'_> {
             let mut watch = kept.unwrap_or(Watch {
                 resets,
                 until: UtcMs(resets.0 - length),
+                belief: Believed::default(),
                 falls: Falls::default(),
             });
             let history = self.store.limit_history(&id, watch.until)?.value;
@@ -63,17 +67,17 @@ impl Answers<'_> {
             // A limit has a history of each source, one after the other.
             its.sort_by_key(|said| said.at);
             // The levels that the window shows, and that the alert hears: of two sources, the
-            // lower is not believed at once.
-            let heard = levels_after(watch.falls.last(), &its);
+            // lower is not believed at once. What is settled is believed for good; what may still
+            // be stored before it, on a copy.
             let settled = UtcMs(self.now.0 - LATE_MS).max(watch.until);
-            let (old, new) = heard.split_at(heard.partition_point(|it| it.at < settled));
-            for reading in old {
-                watch.falls.hear(*reading, length);
+            let (old, new) = its.split_at(its.partition_point(|it| it.at < settled));
+            for reading in levels_after(&mut watch.belief, old) {
+                watch.falls.hear(reading, length);
             }
             watch.until = settled;
-            let mut falls = watch.falls.clone();
-            for reading in new {
-                falls.hear(*reading, length);
+            let (mut belief, mut falls) = (watch.belief.clone(), watch.falls.clone());
+            for reading in levels_after(&mut belief, new) {
+                falls.hear(reading, length);
             }
             if let Some(at) = falls.reset_early_at() {
                 early.insert(id.clone(), at);

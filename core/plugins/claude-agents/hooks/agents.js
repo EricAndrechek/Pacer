@@ -11,7 +11,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ask, begins } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -19,6 +19,10 @@ const HOUR_MS = 60 * MINUTE_MS
 
 // What Pacer said is good for a minute. A look takes about 40 ms, and only work asks for one.
 const GOOD_FOR_MS = MINUTE_MS
+// Before it is said that work is paused, or a request is kept back for it, Pacer is asked again:
+// the pause may be over, and the wait that ends it here goes on for up to a minute more. A look
+// this recent is what Pacer says now: tool results that come together share one.
+const FRESH_MS = 5_000
 // `pacer wait` ends at the reset. One that does not is ended this much later.
 const LATE_MS = 5 * MINUTE_MS
 // The longest a run with nobody at it waits: Pacer's own default, and more than the
@@ -98,9 +102,29 @@ async function pauseOf($, model, isFresh = false) {
   return look.answer
 }
 
+/**
+ * `pause`, if it is in force and Pacer still says so, as Pacer says it now. Else nothing: Pacer
+ * says now that there is room, and the pause is over. A look that fails says nothing of the
+ * limit: the pause holds, and the wait that watches it ends it, as `lost` if Pacer stays silent.
+ */
+async function stillOn($, pause) {
+  if (pause?.state !== 'on') return undefined
+  const now = await $.clock.now()
+  if (now >= pause.at && now - pause.at < FRESH_MS) return pause
+  pause.looking ??= ask($, pause.model).finally(() => void (pause.looking = undefined))
+  const said = await pause.looking
+  if (pause.state !== 'on') return undefined
+  if (said === ROOM) return void settle($, pause, 'over')
+  if (!said) return pause
+  // Full again, by this limit or another. The work was stopped when it was.
+  Object.assign(pause, { ...said, since: pause.since })
+  show($)
+  return pause
+}
+
 async function newPause($, model) {
   const said = await ask($, model)
-  if (!said || inForce(model)) return inForce(model)
+  if (!said || said === ROOM || inForce(model)) return inForce(model)
   // The limit of the login that Pacer knows. People start anew on another one when theirs is
   // full, and would wait for the old one. One request says which it is.
   if (said.isNew && !hasBegun) return void looks.delete(model)
@@ -164,8 +188,11 @@ async function outcome($, pause) {
     }
     await until($, pause, ['sleep', `${Math.ceil(Math.random() * SPREAD_S)}`], 2 * SPREAD_S * 1000)
     if (pause.state !== 'on') return pause.state
+    // The wait said there is room: a look that fails now takes nothing back of that.
     const said = await ask($, pause.model)
-    if (!said) return 'over'
+    // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): not armed again.
+    if (pause.state !== 'on') return pause.state
+    if (!said || said === ROOM) return 'over'
     // Filled again, by this limit or another. The work was stopped when it was.
     Object.assign(pause, { ...said, since: pause.since })
     show($)
@@ -223,9 +250,11 @@ async function noteAfter($, e, hasStartedOne) {
   const loop = e.agentId ?? MAIN
   const model = models.get(loop)
   if (model === undefined) return undefined
-  const pause = attended ? await pauseOf($, model) : pauses.get(model)
-  if (pause?.state !== (attended ? 'on' : 'far')) return undefined
-  if (pause.told.has(loop) && !hasStartedOne) return undefined
+  const known = attended ? await pauseOf($, model) : pauses.get(model)
+  if (known?.state !== (attended ? 'on' : 'far')) return undefined
+  if (known.told.has(loop) && !hasStartedOne) return undefined
+  const pause = attended ? await stillOn($, known) : known
+  if (!pause) return undefined
   pause.told.add(loop)
   if (!attended) return words.tooFarToWait(pause)
   if (loop === MAIN) pause.mustWake = true
@@ -236,8 +265,8 @@ async function noteAfter($, e, hasStartedOne) {
 
 /** Keeps a request back while its model is in a pause: any of a run, the first of a subagent. */
 async function* hold($, { model, agentId }) {
-  const pause = await pauseOf($, model)
-  if (pause?.state !== 'on') return
+  const pause = await stillOn($, await pauseOf($, model))
+  if (!pause) return
   pause.hasWaiting = true
   void watch(pause)
   // The watch ends the pause, and that the command. Should it fail, this ends by itself.
@@ -280,7 +309,7 @@ export const register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    const pause = attended && inForce(models.get(MAIN))
+    const pause = attended && (await stillOn($, inForce(models.get(MAIN))).catch(() => undefined))
     if (!pause) return next(e)
     const isMachine = MACHINES.includes(e.origin?.kind)
     pause.told.add(MAIN)

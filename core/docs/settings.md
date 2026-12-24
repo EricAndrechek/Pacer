@@ -124,9 +124,10 @@ that can matter (`crates/daemon/src/alerts.rs`):
   before the notice is shown: a daemon that starts again says nothing twice, at worst once too little.
   Turning alerts off forgets it, and takes away the notices that can still be seen.
 - **A notice goes** when its limit resets, also if nothing else happens then.
-- **An early reset** is said once lower levels are believed (`gate::believe`, ten minutes) and have
-  stayed for four more, of the account that is in use. It says whose doing it seems to be: the
-  provider's where other accounts fell too, somebody's own where only this one did.
+- **An early reset** is said once lower levels are believed (`gate::believe`: at once from a poll,
+  else up to ten minutes) and have stayed for four more, of the account that is in use. It says
+  whose doing it seems to be: the provider's where other accounts fell too, somebody's own where
+  only this one did. A limit of which only some was given back has no notice: it was not reset.
 - **A login that ends** ([online](online.md#when-a-login-ends)) is said a day before its end, and
   once more when its account is signed out, each once for each login (by its end): "Pacer: Work
   login ends in 23 hours" with "Renew with `cswap login 1` before then.", and "Pacer: Work signed

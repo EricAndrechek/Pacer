@@ -118,7 +118,7 @@ fn a_window_is_reached_once_a_reading_says_so_or_requests_are_refused() {
         reading("acme", at(0), 90.0, resets, LENGTH),
         refused,
         reading("acme", at(60), 99.0, resets, LENGTH),
-        // All of it, then given back: lower for ten minutes and more.
+        // All of it, then given back, further under than an answer that came late can be.
         reading("acme", at(90), 100.0, resets, LENGTH),
         reading("acme", at(100), 5.0, resets, LENGTH),
         reading("acme", at(110), 6.0, resets, LENGTH),
@@ -126,7 +126,7 @@ fn a_window_is_reached_once_a_reading_says_so_or_requests_are_refused() {
     ];
     let one = series(&readings);
     let window = &one.windows()[0];
-    assert_eq!(window.fell, Some(at(110)));
+    assert_eq!(window.fell, Some(at(100)));
     // Refused at 30 minutes, then given back, and all of it used again at 150.
     assert_eq!(window.reached_after(at(0)), Some(at(30)));
     assert_eq!(window.reached_after(at(30)), Some(at(150)));
