@@ -61,6 +61,8 @@ const OWN_HOURS: usize = 24;
 
 /// Local spend that explains less of the rise than this leaves only the readings.
 const LOCAL_SHARE: f64 = 0.5;
+/// The hours of [`Share::Day`].
+const DAY_HOURS: i64 = 24;
 
 /// So many readings in a row this far under the estimate stand it down, until so many more
 /// hours were fitted: 0.9's guard against requests counted for the wrong account.
@@ -197,6 +199,42 @@ impl Down {
     }
 }
 
+/// How the carry is kept from reading to reading (`core/docs/live-estimate.md`, "Carry"). The
+/// replay compares them; the product keeps the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Carry {
+    /// 0.9's: at each reading the range is built again from the meter's readings of the last
+    /// hour, of every source.
+    Hour,
+    /// One range over the meter's readings, started again where the source changes.
+    Sequence,
+    /// One range over the meter's readings, of every source, carried on from the one before
+    /// while they are under an hour apart: 0.9's, without building it again each time.
+    Chain,
+    /// A range for each source, carried while its readings are under an hour apart.
+    #[default]
+    Source,
+}
+
+/// Over which hours the share of a rise that local spend explains is taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Share {
+    /// The fitted hours, each counting half as much 7 days on.
+    #[default]
+    Fitted,
+    /// The last day of hours alone.
+    Day,
+    /// Both: under half in either stands it down.
+    Both,
+}
+
+/// The choices that the replay compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Tuning {
+    pub carry: Carry,
+    pub share: Share,
+}
+
 /// An estimate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Live {
@@ -317,6 +355,27 @@ impl Bound {
         points.max(0.0)
     }
 
+    /// [`Self::points`] of what was spent from `before` to `after`, without working that out.
+    fn points_between(&self, rule: Rule, after: &Spent, before: &Spent) -> f64 {
+        let part = |i: usize| after.parts[i] - before.parts[i];
+        let points = match rule {
+            Rule::Pooled => self.pooled * (0..5).map(part).sum::<f64>(),
+            Rule::PerKind => {
+                self.kinds[0] * part(2)
+                    + self.kinds[1] * (part(0) + part(3) + part(4))
+                    + self.kinds[2] * part(1)
+            }
+            Rule::PerModel => {
+                let of = |(i, now): (usize, &f64)| {
+                    let spent = now - before.families.get(i).copied().unwrap_or(0.0);
+                    spent * self.families.get(i).copied().unwrap_or(self.pooled)
+                };
+                after.families.iter().enumerate().map(of).sum()
+            }
+        };
+        points.max(0.0)
+    }
+
     fn is_nothing(&self) -> bool {
         self.pooled <= 0.0
             && self.kinds.iter().all(|it| *it <= 0.0)
@@ -353,6 +412,8 @@ struct Own {
     rates: Rates,
     /// Of the rise in the fitted hours, how much spend here explains: none where nothing rose.
     share: Option<f64>,
+    /// The same of the last day of hours alone: none where it rose less than 2 points.
+    day_share: Option<f64>,
     /// Hours with a rise or spend, the rise and the dollars, in the 70 days.
     hours: usize,
     rise: f64,
@@ -367,6 +428,18 @@ impl Own {
             _ if !is_young => None,
             hours if hours >= OWN_HOURS => Some(Basis::Own),
             _ => Some(Basis::Young),
+        }
+    }
+
+    /// The share that decides whether local spend explains enough, as `share` takes it.
+    fn share(&self, share: Share) -> Option<f64> {
+        match share {
+            Share::Fitted => self.share,
+            Share::Day => self.day_share,
+            Share::Both => match (self.share, self.day_share) {
+                (Some(fitted), Some(day)) => Some(fitted.min(day)),
+                (fitted, day) => fitted.or(day),
+            },
         }
     }
 }
@@ -435,14 +508,29 @@ struct Last {
     spent: Spent,
 }
 
+/// A reading as the carry of [`Carry::Hour`] goes back over it.
+#[derive(Debug, Clone)]
+struct Trail {
+    at: UtcMs,
+    percent: f64,
+    resets: Option<UtcMs>,
+    step: f64,
+    spent: Spent,
+}
+
 /// One account's limit.
 #[derive(Debug, Clone)]
 struct Meter {
     length_ms: i64,
+    tuning: Tuning,
     families: Vec<String>,
     spent: Spent,
     sources: Vec<Source>,
     last: Option<Last>,
+    /// Of each rule, where the level can be, for [`Carry::Sequence`].
+    range: [(f64, f64); 3],
+    /// The readings of the last hour, for [`Carry::Hour`].
+    trail: VecDeque<Trail>,
     /// What had been spent when the newest reading's window reset, once it has.
     at_reset: Option<Spent>,
     hours: VecDeque<Hour>,
@@ -463,6 +551,41 @@ fn whole(percent: f64) -> f64 {
     (percent + 1e-9).floor()
 }
 
+/// What was spent between two readings moves the range where the level can be by this share of
+/// its points, and the carry is this far up the range: 0.9's, tuned on the usage endpoint.
+const CARRY_MOVES: f64 = 0.5;
+const CARRY_AT: f64 = 0.25;
+
+/// Whether the range where the level can be moves on from the reading `before` to `after`:
+/// both of one window, under an hour apart, and no fall. Each is when, the level and its reset.
+fn follows(
+    before: (UtcMs, f64, Option<UtcMs>),
+    after: (UtcMs, f64, Option<UtcMs>),
+    length: i64,
+) -> bool {
+    (0..=PAIR_MS).contains(&(after.0.0 - before.0.0))
+        && after.1 >= before.1
+        && is_same_window((before.2, before.0), (after.2, after.0), length)
+}
+
+/// `range` moved on by `moved` points, where it still meets the point that a reading of
+/// `percent` in steps of `step` says; else that point.
+fn narrow(range: (f64, f64), moved: Option<f64>, percent: f64, step: f64) -> (f64, f64) {
+    match moved {
+        Some(moved) if range.0 + moved < percent + step && range.1 + moved > percent => (
+            (range.0 + moved).max(percent),
+            (range.1 + moved).min(percent + step),
+        ),
+        _ => (percent, percent + step),
+    }
+}
+
+/// The carry that `range` gives: how far above the reading the level likely is.
+fn carried(range: (f64, f64), percent: f64, step: f64) -> f64 {
+    let at = range.0 + CARRY_AT * (range.1 - range.0) - percent;
+    at.clamp(0.0, step - 1e-6)
+}
+
 fn is_same_window(
     before: (Option<UtcMs>, UtcMs),
     after: (Option<UtcMs>, UtcMs),
@@ -477,13 +600,16 @@ fn is_same_window(
 }
 
 impl Meter {
-    fn new(length_ms: i64) -> Self {
+    fn new(length_ms: i64, tuning: Tuning) -> Self {
         Self {
             length_ms,
+            tuning,
             families: vec![],
             spent: Spent::default(),
             sources: vec![],
             last: None,
+            range: [(0.0, 0.0); 3],
+            trail: VecDeque::new(),
             at_reset: None,
             hours: VecDeque::new(),
             open: None,
@@ -591,6 +717,26 @@ impl Meter {
             + pooled * sums.total(&rest);
         let rise = sums.rise();
         let share = (rise > 1e-9).then(|| by_kind.max(by_model) / rise);
+        // The same of the last day alone, at the same rates: use that moved to another computer
+        // shows there within hours, where the fitted hours take days to say so.
+        let newest = self.hours.back().map_or(0, |hour| hour.number);
+        let column = |hour: &Hour, i: usize| hour.a.get(i).copied().unwrap_or(0.0);
+        let (mut day_rise, mut day_kind, mut day_model) = (0.0, 0.0, 0.0);
+        let day = self.hours.iter().rev();
+        for hour in day.take_while(|hour| hour.number > newest - DAY_HOURS) {
+            day_rise += hour.rise;
+            day_kind += kind_rates[0] * column(hour, 2)
+                + kind_rates[1] * (column(hour, 0) + column(hour, 3) + column(hour, 4))
+                + kind_rates[2] * column(hour, 1);
+            let own_spent: f64 = own.iter().map(|f| column(hour, FAMILIES + f)).sum();
+            day_model += own
+                .iter()
+                .zip(&fitted)
+                .map(|(f, rate)| rate * column(hour, FAMILIES + f))
+                .sum::<f64>()
+                + pooled * (hour.spent() - own_spent);
+        }
+        let day_share = (day_rise >= YOUNG_RISE).then(|| day_kind.max(day_model) / day_rise);
         let active = self
             .hours
             .iter()
@@ -605,6 +751,7 @@ impl Meter {
                 models,
             },
             share,
+            day_share,
             hours,
             rise,
             spent,
@@ -672,6 +819,12 @@ impl Meter {
             }
         };
         let spent = self.spent.clone();
+        let step = if reading.step > 0.0 {
+            reading.step
+        } else {
+            1.0
+        };
+        let carry = self.carry(place, reading, step, bound, &spent);
         let source = &mut self.sources[place];
         let chosen = source.chosen();
         let before = source.recent.back().filter(|before| {
@@ -724,32 +877,6 @@ impl Meter {
                 }
             }
         }
-        // The carry.
-        let step = if reading.step > 0.0 {
-            reading.step
-        } else {
-            1.0
-        };
-        let mut carry = [0.0; 3];
-        for rule in Rule::ALL {
-            let (from, to) = source.range[rule.at()];
-            let moved = match (before, &since, bound) {
-                (Some(before), Some(since), Some(bound)) if percent >= before.percent => {
-                    Some(0.5 * bound.points(rule, since))
-                }
-                _ => None,
-            };
-            let range = match moved {
-                Some(moved) if from + moved < percent + step && to + moved > percent => (
-                    (from + moved).max(percent),
-                    (to + moved).min(percent + step),
-                ),
-                _ => (percent, percent + step),
-            };
-            source.range[rule.at()] = range;
-            let at = range.0 + 0.25 * (range.1 - range.0) - percent;
-            carry[rule.at()] = at.clamp(0.0, step - 1e-6);
-        }
         source.recent.push_back(Seen {
             at: reading.at,
             percent,
@@ -776,6 +903,86 @@ impl Meter {
         if reading.resets.is_some_and(|end| end <= self.now) {
             self.at_reset = Some(self.spent.clone());
         }
+    }
+
+    /// Where inside its point the level likely was at `reading`, by each rule: 0.9's carry,
+    /// kept as [`Tuning::carry`] says. A reading says that the level is from it to a step above;
+    /// what was spent since the one before, at half its points, moves that range on; where the
+    /// range and the reading overlap they narrow each other, else it starts again at the
+    /// reading. A reset, a fall or a gap of over an hour starts it again too. The carry is a
+    /// quarter of the way up.
+    fn carry(
+        &mut self,
+        place: usize,
+        reading: &Reading<'_>,
+        step: f64,
+        bound: Option<&Bound>,
+        spent: &Spent,
+    ) -> [f64; 3] {
+        let (length, percent) = (self.length_ms, reading.percent);
+        let this = (reading.at, percent, reading.resets);
+        let mut carry = [0.0; 3];
+        let moved = |rule: Rule, before: &Spent, after: &Spent| {
+            bound.map(|bound| CARRY_MOVES * bound.points_between(rule, after, before))
+        };
+        match self.tuning.carry {
+            Carry::Source => {
+                let source = &mut self.sources[place];
+                let before = source.recent.back();
+                let before = before.filter(|it| follows((it.at, it.percent, it.resets), this, length));
+                for rule in Rule::ALL {
+                    let by = before.and_then(|before| moved(rule, &before.spent, spent));
+                    let range = narrow(source.range[rule.at()], by, percent, step);
+                    source.range[rule.at()] = range;
+                    carry[rule.at()] = carried(range, percent, step);
+                }
+            }
+            Carry::Sequence | Carry::Chain => {
+                let is_source = |it: &&Last| self.tuning.carry == Carry::Chain || it.source == place;
+                let before = self.last.as_ref().filter(is_source).filter(|it| {
+                    follows((it.at, it.percent, it.resets), this, length)
+                });
+                for rule in Rule::ALL {
+                    let by = before.and_then(|before| moved(rule, &before.spent, spent));
+                    let range = narrow(self.range[rule.at()], by, percent, step);
+                    self.range[rule.at()] = range;
+                    carry[rule.at()] = carried(range, percent, step);
+                }
+            }
+            Carry::Hour => {
+                self.trail.push_back(Trail {
+                    at: reading.at,
+                    percent,
+                    resets: reading.resets,
+                    step,
+                    spent: spent.clone(),
+                });
+                while self
+                    .trail
+                    .front()
+                    .is_some_and(|it| it.at.0 < reading.at.0 - PAIR_MS)
+                {
+                    self.trail.pop_front();
+                }
+                for rule in Rule::ALL {
+                    let mut range = (percent, percent + step);
+                    let mut before: Option<&Trail> = None;
+                    for it in &self.trail {
+                        let is_on = |before: &&Trail| {
+                            let before = (before.at, before.percent, before.resets);
+                            follows(before, (it.at, it.percent, it.resets), length)
+                        };
+                        let by = before
+                            .filter(is_on)
+                            .and_then(|before| moved(rule, &before.spent, &it.spent));
+                        range = narrow(range, by, it.percent, it.step);
+                        before = Some(it);
+                    }
+                    carry[rule.at()] = carried(range, percent, step);
+                }
+            }
+        }
+        carry
     }
 
     fn is_held(&self) -> bool {
@@ -880,6 +1087,13 @@ impl Frozen {
         self.adds.as_ref().map(|(rule, _, _)| *rule)
     }
 
+    /// The carry of the rule it goes by, where it stands.
+    pub fn carry(&self) -> Option<f64> {
+        self.adds
+            .as_ref()
+            .map(|(rule, _, carries)| carries[rule.at()])
+    }
+
     /// Whether anything was spent since.
     pub fn spent_since(&self, spent: &Spent) -> bool {
         spent.since(&self.spent).total() > 0.0
@@ -905,12 +1119,21 @@ struct Entry {
 #[derive(Debug, Clone)]
 pub struct Meters<K> {
     meters: BTreeMap<K, Entry>,
+    tuning: Tuning,
 }
 
 impl<K> Default for Meters<K> {
     fn default() -> Self {
+        Self::tuned(Tuning::default())
+    }
+}
+
+impl<K> Meters<K> {
+    /// With other choices than the product's: for the replay.
+    pub fn tuned(tuning: Tuning) -> Self {
         Self {
             meters: BTreeMap::new(),
+            tuning,
         }
     }
 }
@@ -922,7 +1145,7 @@ impl<K: Ord + Clone> Meters<K> {
         let entry = self.meters.entry(key).or_insert_with(|| Entry {
             kind: kind.to_owned(),
             plan: None,
-            meter: Meter::new(length_ms),
+            meter: Meter::new(length_ms, self.tuning),
         });
         entry.plan = plan.map(str::to_owned);
     }
@@ -991,7 +1214,9 @@ impl<K: Ord + Clone> Meters<K> {
         let lent = lenders.filter_map(|(_, it)| {
             let own = it.meter.own.as_ref()?;
             own.basis()?;
-            let shares = own.share.is_none_or(|share| share >= LOCAL_SHARE);
+            let shares = own
+                .share(self.tuning.share)
+                .is_none_or(|share| share >= LOCAL_SHARE);
             (shares && !it.meter.is_held()).then_some(own)
         });
         let lender = lent.max_by_key(|own| own.hours)?;
@@ -1012,7 +1237,7 @@ impl<K: Ord + Clone> Meters<K> {
         }
         let share = match basis {
             Basis::Tier => meter.share_with(&bound),
-            _ => meter.own.as_ref().and_then(|own| own.share),
+            _ => meter.own.as_ref().and_then(|own| own.share(self.tuning.share)),
         };
         if share.is_some_and(|share| share < LOCAL_SHARE) {
             return Err(Down::Elsewhere);
@@ -1096,7 +1321,7 @@ impl<K: Ord + Clone> Meters<K> {
             let bound = Bound::of(&rates, &meter.families);
             let share = match basis {
                 Basis::Tier => meter.share_with(&bound),
-                _ => meter.own.as_ref().and_then(|own| own.share),
+                _ => meter.own.as_ref().and_then(|own| own.share(self.tuning.share)),
             };
             if bound.is_nothing() || share.is_some_and(|share| share < LOCAL_SHARE) {
                 return None;

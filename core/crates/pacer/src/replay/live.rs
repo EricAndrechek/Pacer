@@ -22,7 +22,7 @@ use pacer_domain::gate::{self, names_match, reach_ms};
 use pacer_domain::{AccountId, LimitReading, LimitScope, UtcMs, Zone, same_cycle};
 use pacer_engine::Rules;
 use pacer_engine::limits::levels_after;
-use pacer_forecast::now::{self, Frozen, Meters, Reading, Rule, Spent};
+use pacer_forecast::now::{self, Carry, Frozen, Meters, Reading, Rule, Share, Spent, Tuning};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{Deriver, StoreResult, Views};
 use pacer_store_sqlite::SqliteStore;
@@ -46,6 +46,60 @@ const BANDS: [(f64, &str); 4] = [
     (f64::MAX, "60%/h and more"),
 ];
 const PAGE: usize = 20_000;
+
+/// What the replay is asked to change from the product, to compare.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Switches {
+    pub tuning: Tuning,
+    /// Every source's newest reading is scored, not only the one an estimate is built on.
+    pub all_bases: bool,
+    /// What was spent is taken when the reading that scores it came, not at the age scored.
+    pub spend_at_reading: bool,
+    /// Each account's limits apart, by a number.
+    pub by_account: bool,
+}
+
+impl Switches {
+    /// `--carry`, `--share`, `--bases` or `--spend-at`, set to `value`.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        match (name, value) {
+            ("carry", "source") => self.tuning.carry = Carry::Source,
+            ("carry", "proto") => self.tuning.carry = Carry::Sequence,
+            ("carry", "0.9") => self.tuning.carry = Carry::Hour,
+            ("carry", "chain") => self.tuning.carry = Carry::Chain,
+            ("share", "fitted") => self.tuning.share = Share::Fitted,
+            ("share", "day") => self.tuning.share = Share::Day,
+            ("share", "both") => self.tuning.share = Share::Both,
+            ("bases", "newest") => self.all_bases = false,
+            ("bases", "all") => self.all_bases = true,
+            ("spend-at", "age") => self.spend_at_reading = false,
+            ("spend-at", "reading") => self.spend_at_reading = true,
+            _ => return Err(format!("--{name} {value} is not one of those its help names.")),
+        }
+        Ok(())
+    }
+
+    fn words(&self) -> String {
+        let carry = match self.tuning.carry {
+            Carry::Source => "source",
+            Carry::Sequence => "proto",
+            Carry::Hour => "0.9",
+            Carry::Chain => "chain",
+        };
+        let share = match self.tuning.share {
+            Share::Fitted => "fitted",
+            Share::Day => "day",
+            Share::Both => "both",
+        };
+        let bases = if self.all_bases { "all" } else { "newest" };
+        let spend = if self.spend_at_reading {
+            "reading"
+        } else {
+            "age"
+        };
+        format!("--carry {carry} --share {share} --bases {bases} --spend-at {spend}")
+    }
+}
 
 /// Of a group, a source and an age.
 type Place = (usize, usize, usize);
@@ -103,6 +157,10 @@ struct Score {
     chosen: f64,
     uncarried: (f64, usize),
     sides: (usize, usize),
+    /// Where it stood: the chosen rule's carry, and the next reading less the estimate and
+    /// less the reading, added up.
+    carry: f64,
+    signed: (f64, f64),
 }
 
 #[derive(Default)]
@@ -114,18 +172,26 @@ struct Kind {
     rules: BTreeMap<&'static str, usize>,
 }
 
-pub fn run(store: &SqliteStore, rules: &Rules, now: UtcMs) -> StoreResult<String> {
+pub fn run(
+    store: &SqliteStore,
+    rules: &Rules,
+    now: UtcMs,
+    switches: Switches,
+) -> StoreResult<String> {
     let watch = Stopwatch::start();
     let mut sources: Vec<String> = vec![];
     let mut groups: Vec<Group> = vec![];
     let mut reads: Vec<Read> = vec![];
-    let mut meters: Meters<usize> = Meters::default();
+    let mut meters: Meters<usize> = Meters::tuned(switches.tuning);
     let plans = plans(store)?;
     let models = store.limit_models()?.value;
+    let mut numbers: HashMap<AccountId, usize> = HashMap::new();
     for one in ones(store, now)? {
         let Some(account) = one.limit.account.clone() else {
             continue;
         };
+        let next = numbers.len() + 1;
+        let number = *numbers.entry(account.clone()).or_insert(next);
         let counts = match (&one.limit.scope, &one.limit.scope_of) {
             (LimitScope::Model, Some(number)) if one.numbered => {
                 let seen = models.iter().filter(|it| &it.number == number);
@@ -177,7 +243,10 @@ pub fn run(store: &SqliteStore, rules: &Rules, now: UtcMs) -> StoreResult<String
             plans.get(&account).map(String::as_str),
             length_ms,
         );
-        let kind = Some(kind);
+        let kind = match switches.by_account {
+            true => Some(format!("{kind}, account {number}")),
+            false => Some(kind),
+        };
         groups.push(Group {
             kind,
             name: String::new(),
@@ -268,13 +337,13 @@ pub fn run(store: &SqliteStore, rules: &Rules, now: UtcMs) -> StoreResult<String
         }
         // A moment, once everything up to it is in.
         if event.is_none_or(|at| at > moment) {
-            settle(moment.0 + 1, &mut due, &mut waiting, &meters);
+            if !switches.spend_at_reading {
+                settle(moment.0 + 1, &mut due, &mut waiting, &meters);
+            }
             meters.advance(moment);
             freeze(
                 moment,
-                &groups,
-                &meters,
-                &sources,
+                (&groups, &meters, &sources, switches.all_bases),
                 &mut recent,
                 &mut kinds,
                 &mut waiting,
@@ -285,7 +354,9 @@ pub fn run(store: &SqliteStore, rules: &Rules, now: UtcMs) -> StoreResult<String
             continue;
         }
         let Some(at) = event else { break };
-        settle(at.0, &mut due, &mut waiting, &meters);
+        if !switches.spend_at_reading {
+            settle(at.0, &mut due, &mut waiting, &meters);
+        }
         if read_at == Some(at) {
             let read = &reads[next_read];
             next_read += 1;
@@ -357,11 +428,12 @@ pub fn run(store: &SqliteStore, rules: &Rules, now: UtcMs) -> StoreResult<String
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "The live estimate, replayed: {} readings and {} counted requests in {:.1} s. The last \
-         30 days held out, and of a limit that ended before them its own last 30.",
+        "The live estimate, replayed: {} readings and {} counted requests in {:.1} s, with {}. \
+         The last 30 days held out, and of a limit that ended before them its own last 30.",
         counted.0,
         counted.1,
-        watch.time().as_secs_f64()
+        watch.time().as_secs_f64(),
+        switches.words()
     );
     write(&mut out, &kinds);
     Ok(out)
@@ -380,12 +452,13 @@ fn plans(store: &SqliteStore) -> StoreResult<HashMap<AccountId, String>> {
     Ok(plans)
 }
 
-#[expect(clippy::too_many_arguments)]
+/// What [`freeze`] looks at: the groups, the meters, the sources and whether every source's
+/// newest reading is frozen or only the one an estimate is built on.
+type Looked<'a> = (&'a [Group], &'a Meters<usize>, &'a [String], bool);
+
 fn freeze(
     moment: UtcMs,
-    groups: &[Group],
-    meters: &Meters<usize>,
-    sources: &[String],
+    (groups, meters, sources, all_bases): Looked<'_>,
     recent: &mut [VecDeque<gate::Reading>],
     kinds: &mut BTreeMap<String, Kind>,
     waiting: &mut Waiting,
@@ -397,7 +470,10 @@ fn freeze(
             continue;
         }
         let burn = burn(recent[place].make_contiguous(), moment, group.length_ms);
-        for (name, at) in meters.sources(&place) {
+        let newest = meters.newest_source(&place);
+        let bases = meters.sources(&place).into_iter();
+        let bases = bases.filter(|(name, _)| all_bases || newest == Some(*name));
+        for (name, at) in bases {
             // Nothing could come at any age in time.
             if at.0 + AGES_MIN[7] * MINUTE_MS * 6 / 5 + MINUTE_MS <= moment.0 {
                 continue;
@@ -484,6 +560,9 @@ fn score(kind: &mut Kind, age: usize, pending: &Pending, next: f64) {
     one.chosen += (next - said).abs();
     one.sides.0 += usize::from(said > next);
     one.sides.1 += usize::from(said < next);
+    one.carry += frozen.carry().unwrap_or(0.0);
+    one.signed.0 += next - said;
+    one.signed.1 += next - read;
     for (place, rule) in Rule::ALL.iter().enumerate() {
         let by = frozen
             .exact_by(*rule, by_then)
@@ -610,7 +689,8 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
     let _ = writeln!(
         out,
         "\nEach rule, where the estimate stood: mean miss at 5 and 15 minutes, the rule the \
-         record chose, and how often that one was over the next reading and under it.\n"
+         record chose, how often that one was over the next reading and under it, its mean \
+         carry, and the next reading less the estimate and less the reading, on average.\n"
     );
     let mut head = "| Limit | Since the reading | Moments |".to_owned();
     for rule in Rule::ALL {
@@ -618,8 +698,9 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
     }
     let _ = writeln!(
         out,
-        "{head} Chosen | Over | Under | Chosen, without the carry |\n| --- | --- | --- | --- | --- \
-         | --- | --- | --- | --- | --- |"
+        "{head} Chosen | Over | Under | Chosen, without the carry | Carry | Signed: estimate | \
+         Signed: reading |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- \
+         | --- | --- |"
     );
     for name in &names {
         for age in [2, 4] {
@@ -635,11 +716,14 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
             let (over, under) = one.sides;
             let _ = writeln!(
                 out,
-                "{row} {:.2} | {:.0}% | {:.0}% | {} |",
+                "{row} {:.2} | {:.0}% | {:.0}% | {} | {:.2} | {:+.2} | {:+.2} |",
                 one.chosen / n,
                 100.0 * over as f64 / n,
                 100.0 * under as f64 / n,
-                mean(one.uncarried, one.stood)
+                mean(one.uncarried, one.stood),
+                one.carry / n,
+                one.signed.0 / n,
+                one.signed.1 / n
             );
         }
     }
