@@ -891,6 +891,11 @@ impl Engine {
     /// What answering `path` cost, in the threads that answer. Nothing else is asked meanwhile,
     /// and the daemon has nothing to take in.
     fn ask(&mut self, path: &str) -> Counts {
+        // What the daemon wrote since the last ask changes the store, and so what an answer
+        // kept for it is worth: said, so that a run that fails says why.
+        let (before, _) = Counts::read(&self.counts, self.read, |_| true).unwrap();
+        let writes: Vec<_> = before.each.keys().filter(|sql| is_write(sql)).collect();
+        println!("cost: before {path}: written meanwhile with {writes:?}");
         self.since(|_| true);
         self.daemon.get(path);
         self.since(|thread| thread == pacer_daemon::GUEST)
@@ -1605,4 +1610,12 @@ fn files_opened_for_an_answer() {
             );
         }
     }
+}
+
+/// Whether a statement changes the store.
+fn is_write(sql: &str) -> bool {
+    let sql = sql.trim_start().to_ascii_uppercase();
+    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+        .iter()
+        .any(|word| sql.starts_with(word))
 }
