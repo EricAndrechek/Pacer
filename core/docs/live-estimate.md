@@ -32,8 +32,9 @@ Requests that only telemetry knows of count like any other: they are in `request
 
 **Rounding.** No source says more than whole points, and they do not round alike. An estimate is
 built on the newest reading that `gate::believe` keeps and says what that reading's source will
-read next, so it needs no rule for how a source rounds: its carry (below) is learnt in that
-source's own terms. The gate goes on taking a source's `low_by` (a point for the plugin, the
+read next, so it needs no rule for how a source rounds: the record that picks its rule and the
+misses that give its range are that source's own. The carry (below) is kept over every source, as
+0.9 kept it. The gate goes on taking a source's `low_by` (a point for the plugin, the
 statusline and `stream-json`; none for the usage endpoint) for how far the truth can be above it.
 
 One measurement for whoever next looks at `low_by`. The research note found Claude Code's figure
@@ -102,16 +103,22 @@ came in hours with nothing spent here.
 
 ### Carry
 
-0.9's rule, kept, for each source: each reading says where the level can be (0.9 took up to a
-point above the reading, for every source, and the replay did the same); what was spent
-between two readings, at half its points, moves that range on; where the range and the next reading
-overlap, they narrow each other, else the range starts again at the reading. The carry is a quarter
-of the way up the range. A reset, a fall, a gap of over an hour or a source that changes starts it
-again. 0.9's quarter and half were tuned on the usage endpoint's readings; the plugin's are too
-few yet to tune its own. Up to 15 minutes after a reading, the carry made the whole number exact on
-the next reading 75% of the time on the held-out week against 69% without it, and 64% against 57%
-on October's short window; the number is then above the next reading more often (4% against 1% on
-the week, 10% against 5% on the short window), which is the side that is safe for the gate.
+0.9's rule: each reading says where the level can be, from it to a point above (a step above,
+where a source says finer); what was spent since the reading before it, whoever said either, at
+half its points, moves that range on; where the range and the next reading overlap, they narrow
+each other, else the range starts again at the reading. The carry is a quarter of the way up the
+range. A reset, a fall or a gap of over an hour starts it again.
+
+One range for every source, as 0.9 kept it. The replay tried four ways (a range for each source,
+one range started again where the source changes, 0.9's built again over the last hour, and this
+one): all four landed within 0.02 points of each other in mean miss, and this one was the one in
+which the next reading came within L5's 2 points of the estimate 95 times in 100 from 20 to 40%/h
+on October's short window, where a range for each source needed 3 (the gate, below). 0.9's
+quarter and half were tuned on the usage endpoint's readings; the plugin's are too few yet to tune
+its own. At 15 minutes after a reading, where the estimate stood, the carry takes the mean miss
+from 0.46 to 0.34 points on the held-out week and from 0.68 to 0.61 on October's short window; the
+number is then above the next reading 5% and 14% of the time, under it 20% and 29%, and over is the
+side that is safe for the gate.
 
 ### Resets
 
@@ -224,10 +231,10 @@ from 0.9's "Readings and live estimates" (today it is left out as `estimate_aler
 
 L5 as [the gate](gate.md) has it, and O1's estimates, on `liveWholePercentage`, `liveBasis` and
 `liveAsOf`, on a reading at most 900 s old; the 15 cases of `testdata/gate/live.json` that need
-only `live` then run, and L6 has the forecast's slope once that is there. The replay below checks
-L5's padding on the new estimate: it held under 40%/h and from 60%/h, and was a point short from
-40 to 60%/h, 95 times in 100 (3 points against 2, on 439 moments of October's short window). That
-is a question for the owner, below.
+only `live` then run, and L6 has the forecast's slope once that is there. The replays below check
+L5's padding: the prototype's found it a point short from 40 to 60%/h (3 points against 2, on 439
+moments of October's short window), so it pads 3 there (question 6); the build's, with one carry
+for every source, holds 2 from 20 to 40%/h (question 10).
 
 ## What it costs
 
@@ -330,59 +337,62 @@ On the held-out week it was 1 in both bands with enough moments (under 20 and 20
 
 ## The build, replayed
 
-`pacer forecast-replay --live` on the same copy of the store (602,051 readings, 1,758,928 counted
-requests, 133 s on one core): the code that ships, not the prototype. A limit that ended before
-the last 30 days is scored on its own last 30, in a column of its own. Mean miss in points, and how
-often exactly right:
+`pacer forecast-replay --live` on a copy of the store of 2026-12-24 (603,650 readings, 1,779,824
+counted requests, 75 s on one core): the code that ships, not the prototype. A limit that ended
+before the last 30 days is scored on its own last 30, in a column of its own. Each estimate is
+scored at its own moment, with what was spent by the time the reading that scores it came, as the
+gate judges the estimate of the moment it looks; `--spend-at age`, what was spent by the age
+scored, reads low by what was spent while that reading was still to come. Mean miss in points, and
+how often exactly right:
 
 | Since the reading | Week: reading | estimate | One model's week: reading | estimate | Short window, October: reading | estimate |
 | --- | --- | --- | --- | --- | --- | --- |
-| 1 min | 0.16, 85% | 0.15, 85% | 0.83, 21% | 0.79, 25% | 0.41, 66% | 0.29, 73% |
-| 2 min | 0.28, 74% | 0.24, 76% | 0.56, 53% | 0.54, 55% | 0.72, 51% | 0.39, 65% |
-| 5 min | 0.43, 64% | 0.27, 74% | 0.74, 51% | 0.67, 57% | 1.14, 39% | 0.40, 65% |
-| 10 min | 0.80, 54% | 0.38, 71% | 1.18, 41% | 0.99, 54% | 2.10, 29% | 0.58, 59% |
-| 15 min | 1.17, 43% | 0.47, 67% | 1.32, 38% | 1.02, 58% | 3.16, 22% | 0.76, 52% |
-| 30 min | 1.97, 35% | 0.69, 63% | 1.80, 31% | 1.38, 54% | 5.33, 18% | 1.05, 46% |
-| 60 min | 3.37, 29% | 1.01, 58% | 2.37, 25% | 1.74, 53% | 9.01, 14% | 1.52, 41% |
-| 120 min | 5.78, 22% | 1.55, 52% | 3.07, 21% | 2.24, 52% | 15.29, 9% | 2.21, 34% |
-| moments at 15 min (stood down) | 8,260 (152) | | 756 (151) | | 5,303 (4) | |
+| 1 min | 0.14, 86% | 0.12, 88% | 0.69, 35% | 0.65, 38% | 0.38, 68% | 0.23, 78% |
+| 2 min | 0.26, 76% | 0.18, 82% | 0.43, 63% | 0.40, 66% | 0.66, 53% | 0.25, 77% |
+| 5 min | 0.42, 65% | 0.23, 78% | 0.66, 55% | 0.57, 63% | 1.10, 40% | 0.34, 68% |
+| 10 min | 0.83, 54% | 0.36, 77% | 1.01, 45% | 0.79, 60% | 2.13, 28% | 0.48, 63% |
+| 15 min | 1.08, 45% | 0.35, 74% | 1.09, 41% | 0.76, 63% | 3.14, 22% | 0.61, 57% |
+| 30 min | 1.90, 35% | 0.54, 71% | 1.48, 34% | 1.00, 60% | 5.37, 18% | 0.90, 47% |
+| 60 min | 3.39, 26% | 0.88, 63% | 1.96, 27% | 1.27, 57% | 8.84, 15% | 1.30, 42% |
+| 120 min | 5.82, 19% | 1.32, 56% | 2.56, 22% | 1.61, 57% | 14.37, 11% | 1.97, 35% |
+| moments at 15 min (stood down) | 6,967 (106) | | 654 (90) | | 4,043 (1) | |
 
-The readings' columns are the prototype's to a few hundredths from 5 minutes on, and so is the one
-model's week. On the week and October's short window the estimate is 0.06 to 0.15 points further
-off from 10 minutes on (0.47 against 0.39 on the week at 15 minutes, 0.76 against 0.62 on
-October's), because it is under the next reading more often: where it stood, at 15 minutes, 28% of
-the week's moments (and over it 4%) and 38% of October's (over it 10%). Each rule alone is as low
-(0.44 to 0.47 on the week, 0.77 to 0.81 on October), so it is in what they share, not in the record;
-the prototype was not kept, and what differs is not found yet. Without the carry it would be 0.58
-and 0.86.
+The estimate is now as near as the prototype's: 0.35 against 0.39 on the week at 15 minutes, 0.61
+against 0.62 on October's short window. The gap that the first replay of the build had (0.47 and
+0.76, on the store of 2026-12-23) was in how it scored, not in the estimate: it scored the newest
+reading of every source, not only the one an estimate is built on (the week: 0.40 without that),
+and took what was spent by the age (October: 0.75 so, 0.61 at the reading's own moment). The carry
+was not it (above).
 
-The held-out month's short window is mostly the account used elsewhere: 461 moments at 15 minutes,
-of which 211 stood down. Where it stood the estimate was under the next reading 82% of the time
-(4.76 against 6.80 for the reading). How much of the rise local spend explains is taken over the
-fitted hours, which count half as much every 7 days, so it stands down only days after the use
-moved elsewhere.
+The last month's short windows are two. One is the account used elsewhere: 358 moments at 15
+minutes, of which 160 stood down; where the estimate stood it was under the next reading 63% of the
+time (3.91 against 6.71 for the reading), and all but 13% of it went by `young` rates. The other
+ended on 2026-12-13 and stood down at 207 of 346 (2.26 against 2.42).
 
-**The range**, four in five, from 2 to 60 minutes after a reading, held the next reading 79–86% of
-the time on the week, 76–84% on one model's week and 77–81% on October's short window, a fifth of a
-point wide on the week at 15 minutes and a point on October's. On the account used elsewhere it held
-62–75%, 7 points wide at 15 minutes.
+**The range**, four in five, from 2 to 60 minutes after a reading, held the next reading 82–89% of
+the time on the week, 76–88% on one model's week and 78–86% on October's short window: whole points
+make it hold more than four in five. It was a fifth of a point wide on the week at 15 minutes and a
+point on October's. On the account used elsewhere it held 70–93%, 7 points wide at 15 minutes.
 
 **The gate**, by the burn the gate itself sees (the faster of B1 and B3; the prototype took the
 climb of the last half hour), on estimates only and readings at most 15 minutes old: how far the
-next reading was over the estimate, 95 times in 100.
+next reading was over the estimate, 95 times in 100, with the same scored by the age beside it, and
+how often it came more than L5's padding over:
 
-| Burn | Week: moments | estimate | reading alone | October's short window: moments | estimate | reading alone | L5 pads |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| under 20%/h | 23,351 | 1 | 2 | 10,659 | 1 | 5 | 1 |
-| 20–40%/h | 583 | 2 | 7 | 2,565 | 3 | 9 | 2 |
-| 40–60%/h | 12 | 1 | 7 | 870 | 3 | 12 | 3 (2 before) |
-| 60%/h and more | 2 | 1 | 6 | 287 | 5 | 17 | 4 minutes of burn: 4 at 60%/h, 5 from 61 |
+| Burn | Week: moments | estimate | reading alone | October's short window: moments | estimate | by the age | reading alone | over L5's pad (by the age) | L5 pads |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| under 20%/h | 20,099 | 1 | 2 | 8,827 | 1 | 1 | 5 | 2.3% (4.4%) | 1 |
+| 20–40%/h | 499 | 1 | 7 | 2,124 | 2 | 2 | 8 | 1.9% (4.8%) | 2 |
+| 40–60%/h | 12 | 1 | 7 | 698 | 2 | 3 | 12 | 1.3% (3.3%) | 3 |
+| 60%/h and more | 2 | 0 | 6 | 225 | 4 | 5 | 17 | | 4 minutes of burn: 4 at 60%/h, 5 from 61 |
 
-The 3 points from 40%/h hold. From 20 to 40%/h the estimate that ships is a point short on
-October's short window, where the prototype was not: question 10.
+On the account used elsewhere every estimate in this table went by `young` rates, which L5 pads a
+point more: from 20 to 40%/h, 152 moments, 3 points (4 by the age), and more than its 3 points over
+4.6% of the time (7.2% by the age). Account by account, October's short windows took 2 or 3 points
+from 20 to 40%/h, 95 times in 100, by the age.
 
-The rule the record chose, where the estimate stood: on the week `per-kind` 46%, `per-model` 27%,
-`pooled` 27%; on October's short window 10%, 42% and 48%; on one model's week 52%, 48% and none.
+The rule the record chose, where the estimate stood: on the week `per-kind` 58%, `per-model` 11%,
+`pooled` 30%; on October's short window 7%, 47% and 45%; on one model's week 62%, 38% and none.
 
 ## Open questions for the owner
 
@@ -417,10 +427,18 @@ Each with the answer this design takes until he says otherwise.
 The owner took each answer above (2026-12-23). Two more came from the build:
 
 10. **From 20 to 40%/h the estimate that ships was a point short of L5's 2, 95 times in 100, on
-    October's short window (2,565 moments): should L5 pad 3 from 20%/h too?** Until the build's
-    estimate is as near as the prototype's, yes: the reasoning of question 6. It changes the
-    recorded cases from 20 to 40%/h.
-11. **Should the share of a rise that local spend explains be taken over the last day as well as
-    the fitted hours, so that an account whose use moved elsewhere stands down within hours?**
-    Yes, after a replay of it; until then its estimate reads low there, which question 4 was
-    meant to stop.
+    October's short window (2,565 moments): should L5 pad 3 from 20%/h too?** No. With one carry
+    for every source and scored at its own moment, the next reading came within 2 points of the
+    estimate 98 times in 100 there (2,124 moments; 95 in 100 scored by the age), and within 1 on the
+    week ("The build, replayed"). L5 pads 2 from 20%/h and 3 from 40%/h, as question 6 left it.
+11. **Should the share of a rise that local spend explains be taken over the last day as well as the
+    fitted hours, so that an account whose use moved elsewhere stands down within hours?** No, after
+    a replay of it (scored by the age). Over the last day as well, the account used elsewhere stood
+    down at 230 of its 357 short-window moments at 15 minutes instead of 160, and at 161 of its 295
+    week moments instead of 106, and two other accounts at 11 to 39 moments of their weeks and 14 of
+    one's October; but no mean miss moved by more than 0.02 points (the last day alone cost 0.08 on
+    one account's model week), and no moment from 20%/h stood down that had not: where this computer
+    spends, its spend explains more than half of the last day's rise even on that account. Standing
+    down shows the reading, which is further off still; what it changes is only that the gate pads
+    the reading for its burn (L3). Where the estimate stands there, it goes by `young` rates, which
+    L5 pads a point more (the gate, above). The switch was taken out of the replay and the product.
