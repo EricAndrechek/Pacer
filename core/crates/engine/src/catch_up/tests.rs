@@ -183,8 +183,31 @@ fn a_reading_says_from_which_end_on_windows_are_others() {
         reading(NOON + 1, None),
     ];
     assert_eq!(ends(&all), Some(UtcMs(over)));
-    assert_eq!(ends(&all[..1]), Some(UtcMs(open)));
-    assert_eq!(ends(&all[2..]), None);
+    assert_eq!(ends(&[reading(NOON + 2, Some(open))]), Some(UtcMs(open)));
+    assert_eq!(ends(&[reading(NOON + 3, None)]), None);
+    // Read again and found as they were, they change no window.
+    assert_eq!(ends(&all), None);
+}
+
+/// A total is counted where the work it covers began: so far back it reaches, though it was
+/// said days later.
+#[test]
+fn a_total_reaches_back_to_where_it_is_counted() {
+    const DAY: i64 = 24 * HOUR;
+    let total = |from: Option<i64>| {
+        let mut total = serde_json::json!({ "provider": "agent-a", "writer": "w1",
+            "source": "telemetry", "reader": 1, "at": NOON, "output": 10 });
+        if let Some(from) = from {
+            total["from"] = from.into();
+        }
+        Fact::Total(serde_json::from_value(total).unwrap())
+    };
+    let reach = |fact: Fact| note(&[fact], &mut Named::default()).reach.used;
+    assert_eq!(
+        reach(total(Some(NOON - 3 * DAY))),
+        Some(UtcMs(NOON - 3 * DAY))
+    );
+    assert_eq!(reach(total(None)), Some(UtcMs(NOON)));
 }
 
 /// A short history is counted anew in one step. Whoever shows it has to hear of that too.
@@ -254,6 +277,8 @@ fn what_agents_send_is_stored_with_the_rest() {
     assert_eq!(requests(&machine), 2);
     let fresh = machine.engine().catch_up(&work, &mut |_| {});
     assert!(fresh.news.topics.is_empty());
+    // Found as they were: they changed no day.
+    assert_eq!(fresh.news.oldest, None);
     assert_eq!(requests(&machine), 2);
 
     // While another writes, nothing is stored and nothing is lost.

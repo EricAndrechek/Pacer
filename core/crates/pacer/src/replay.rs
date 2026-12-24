@@ -43,8 +43,12 @@ the store; it is only read.
   --from DAY        only windows that reset on DAY or later; 2026-10-25 if not
                     given
   --until DAY       only windows that reset before DAY
-  --split DAY       also those that reset on DAY or later, apart; 2026-12-21
-  --halve-from DAY  a test: as if from DAY on every limit filled half as fast
+  --split DAY       also those that reset on DAY or later, apart; 2026-12-21,
+                    and with --spend 2026-11-22: where what was held out begins
+  --halve-from DAY  a test of limits: as if from DAY on every limit filled half
+                    as fast
+  --spend           where each day's spend ended at midnight, instead of limits:
+                    its misses as a share of what the day cost, by the hour
   --at-cuts SHARES  instead, what each rule said at these shares (0.1,0.55,...)
                     of every window that is over, a line a moment, with its
                     account and reset: for the owner's parity tool, and for
@@ -59,11 +63,14 @@ those from the split on.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+mod spend;
+
 struct Asked {
     from: Day,
     until: Option<Day>,
     split: Day,
     halve_from: Option<Day>,
+    spend: bool,
     at_cuts: Option<Vec<f64>>,
 }
 
@@ -89,6 +96,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     }
     let now = SystemClock.now();
     let zone = usage::zone(now);
+    if asked.spend {
+        return spend::run(&store, &zone, now, &asked);
+    }
     let halve = asked.halve_from.map(|day| UtcMs(day.0 * DAY_MS));
     let cannot = |error| Failure::no_answer(format!("The store could not be read: {error}."));
     let kinds = kinds(&store, now, halve).map_err(cannot)?;
@@ -130,14 +140,20 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     Ok(out)
 }
 
+/// Where the days held out of choosing the constants begin: of the limits' forecasts, and of
+/// the day's spend.
+const HELD_OUT: [&str; 2] = ["2026-12-21", "2026-11-22"];
+
 fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
     let mut asked = Asked {
         from: day("2026-10-25")?,
         until: None,
         halve_from: None,
-        split: day("2026-12-21")?,
+        split: Day(i64::MIN),
+        spend: false,
         at_cuts: None,
     };
+    let mut split = None;
     let mut words = lexopt::Parser::from_args(words);
     while let Some(word) = words.next().map_err(misused)? {
         match word {
@@ -160,8 +176,13 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .map_err(misused)?)?)
             }
             Long("split") => {
-                asked.split = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
+                split = Some(day(&words
+                    .value()
+                    .map_err(misused)?
+                    .string()
+                    .map_err(misused)?)?);
             }
+            Long("spend") => asked.spend = true,
             Long("at-cuts") => {
                 let shares = words.value().map_err(misused)?.string().map_err(misused)?;
                 asked.at_cuts = Some(cuts(&shares)?);
@@ -169,6 +190,15 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
             other => return Err(misused(other.unexpected())),
         }
     }
+    if asked.spend && asked.halve_from.is_some() {
+        return Err(Failure::misused(
+            "--halve-from is a test of limits: a day's spend has nothing to fill.",
+        ));
+    }
+    asked.split = match split {
+        Some(split) => split,
+        None => day(HELD_OUT[usize::from(asked.spend)])?,
+    };
     Ok(Some(asked))
 }
 
@@ -726,6 +756,11 @@ mod tests {
         assert_eq!(given.until, Day::read("2026-12-01"));
         assert_eq!(given.halve_from, Day::read("2026-11-15"));
         assert_eq!(given.split, Day::read("2026-12-21").unwrap());
+        let spend = asked("--spend").unwrap().unwrap();
+        assert_eq!(spend.split, Day::read("2026-11-22").unwrap());
+        let split = asked("--spend --split 2026-12-01").unwrap().unwrap();
+        assert_eq!(split.split, Day::read("2026-12-01").unwrap());
+        assert!(asked("--spend --halve-from 2026-11-15").is_err());
         assert!(asked("--help").unwrap().is_none());
         assert!(asked("--from yesterday").is_err());
         assert!(asked("--frob").is_err());
