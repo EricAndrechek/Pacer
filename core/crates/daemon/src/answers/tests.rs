@@ -755,6 +755,70 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
     assert_eq!(status("/v1/limits/forecast/compare?window=week"), 400);
 }
 
+/// Nothing spent since the reading: the live level is the reading, `live_estimate` 0, and the
+/// age still says how far the spend behind it was read (the rotation controller trusts a
+/// level only as an estimate, so it must tell the two apart).
+#[test]
+fn a_live_level_that_is_the_reading_says_it_is_not_an_estimate() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 41.0,
+        is_estimate: false,
+        whole: 41.0,
+        added: 0.0,
+        basis: "tier".to_owned(),
+        rule: "pooled".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW - 20_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let metrics = answers.metrics(None).unwrap().text();
+    let line = |name: &str| {
+        let found = metrics.lines().find(|line| line.starts_with(name));
+        found
+            .unwrap_or_else(|| panic!("{name}: {metrics}"))
+            .to_owned()
+    };
+    assert!(line("pacer_rate_limit_live_estimate{").ends_with(" 0"));
+    assert!(line("pacer_rate_limit_live_used_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_used_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_live_whole_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_live_age_seconds{").ends_with(" 20"));
+    assert!(line("pacer_rate_limit_live_basis_info{").contains("basis=\"tier\""));
+}
+
 /// The live estimate beside the reading, where the forecaster has one, in every answer that
 /// says it (`core/docs/api.md`, `core/docs/widget-file.md`): `/v1/limits`, `/metrics` and the
 /// widgets' file. None while the requests are read more than a minute late.
