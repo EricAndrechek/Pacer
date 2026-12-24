@@ -193,13 +193,23 @@ pub fn accounts(accounts: &Accounts, limits: &AllLimits) -> Vec<AccountKnown> {
 /// is a gap (`stretch=1500`, as `docs/api.md` has it).
 pub fn readings_path(account: &str, limits: &[LimitKnown]) -> Option<String> {
     let starts = limits.iter().filter_map(LimitKnown::starts_at).min()?;
-    let shortest = limits.iter().filter_map(|limit| limit.length_ms).min()?;
-    let stretch = (shortest / SECOND / 300).clamp(1, 25 * 60);
+    readings_from(account, limits, starts)
+}
+
+/// The same question for what came since `from` alone.
+pub fn readings_from(account: &str, limits: &[LimitKnown], from: UtcMs) -> Option<String> {
     Some(format!(
-        "/v1/limits/readings?from={}&account={}&stretch={stretch}",
-        pacer_api::Moment(starts),
+        "/v1/limits/readings?from={}&account={}&stretch={}",
+        pacer_api::Moment(from),
         escape(account),
+        stretch(limits)?,
     ))
+}
+
+/// The seconds that the charts of one account are thinned to.
+fn stretch(limits: &[LimitKnown]) -> Option<i64> {
+    let shortest = limits.iter().filter_map(|limit| limit.length_ms).min()?;
+    Some((shortest / SECOND / 300).clamp(1, 25 * 60))
 }
 
 /// The readings of this limit, in the order they came.
@@ -215,6 +225,92 @@ pub fn line(readings: &Readings, limit: &LimitKnown) -> Vec<(UtcMs, f64)> {
         })
         .filter(|(at, _)| starts.is_none_or(|starts| *at >= starts))
         .collect()
+}
+
+/// What of an account's readings is asked for after a change, its limits having been `before`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    /// No limit was read again: the lines are as they were.
+    Nothing,
+    /// What came since then, to go after what there is.
+    From(UtcMs),
+    /// All of it: a limit is new or in another cycle, or there is no line to go on from.
+    Whole,
+}
+
+/// A reading can be told a while after it was made, by a session that was slower than another:
+/// what came in the last minutes is asked for once more each time.
+const TOLD_LATE: i64 = 2 * MINUTE;
+
+/// The answer of a week of one login is the longest that there is, 0.5 to 1 MB even thinned, and
+/// a limit is read again every few seconds while agents work: asked whole at each of those it
+/// was most of what the daemon did for a window. Only what came since is asked.
+pub fn readings_since(before: &[LimitKnown], now: &[LimitKnown]) -> Since {
+    let mut read_again = false;
+    for limit in now {
+        let Some(was) = before.iter().find(|it| it.identity == limit.identity) else {
+            return Since::Whole;
+        };
+        // As the Mac's `RateLimitCycle.contains`: the reset is said anew with every reading
+        // and differs by some seconds, so the same cycle is one within half a window.
+        let same_cycle = match (was.resets_at, limit.resets_at, limit.length_ms) {
+            (Some(was), Some(resets), Some(length)) => (was.0 - resets.0).abs() < length / 2,
+            (None, None, _) => true,
+            _ => false,
+        };
+        if !same_cycle || was.length_ms != limit.length_ms {
+            return Since::Whole;
+        }
+        read_again |= was.read_at != limit.read_at || was.used != limit.used;
+    }
+    if !read_again {
+        return Since::Nothing;
+    }
+    let heard_to = before.iter().filter_map(|it| it.line.last()).map(|it| it.0);
+    match heard_to.max() {
+        // To the second, as the question is written.
+        Some(at) => Since::From(UtcMs((at.0 - TOLD_LATE).div_euclid(SECOND) * SECOND)),
+        None => Since::Whole,
+    }
+}
+
+/// The line of `limit` once `readings` says what came since `from`: what there was up to then,
+/// and after it what the answer has.
+pub fn line_grown(
+    before: &[LimitKnown],
+    limit: &LimitKnown,
+    from: UtcMs,
+    readings: &Readings,
+) -> Vec<(UtcMs, f64)> {
+    let mut grown = line_kept(before, limit);
+    grown.retain(|(at, _)| *at < from);
+    grown.extend(line(readings, limit));
+    grown
+}
+
+/// Leaves out of every line of an account what the daemon leaves out of an answer with
+/// `stretch`: a reading between two others of its stretch of time, in height too. The daemon
+/// thins what one answer has, and a line that grows by many small answers would keep every
+/// reading of a week without this, 20 000 of them for a login that several programs ask about.
+/// Whatever the order they are left out in, the same ones are: leaving one out neither makes
+/// another one lie between its neighbours nor stops it from doing so.
+pub fn thin(limits: &mut [LimitKnown]) {
+    let Some(stretch) = stretch(limits) else {
+        return;
+    };
+    let length = stretch * SECOND;
+    for limit in limits {
+        let line = &limit.line;
+        let of = |nth: usize| line[nth].0.0.div_euclid(length);
+        let between = |nth: usize| {
+            nth > 0
+                && nth + 1 < line.len()
+                && of(nth - 1) == of(nth + 1)
+                && (line[nth - 1].1..=line[nth + 1].1).contains(&line[nth].1)
+        };
+        let mut between = (0..line.len()).map(between).collect::<Vec<_>>().into_iter();
+        limit.line.retain(|_| !between.next().unwrap_or_default());
+    }
 }
 
 /// The line that `limit` had among `before`, for while nobody asks for a newer one: what of it

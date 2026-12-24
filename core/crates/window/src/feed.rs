@@ -10,7 +10,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
@@ -20,7 +20,7 @@ use crate::answers::{
 };
 use crate::clock;
 use crate::engine::{Changing, Engine, Hangup, Next, Trouble};
-use crate::screen::{self, Engine as State, Known};
+use crate::screen::{self, Engine as State, Known, Since};
 use crate::words::Time;
 
 /// What the window is handed.
@@ -32,6 +32,10 @@ pub struct Told {
 
 /// Longer than the daemon's keepalive (20 s), so a quiet stream is not taken for a gone one.
 const QUIET: Duration = Duration::from_secs(45);
+
+/// The charts' readings are asked whole again after this long, for what the questions in
+/// between cannot have: a reading told later than they look back.
+const WHOLE_AGAIN: Duration = Duration::from_secs(30 * 60);
 
 /// Whether a window is open, as its thread says it and the feed's reads it.
 #[derive(Clone, Default)]
@@ -108,6 +112,8 @@ struct Feed<F> {
     revision: Option<u64>,
     /// `/v1/accounts` as last heard: the names and who is signed in.
     names: Option<Accounts>,
+    /// When the charts' readings were last asked whole.
+    whole_at: Option<Instant>,
 }
 
 impl<F: FnMut(Told)> Feed<F> {
@@ -120,6 +126,7 @@ impl<F: FnMut(Told)> Feed<F> {
             state: State::Looking,
             revision: None,
             names: None,
+            whole_at: None,
         }
     }
 
@@ -183,7 +190,7 @@ impl<F: FnMut(Told)> Feed<F> {
     fn load(&mut self) -> Result<(), Trouble> {
         // Before the questions: a window that opens during them has them asked once more.
         self.watched.opened();
-        self.limits(true)?;
+        self.limits(true, true)?;
         self.today()?;
         if self.watched.is_open() {
             self.happening()?;
@@ -246,7 +253,7 @@ impl<F: FnMut(Told)> Feed<F> {
         let (usage, settings) = (has(Changed::Usage), has(Changed::Settings));
         let sessions = has(Changed::Sessions);
         if accounts || limits {
-            self.limits(accounts)?;
+            self.limits(accounts, false)?;
         }
         // The Now card, the totals and Settings are the window's alone.
         let open = self.watched.is_open();
@@ -285,7 +292,7 @@ impl<F: FnMut(Told)> Feed<F> {
             self.today()?;
         }
         if reset {
-            self.limits(false)?;
+            self.limits(false, false)?;
         }
         Ok(minute || day || reset)
     }
@@ -295,7 +302,9 @@ impl<F: FnMut(Told)> Feed<F> {
         answers::read(&text).ok_or(Trouble::NotAnswering)
     }
 
-    fn limits(&mut self, with_accounts: bool) -> Result<(), Trouble> {
+    /// `everything` when all is asked anew, as at a start and when a window opens: every chart
+    /// whole then.
+    fn limits(&mut self, with_accounts: bool, everything: bool) -> Result<(), Trouble> {
         let limits: AllLimits = self.get("/v1/limits")?;
         // The names are those last heard, kept even for an account that had no limits then and
         // has its first now; one that is not among them is asked for.
@@ -312,30 +321,46 @@ impl<F: FnMut(Told)> Feed<F> {
         };
         let mut found = screen::accounts(&heard, &limits);
         self.names = Some(heard);
-        // The charts are the window's alone, and their readings the longest answers there are.
+        // The charts are the window's alone, and their readings the longest answers there are:
+        // whole when everything is asked, and now and then, for what was told later than
+        // `TOLD_LATE` covers; else what came since.
         let open = self.watched.is_open();
+        let whole = everything || self.whole_at.is_none_or(|at| at.elapsed() >= WHOLE_AGAIN);
         for account in &mut found {
             let Some(id) = account.id.clone() else {
                 continue;
             };
-            if !open {
-                // What was drawn last stays until a window opens and asks, as far as it is of
-                // the window that the limit is in now.
-                let before = self.known.accounts.iter().find(|it| it.id == account.id);
-                if let Some(before) = before {
-                    for limit in &mut account.limits {
-                        limit.line = screen::line_kept(&before.limits, limit);
-                    }
-                }
-                continue;
-            }
+            let before = self.known.accounts.iter().find(|it| it.id == account.id);
+            let before = before.map_or(&[][..], |it| &it.limits);
+            // Without a window what was drawn last stays until one opens and asks, as far as
+            // it is of the window that the limit is in now.
+            let since = match (open, whole) {
+                (false, _) => Since::Nothing,
+                (true, true) => Since::Whole,
+                (true, false) => screen::readings_since(before, &account.limits),
+            };
             // One question for all of an account's windows, as the Mac asks.
-            if let Some(path) = screen::readings_path(&id, &account.limits) {
-                let readings: Readings = self.get(&path)?;
-                for limit in &mut account.limits {
-                    limit.line = screen::line(&readings, limit);
-                }
+            let path = match since {
+                Since::Nothing => None,
+                Since::From(from) => screen::readings_from(&id, &account.limits, from),
+                Since::Whole => screen::readings_path(&id, &account.limits),
+            };
+            let readings: Option<Readings> = path.map(|path| self.get(&path)).transpose()?;
+            for limit in &mut account.limits {
+                limit.line = match (since, &readings) {
+                    (Since::Nothing, _) => screen::line_kept(before, limit),
+                    (Since::From(from), Some(readings)) => {
+                        screen::line_grown(before, limit, from, readings)
+                    }
+                    (Since::Whole, Some(readings)) => screen::line(readings, limit),
+                    // A limit without a reset has no chart.
+                    (_, None) => Vec::new(),
+                };
             }
+            screen::thin(&mut account.limits);
+        }
+        if open && whole {
+            self.whole_at = Some(clock::instant());
         }
         self.known.accounts = found;
         self.seen(limits.revision);
@@ -574,7 +599,12 @@ mod tests {
         ];
         assert_eq!(taken(&asked), all);
         assert_eq!(feed.changed(&every_topic()).ok(), Some(true));
-        assert_eq!(taken(&asked), all);
+        // All but the charts' readings: no limit was read again.
+        let again: Vec<&str> = all
+            .into_iter()
+            .filter(|it| !it.ends_with("/readings"))
+            .collect();
+        assert_eq!(taken(&asked), again);
         assert_eq!(feed.changed(&window_s).ok(), Some(true));
         assert_eq!(taken(&asked), ["/v1/sessions", "/v1/settings", "/v1/usage"]);
         let _ = std::fs::remove_dir_all(&folder);
@@ -595,9 +625,50 @@ mod tests {
             (UtcMs(starts.0 + 60_000), 2.0),
         ];
         feed.known.accounts[0].limits[0].line = line.clone();
-        feed.limits(false).expect("the limits");
+        feed.limits(false, false).expect("the limits");
         assert_eq!(feed.known.accounts[0].limits[0].line, line[1..]);
         assert!(feed.known.accounts[0].limits[1].line.is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_limit_read_again_asks_what_came_since_and_a_change_of_another_asks_nothing() {
+        let (engine, asked, folder) = daemon("since");
+        let watched = Watched::default();
+        watched.set(true);
+        let mut feed = Feed::new(engine, watched, |_| {});
+        let charts = |asked: &Arc<Mutex<Vec<String>>>| {
+            let asked = asked.lock().map(|mut asked| std::mem::take(&mut *asked));
+            let mut asked = asked.unwrap_or_default();
+            asked.retain(|path| path.starts_with("/v1/limits/readings"));
+            asked
+        };
+        // With a window, a load asks the chart of every account from where its windows began.
+        feed.load().expect("a load");
+        assert_eq!(charts(&asked).len(), feed.known.accounts.len());
+        let starts = feed.known.accounts[0].limits[0]
+            .starts_at()
+            .expect("a window");
+        let minutes = |minutes: i64| UtcMs(starts.0 + minutes * 60_000);
+        let line = vec![(starts, 1.0), (minutes(10), 2.0), (minutes(20), 3.0)];
+        feed.known.accounts[0].limits[0].line = line.clone();
+
+        // A change that read no limit again, as when another program asks about a login.
+        feed.limits(false, false).expect("the limits");
+        assert_eq!(charts(&asked), Vec::<String>::new());
+        assert_eq!(feed.known.accounts[0].limits[0].line, line);
+
+        // The first account's limit was at another level: it was read again.
+        feed.known.accounts[0].limits[0].used = Some(1.0);
+        feed.limits(false, false).expect("the limits");
+        let from = pacer_api::Moment(minutes(18));
+        let id = feed.known.accounts[0].id.clone().expect("an account");
+        let asked = charts(&asked);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let path = format!("/v1/limits/readings?from={from}&account={id}&");
+        assert!(asked[0].starts_with(&path), "{asked:?} is not {path}");
+        // What was heard from then on comes again with the answer, and this daemon has none.
+        assert_eq!(feed.known.accounts[0].limits[0].line, line[..2]);
         let _ = std::fs::remove_dir_all(&folder);
     }
 
