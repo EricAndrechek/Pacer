@@ -51,7 +51,7 @@ use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zon
 use pacer_forecast::{
     Besides, Family, Forecast, Foreign, History, KEPT, Rule, Series, Spend, Spent, Withheld,
 };
-use pacer_platform_native::process::Stopwatch;
+use pacer_platform_native::process::{Stopwatch, make_way_on_this_thread};
 use pacer_ports::{
     Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, LiveAsk,
     LiveNow, Outlook, Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery,
@@ -59,6 +59,7 @@ use pacer_ports::{
 };
 
 use crate::live::Live;
+use crate::turns;
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
@@ -227,6 +228,13 @@ struct Shared {
     resting: u32,
     /// [`PAGE`], but in tests.
     most: usize,
+}
+
+impl Shared {
+    /// [`turns::RESTS`], but in tests that have no rest after work.
+    fn rests(&self) -> u32 {
+        if self.resting == 0 { 0 } else { turns::RESTS }
+    }
 }
 
 /// One kind, as far as anybody who asks needs it.
@@ -799,6 +807,7 @@ fn word(name: &str) -> String {
 
 /// Works out what is queued, one kind after the other, until nobody can queue any more.
 fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
+    make_way_on_this_thread();
     let watch = Stopwatch::start();
     let mut waiting: BTreeMap<String, Job> = BTreeMap::new();
     // When each kind may be worked out again.
@@ -826,9 +835,13 @@ fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
         let Some(job) = waiting.remove(&name) else {
             continue;
         };
-        let took = Stopwatch::start();
-        if work_on(shared, &job) {
-            rested.insert(name, watch.time() + took.time() * shared.resting);
+        // In its turn with the live estimates and the forecast of the spend, and never with
+        // them: each reads all of history, and together they took whole cores.
+        let before = turns::worked();
+        let worked = turns::working(shared.rests(), || work_on(shared, &job));
+        if worked {
+            let took = turns::worked().saturating_sub(before);
+            rested.insert(name, watch.time() + took * shared.resting);
         }
     }
 }
@@ -1113,6 +1126,7 @@ fn page_of(
     let mut pages: Vec<Vec<LimitReading>> = Vec::with_capacity(holder.limits.len());
     let (mut until, mut more) = (i64::MAX, false);
     for limit in &holder.limits {
+        turns::breathe();
         let page = (shared.page)(limit, UtcMs(from)..UtcMs(until), shared.most)?;
         if let Some(next) = page.more_from {
             // A minute that is all on the page.

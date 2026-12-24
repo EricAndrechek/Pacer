@@ -134,6 +134,8 @@ fn write(store: &MemoryStore, facts: Vec<Fact>) -> News {
         to: changes.revision,
         topics: changes.topics.into_iter().collect(),
         oldest,
+        moved: changes.reach.moved,
+        reread: changes.reach.reread,
         ends: None,
         read: None,
         looked: 0,
