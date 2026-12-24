@@ -1808,39 +1808,79 @@ const WIDGETS_AGAIN: Budget = Budget {
 };
 
 /// The widgets' file is worked out again when the daemon has news, 15 s after the last time at
-/// the soonest: this is what one such time costs on the heavy store. (Whether it is then
-/// written is another matter: only when a widget would show something else, `tests/widgets.rs`.)
+/// the soonest: this is what one such time costs on the heavy store, after a session's first
+/// answer and after its next. (Whether it is then written is another matter: only when a widget
+/// would show something else, `tests/widgets.rs`.)
 #[test]
 fn what_the_widgets_file_costs() {
     // Longer than this test looks for, so that what is counted is one time and no more.
+    let every = Duration::from_millis(4_000);
     let mut engine = Engine::of(HEAVY, "daemon --widget-file ~/widgets.json", |command| {
-        command.env("PACER_TEST_WIDGETS_EVERY_MS", "4000");
+        command.env("PACER_TEST_WIDGETS_EVERY_MS", every.as_millis().to_string());
     });
     let file = engine.home.path("widgets.json");
     common::wait_for("the widgets' file", || file.exists());
-    thread::sleep(Duration::from_millis(4_500));
-    engine.since(|_| true);
-    let from = engine.read;
     let (inbox, now) = (engine.home.data().join("inbox"), now_ms());
     fs::create_dir_all(&inbox).unwrap();
     let message = plugin_message(&account(0), now, "a-new-session", MODELS[0].0);
-    fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
-    let read = || Counts::read(&engine.counts, from, |thread| thread == WIDGETS).unwrap();
+    let first = widgets_once(&mut engine, every, || {
+        fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
+    });
+    // Nearly all that is stored tells of no link, as this does, and every limit is worked out
+    // with all of them: until 2026-12-24 any write had the next file read all 33,336 again.
+    let later = now_ms();
+    let message = plugin_message(&account(0), later, "a-new-session", MODELS[0].0).replace(
+        r#""unified-5h-utilization":"0.25""#,
+        r#""unified-5h-utilization":"0.31""#,
+    );
+    assert!(message.contains("0.31"));
+    let next = widgets_once(&mut engine, every, || {
+        fs::write(inbox.join(format!("plugin-next-{later}.json")), message).unwrap();
+    });
+    for (what, again) in [
+        ("the widgets' file, worked out again", first),
+        ("the widgets' file, after the next answer", next),
+    ] {
+        let why = || again.dearest(8);
+        let (statements, steps) = (again.statements, again.all.steps);
+        within(
+            &format!("{what}: statements"),
+            statements,
+            WIDGETS_AGAIN.statements,
+            why,
+        );
+        within(&format!("{what}: steps"), steps, WIDGETS_AGAIN.steps, why);
+    }
+}
+
+/// What the thread [`WIDGETS`] did the first time after `news`, once it had had nothing to do
+/// for twice as long as it waits between two times: for a while after it begins, the daemon looks
+/// at the folders of the history, and a look that finds one is news.
+fn widgets_once(engine: &mut Engine, every: Duration, news: impl FnOnce()) -> Counts {
+    let is_widgets = |thread: &str| thread == WIDGETS;
+    let start = Instant::now();
+    loop {
+        engine.since(|_| true);
+        let from = engine.read;
+        thread::sleep(every * 2);
+        let (worked, _) = Counts::read(&engine.counts, from, is_widgets).unwrap();
+        if worked.statements == 0 {
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(300),
+            "the widgets' file is never at rest"
+        );
+    }
+    engine.since(|_| true);
+    let from = engine.read;
+    news();
+    let read = || Counts::read(&engine.counts, from, is_widgets).unwrap();
     common::wait_for("the file to be worked out again", || {
         read().0.statements > 0
     });
     thread::sleep(Duration::from_millis(1_500));
-    let (again, _) = read();
-    let why = || again.dearest(8);
-    let what = "the widgets' file, worked out again";
-    let (statements, steps) = (again.statements, again.all.steps);
-    within(
-        &format!("{what}: statements"),
-        statements,
-        WIDGETS_AGAIN.statements,
-        why,
-    );
-    within(&format!("{what}: steps"), steps, WIDGETS_AGAIN.steps, why);
+    read().0
 }
 
 /// What the Mac app asks for its first tab each time the daemon has news, as its asks were

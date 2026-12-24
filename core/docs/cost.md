@@ -111,7 +111,7 @@ The steps are the links of this store (33,336, about 233,000 steps), read once f
 for a status, however long either takes: they are kept for as long as the store's revision stays,
 which one small read tells before each later question (they were kept for a second, and on a loaded
 machine a gate read them three times, 711,966 steps). With a daemon, the daemon reads them too
-(about 233,000 steps more of its own) when something was stored since it last did. A status reads
+(about 233,000 steps more of its own) when a link was stored since it last did. A status reads
 nothing of the limits. Which windows are open is found from one window to the next in the index (40 more
 statements here, and on a store with 22,353 readings of 26 open windows 313,302 steps fewer for
 each gate, status and look of a wait): `the_open_limits_are_found_however_many_readings_tell_of_them`
@@ -217,6 +217,13 @@ are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on th
 budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
 does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
 only when a widget would show something else ([widget-file.md](widget-file.md), "When").
+
+None of it is the links that the limits are worked out with: the daemon keeps them until a link is
+stored, and nearly nothing that is stored is one. Until 2026-12-24 every write had them read again,
+so a widgets' file that came first after one read all 33,336 (233,000 steps, five times the
+budget). Over a copy of a real store, fed what real sessions sent in 15 minutes (285 messages of the
+plugin, and their transcripts), the daemon read its 1,551 links 160 times in the last 13 (1.6 ms
+each, 14 times for the widgets' file), and now reads them 7 times.
 
 ### A cold read (Linux, with `strace`)
 
