@@ -51,6 +51,6 @@ telemetry events a second, a reading every 5 s; 10 minutes each, bytes the progr
 What is left in the second row is the log (two thirds: about 19 pages for each of the 0.3 commits
 a second that events and readings cause, 4 of them the counters that every commit changes) and the
 checkpoints (one third). One telemetry event is one frame, 4.6 KB: 580 events in 5 minutes wrote
-2.7 MB of log. The gathering of 30 s changes nothing in any row (1.34 GB a day in the third row
-with and without it), as events and readings bring a commit every few seconds, and the
-transcripts go into it.
+2.7 MB of log. Holding transcripts for 30 s while nobody asks was tried and is not built: it
+changed nothing in any row (1.34 GB a day in the third row with and without it), as events and
+readings bring a commit every few seconds, and the transcripts go into it.
