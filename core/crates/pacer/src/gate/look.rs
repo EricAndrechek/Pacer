@@ -621,6 +621,12 @@ impl FromDaemon {
         Some(said.mark != self.seen)
     }
 
+    /// The mark at the last look that it answered, as the store has it too
+    /// ([`SqliteStore::limits_mark`]).
+    pub fn seen(&self) -> Option<&str> {
+        self.seen.as_deref()
+    }
+
     /// Waits for news, `most` milliseconds at the longest, on the daemon's word: asleep
     /// until it answers. `None` where it cannot, without having waited.
     pub fn news_within(&mut self, most: i64) -> Option<bool> {

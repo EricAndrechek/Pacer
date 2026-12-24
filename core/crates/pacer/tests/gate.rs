@@ -530,6 +530,47 @@ fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
     }
 }
 
+/// A daemon that takes longer than a wait has patience for to say whether there is news has
+/// not said that there is: then the store says, as it says everything else that the daemon
+/// does not. Taken for news, the wait looked at once, whenever a busy daemon took a moment
+/// longer, and each look after that came as much sooner: one recorded case in a hundred came
+/// out a second or two apart beside a daemon on a loaded machine.
+#[test]
+fn a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none() {
+    const NINE: i64 = common::limits::NINE;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 99, NINE + 2 * 3_600_000, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    // Stored, so that the daemon's storing it is not the news.
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    // It looks, and then every 15 s. In between it asks every 2 s whether there is news.
+    let mut wait = world.start("wait", "");
+    let mut asked = vec![world.asleep_until(&mut wait)];
+    assert_eq!(asked, [Some(NINE + 2_000)]);
+    assert!(looks(&daemon) > before, "the daemon was not asked");
+
+    // The daemon answers nothing while the wait asks for the first time.
+    stop_between_two_writes(&world.home, &daemon);
+    world.pass(2_000);
+    asked.push(world.asleep_until(&mut wait));
+    daemon.signal("-CONT");
+    while asked.last().is_some_and(|last| *last < Some(NINE + 15_000)) {
+        world.pass(asked.last().unwrap().unwrap() - world.now);
+        asked.push(world.asleep_until(&mut wait));
+    }
+    wait.kill().unwrap();
+    wait.wait().unwrap();
+    // The next look is 15 s after the first, and not after one that came in between.
+    let every_2_s = (1..=7).map(|nth| Some(NINE + nth * 2_000));
+    let expected: Vec<_> = every_2_s.chain([Some(NINE + 15_000)]).collect();
+    assert_eq!(asked, expected);
+}
+
 #[test]
 fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
     let home = home();

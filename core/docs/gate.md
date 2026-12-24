@@ -306,6 +306,10 @@ suite fails on any difference.
   until then the wait does nothing at all, and has no store open. A daemon that ends closes the
   connection, and the wait goes on by reading the store. One that hangs is found out 3 s after
   the rest that the wait asked for is over, and the wait reads the store from then on.
+  Where a wait asks only whether there is news (`only=mark`) and gets no answer in 400 ms, the
+  store's own mark tells, as the store tells everything that a daemon does not: an answer that
+  is late is no news, and no look comes sooner for it
+  (`a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none`).
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a

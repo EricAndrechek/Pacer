@@ -61,6 +61,7 @@ pub fn run(task: Task, words: Vec<OsString>) -> u8 {
         daemon,
         store: FromStore::new(clock.clone(), env.clone(), None),
         by_store: false,
+        stood_in: false,
     };
     let mut io = Screen { clock };
     answer(task, &mut words, &env, &mut io, &mut known, &zone).0
@@ -242,6 +243,17 @@ impl FromStore {
     fn close(&mut self) {
         *self = Self::new(self.clock.clone(), self.env.clone(), None);
         pacer_platform_native::memory::give_back();
+    }
+
+    /// The store's mark of now as the daemon would say it ([`SqliteStore::limits_mark`]), for
+    /// who was told the last one by a daemon that does not say this one. `None` where the
+    /// store cannot tell either.
+    ///
+    /// [`SqliteStore::limits_mark`]: pacer_store_sqlite::SqliteStore::limits_mark
+    fn mark(&mut self) -> Option<String> {
+        let now = self.clock.now();
+        let mark = self.open().ok()?.store.limits_mark(now).ok()?;
+        Some(mark.to_string())
     }
 
     fn open(&mut self) -> Result<&Pacer, Trouble> {
@@ -573,6 +585,9 @@ struct Either {
     store: FromStore,
     /// The store told of the limits at the last look, as no daemon did.
     by_store: bool,
+    /// The store was opened for something that the daemon did not say in time, and is not
+    /// needed once it answers again.
+    stood_in: bool,
 }
 
 impl Either {
@@ -587,7 +602,8 @@ impl Known for Either {
         let told = self.daemon.as_mut().and_then(|daemon| daemon.limits(now));
         if let Some(limits) = told {
             // It answers again: the store that stood in for it can go.
-            if std::mem::take(&mut self.by_store) {
+            let by_store = std::mem::take(&mut self.by_store);
+            if std::mem::take(&mut self.stood_in) || by_store {
                 self.store.close();
             }
             return Ok(limits);
@@ -618,11 +634,20 @@ impl Known for Either {
     }
 
     fn has_news(&mut self) -> bool {
-        match self.daemon() {
-            // One that is gone is news: the next look finds what there is without it.
-            Some(daemon) => daemon.has_news().unwrap_or(true),
-            None => self.store.has_news(),
+        let Some(daemon) = self.daemon() else {
+            return self.store.has_news();
+        };
+        if let Some(news) = daemon.has_news() {
+            return news;
         }
+        // It does not say in time, as while it is busy, or it is gone: the store says, as it
+        // says everything else then. Taken for news, every command that waits looked at once
+        // whenever the daemon took a moment longer, and each look after that came as much
+        // sooner. Should it be gone, the next look at the `--interval` finds that, as ever.
+        let seen = daemon.seen().map(str::to_owned);
+        self.stood_in = true;
+        let now = self.store.mark();
+        now.is_none() || now != seen
     }
 
     fn news_within(&mut self, most: i64) -> Option<bool> {

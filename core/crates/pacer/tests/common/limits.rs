@@ -137,13 +137,20 @@ impl World {
     /// own choosing, the clock can pass before it sleeps, and it then sleeps for good: this
     /// clock moves only when it is told to.
     pub fn asleep(&self, child: &mut Child) -> bool {
+        self.asleep_until(child).is_some()
+    }
+
+    /// The same, and the time that it asked this clock for.
+    pub fn asleep_until(&self, child: &mut Child) -> Option<i64> {
         let start = Instant::now();
         loop {
-            if fs::remove_file(self.asked()).is_ok() {
-                return true;
+            // Written beside it and moved here, so it is whole.
+            if let Ok(until) = fs::read_to_string(self.asked()) {
+                fs::remove_file(self.asked()).unwrap();
+                return Some(until.parse().unwrap());
             }
             if child.try_wait().unwrap().is_some() {
-                return false;
+                return None;
             }
             assert!(start.elapsed() < WAIT, "not asleep in {WAIT:?}");
             thread::sleep(Duration::from_millis(2));
