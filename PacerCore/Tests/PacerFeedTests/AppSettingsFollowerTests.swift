@@ -16,6 +16,10 @@ private final class EnginesSettings: Sendable {
     private let carried = Mutex(false)
     /// It takes no change, as one that is busy with something else for long.
     let refuses = Mutex(false)
+    /// It refuses a menu bar that has a chip of an account, as one that does not know the account.
+    let refusesAccounts = Mutex(false)
+    /// It has no `menubar` setting, as an older engine.
+    let hasNoMenuBar = Mutex(false)
     /// It answers no change at all, as one that is stuck.
     let isAway = Mutex(false)
     /// The first change of this path that comes waits until `letGo`.
@@ -47,6 +51,12 @@ private final class EnginesSettings: Sendable {
                 return true
             }
             while isHeld, !isLetGo.withLock({ $0 }) { usleep(5000) }
+            if request.path.hasSuffix("/menubar") {
+                if hasNoMenuBar.withLock({ $0 }) { return request.answer("404 Not Found", body: "{}") }
+                if refusesAccounts.withLock({ $0 }), request.body.contains(#""account""#) {
+                    return request.answer("400 Bad Request", body: "Unknown account acme.")
+                }
+            }
             if refuses.withLock({ $0 }) { return request.answer("500 Internal Server Error", body: "No.") }
             let name = String(request.path.dropFirst("/v1/settings/".count))
             set(name, request.body)
@@ -61,7 +71,9 @@ private final class EnginesSettings: Sendable {
     func read() -> String {
         let said = values.withLock { $0 }
         let isCarried = carried.withLock { $0 }
-        let settings = ["menubar", "telemetry.crashes", "telemetry.usage"].map { name in
+        let names = hasNoMenuBar.withLock { $0 } ? ["telemetry.crashes", "telemetry.usage"]
+            : ["menubar", "telemetry.crashes", "telemetry.usage"]
+        let settings = names.map { name in
             guard let value = said[name] else {
                 let unsaid = name == "menubar" ? "{}" : "\(isCarried)"
                 return #"{"name":"\#(name)","here":false,"value":\#(unsaid)}"#
@@ -191,6 +203,56 @@ struct AppSettingsFollowerTests {
         #expect(await until { it.label.values == .unsaid })
         await aMoment()
         #expect(it.rig.daemon.changes.filter { $0 != "PUT /v1/reports/carried" }.count == 2)
+        it.follower.stop()
+    }
+
+    @Test("A menu bar that the engine refuses for an account it does not know is carried without those chips")
+    func carriesWithoutRefusedChips() async throws {
+        let said = EnginesSettings()
+        said.refusesAccounts.withLock { $0 = true }
+        let it = await Self.rigged(said: said) { shared in
+            shared.set("icon,account_pct:acme|seven_day,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
+        }
+        it.follower.start()
+        #expect(await until { it.stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar) })
+        #expect(changes(it, of: "menubar") == [
+            #"PUT /v1/settings/menubar {"chips":[{"show":"icon"},{"account":"acme","limit":"seven_day","show":"used"},{"limit":"seven_day","show":"used"}]}"#,
+            #"PUT /v1/settings/menubar {"chips":[{"show":"icon"},{"limit":"seven_day","show":"used"}]}"#,
+        ])
+        // The engine's is drawn from then on.
+        #expect(await until { it.label.values.chips == "icon,seven_day_pct" })
+        it.follower.stop()
+    }
+
+    @Test("A carry that fails is tried again in a while, and then the engine is followed")
+    func carryIsRetried() async throws {
+        let said = EnginesSettings()
+        said.refuses.withLock { $0 = true }
+        let it = await Self.rigged(said: said, pause: .milliseconds(50)) { shared in
+            shared.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
+        }
+        it.follower.start()
+        await aMoment()
+        #expect(!it.stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar))
+        #expect(it.label.values.chips == "icon,seven_day_pct")
+        said.refuses.withLock { $0 = false }
+        #expect(await until { it.stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar) })
+        it.follower.stop()
+    }
+
+    @Test("An engine with no menu bar setting is not asked for one, and the label keeps this Mac's look")
+    func engineWithoutMenuBar() async throws {
+        let said = EnginesSettings()
+        said.hasNoMenuBar.withLock { $0 = true }
+        let it = await Self.rigged(said: said) { shared in
+            shared.set("icon,seven_day_pct", forKey: PacerPreferenceKeys.menuBarChips)
+        }
+        it.follower.start()
+        #expect(await until { it.stores.mine.bool(forKey: PacerPreferenceKeys.carriedTelemetry) })
+        await aMoment()
+        #expect(changes(it, of: "menubar").isEmpty)
+        #expect(!it.stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar))
+        #expect(it.label.values.chips == "icon,seven_day_pct")
         it.follower.stop()
     }
 

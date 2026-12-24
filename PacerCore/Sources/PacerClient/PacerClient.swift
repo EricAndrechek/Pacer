@@ -220,6 +220,14 @@ public enum PacerClientError: Error, Equatable, Sendable {
     case unreadable
     case unexpected(status: Int, String)
 
+    /// The engine understood and said no, as it does to a value that names an account it does not know.
+    public var isRefusal: Bool {
+        switch self {
+        case .refused, .unknownAccount: true
+        default: false
+        }
+    }
+
     /// In one sentence for the person who asked.
     public var whyNoAnswer: String {
         switch self {

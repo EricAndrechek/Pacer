@@ -233,7 +233,9 @@ public final class AppSettingsFollower {
         let said = settings[.menuBar]
         // Until what this Mac had is in the engine, the label keeps drawing that, and not what
         // holds without it for a moment.
-        let isCarrying = mayWrite && said?.saidAt == nil && !stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar)
+        // An engine with no such setting (an older one) never will have it: this look stays.
+        let isCarrying = said == nil
+            || (mayWrite && said?.saidAt == nil && !stores.mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar))
         let values = isCarrying ? MenuBarLabelSettings.Values.read(stores.shared) : MenuBarSetting.values(said?.value)
         if mayWrite, MenuBarLabelSettings.Values.saved(in: stores.mine) != values {
             values.save(in: stores.mine)
@@ -378,11 +380,7 @@ public final class AppSettingsFollower {
     private func carry(_ settings: Settings) async {
         let mine = stores.mine
         if !mine.bool(forKey: PacerPreferenceKeys.carriedMenuBar) {
-            let had = MenuBarLabelSettings.Values.read(stores.shared)
-            let value = settings[.menuBar]?.saidAt == nil ? MenuBarSetting.carried(had) : nil
-            if await set(.menuBar, to: value) {
-                mine.set(true, forKey: PacerPreferenceKeys.carriedMenuBar)
-            }
+            await carryMenuBar(settings)
         }
         if !hasCarriedSwitches {
             hasCarriedSwitches = await carrySwitches()
@@ -398,6 +396,40 @@ public final class AppSettingsFollower {
         hasToldCarried = true
         // What it says of the switches changes with that, and no setting did.
         if let settings = try? await feed.client.settings() { heard(settings) }
+    }
+
+    /// The look of an app before this one, into the engine, and then the label follows the engine.
+    /// An engine that refuses it (a chip names an account it does not know) is given it again without
+    /// the chips of one account each; one that fails otherwise is asked again in a `pause`. One with
+    /// no `menubar` setting at all is never asked: the label keeps this look (`heard`).
+    private func carryMenuBar(_ settings: Settings) async {
+        guard let said = settings[.menuBar] else { return }
+        let mine = stores.mine
+        var isCarried = true
+        if said.saidAt == nil {
+            let had = MenuBarLabelSettings.Values.read(stores.shared)
+            guard let value = MenuBarSetting.carried(had) else {
+                mine.set(true, forKey: PacerPreferenceKeys.carriedMenuBar)
+                return
+            }
+            do {
+                _ = try await feed.client.set(.menuBar, to: value)
+            } catch PacerClientError.notFound {
+                return
+            } catch let error as PacerClientError where error.isRefusal {
+                if let without = MenuBarSetting.carried(had, withAccounts: false), without != value {
+                    isCarried = (try? await feed.client.set(.menuBar, to: without)) != nil
+                } else {
+                    isCarried = false
+                }
+            } catch {
+                isCarried = false
+            }
+        }
+        guard isCarried else { return tryAgain() }
+        mine.set(true, forKey: PacerPreferenceKeys.carriedMenuBar)
+        // What the engine has now is what is drawn.
+        if let now = try? await feed.client.settings() { heard(now) }
     }
 
     /// Each "no" of the toggles of an app before this one, once for each time it was said there:
@@ -432,11 +464,5 @@ public final class AppSettingsFollower {
     /// nothing was carried since this was kept.
     private func carriedFrom(_ name: SettingName) -> Bool? {
         stores.mine.dictionary(forKey: PacerPreferenceKeys.telemetryCarriedFrom)?[name.word] as? Bool
-    }
-
-    /// Whether it is in the engine now. Nothing to set is done.
-    private func set(_ name: SettingName, to value: JSON?) async -> Bool {
-        guard let value else { return true }
-        return (try? await feed.client.set(name, to: value)) != nil
     }
 }

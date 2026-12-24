@@ -24,7 +24,8 @@ struct MenuBarCard: View {
     /// What the menu bar shows: what was just chosen here, or the engine's, or until that was read
     /// what the label draws.
     private var look: MenuBarLabelSettings.Values {
-        guard let settings = read.value else { return MenuBarLabelSettings.shared.values }
+        // An engine with no such setting (an older one): the label draws this look, so the card does.
+        guard let settings = read.value, settings[.menuBar] != nil else { return MenuBarLabelSettings.shared.values }
         return MenuBarSetting.values(edits.value(.menuBar, in: settings))
     }
 

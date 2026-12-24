@@ -54,8 +54,14 @@ public enum MenuBarSetting {
     }
 
     /// What an app before this one had chosen, for the engine: only what is not what holds without.
-    /// Nil where that is nothing.
-    public static func carried(_ before: Values) -> JSON? {
+    /// Nil where that is nothing. `withAccounts` false leaves out the chips of one account each: the
+    /// engine refuses the whole setting when one names an account it does not know.
+    public static func carried(_ before: Values, withAccounts: Bool = true) -> JSON? {
+        var before = before
+        if !withAccounts {
+            let kept = MenuBarChipItem.parseList(before.chips).filter { if case .account = $0 { false } else { true } }
+            before.chips = MenuBarChipItem.serializeList(kept)
+        }
         let said = Self.value(before, keeping: nil)
         return said.object?.isEmpty == false ? said : nil
     }
