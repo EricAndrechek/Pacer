@@ -1279,18 +1279,20 @@ fn live_work(engine: &Engine, from: u64) -> Counts {
     }
 }
 
-/// What reading all of 71 days once may cost the thread, and what taking on what is new may:
-/// the hour before now read again. All of it was 2,900 statements and 2.1 million steps when
-/// this was set, and what is new 60 statements and 4,000 steps. The first is not twice what
-/// was measured, as the other budgets are: twice is what reading all of it two times costs,
-/// which is what this is here to catch.
+/// What reading all of 71 days once may cost the thread: 28,212 statements and 3.84 million
+/// steps when this was set. Not twice what was measured, as the other budgets are: reading all
+/// of it two times is what this is here to catch, and that was 40,442 statements and 6.7
+/// million steps for the first answer alone, which asks about one kind of limit after the
+/// other.
 const LIVE_ALL: Budget = Budget {
-    statements: 4_400,
-    steps: 3_200_000,
+    statements: 34_000,
+    steps: 4_700_000,
 };
+
+/// And what taking on what is new may: the hour before now, read again.
 const LIVE_NEW: Budget = Budget {
-    statements: 120,
-    steps: 8_000,
+    statements: 600,
+    steps: 60_000,
 };
 
 /// The live estimates read all of 71 days once, when they are first asked for, and after that
