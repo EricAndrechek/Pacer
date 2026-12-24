@@ -127,6 +127,19 @@ impl Door {
 }
 
 impl Rules {
+    pub(crate) const SOCKET: &str = "socket";
+    pub(crate) const PORT: &str = "port";
+    pub(crate) const TELEMETRY: &str = "telemetry";
+
+    /// Which door they are of, as requests are counted (`crate::counted`).
+    pub(crate) fn name(&self) -> &'static str {
+        match self.whom {
+            Whom::Owner => Self::SOCKET,
+            Whom::Anybody(_) => Self::PORT,
+            Whom::Agents(_) => Self::TELEMETRY,
+        }
+    }
+
     /// Nobody comes in any more, and who listens for news is to go.
     pub(crate) fn close(&self) {
         self.is_closed.store(true, Ordering::Relaxed);

@@ -23,6 +23,7 @@ use crate::reports;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
 use crate::token;
+use crate::{counted, crew};
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
@@ -44,7 +45,7 @@ const MOST: usize = 64;
 /// What only takes a moment, when a door is closed.
 const CLOSING: Duration = Duration::from_secs(1);
 
-/// The name of a thread that looks after one connection.
+/// The name of a thread that answers ([`crew`]).
 pub const GUEST: &str = "guest";
 
 /// Every path there is, for whoever asks at `/`.
@@ -113,7 +114,8 @@ impl Standing {
     }
 }
 
-/// Lets in whoever comes through `door`, each on a thread of its own, until it is closed.
+/// Lets in whoever comes through `door`, until it is closed. Each is answered by the [`crew`],
+/// on a thread that nobody else has meanwhile.
 pub fn stand_at<S>(door: Door, name: &str, hub: &Arc<Hub>, house: House<S>) -> io::Result<Standing>
 where
     S: Fn(&mut dyn Line, &Rules, &Hub) -> io::Result<()> + Send + Sync + 'static,
@@ -162,13 +164,12 @@ where
         let mut guest = hall.receive(line, hush);
         // Not the door: its port is to be free while somebody is still inside.
         let (rules, hub, house) = (Arc::clone(door.rules()), Arc::clone(hub), Arc::clone(house));
-        let thread = thread::Builder::new().name(GUEST.to_owned());
         // Without a thread the connection is closed, which says as much.
-        let _ = thread.spawn(move || {
+        let _ = crew::shared().run(Box::new(move || {
             let _share = share;
             // Whoever went away meanwhile needs no answer, and nobody else is concerned.
             let _ = (house.serve)(&mut guest, &rules, &hub);
-        });
+        }));
     }
 }
 
@@ -198,7 +199,7 @@ impl Drop for Share {
 
 fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     let mut request = match http::read_within(line, hub.clock(), rules.wait()) {
-        Ok(request) => request,
+        Ok(request) => counted::request(rules, request),
         Err(refused) => {
             return refused
                 .reply()
@@ -222,10 +223,13 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     } else if path == "/healthz" {
         Reply::text(200, format!("ok {}\n", hub.about().version))
     } else if path == "/" {
-        Reply::json(&match query == FRESH {
+        let mut about = match query == FRESH {
             true => hub.about_now(),
             false => hub.about(),
-        })
+        };
+        // Who asks what is for whoever may ask the rest: at a port with a token, who has it.
+        about.requests = rules.receive(&request).is_ok().then(counted::so_far);
+        Reply::json(&about)
     } else {
         match rules.receive(&request) {
             Err(refused) => refused,
@@ -241,6 +245,8 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             Ok(_) if path == STORE => Reply::json(&hub.store_now()),
             Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
             Ok(_) if path == STREAM || path == CHANGES => {
+                // For as long as somebody listens, on a thread that is no longer the crew's.
+                crew::on_its_own();
                 // The door can be closed, or have another token, while somebody listens.
                 let may_stay = || !rules.is_closed() && rules.receive(&request).is_ok();
                 return match path == STREAM {
