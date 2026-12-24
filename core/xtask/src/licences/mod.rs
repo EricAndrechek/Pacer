@@ -239,13 +239,10 @@ fn make(root: &Path, release: &Release) -> Result<String, String> {
         let path = root.join("../LICENSE");
         let ours =
             fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        groups
-            .entry(text::tidy(&ours))
-            .or_default()
-            .insert(format!(
-                "Pacer's own code: {}",
-                own.iter().cloned().collect::<Vec<_>>().join(", ")
-            ));
+        groups.entry(text::tidy(&ours)).or_default().insert(format!(
+            "Pacer's own code: {}",
+            own.iter().cloned().collect::<Vec<_>>().join(", ")
+        ));
     }
     Ok(render(release.head, &groups))
 }
