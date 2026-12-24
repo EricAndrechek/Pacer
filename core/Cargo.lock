@@ -784,6 +784,7 @@ dependencies = [
  "pacer-domain",
  "pacer-engine",
  "pacer-forecast",
+ "pacer-forecast-nets",
  "pacer-import-mac",
  "pacer-online",
  "pacer-platform-native",
@@ -794,6 +795,7 @@ dependencies = [
  "pacer-update",
  "serde",
  "serde_json",
+ "sha2",
  "toml_edit",
 ]
 
@@ -910,6 +912,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-user-notifications",
  "pacer-domain",
+ "pacer-forecast-nets",
  "pacer-ports",
  "serde",
  "zbus",
