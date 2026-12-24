@@ -925,7 +925,10 @@ fn scratch(command: &mut Command, home: &Home) {
     command
         .env("PACER_CONFIG_DIR", home.path(".config/pacer"))
         .env("XDG_CONFIG_HOME", home.path(".config"))
-        .env("PACER_SOCKET", home.data().join("pacer.sock"));
+        .env("PACER_SOCKET", home.data().join("pacer.sock"))
+        // A command gives the daemon 400 ms for a look and then reads the store itself. What
+        // is counted here is the same however long this machine takes.
+        .env("PACER_TEST_LOOK_PATIENCE_MS", "120000");
 }
 
 /// A home with a copy of a made store, where every account was just told of, and a transcript
@@ -1295,9 +1298,10 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
     [with, without]
 }
 
-/// With a daemon the gate asks it one question (`/v1/look`) and opens no store: on
-/// 2026-12-24 it read 1,180 statements of its own beside the daemon's 940 for `/v1/limits`,
-/// with megabytes of the store open in every session that waits.
+/// With a daemon the gate asks it one question (`/v1/look`) and opens no store: the daemon
+/// ran 781 statements and 259,016 steps for it on 2026-12-24, the links of the store among
+/// them, which it reads once for as long as nothing is stored. Before, the gate ran 586 of
+/// its own on a store it opened, and the daemon 460 more for `/v1/limits`.
 const GATE: [(&str, Budget, Budget); 2] = [
     (
         "with a daemon",
@@ -1306,8 +1310,8 @@ const GATE: [(&str, Budget, Budget); 2] = [
             steps: 0,
         },
         Budget {
-            statements: 2_200,
-            steps: 1_000_000,
+            statements: 1_570,
+            steps: 520_000,
         },
     ),
     (
@@ -1391,35 +1395,33 @@ const STATUS: Budget = Budget {
     steps: 470_000,
 };
 
+/// Beside a daemon it asks that which login the machine is on, and opens no store: 4
+/// statements and 19 steps of the daemon's on 2026-12-24, which has the links from the gate
+/// before. Where something was stored since, it reads them once more, in one statement: the
+/// steps are those of a status without a daemon.
+const STATUS_BESIDE: Budget = Budget {
+    statements: 12,
+    steps: STATUS.steps,
+};
+
 #[test]
 fn what_a_status_costs() {
     let mut engine = Engine::start(HEAVY);
-    let home = engine.home.path("");
-    let data = engine.home.data();
-    let run = |line: &str, file: &Path| {
-        let mut command = Command::new(common::PACER);
-        command
-            .args(line.split_whitespace())
-            .env_clear()
-            .env("HOME", &home)
-            .env("PACER_DATA_DIR", &data)
-            .env("PACER_CONFIG_DIR", home.join(".config/pacer"))
-            .env("XDG_CONFIG_HOME", home.join(".config"))
-            .env("TZ", "UTC")
-            .env("ALL_PROXY", "http://127.0.0.1:1")
-            .stdin(Stdio::null());
+    let run = |engine: &Engine, line: &str, file: &Path| {
+        let mut command = engine.home.command(line);
+        scratch(&mut command, &engine.home);
         let output = command.env(COUNTS_TO, file).output().unwrap();
         let said = String::from_utf8_lossy(&output.stdout).into_owned();
         assert_eq!(output.status.code(), Some(0), "{line}: {said}");
         said
     };
-    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    let said = run(&engine, "gate --model opus", &engine.home.path("gate.tsv"));
     assert!(said.starts_with("pace: GO"), "{said}");
     // Beside a daemon it asks that which login the machine is on, and opens no store. The
     // daemon reads as little for it as the command did: the links, and nothing of the limits.
     engine.since(|_| true);
     let file = engine.home.path("status-beside.tsv");
-    let said = run("status --model opus", &file);
+    let said = run(&engine, "status --model opus", &file);
     assert!(said.starts_with("go"), "{said}");
     let own = of_its_own(&file);
     assert_eq!(own.statements, 0, "it read a store:\n{}", own.dearest(4));
@@ -1428,13 +1430,13 @@ fn what_a_status_costs() {
     within(
         "a status beside a daemon: the daemon's statements",
         daemon.statements,
-        STATUS.statements,
+        STATUS_BESIDE.statements,
         why,
     );
     within(
         "a status beside a daemon: the daemon's steps",
         daemon.all.steps,
-        STATUS.steps,
+        STATUS_BESIDE.steps,
         why,
     );
     let of_limits = daemon
@@ -1446,18 +1448,10 @@ fn what_a_status_costs() {
     // And without one, from the store.
     engine.daemon.signal("-TERM");
     let _ = engine.daemon.process.wait();
-    let run = |line: &str, file: &Path| {
-        let mut command = engine.home.command(line);
-        scratch(&mut command, &engine.home);
-        let output = command.env(COUNTS_TO, file).output().unwrap();
-        let said = String::from_utf8_lossy(&output.stdout).into_owned();
-        assert_eq!(output.status.code(), Some(0), "{line}: {said}");
-        said
-    };
-    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    let said = run(&engine, "gate --model opus", &engine.home.path("gate.tsv"));
     assert!(said.starts_with("pace: GO"), "{said}");
     let file = engine.home.path("status.tsv");
-    let said = run("status --model opus", &file);
+    let said = run(&engine, "status --model opus", &file);
     assert!(said.starts_with("go"), "{said}");
     let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
     let why = || own.dearest(4);
@@ -1477,10 +1471,12 @@ fn what_a_status_costs() {
     );
 }
 
-/// What a `pacer wait` that has nothing to wait out may do in six seconds between two looks,
-/// while a daemon beside it stores what agents write: one question to the store each 2 s, and
-/// nothing else. There is one in every session, all day. Now 12: three glances of four.
-const WAIT_AT_REST: u64 = 24;
+/// What the daemon may ask its store in six seconds for all the commands that wait at it for
+/// news (`pacer wait`, one in every session, all day), while it stores what agents write and
+/// nothing of the limits: where the store's two tables of limits and logins end, every 2 s and
+/// after each thing it stored. However many wait, one thread asks for all of them: 16 on
+/// 2026-12-24, where one wait asked its own store 12, and thirty of them 360.
+const WAITS_AT_REST: u64 = 32;
 
 /// A look reads the limits of every login. Fewer statements than this in a while is none.
 const A_LOOK: u64 = 100;
@@ -1488,44 +1484,57 @@ const A_LOOK: u64 = 100;
 /// A wait is told of news about the limits within seconds, and of nothing else: nearly all
 /// that a store is ever told is requests, several a second while agents work. On 2026-12-24
 /// it looked again for each: 22 full looks a minute in every session on the owner's Mac, 17%
-/// of a core for 30 of them.
+/// of a core for 30 of them. Then it asked the store two small questions every 2 s, in every
+/// session. Now it asks the daemon once and sleeps until that answers: it opens no store, and
+/// the daemon's one thread for all who wait looks where the limits end.
 #[test]
 fn a_wait_looks_again_for_limits_and_not_for_requests() {
-    let engine = Engine::with_inbox(HEAVY);
-    let home = &engine.home;
-    let file = home.path("wait.tsv");
+    let mut engine = Engine::with_inbox(HEAVY);
+    let file = engine.home.path("wait.tsv");
     // Only what is new makes it look again in this test: the interval is an hour.
-    let mut command = home.command("wait --through-next-pause --model opus --interval 3600");
-    scratch(&mut command, home);
+    let mut command = engine
+        .home
+        .command("wait --through-next-pause --model opus --interval 3600");
+    scratch(&mut command, &engine.home);
     let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+    engine.since(|_| true);
     let mut wait = Ended(quiet.env(COUNTS_TO, &file).spawn().unwrap());
-    let counted = |from: u64| Counts::read(&file, from, |_| true).unwrap();
-    let glances = |counts: &Counts| {
+    let of_waits = |thread: &str| thread == pacer_daemon::LOOKS;
+    let marks = |engine: &Engine| {
+        let (counts, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
         let marks = counts.each.iter().filter(|(sql, _)| sql.contains("max(n)"));
         marks.map(|(_, (times, _))| *times).sum::<u64>()
     };
-    // The first look asks it once, and each glance after it again.
-    common::wait_for("the wait to rest", || glances(&counted(0).0) >= 2);
-    let (_, from) = counted(0);
+    // The daemon answers its first look, and then keeps it waiting with the others: their
+    // thread asks where the limits end when it begins, and then every 2 s.
+    common::wait_for("the wait to rest", || marks(&engine) >= 2);
+    let first = engine.since(|thread| thread == pacer_daemon::GUEST);
+    assert!(first.statements > A_LOOK, "no look: {}", first.dearest(4));
 
-    let store = SqliteStore::open(&home.data()).unwrap();
+    let store = SqliteStore::open(&engine.home.data()).unwrap();
     let before = store.revision().unwrap();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let at = moment(i64::try_from(at.as_millis()).unwrap());
     for n in 0..3 {
         let line = common::line(&at[..19], &format!("more-{n}"), MODELS[0].0, "/work");
-        home.transcript("-work/today.jsonl", &[line]);
+        engine.home.transcript("-work/today.jsonl", &[line]);
         thread::sleep(Duration::from_secs(2));
     }
     assert_ne!(store.revision().unwrap(), before, "no request was stored");
-    let (resting, from) = counted(from);
+    let (for_waits, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
+    let answered = engine.since(|thread| thread == pacer_daemon::GUEST);
     within(
-        "a wait at rest, 6 s with requests stored: statements",
-        resting.statements,
-        WAIT_AT_REST,
-        || resting.dearest(4),
+        "all who wait, 6 s with requests stored: the daemon's statements for them",
+        for_waits.statements,
+        WAITS_AT_REST,
+        || for_waits.dearest(4),
     );
+    // It asked nothing meanwhile.
+    assert_eq!(answered.statements, 0, "{}", answered.dearest(4));
     assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    // It has no store open: megabytes of it in every session, when it had.
+    let own = of_its_own(&file);
+    assert_eq!(own.statements, 0, "it read a store:\n{}", own.dearest(4));
     #[cfg(target_os = "linux")]
     within(
         "a wait at rest: memory of its own that is resident, kB",
@@ -1534,7 +1543,8 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
         String::new,
     );
 
-    // A limit that some session was just told of, with room: the daemon stores it.
+    // A limit that some session was just told of, with room: the daemon stores it, and
+    // answers the wait with a look.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let now = i64::try_from(now.as_secs()).unwrap();
     let message = serde_json::json!({
@@ -1551,12 +1561,14 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
             "unified-5h-reset": (now + 7_200).to_string(),
         },
     });
-    let inbox = home.data().join("inbox");
+    let inbox = engine.home.data().join("inbox");
     fs::write(inbox.join("plugin-1-another.json"), message.to_string()).unwrap();
-    common::wait_for("the wait to look at the new limit", || {
-        counted(from).0.statements > A_LOOK
+    common::wait_for("the wait to be told of the new limit", || {
+        let (counts, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
+        counts.statements > A_LOOK
     });
     assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    assert_eq!(of_its_own(&file).statements, 0, "it read a store");
     wait.0.kill().unwrap();
 }
 

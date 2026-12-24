@@ -432,6 +432,104 @@ fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
     );
 }
 
+/// How often the daemon was asked for a look, by anybody.
+fn looks(daemon: &Daemon) -> u64 {
+    let asked = &daemon.json("/")["requests"]["socket"]["/v1/look"];
+    asked.as_u64().unwrap_or(0)
+}
+
+/// How often it was asked once a wait that began after `before` asks nothing more: for its
+/// look, in one question or two, and then for the news that comes after.
+fn at_rest(daemon: &Daemon, before: u64) -> u64 {
+    wait_for("the wait to ask", || looks(daemon) >= before + 2);
+    let mut asked = looks(daemon);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = looks(daemon);
+        if now == asked {
+            return asked;
+        }
+        asked = now;
+    }
+}
+
+/// A wait beside a daemon asks it for a look, and then once more for the news that comes
+/// after: it sleeps until that is answered, and asks nothing in between, whatever is stored
+/// that is no limit. There is one in every session. Before, each looked at the store every
+/// 2 s.
+#[test]
+fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin(&home, "1-acme-opus", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    let wait = start(&mut home.command("wait --interval 3600"));
+    let resting = at_rest(&daemon, before);
+
+    // Requests are stored, and it is told nothing.
+    let stored = || daemon.json("/v1/limits")["revision"].as_u64().unwrap();
+    let revision = stored();
+    home.transcript("acme/s1.jsonl", &many(3..9));
+    wait_for("the requests to be stored", || stored() > revision);
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(looks(&daemon), resting, "it asked again with nothing new");
+
+    // A limit given back early: the answer to what it asked last, and its next look.
+    let told = Instant::now();
+    plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+    let (exit, out, err) = within(wait, 10);
+    assert_eq!((exit, err.as_str()), (Some(0), ""), "{out}");
+    assert!(
+        out.contains("waiting") && out.ends_with("Resume.\n"),
+        "{out}"
+    );
+    // Not after the 2 s of a glance at the store: when the daemon had stored it.
+    println!("told of room after {:?}", told.elapsed());
+    // One look more at the most, where this machine took over a second to hand it the answer.
+    assert!(
+        looks(&daemon) <= resting + 1,
+        "{}",
+        looks(&daemon) - resting
+    );
+}
+
+/// The daemon ends, or hangs, while a wait sleeps at it: the wait reads the store itself from
+/// then on, as it did before it could ask, and what is told meanwhile is not lost.
+#[test]
+fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
+    for signal in ["-TERM", "-KILL", "-STOP"] {
+        let home = home();
+        home.transcript("acme/s1.jsonl", &many(0..3));
+        plugin(&home, "1-acme-opus", "s1", 99, now() + 7_200);
+        let daemon = Daemon::start(&home);
+        daemon.wait_until_up_to_date();
+        wait_for("the first reading", || {
+            daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+        });
+        let before = looks(&daemon);
+        // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
+        let wait = start(&mut home.command("wait --interval 5"));
+        wait_for("the wait to rest", || looks(&daemon) >= before + 2);
+        match signal {
+            "-STOP" => stop_between_two_writes(&home, &daemon),
+            _ => daemon.signal(signal),
+        }
+        thread::sleep(Duration::from_millis(500));
+        plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+        let (exit, out, err) = within(wait, 20);
+        if signal == "-STOP" {
+            daemon.signal("-CONT");
+        }
+        assert_eq!((exit, err.as_str()), (Some(0), ""), "{signal}: {out}");
+        assert!(out.ends_with("Resume.\n"), "{signal}: {out}");
+    }
+}
+
 #[test]
 fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
     let home = home();
@@ -616,10 +714,4 @@ fn verdicts_of_the_mac_app_0_9_22_are_read() {
     assert!(out.starts_with("paused: 5h at 99%"), "{out}");
     assert_eq!(status("sonnet").0, Some(0));
     assert_eq!(status("haiku").0, Some(3));
-}
-
-/// All of the above beside a daemon, both ways: it answers each look, or the store is read.
-#[test]
-fn everything_here_comes_out_the_same_beside_a_daemon() {
-    common::limits::beside_a_daemon(&[]);
 }

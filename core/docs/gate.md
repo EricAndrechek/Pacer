@@ -213,9 +213,16 @@ suite fails on any difference.
   app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
   `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
 - **An option and its value** can be one word, `--cap=90`, which was a wrong option on the Mac.
-- **Where limits come from** (no vector) The Mac asks its app. The core reads its store
-  and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
-  daemon that does not answer costs a fifth of a second. While somebody else
+- **Where limits come from** (no vector) The Mac asks its app. The core asks its daemon one
+  question for each look ([`/v1/look`](api.md#v1looknowsessionbeganswitchedfolderonlysincefor)),
+  which answers what the command would have read, from the store it has open and by the same
+  code, about the moment the command names: every recorded case comes out the same to the
+  byte either way (`recorded_cases_come_out_the_same_from_a_daemon_as_from_a_store`). The
+  command then opens no store. Without a daemon, beside one of another version or of another
+  data folder, beside one that does not answer within 400 ms, and for a program that began with
+  a login it does not call its own (`PACE_BEGAN` without `PACE_OWN_LOGIN`: only the store and
+  the keychain tell whose), it reads its store and the [inbox](inbox.md) itself, and never
+  waits for a daemon: one that does not answer costs a fifth of a second more. While somebody else
   stores readings, or they cannot be stored, they count from where they wait. Nor does it
   have the daemon store first what it heard (`/?fresh`): each time that was a write, after
   which every answer is made again, and with a `pacer wait` in each session the daemon did
@@ -276,12 +283,14 @@ suite fails on any difference.
   either, so a first request goes.
 - **A clock that is set back** while the plugin waits or leaves Pacer alone: what it heard later than
   now counts for nothing, and it asks again at once.
-- **A computer that sleeps during a wait** (no vector): `wait` sleeps 2 s at a time at most, each
-  measured against the clock on the wall, as a sleep of the system does not count while the
-  computer sleeps. So it looks again within 2 s of news about the limits, every `--interval`, at
-  the reset it waits for, and within 2 s of waking. A reset that came
-  between a look and the rest after it is not rested for: it looks again at once. A look judges
-  its limits at the moment they were read, not at a later one.
+- **A computer that sleeps during a wait** (no vector): time is measured against the clock on
+  the wall, 2 s at a time at most, as a sleep of the system does not count while the computer
+  sleeps. Beside a daemon the daemon does that, in one thread for every wait there is, and a
+  wait itself sleeps until it is answered; without one each wait sleeps 2 s at a time. So it
+  looks again when there is news about the limits (as soon as the daemon has stored it, and
+  within 2 s without one), every `--interval`, at the reset it waits for, and within 2 s of
+  waking. A reset that came between a look and the rest after it is not rested for: it looks
+  again at once. A look judges its limits at the moment they were read, not at a later one.
 - **What is news to a wait** (no vector): a reading of a limit or a word on who is signed in
   that the store has since the last look, and without a daemon whatever came to the
   [inbox](inbox.md). Not a request: nearly all that is ever stored is requests, several a second
@@ -291,9 +300,16 @@ suite fails on any difference.
   at between two looks: the daemon takes what comes within seconds and stores what says something
   new, and most messages say again what was said. A daemon that stops is found at the next
   `--interval`, and each look reads what waits in the inbox all the same.
+- **A wait asks once for each change** (no vector): beside a daemon it asks for its look, and
+  then once more, saying what it saw and how long it rests. That is answered when something is
+  stored that limits or logins are read from, or when its time is up, with the next look in it;
+  until then the wait does nothing at all, and has no store open. A daemon that ends closes the
+  connection, and the wait goes on by reading the store. One that hangs is found out 3 s after
+  the rest that the wait asked for is over, and the wait reads the store from then on.
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
-  So the waits of thirty sessions do not all look, and all go on, in the same instant.
+  So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a
+  limit all of them hear at once, from the daemon's one thread, one after the other.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

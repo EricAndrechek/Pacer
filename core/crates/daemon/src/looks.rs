@@ -54,6 +54,9 @@ const GLANCE: Duration = Duration::from_secs(2);
 /// unless whoever asked has stopped.
 const TO_WRITE: Duration = Duration::from_secs(1);
 
+/// The name of the one thread that has all who wait for news, and answers them.
+pub const LOOKS: &str = "looks";
+
 /// Those that wait for news, and whether their thread runs.
 #[derive(Default)]
 pub(crate) struct Room(Mutex<Waiting>);
@@ -122,7 +125,7 @@ fn keep(hub: &Hub, one: One) -> Result<(), One> {
         let Some(hub) = hub.shared() else {
             return Err(one);
         };
-        let thread = thread::Builder::new().name("looks".to_owned());
+        let thread = thread::Builder::new().name(LOOKS.to_owned());
         if thread.spawn(move || keep_room(&hub)).is_err() {
             return Err(one);
         }
@@ -207,3 +210,6 @@ impl Hub {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

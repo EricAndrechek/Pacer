@@ -37,6 +37,13 @@ const PATIENCE: Duration = Duration::from_millis(400);
 /// For news that was waited for to come, past the time that was asked for.
 const PAST: Duration = Duration::from_secs(3);
 
+/// [`PATIENCE`], or what a test says in milliseconds: one that counts what a look costs counts
+/// the same on a machine where the daemon takes longer than that.
+fn patience() -> Duration {
+    let said = trial("LOOK_PATIENCE_MS").and_then(|ms| ms.parse().ok());
+    said.map_or(PATIENCE, Duration::from_millis)
+}
+
 /// What the daemon says to one look.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -414,15 +421,19 @@ impl Looks for Answerer {
             let found = asked.iter().rev().find(|(known, _)| known == name);
             found.map(|(_, value)| value.clone())
         };
+        let only = given("only");
         let mut said = Said {
             version: VERSION.to_owned(),
             file: self.file,
             at: answers.now.0,
-            // Before reading, so that what comes meanwhile is news.
-            mark: self.mark(answers.now),
             ..Said::default()
         };
-        if given("only").as_deref() != Some(MARK) {
+        // Before reading, so that what comes meanwhile is news. Who asks for the logins alone
+        // waits for none.
+        if only.as_deref() != Some(LOGINS) {
+            said.mark = self.mark(answers.now);
+        }
+        if only.as_deref() != Some(MARK) {
             self.look(answers, &given, &mut said)?;
         }
         // Nothing in it that cannot be written. Who gets nothing reads the store itself.
@@ -540,7 +551,7 @@ impl FromDaemon {
     }
 
     fn ask(&mut self, what: What, now: UtcMs) -> Option<&Said> {
-        let said = self.asked(&self.question(what, Some(now)), PATIENCE)?;
+        let said = self.asked(&self.question(what, Some(now)), patience())?;
         self.take(said, what);
         self.last.as_ref()
     }
@@ -606,7 +617,7 @@ impl FromDaemon {
     /// Whether there may be more to know than at the last look. `None` without a daemon.
     pub fn has_news(&mut self) -> Option<bool> {
         let asked = self.question(What::Mark, Some(self.clock.now()));
-        let said = self.asked(&asked, PATIENCE)?;
+        let said = self.asked(&asked, patience())?;
         Some(said.mark != self.seen)
     }
 
