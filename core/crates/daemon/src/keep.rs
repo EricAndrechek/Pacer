@@ -14,6 +14,9 @@ use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreRes
 
 use crate::answers::{Filled, Past, Watched, forget_since};
 
+/// The limits as they are now, and the newest reading of every limit they were read from.
+type LimitsRead = (Arc<Vec<LimitNow>>, Arc<Vec<LimitReading>>);
+
 /// What was used before today.
 #[derive(Debug, Clone)]
 pub struct Before {
@@ -145,7 +148,7 @@ struct Kept {
     hours: Option<Arc<Hours>>,
     cycles: Arc<Cycles>,
     /// And when they were looked at.
-    limits: Option<(UtcMs, Arc<Vec<LimitNow>>, Arc<Vec<LimitReading>>)>,
+    limits: Option<(UtcMs, LimitsRead)>,
     /// Only where somebody asked for the widgets' file.
     past: Option<Arc<Past>>,
     filled: Filled,
@@ -375,13 +378,9 @@ impl Keep {
         Ok(self.limits_and_newest(store, now)?.1)
     }
 
-    fn limits_and_newest(
-        &self,
-        store: &dyn Store,
-        now: UtcMs,
-    ) -> StoreResult<(Arc<Vec<LimitNow>>, Arc<Vec<LimitReading>>)> {
+    fn limits_and_newest(&self, store: &dyn Store, now: UtcMs) -> StoreResult<LimitsRead> {
         let mut kept = self.current(store)?;
-        if let Some((at, limits, newest)) = &kept.limits
+        if let Some((at, (limits, newest))) = &kept.limits
             && (0..AS_THEY_WERE_MS).contains(&(now.0 - at.0))
         {
             return Ok((Arc::clone(limits), Arc::clone(newest)));
@@ -389,7 +388,7 @@ impl Keep {
         let links = Self::links_in(&mut kept, store)?;
         let newest = Arc::new(store.latest_limits(None, now)?.value);
         let limits = Arc::new(limits_now_of(store, &newest, &links, now)?);
-        kept.limits = Some((now, Arc::clone(&limits), Arc::clone(&newest)));
+        kept.limits = Some((now, (Arc::clone(&limits), Arc::clone(&newest))));
         Ok((limits, newest))
     }
 
