@@ -318,7 +318,7 @@ mod tests {
         assert!(is_other(|it| it.windows[0].is_active = None));
         assert!(is_other(|it| it.windows[0].points[0].used_percent = 38.0));
         assert!(is_other(|it| {
-            // The next 120th of five hours.
+            // The next 120th of the window.
             it.windows[0].points[0].at = Moment(UtcMs(NOW + 150_000));
         }));
         assert!(is_other(|it| {
