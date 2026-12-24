@@ -5,7 +5,7 @@ use pacer_domain::settings::SettingName;
 use pacer_domain::{Extras, StoreFile, UtcMs, WriterId};
 use pacer_ports::Store;
 use pacer_ports::testing::MemoryStore;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{HERE, Place, reset, store};
 use crate::settings_file::Keeping;
@@ -34,7 +34,13 @@ fn shared(place: &Place) -> (Keeping, Told) {
 /// What the daemon does when a switch is changed at its API. `stores`: whether the store takes
 /// the change, which one that is busy for longer than the daemon waits does not.
 #[cfg(feature = "online")]
-fn at_the_api(place: &Place, told: &Told, name: SettingName, value: Value, stores: bool) {
+fn at_the_api(
+    place: &Place,
+    told: &Told,
+    name: SettingName,
+    value: serde_json::Value,
+    stores: bool,
+) {
     if value == json!(false) {
         turning_off(&place.here(), &name);
     }
