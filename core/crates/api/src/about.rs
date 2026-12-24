@@ -1,6 +1,7 @@
 //! `/`: who is answering. What a command asks before it trusts a daemon.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -52,7 +53,15 @@ pub struct About {
     /// `nowhere`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notices: Option<Cow<'static, str>>,
+    /// How many requests were read whole since the daemon started, by door and route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requests: Option<Requests>,
 }
+
+/// By door (`socket`, `port`, `telemetry`), then by route: a path of [`About::endpoints`],
+/// `/`, `/v1/settings/` for every setting, `/v1/logs` at the door for telemetry, and `other`
+/// for anything else. Doors and routes that nobody came to are left out.
+pub type Requests = BTreeMap<String, BTreeMap<String, u64>>;
 
 /// For whoever wants to know whether telemetry arrives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +122,7 @@ impl About {
             port: None,
             reports_off_by: None,
             notices: None,
+            requests: None,
         }
     }
 }

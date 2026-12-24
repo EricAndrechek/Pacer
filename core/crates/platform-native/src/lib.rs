@@ -4,6 +4,7 @@
 
 #[cfg(unix)]
 pub mod background;
+pub mod blas;
 mod clock;
 pub mod commands;
 #[cfg(unix)]
@@ -15,6 +16,7 @@ pub mod keychain;
 #[cfg(unix)]
 pub mod launchd;
 mod locations;
+pub mod memory;
 mod notices;
 pub mod process;
 mod programs;
@@ -23,6 +25,8 @@ pub mod services;
 pub mod signals;
 #[cfg(unix)]
 pub mod systemd;
+#[cfg(unix)]
+pub mod vault;
 mod watch;
 mod zone;
 

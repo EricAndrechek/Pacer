@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use crate::Error;
 use crate::safetensors::SafeTensors;
 use crate::tensor::{
-    Linear, add, gemm_nn, gemm_nt, multiply, rms_norm, rms_norm_in_place, sigmoid_in_place, silu,
+    Kernels, Linear, add, multiply, rms_norm, rms_norm_in_place, sigmoid_in_place, silu,
     softmax_rows, softplus,
 };
 use crate::timestral::config::{Config, Gate};
@@ -55,6 +55,8 @@ struct Block<'w> {
 pub struct Timestral<'w> {
     pub(crate) config: Config,
     parameters: usize,
+    /// What its matrices are multiplied with.
+    kernels: Kernels,
     patch_proj: Residual<'w>,
     forecast_query: Cow<'w, [f32]>,
     layers: Vec<Block<'w>>,
@@ -138,8 +140,23 @@ impl<'w> Timestral<'w> {
             head: residual("head.projection", d, 4 * d, ps * config.quantiles(), false)?,
             inv_freq,
             parameters: file.parameters()?,
+            kernels: Kernels::PORTABLE,
             config,
         })
+    }
+
+    /// The same network, its matrices multiplied with `kernels` ([`Kernels::PORTABLE`] until
+    /// then). Its answers then have their bits, not those of [`Kernels::PORTABLE`].
+    #[must_use]
+    pub fn with_kernels(mut self, kernels: Kernels) -> Self {
+        self.kernels = kernels;
+        self
+    }
+
+    /// What its matrices are multiplied with.
+    #[must_use]
+    pub fn kernels(&self) -> &Kernels {
+        &self.kernels
     }
 
     #[must_use]
@@ -248,7 +265,7 @@ impl<'w> Timestral<'w> {
             }
         }
         let mut out = vec![0.0; m * d];
-        residual_block(&self.patch_proj, &input, m, &mut out);
+        residual_block(&self.patch_proj, &self.kernels, &input, m, &mut out);
         for r in 0..rows {
             x[r * seq * d..][..n * d].copy_from_slice(&out[r * n * d..][..n * d]);
         }
@@ -298,7 +315,7 @@ impl<'w> Timestral<'w> {
                 }
             }
             rms_norm(x, &layer.mlp_norm, eps, &mut xn);
-            mlp(layer, &xn, m, x);
+            mlp(layer, &self.kernels, &xn, m, x);
         }
         rms_norm_in_place(x, &self.out_norm, eps);
     }
@@ -322,7 +339,7 @@ impl<'w> Timestral<'w> {
         let (d, heads, hd) = (c.d_model, c.num_heads, c.head_dim());
         let m = rows * seq;
         let mut qkv = vec![0.0; m * 3 * d];
-        a.qkv.apply(xn, m, &mut qkv);
+        a.qkv.apply(&self.kernels, xn, m, &mut qkv);
         let mut out = vec![0.0; m * d];
         let (mut q, mut k, mut v) = (
             vec![0.0; seq * hd],
@@ -346,17 +363,17 @@ impl<'w> Timestral<'w> {
                         *value = vs[e * heads + h];
                     }
                 }
-                gemm_nt(seq, seq, hd, alpha, &q, hd, &k, hd, &mut scores, seq);
+                (self.kernels.nt)(seq, seq, hd, alpha, &q, hd, &k, hd, &mut scores, seq);
                 add(&mut scores, &mask[r * seq * seq..][..seq * seq]);
                 softmax_rows(&mut scores, seq);
-                gemm_nn(seq, hd, seq, &scores, seq, &v, hd, &mut o, hd);
+                (self.kernels.nn)(seq, hd, seq, &scores, seq, &v, hd, &mut o, hd);
                 // Heads are concatenated head first: (heads, head_dim).
                 for s in 0..seq {
                     out[(r * seq + s) * d + h * hd..][..hd].copy_from_slice(&o[s * hd..][..hd]);
                 }
             }
         }
-        finish_attention(a, xn, &mut out, m, residual);
+        finish_attention(a, &self.kernels, xn, &mut out, m, residual);
     }
 
     /// Attention across the variates of a series, token slot by token slot, with no position.
@@ -375,7 +392,7 @@ impl<'w> Timestral<'w> {
         let (d, heads, hd) = (c.d_model, c.num_heads, c.head_dim());
         let m = rows * seq;
         let mut qkv = vec![0.0; m * 3 * d];
-        a.qkv.apply(xn, m, &mut qkv);
+        a.qkv.apply(&self.kernels, xn, m, &mut qkv);
         let mut out = vec![0.0; m * d];
         // Whether the row at slot `s` may read no other row.
         let alone = |s: usize, r: usize| -> bool {
@@ -415,19 +432,19 @@ impl<'w> Timestral<'w> {
                         v[r * hd + e] = src[2 * d + e * heads + h];
                     }
                 }
-                gemm_nt(rows, rows, hd, alpha, &q, hd, &k, hd, &mut scores, rows);
+                (self.kernels.nt)(rows, rows, hd, alpha, &q, hd, &k, hd, &mut scores, rows);
                 if let Some(mask) = mask {
                     add(&mut scores, &mask[s * rows * rows..][..rows * rows]);
                 }
                 // A row allowed only itself has weight exactly 1 on itself: its value again.
                 softmax_rows(&mut scores, rows);
-                gemm_nn(rows, hd, rows, &scores, rows, &v, hd, &mut o, hd);
+                (self.kernels.nn)(rows, hd, rows, &scores, rows, &v, hd, &mut o, hd);
                 for r in 0..rows {
                     out[(r * seq + s) * d + h * hd..][..hd].copy_from_slice(&o[r * hd..][..hd]);
                 }
             }
         }
-        finish_attention(a, xn, &mut out, m, residual);
+        finish_attention(a, &self.kernels, xn, &mut out, m, residual);
     }
 
     /// `QuantileHead` on the forecast tokens `[from, from + count)` of each row, made monotone,
@@ -450,7 +467,7 @@ impl<'w> Timestral<'w> {
                 .copy_from_slice(&x[(r * seq + from) * d..][..count * d]);
         }
         let mut raw = vec![0.0; m * ps * nq];
-        residual_block(&self.head, &tokens, m, &mut raw);
+        residual_block(&self.head, &self.kernels, &tokens, m, &mut raw);
         let widths = quantile_widths(&c.quantile_knots, c.quantile_width_factor);
         let median = c.median();
         let mut out = vec![0.0; m * ps * nq];
@@ -495,19 +512,20 @@ impl Rope<'_> {
     }
 }
 
-fn residual_block(b: &Residual<'_>, x: &[f32], m: usize, y: &mut [f32]) {
+fn residual_block(b: &Residual<'_>, kernels: &Kernels, x: &[f32], m: usize, y: &mut [f32]) {
     let mut hidden = vec![0.0; m * b.hidden.out];
-    b.hidden.apply(x, m, &mut hidden);
+    b.hidden.apply(kernels, x, m, &mut hidden);
     silu(&mut hidden);
-    b.output.apply(&hidden, m, y);
+    b.output.apply(kernels, &hidden, m, y);
     let mut skip = vec![0.0; m * b.residual.out];
-    b.residual.apply(x, m, &mut skip);
+    b.residual.apply(kernels, x, m, &mut skip);
     add(&mut y[..m * b.residual.out], &skip);
 }
 
 /// The gate (`out · sigmoid(x · W_g)`), `wO`, and the residual's sum.
 fn finish_attention(
     a: &Attention<'_>,
+    kernels: &Kernels,
     xn: &[f32],
     out: &mut [f32],
     m: usize,
@@ -515,20 +533,20 @@ fn finish_attention(
 ) {
     if let Some(gate) = &a.gate {
         let mut g = vec![0.0; m * gate.out];
-        gate.apply(xn, m, &mut g);
+        gate.apply(kernels, xn, m, &mut g);
         sigmoid_in_place(&mut g);
         multiply(out, &g);
     }
     let mut y = vec![0.0; m * a.o.out];
-    a.o.apply(out, m, &mut y);
+    a.o.apply(kernels, out, m, &mut y);
     add(residual, &y);
 }
 
 /// `FusedSwiGLU`: `w3(gate · silu(up))`, with `gate, up = w12(x).chunk(2)`, added to `residual`.
-fn mlp(layer: &Block<'_>, xn: &[f32], m: usize, residual: &mut [f32]) {
+fn mlp(layer: &Block<'_>, kernels: &Kernels, xn: &[f32], m: usize, residual: &mut [f32]) {
     let f = layer.w3.inp;
     let mut u = vec![0.0; m * 2 * f];
-    layer.w12.apply(xn, m, &mut u);
+    layer.w12.apply(kernels, xn, m, &mut u);
     let mut z = vec![0.0; m * f];
     for (z, u) in z.chunks_exact_mut(f).zip(u.chunks_exact(2 * f)) {
         z.copy_from_slice(&u[f..]);
@@ -536,7 +554,7 @@ fn mlp(layer: &Block<'_>, xn: &[f32], m: usize, residual: &mut [f32]) {
         multiply(z, &u[..f]);
     }
     let mut y = vec![0.0; m * layer.w3.out];
-    layer.w3.apply(&z, m, &mut y);
+    layer.w3.apply(kernels, &z, m, &mut y);
     add(residual, &y);
 }
 

@@ -11,6 +11,11 @@ publish.workspace = true
 pacer-domain.workspace = true
 pacer-ports.workspace = true
 
+# Its kernels for products of matrices, which it calls compiled for AVX2 (x86-64) and falls
+# back to where Accelerate (a Mac) is not given what it takes.
+[target.'cfg(any(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+pacer-forecast-nets.workspace = true
+
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
@@ -24,6 +29,7 @@ block2.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-user-notifications.workspace = true
+security-framework.workspace = true
 
 # It is about the main thread, and the usual harness gives a test any other.
 [[test]]

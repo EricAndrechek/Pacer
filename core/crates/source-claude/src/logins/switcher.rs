@@ -345,7 +345,7 @@ fn utc(wall: UtcMs, zone: &Zone) -> UtcMs {
     UtcMs(fits.min().unwrap_or(candidates[1]))
 }
 
-fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
     let (mut bits, mut held) = (0_u32, 0);
     for byte in text.trim_ascii().iter().filter(|byte| **byte != b'\n') {

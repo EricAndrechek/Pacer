@@ -37,8 +37,8 @@ app's client is tested against the same files (`PacerClientTests`).
 
 ## How
 
-- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token),
+  `POST` and `DELETE` for [the tokens of logins](#v1tokens), and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -52,7 +52,7 @@ app's client is tested against the same files (`PacerClientTests`).
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store`, and the port asks for no token; or it is about the token itself. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, or adds or takes away a login's token. |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -79,6 +79,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `notices` | New: where [alerts](settings.md#alerts) are on, whether the system shows them, as the daemon last found it: `shown`, `refused`, `not_asked` (only `pacer setup --alerts` and the app ask) or `nowhere`. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
+| `requests` | New: how many requests were read whole since the daemon started, by door (`socket`, `port`, `telemetry`) and then by route: a path of `endpoints`, `/`, `/v1/settings/` for every setting, `/v1/logs` at the door for telemetry, and `other` for any other path, whatever its question. A connection that said no whole request, or was turned away as every place was taken, is not one. Doors and routes that nobody came to are left out. At a port with a token, only for whoever has it. |
 
 ### `/v1/snapshot?account=`
 
@@ -611,6 +612,71 @@ takes it away. Each answers with how it is then:
 
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
+
+### `/v1/tokens`
+
+The tokens of Claude logins that the daemon asks for limits with ([online](online.md#the-tokens-pacer-keeps)),
+for a screen like the Mac app's Tokens card. **No answer ever has a token**: each is named by its
+fingerprint. `GET` lists them, at the socket and at a port that asks for a token. **`POST` adds one
+and `DELETE` takes one away at the socket alone** (403 at a port, also with the token): a login's
+token is somebody's credential, the port can be reached by every program on this computer, and its
+token is optional and can be in another program's settings. The Mac app talks to the daemon at the
+socket.
+
+`GET /v1/tokens`:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-24T09:30:05Z", "canAdd": true,
+  "tokens": [
+    { "fingerprint": "3f2a9c1b04de", "account": "8c1e…", "plan": "Ultra", "source": "keychain",
+      "isKept": true, "isRemovable": false, "endsAt": "2026-12-24T17:00:00Z",
+      "lastAnswer": "answered", "lastAskedAt": "2026-12-24T09:28:41Z",
+      "nextAskAt": "2026-12-24T09:31:11Z" },
+    { "fingerprint": "77aa00bb11cc", "source": "desktop", "isKept": true, "isRemovable": true,
+      "lastAnswer": "too-often", "lastAskedAt": "2026-12-24T09:26:11Z" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `generatedAt` | When the daemon last looked at them: every five seconds while limits are asked for. |
+| `canAdd` | Whether `POST` can add one now: limits are asked for, and this daemon has the code that asks. |
+| `tokens` | Those of one account together, in the order they are asked with. |
+| `fingerprint` | Twelve hex digits of the token's SHA-256. What `DELETE` takes, or the beginning of it. |
+| `account` | The public id of the account it answered for, as in `/v1/accounts`. Absent until it answered. |
+| `plan` | As Claude Code or Desktop say it, as `Ultra` or `Max 5x`. Absent where nothing says. |
+| `source` | `claude-code` (a file), `keychain` (Claude Code's item in a Mac's keychain), `claude-swap`, `desktop` (Claude Desktop), `added` (by somebody). A word of a closed list, as below. |
+| `isKept` | Pacer keeps a copy, so it is asked with while it works, wherever else it is gone from. |
+| `isRemovable` | Whether `DELETE` takes it. Not Claude Code's or claude-swap's while they have it: it goes when they have it no more. |
+| `endsAt` | When it ends, where that is known. |
+| `lastAnswer` | What came of the last question with it: `answered`, `refused`, `too-often`, `signed-out`, `no-network` or `not-understood`. With `lastAskedAt`. Absent before the first. |
+| `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only. In the past where it is due. |
+
+`POST /v1/tokens` with `{"token": "sk-ant-oat01-…"}` asks the server once with it, at once, and keeps
+it if that answered for an account. It takes up to about half a minute.
+
+```json
+{ "schemaVersion": 1, "isKept": true, "token": { "fingerprint": "5d0e…", "account": "…", … } }
+```
+
+| Status | When |
+| --- | --- |
+| 200 | Kept, and asked with from now on, every five minutes like every token. One that is there already gets 200 too, and nobody is asked. |
+| 202 | It answered, and the daemon keeps it at its next look at the tokens, within seconds. `isKept` is `false`. |
+| 400 | No token of a Claude login: empty, an API key (`sk-ant-api…`), a cookie of claude.ai, or not of the form. Or no JSON. The text says which, without any of it. |
+| 409 | Limits are not asked for, or this Pacer was built without the code that asks. |
+| 422 | The server refused it: for requests only (from `claude setup-token`, without the scope `user:profile`), so it cannot give readings; or not accepted (ended, signed out). Not kept. |
+| 429 | Asked with in the last five minutes (also here: one try in five minutes for each token), or the server says it was asked too often. Not kept. |
+| 502 | The server could not be reached, answered with another status, or with what is not understood. Not kept. |
+
+`DELETE /v1/tokens/<fingerprint>` takes away one that Pacer keeps, by up to twelve hex digits of the
+beginning of its fingerprint. 200 with `{"schemaVersion": 1, "fingerprint": "…", "isDone": true}`;
+202 with `"isDone": false` when the daemon does it at its next look. 400 for what is not a
+fingerprint, or one that more than one begins with; 404 where none does; 409 for one that is not
+removable. Other methods get 405 with `Allow`.
+
+What a card needs beyond this: an account's name is at `/v1/accounts`, by the same id, and whether
+limits are on at `/v1/settings/online.limits`. Whoever listens at `/v1/changes` is not told of
+tokens: ask again, every few seconds while the card is shown.
 
 ### `/v1/store`
 

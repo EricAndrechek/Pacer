@@ -13,7 +13,7 @@ use crate::{
     Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
     Keychain, KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
     PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk, SpendForecasts, SpendOutlook,
-    SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake, WatchGuard, Watcher,
+    SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Vault, Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -255,6 +255,74 @@ impl Keychain for MemoryKeychain {
         let known = lock(&self.item);
         let known = known.as_ref().filter(|(known, _)| known == item);
         Ok(known.map(|(_, text)| Secret::new(text.clone())))
+    }
+}
+
+/// Holds its text in memory, and says how often it was opened and written.
+#[derive(Default)]
+pub struct MemoryVault {
+    text: Mutex<Option<String>>,
+    refuses: Mutex<Option<PlatformError>>,
+    asked: Mutex<Vec<&'static str>>,
+    earlier: Mutex<Vec<String>>,
+}
+
+impl MemoryVault {
+    /// What it holds, for a test to look into.
+    pub fn text(&self) -> Option<String> {
+        lock(&self.text).clone()
+    }
+
+    /// As if something else had written it.
+    pub fn put(&self, text: Option<&str>) {
+        *lock(&self.text) = text.map(str::to_owned);
+    }
+
+    /// What comes of opening or keeping from now on, if not what it holds.
+    pub fn refuses(&self, error: Option<PlatformError>) {
+        *lock(&self.refuses) = error;
+    }
+
+    /// `open`, `keep` or `earlier`, for each time since this was called last.
+    pub fn asked(&self) -> Vec<&'static str> {
+        std::mem::take(&mut lock(&self.asked))
+    }
+
+    /// What an earlier Pacer left, as it wrote it.
+    pub fn left(&self, texts: &[&str]) {
+        *lock(&self.earlier) = texts.iter().map(|it| (*it).to_owned()).collect();
+    }
+}
+
+impl Vault for MemoryVault {
+    fn open(&self) -> Result<Option<Secret>, PlatformError> {
+        lock(&self.asked).push("open");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        Ok(lock(&self.text).clone().map(Secret::new))
+    }
+
+    fn keep(&self, text: &Secret) -> Result<(), PlatformError> {
+        lock(&self.asked).push("keep");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        *lock(&self.text) = Some(text.expose().to_owned());
+        Ok(())
+    }
+
+    fn place(&self) -> String {
+        "memory".to_owned()
+    }
+
+    fn earlier(&self) -> Vec<Secret> {
+        lock(&self.asked).push("earlier");
+        lock(&self.earlier)
+            .iter()
+            .cloned()
+            .map(Secret::new)
+            .collect()
     }
 }
 

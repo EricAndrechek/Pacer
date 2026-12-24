@@ -21,13 +21,14 @@ mod set_up;
 mod snapshot;
 mod store;
 mod stream;
+mod tokens;
 mod trouble;
 mod understood;
 mod usage;
 mod widgets;
 mod window;
 
-pub use about::{About, FRESH, Port, SOCKET, Telemetry, source_name};
+pub use about::{About, FRESH, Port, Requests, SOCKET, Telemetry, source_name};
 pub use accounts::{
     Account, AccountLimits, AccountUsage, Accounts, Client, UNATTRIBUTED, public_id,
 };
@@ -51,6 +52,7 @@ pub use set_up::{
 pub use snapshot::{Cost, DataSource, Limits, Pace, Running, Snapshot, TodayTokens, Window};
 pub use store::{Import, LeftOut, Reading, STORE, StoreNow, Transcripts};
 pub use stream::{AccountChange, Changed, Changes, KEEPALIVE, frame, short_frame};
+pub use tokens::{HeldToken, TOKENS, TokenAdded, TokenRemoved, Tokens};
 pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{

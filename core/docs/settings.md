@@ -196,14 +196,15 @@ On this computer, `true` or `false`. One with any other value is off, as nobody 
 that would turn on. Each has a command that also says how things stand.
 
 ```json
-{"name":"online.keychain","scope":"machine","scope_of":"w1","value":false,"at":1766000000000,"writer":"w1"}
+{"name":"online.desktop","scope":"machine","scope_of":"w1","value":true,"at":1766000000000,"writer":"w1"}
 ```
 
 | | | Where nothing was said |
 | --- | --- | --- |
 | `online.limits` | the daemon asks the provider how full the limits are | on |
 | `online.prices` | the daemon looks for new prices | on |
-| `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | off |
+| `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | on |
+| `online.desktop` | it may read Claude Desktop's logins on a Mac for that, with Desktop's key in the keychain, which brings up a dialog ([online](online.md#claude-desktop)) | off |
 | `update.automatic` | the daemon installs new versions | on where the install script put Pacer |
 
 ## The local API
