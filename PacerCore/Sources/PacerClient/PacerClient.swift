@@ -152,7 +152,8 @@ public struct PacerClient: Sendable {
             let sentence = String(decoding: body, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             asked += 1
             switch status {
-            case 200: return body
+            // 202: taken, and done at the daemon's next look (`/v1/tokens`).
+            case 200, 202: return body
             case 400 where sentence.hasPrefix("Unknown account "): throw PacerClientError.unknownAccount
             case 400: throw PacerClientError.refused(sentence)
             case 404: throw PacerClientError.notFound
@@ -165,7 +166,7 @@ public struct PacerClient: Sendable {
     }
 
     private func once(_ request: HTTPRequest) async throws -> (status: Int, body: Data, retryAfter: Double?) {
-        try await onALine(to: socket, patience: Self.patience) { line in
+        try await onALine(to: socket, patience: request.patience ?? Self.patience) { line in
             var answer = try HTTPAnswer(to: request, on: line)
             return (answer.status, try answer.whole(), answer.header("Retry-After").flatMap(Double.init))
         }

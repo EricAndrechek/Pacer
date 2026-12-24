@@ -52,6 +52,25 @@ struct ReadsTests {
         return (told, Task { await reading.run { told.answers.append($0) } })
     }
 
+    /// For what no topic tells of, as the tokens: asked again that often, and never again once
+    /// the view that reads it is gone.
+    @Test func whatIsPolledIsAskedAgainWhileItIsShownOnly() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let told = Told()
+        let reading = Reading(feed: rig.feed, topics: [], question: 0, read: { _, _ in try await reads.read() },
+                              pace: Self.quick, polling: .milliseconds(40))
+        let task = Task { await reading.run { told.answers.append($0) } }
+        #expect(await until { reads.asked >= 4 })
+        #expect(told.answers.prefix(4) == [.success(1), .success(2), .success(3), .success(4)])
+        task.cancel()
+        await task.value
+        let asked = reads.asked
+        await aMoment()
+        #expect(reads.asked == asked)
+    }
+
     @Test func itIsAskedAtOnceAndAgainForItsTopicsOnly() async {
         let rig = Rig()
         await rig.start()

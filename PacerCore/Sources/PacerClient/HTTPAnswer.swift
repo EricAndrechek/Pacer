@@ -1,12 +1,15 @@
 import Foundation
 
 struct HTTPRequest: Sendable {
-    enum Method: String, Sendable { case get = "GET", put = "PUT", delete = "DELETE" }
+    enum Method: String, Sendable { case get = "GET", put = "PUT", post = "POST", delete = "DELETE" }
 
     var method = Method.get
     var path: String
     /// JSON.
     var body: String?
+    /// How long a read waits for the next byte, where the usual is too short: a token that is added
+    /// is first asked with at Anthropic.
+    var patience: Duration?
 
     var text: String {
         let length = body.map { "Content-Length: \($0.utf8.count)\r\n" } ?? ""

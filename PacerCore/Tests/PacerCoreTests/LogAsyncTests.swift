@@ -26,18 +26,21 @@ struct LogAsyncTests {
         func open() { gate.signal() }
     }
 
-    private func withSink<T>(_ c: Collector, _ body: () -> T) -> T {
-        let old = Log.sink.withLock { $0 }
-        Log.sink.withLock { $0 = Log.Sink(write: { c.sink($0) }) }
-        defer { Log.flush(); Log.sink.withLock { $0 = old } }
-        return body()
+    /// In the turn of everybody who swaps the sink (`TestTurn`), in any suite.
+    private func withSink<T>(_ c: Collector, _ body: () -> T) async -> T {
+        await TestTurn.take("Log.sink") {
+            let old = Log.sink.withLock { $0 }
+            Log.sink.withLock { $0 = Log.Sink(write: { c.sink($0) }) }
+            defer { Log.flush(); Log.sink.withLock { $0 = old } }
+            return body()
+        }
     }
 
     @Test("a burst of writes returns while the sink is blocked, then lands in order")
-    func nonBlockingAndOrdered() {
+    func nonBlockingAndOrdered() async {
         let c = Collector(blocked: true)
         let n = 500
-        let elapsed = withSink(c) { () -> TimeInterval in
+        let elapsed = await withSink(c) { () -> TimeInterval in
             let start = Date()
             for i in 0..<n { Log.write("T", "line \(i)") }
             let took = Date().timeIntervalSince(start)
@@ -61,19 +64,21 @@ struct LogAsyncTests {
     /// installed sink must leave the stack depth inside it where it started.
     /// Under the old shape it grows by about 3,000 frames.
     @Test("sink round trips do not deepen the writer's stack")
-    func sinkRoundTripsDoNotDeepenTheStack() {
+    func sinkRoundTripsDoNotDeepenTheStack() async {
         let depths = Mutex<[Int]>([])
-        let old = Log.sink.withLock { $0 }
-        Log.sink.withLock {
-            $0 = Log.Sink(write: { data in
-                guard String(decoding: data, as: UTF8.self).contains("[Depth] ") else { return }
-                let depth = Thread.callStackReturnAddresses.count
-                depths.withLock { $0.append(depth) }
-            })
+        await TestTurn.take("Log.sink") {
+            let old = Log.sink.withLock { $0 }
+            Log.sink.withLock {
+                $0 = Log.Sink(write: { data in
+                    guard String(decoding: data, as: UTF8.self).contains("[Depth] ") else { return }
+                    let depth = Thread.callStackReturnAddresses.count
+                    depths.withLock { $0.append(depth) }
+                })
+            }
+            defer { Log.flush(); Log.sink.withLock { $0 = old } }
+            for i in 0..<1_500 { Log.write("Depth", "line \(i)") }
+            #expect(Log.flush(timeout: 10))
         }
-        defer { Log.flush(); Log.sink.withLock { $0 = old } }
-        for i in 0..<1_500 { Log.write("Depth", "line \(i)") }
-        #expect(Log.flush(timeout: 10))
         let seen = depths.withLock { $0 }
         #expect(seen.count == 1_500)
         if let first = seen.first, let last = seen.last {
@@ -143,9 +148,9 @@ struct LogAsyncTests {
     }
 
     @Test("flush waits for lines already queued")
-    func flushDrains() {
+    func flushDrains() async {
         let c = Collector(blocked: false)
-        withSink(c) {
+        await withSink(c) {
             Log.write("T", "a"); Log.write("T", "b")
             Log.flush()
             #expect(c.lines.withLock { $0.filter { $0.contains("[T] ") }.count } == 2)

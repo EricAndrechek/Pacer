@@ -18,6 +18,7 @@ struct SettingsRender: View {
         case thisMac
         case claudeCode(ClaudeCodeLines)
         case question(SetupChanges, yes: String?, isNew: Bool)
+        case tokens(TokensCard.Sample)
     }
 
     private let shown: Shown
@@ -28,6 +29,7 @@ struct SettingsRender: View {
              Case(name: name + "-light", width: width, scheme: .light, view: Self(shown: shown))]
         }
         return both("this-mac", .thisMac)
+            + tokens.flatMap { both("tokens-" + $0.name, .tokens($0.sample)) }
             + claudeCode.flatMap { both("claude-" + $0.name, .claudeCode($0.lines)) }
             + questions.flatMap { both("claude-asks-" + $0.name, width: 420, .question($0.changes, yes: $0.yes, isNew: $0.isNew)) }
     }
@@ -46,7 +48,60 @@ struct SettingsRender: View {
             ClaudeCodeCard(sample: lines).padding(20).background(Color(nsColor: .windowBackgroundColor))
         case .question(let changes, let yes, let isNew):
             ClaudeCodeQuestion(changes: changes, yes: yes, isNew: isNew).background(Color(nsColor: .windowBackgroundColor))
+        case .tokens(let sample):
+            TokensCard(sample: sample).padding(20).background(Color(nsColor: .windowBackgroundColor))
         }
+    }
+
+    // MARK: - Tokens
+
+    /// Empty; one account with three tokens; a token that was refused; one that was kept; Claude
+    /// Desktop's logins off and on; and limits that are not asked for.
+    private static var tokens: [(name: String, sample: TokensCard.Sample)] {
+        let now = PacerClock.now
+        let iso = ISO8601DateFormatter()
+        func at(_ minutes: Double) -> String { "\"\(iso.string(from: now.addingTimeInterval(minutes * 60)))\"" }
+        let signedIn = "aaaaaaaa-1111-4111-8111-0000000000a1"
+        let accounts = [TokenList.Account(id: signedIn, name: "Acme", isSignedIn: true)]
+        func settings(desktop: Bool, limits: Bool = true) -> TokenSettings {
+            TokenSettings(accounts: accounts, settings: made(#"""
+                {"revision":1,"settings":[{"name":"online.limits","here":true,"value":\#(limits)},
+                 {"name":"online.keychain","here":true,"value":true},
+                 {"name":"online.desktop","here":true,"value":\#(desktop)}]}
+                """#))
+        }
+        func list(_ tokens: [String], canAdd: Bool = true) -> TokenList {
+            TokenList(made(#"{"generatedAt":\#(at(0)),"canAdd":\#(canAdd),"tokens":[\#(tokens.joined(separator: ","))]}"#),
+                      accounts: accounts)
+        }
+        let keychain = #"""
+            {"fingerprint":"3f2a9c1b04de","account":"\#(signedIn)","plan":"Max 20x","source":"keychain","isKept":true,
+             "isRemovable":false,"endsAt":\#(at(300)),"lastAnswer":"answered","lastAskedAt":\#(at(-1)),"nextAskAt":\#(at(4))}
+            """#
+        let kept = #"""
+            {"fingerprint":"5d0e7a2c9b31","account":"\#(signedIn)","plan":"Max 20x","source":"keychain","isKept":true,
+             "isRemovable":true,"endsAt":\#(at(90)),"lastAnswer":"too-often","lastAskedAt":\#(at(-3)),"nextAskAt":\#(at(2))}
+            """#
+        let desktop = #"""
+            {"fingerprint":"77aa00bb11cc","account":"\#(signedIn)","plan":"Max 20x","source":"desktop","isKept":true,
+             "isRemovable":true,"lastAnswer":"answered","lastAskedAt":\#(at(-2)),"nextAskAt":\#(at(1))}
+            """#
+        let added = #"""
+            {"fingerprint":"9e8d7c6b5a40","account":"\#(signedIn)","source":"added","isKept":true,"isRemovable":true,
+             "lastAnswer":"answered","lastAskedAt":\#(at(0)),"nextAskAt":\#(at(5))}
+            """#
+        let three = [kept, desktop, keychain]
+        let requestsOnly = "That token is for requests only, as `claude setup-token` makes them: Anthropic does not tell it the limits, so it cannot give readings. It was not kept."
+        return [
+            ("empty", .init(said: settings(desktop: false), list: list([]))),
+            ("three", .init(said: settings(desktop: true), list: list(three))),
+            ("refused", .init(said: settings(desktop: true), list: list(three), added: .refused(requestsOnly))),
+            ("kept", .init(said: settings(desktop: true), list: list(three + [added]),
+                           added: .kept(fingerprint: "9e8d7c6b5a40", account: signedIn, isNow: true))),
+            ("desktop-off", .init(said: settings(desktop: false), list: list([kept, keychain]))),
+            ("desktop-on", .init(said: settings(desktop: true), list: list(three))),
+            ("limits-off", .init(said: settings(desktop: true, limits: false), list: list(three, canAdd: false))),
+        ]
     }
 
     // MARK: - Claude Code

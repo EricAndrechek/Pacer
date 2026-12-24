@@ -17,7 +17,6 @@ struct SourcesCard: View {
 
     var body: some View {
         let settings = read.value
-        let limitsOn = edits.isOn(.onlineLimits, in: settings)
         PacerCard("Sources", content: {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 10) {
@@ -41,11 +40,10 @@ struct SourcesCard: View {
                 .disabled(settings == nil)
                 Divider().opacity(0.4)
                 VStack(alignment: .leading, spacing: 12) {
+                    // Where the logins for it are read is in Tokens, below.
                     Toggle("Ask Anthropic for your limits", isOn: switched(.onlineLimits, settings))
-                    Toggle("Read Claude Code's login from the keychain for it", isOn: switched(.onlineKeychain, settings))
-                        .disabled(!limitsOn)
                     Toggle("Get new prices", isOn: switched(.onlinePrices, settings))
-                    TroubleLine(text: edits.trouble(of: "online.limits", "online.keychain", "online.prices"))
+                    TroubleLine(text: edits.trouble(of: "online.limits", "online.prices"))
                 }
                 .disabled(settings == nil)
             }

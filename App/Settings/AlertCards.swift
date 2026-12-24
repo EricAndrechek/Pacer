@@ -51,6 +51,7 @@ extension SettingEdits {
         "alert.reset": "notifications_reset", "alert.early_reset": "notifications_global_reset",
         "alert.day_summary": "notifications_daily_summary", "api.port": "api_server",
         "online.limits": "online_limits", "online.keychain": "online_keychain", "online.prices": "online_prices",
+        "online.desktop": "online_desktop",
     ]
 }
 
