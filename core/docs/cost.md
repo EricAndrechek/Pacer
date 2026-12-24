@@ -58,6 +58,7 @@ a workstream is a test that is ignored, with the number of today in its reason.
 | A request of a session the store knows | statements; steps; pages written | 51; 301,497; 9–12 | 102; 603,000; 24 |
 | A first request of a session | statements; steps; pages written | 52; 664; 16 | 104; 1,400; 32 |
 | A message of the plugin (a link and 3 readings) | statements; steps; pages written | 59; 807–1,377; 18 | 118; 2,800; 36 |
+| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 1,576; 42,024 | 3,200; 90,000 |
 | Every statement of the fill and of those | reads a table that grows with the history from one end | 86 statements, one does | none but the one known |
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
@@ -161,6 +162,36 @@ that to a fixed crew, and adds that line.
 
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
 time, 5 statements every 5 s.
+
+### The live estimates
+
+What the thread `live` does (`what_the_live_estimates_cost`), on the heavy store:
+
+| What | Today | Budget |
+| --- | --- | --- |
+| The first answers that ask for them (`/v1/limits`, `/v1/snapshot`): 71 days read once | 28,102 statements, 3.89 million steps | 34,000, 4.7 million |
+| The same answers asked again | 0 statements | 0 |
+| A session's first answer taken in (the plugin's message: whose it is, and its limits) | 200 statements, 5,600 steps | 400, 12,000 |
+
+The first budget is not twice what was measured: it is there to catch all of it being read a
+second time, which is what twice costs. Until 2026-12-24 the first answer alone had it read
+twice (40,442 statements, 6.7 million steps: it asks about one kind of limit after the other, and
+the thread had begun with the first), and every session that said whose it was had it read again,
+as did an answer that came between a write of the daemon and its news. Now the store says how far
+back each change reaches (`Reached`), a read that is asked otherwise while it runs is given up at
+the next day, and all of it is not read again for nine times as long as reading it took.
+
+How much of a core that is, is not counted here but held by how the thread works
+(`crates/pacer/src/turns.rs`): 50 ms of its own time a piece, in turns with the forecasts'
+threads, and twice as long a rest for all of them after each.
+
+### The widgets' file
+
+What the thread `widgets` does to work out all that the widgets draw, once the days before today
+are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on the heavy store,
+budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
+does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
+only when a widget would show something else ([widget-file.md](widget-file.md), "When").
 
 ### A cold read (Linux, with `strace`)
 

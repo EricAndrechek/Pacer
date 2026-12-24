@@ -134,6 +134,11 @@ pub struct News {
     pub topics: BTreeSet<Topic>,
     /// The earliest use that was added or is counted anew.
     pub oldest: Option<UtcMs>,
+    /// The earliest use that is another account's now, after an account's link: `None` where
+    /// a link moved none, as nearly every one does.
+    pub moved: Option<UtcMs>,
+    /// The earliest reading of a limit that is another account's now, after an account's link.
+    pub reread: Option<UtcMs>,
     /// The earliest end of a window that a new reading of a limit is of.
     pub ends: Option<UtcMs>,
     /// When the earliest new reading of a limit was read. One can come hours after that, from
@@ -152,6 +157,8 @@ pub(crate) struct Reach {
     pub ends: Option<UtcMs>,
     /// The first reading of a limit.
     pub read: Option<UtcMs>,
+    /// The first use that a total is of: no store says which of these it stored.
+    totals: Option<UtcMs>,
 }
 
 impl Reach {
@@ -163,11 +170,17 @@ impl Reach {
 
     /// Of a batch, as far as `changes` stored anything of it as new or better. What was read
     /// again and found as it was, as when a transcript is read from its start once more,
-    /// changes no day: told as news, it would have every day before worked out again.
+    /// changes no day: told as news, it would have every day before worked out again. So the
+    /// requests reach only as far back as the store says those it stored do
+    /// ([`pacer_ports::Reached::stored`]): a session that is taken up again writes its old
+    /// turns once more beside the new one.
     fn if_stored(self, changes: &ChangeSet) -> Self {
         match changes.added + changes.improved {
             0 => Self::default(),
-            _ => self,
+            _ => Self {
+                used: self.totals.into_iter().chain(changes.reach.stored).min(),
+                ..self
+            },
         }
     }
 }
@@ -176,6 +189,8 @@ impl News {
     pub(crate) fn add(&mut self, changes: &ChangeSet, to: Reach) {
         self.topics.extend(&changes.topics);
         self.oldest = self.oldest.into_iter().chain(to.used).min();
+        self.moved = self.moved.into_iter().chain(changes.reach.moved).min();
+        self.reread = self.reread.into_iter().chain(changes.reach.reread).min();
         self.ends = self.ends.into_iter().chain(to.ends).min();
         self.read = self.read.into_iter().chain(to.read).min();
     }
@@ -338,6 +353,7 @@ impl Engine<'_> {
                 used,
                 ends,
                 read: ends,
+                ..Reach::default()
             },
         );
         self.note_machine(ledger, &mut fresh.news)?;
@@ -436,7 +452,11 @@ fn note(facts: &[Fact], named: &mut Named) -> Noted {
         // said (`UsageTotal::counted_at`): its day is the one that changed.
         let used = match fact {
             Fact::Request(request) => Some(request.at),
-            Fact::Total(total) => Some(total.counted_at().min(total.at)),
+            Fact::Total(total) => {
+                let at = total.counted_at().min(total.at);
+                noted.reach.totals = noted.reach.totals.into_iter().chain([at]).min();
+                Some(at)
+            }
             _ => None,
         };
         noted.reach.add(used, None, None);

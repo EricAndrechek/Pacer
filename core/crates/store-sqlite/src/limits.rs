@@ -315,7 +315,11 @@ impl Writing<'_> {
                 &[&from, &to],
             )?,
         };
-        self.find_owners(found)
+        // How far back the link reaches among the readings.
+        if let Some(at) = self.find_owners(found)? {
+            self.done.reach.reread(at);
+        }
+        Ok(())
     }
 
     /// The same for the sessions that are not heard any more, or since another moment.
@@ -334,7 +338,9 @@ impl Writing<'_> {
         Ok(())
     }
 
-    pub fn find_owners(&mut self, of: Vec<Stored>) -> Result<()> {
+    /// Says the earliest of them that is another's now.
+    pub fn find_owners(&mut self, of: Vec<Stored>) -> Result<Option<UtcMs>> {
+        let mut earliest: Option<UtcMs> = None;
         for stored in of {
             let series = self.series_of(&stored.reading)?;
             if series != stored.series {
@@ -342,9 +348,11 @@ impl Writing<'_> {
                     .db
                     .prepare_cached("UPDATE reading SET series = ?2 WHERE n = ?1")?;
                 update.execute([stored.n, series])?;
+                let at = stored.reading.at;
+                earliest = Some(earliest.map_or(at, |was| was.min(at)));
             }
         }
-        Ok(())
+        Ok(earliest)
     }
 }
 

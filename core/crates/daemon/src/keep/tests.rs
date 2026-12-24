@@ -53,6 +53,8 @@ impl World {
             to: changes.revision,
             topics: changes.topics.into_iter().collect(),
             oldest,
+            moved: changes.reach.moved,
+            reread: changes.reach.reread,
             ends,
             read,
             looked: 0,
@@ -211,10 +213,7 @@ fn links_are_read_once_for_each_revision() {
         from: now,
         to: now,
         topics: Default::default(),
-        oldest: None,
-        ends: None,
-        read: None,
-        looked: 0,
+        ..News::default()
     };
     world.keep.hear(&nothing, midnights());
     assert!(Arc::ptr_eq(&first, &links()), "nothing was stored");
@@ -428,9 +427,7 @@ fn an_ask_between_the_daemons_writes_and_its_news_finds_the_days_as_they_were() 
         to: revision(),
         topics: [Topic::Usage].into(),
         oldest: Some(UtcMs(NOW - 3 * HOUR)),
-        ends: None,
-        read: None,
-        looked: 0,
+        ..News::default()
     };
     assert!(!world.keep.hear(&news, midnights()));
     drop(writing);
@@ -559,6 +556,8 @@ fn an_ask_between_the_daemons_writes_and_its_news_tells_the_forecasts_nothing() 
         ends: None,
         read: Some(UtcMs(NOW - 5 * 60_000)),
         looked: 0,
+        moved: None,
+        reread: None,
     };
     assert!(!world.keep.hear(&news, midnights()));
     drop(writing);
@@ -605,4 +604,199 @@ fn the_forecasts_hear_of_another_writer_also_where_an_answer_saw_it_first() {
         after[before.len()..].contains(&UtcMs(i64::MIN)),
         "the forecasts never heard that anything may have changed: {after:?}"
     );
+}
+
+/// What each listener keeps of all of history, and how often it was worked out: what the
+/// answers keep of the days before today, the widgets' past, the windows that are over, what
+/// the forecast of today's spend has to have read, and what the forecasts of the limits and
+/// the live estimates were told to read again.
+struct Listeners<'a> {
+    world: &'a World,
+    set: Arc<pacer_ports::testing::SetForecasts>,
+    counted: std::cell::Cell<usize>,
+}
+
+/// As it is when nothing was worked out again.
+#[derive(Debug, PartialEq)]
+struct Listened {
+    counted: usize,
+    days: DaysFrom,
+    cycles: *const Cycles,
+    heard: Vec<UtcMs>,
+    used: Vec<UtcMs>,
+}
+
+impl<'a> Listeners<'a> {
+    fn of(world: &'a World) -> Self {
+        let set = Arc::new(pacer_ports::testing::SetForecasts::default());
+        world.keep.forecast_with(Box::new(Arc::clone(&set)));
+        Self {
+            world,
+            set,
+            counted: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Asks each for what it keeps, as answers do.
+    fn ask(&self) -> Listened {
+        let World { store, keep } = self.world;
+        let midnight = Slot(midnights().today.0 / pacer_domain::SLOT_MS);
+        let again = || self.counted.set(self.counted.get() + 1);
+        let before = || {
+            again();
+            let by = BTreeMap::new();
+            Ok(Before { midnight, by })
+        };
+        keep.before(store, midnight, before).unwrap();
+        let hours = || {
+            again();
+            let by = BTreeMap::new();
+            Ok(Hours { midnight, by })
+        };
+        keep.hours(store, midnight, hours).unwrap();
+        // As the widgets do: their past is of the projects that were known.
+        keep.projects(store, None).unwrap();
+        let past = || {
+            again();
+            Ok(crate::answers::Past::of_nothing(midnight))
+        };
+        keep.past(store, midnight, past).unwrap();
+        Listened {
+            counted: self.counted.get(),
+            days: keep.days_from(store, midnights()).unwrap(),
+            cycles: Arc::as_ptr(&keep.cycles(store, UtcMs(NOW)).unwrap()),
+            heard: self.set.heard_of(),
+            used: self.set.used_of(),
+        }
+    }
+}
+
+/// The daemon stores `facts` and tells nobody.
+fn written(world: &World, facts: Vec<Fact>) -> pacer_ports::ChangeSet {
+    let mut ledger = world.store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap()
+}
+
+/// A session says whose it is when it starts, and nearly always that moves nothing: the store
+/// says so ([`pacer_ports::Reached`]). Then nobody starts again from the beginning: not the
+/// answers, the widgets, the forecast of today's spend, the forecasts of the limits or the live
+/// estimates, which each read all of history for it. Told as "anything can have changed", as
+/// every link was, the live estimates alone took seconds of a whole core, several times in five
+/// minutes.
+#[test]
+fn a_link_that_moves_nothing_has_nobody_start_again() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let listeners = Listeners::of(&world);
+    world.store([
+        link("s1", "acme"),
+        request("r0", 30, "s1"),
+        reading("acme", 9, 20),
+        of_old("acme", 1, 50),
+    ]);
+    let before = listeners.ask();
+    let accounts = world.keep.accounts(&world.store, UtcMs(NOW)).unwrap();
+
+    let from = world.store.revision().unwrap();
+    let changes = written(&world, vec![link("s2", "acme")]);
+    let to = world.store.revision().unwrap();
+    let linked = |from, moved, reread| News {
+        from,
+        to,
+        topics: changes.topics.iter().copied().collect(),
+        moved,
+        reread,
+        ..News::default()
+    };
+    assert!(linked(from, None, None).topics.contains(&Topic::Accounts));
+    assert!(!world.keep.hear(&linked(from, None, None), midnights()));
+    assert_eq!(listeners.ask(), before);
+    // Who there is, is read again: the link can name somebody new.
+    let now = world.keep.accounts(&world.store, UtcMs(NOW)).unwrap();
+    assert!(!Arc::ptr_eq(&accounts, &now));
+
+    // One that has a request of this morning another account's: only the live estimates
+    // and the forecasts read that again, from there.
+    let morning = UtcMs(NOW - 2 * HOUR);
+    world
+        .keep
+        .hear(&linked(to, Some(morning), None), midnights());
+    let after = listeners.ask();
+    assert_eq!(after.used, [before.used.as_slice(), &[morning]].concat());
+    assert_eq!((after.counted, after.days), (before.counted, before.days));
+    assert_eq!((after.cycles, &after.heard), (before.cycles, &before.heard));
+
+    // Of yesterday: the days before today are other days now, and of a reading: its windows.
+    let yesterday = UtcMs(NOW - 20 * HOUR);
+    world
+        .keep
+        .hear(&linked(to, Some(yesterday), Some(yesterday)), midnights());
+    let after = listeners.ask();
+    assert_eq!(after.counted, before.counted + 3);
+    assert_eq!(after.days.before_today, to);
+    assert_eq!(after.days.before_yesterday, before.days.before_yesterday);
+    assert_ne!(after.cycles, before.cycles);
+    assert_eq!(after.heard.last(), Some(&yesterday));
+    assert_eq!(after.used.last(), Some(&yesterday));
+}
+
+/// An answer that is asked for while the daemon takes something in sees the store after a
+/// commit and before the news of it. That is the daemon's own write, and its news says how far
+/// back it reaches: nobody starts again from the beginning for it. Each did, every time, when
+/// it was taken for another program's write.
+#[test]
+fn an_ask_between_the_daemons_commit_and_its_news_has_nobody_start_again() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let listeners = Listeners::of(&world);
+    world.store([
+        link("s1", "acme"),
+        request("r0", 30, "s1"),
+        reading("acme", 9, 20),
+        of_old("acme", 1, 50),
+    ]);
+    let before = listeners.ask();
+
+    let writing = world.keep.writes();
+    let from = world.store.revision().unwrap();
+    written(&world, vec![request("r1", 3, "s1")]);
+    assert!(world.store.revision().unwrap() > from);
+    assert_eq!(listeners.ask(), before);
+    let news = News {
+        from,
+        to: world.store.revision().unwrap(),
+        topics: [Topic::Usage].into(),
+        oldest: Some(UtcMs(NOW - 3 * HOUR)),
+        ..News::default()
+    };
+    assert!(!world.keep.hear(&news, midnights()));
+    drop(writing);
+    let after = listeners.ask();
+    assert_eq!(
+        after.used,
+        [before.used.as_slice(), &[UtcMs(NOW - 3 * HOUR)]].concat()
+    );
+    assert_eq!((after.counted, after.days), (before.counted, before.days));
+    assert_eq!((after.cycles, &after.heard), (before.cycles, &before.heard));
+
+    // Another program's write is still anything.
+    let mut ledger = world.store.writer(WriterRole::Command).unwrap();
+    let batch = Batch {
+        facts: vec![request("r2", 1, "s1")],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let after = listeners.ask();
+    assert_eq!(after.counted, before.counted + 3);
+    assert_eq!(after.heard.last(), Some(&UtcMs(i64::MIN)));
+    assert_eq!(after.used.last(), Some(&UtcMs(i64::MIN)));
 }
