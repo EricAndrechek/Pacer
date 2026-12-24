@@ -197,6 +197,19 @@ fn links_are_read_once_for_each_revision() {
         world.keep.limits(&world.store, UtcMs(NOW + later)).unwrap();
     }
     assert!(Arc::ptr_eq(&first, &links()));
+    // A pass that stored nothing (a statusline that only repeats its level) keeps them.
+    let now = world.store.revision().unwrap();
+    let nothing = News {
+        from: now,
+        to: now,
+        topics: Default::default(),
+        oldest: None,
+        ends: None,
+        read: None,
+        looked: 0,
+    };
+    world.keep.hear(&nothing, UtcMs(NOW - 7 * HOUR));
+    assert!(Arc::ptr_eq(&first, &links()), "nothing was stored");
     world.store([request("r1", 0, "s1")]);
     assert!(!Arc::ptr_eq(&first, &links()), "of another revision");
     world.store([link("s2", "globex")]);

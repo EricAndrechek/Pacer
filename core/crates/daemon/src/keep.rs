@@ -150,8 +150,13 @@ impl Keep {
             *kept = Kept::default();
         }
         kept.revision = news.to;
-        kept.links = None;
-        kept.sessions.clear();
+        // A pass that took things in may have stored nothing (a statusline that only repeats a
+        // level, transcript lines with no new fact), and every change to links or sessions moves
+        // the revision: what was read at it holds.
+        if others || news.from != news.to {
+            kept.links = None;
+            kept.sessions.clear();
+        }
         // Or somebody gave one a name.
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
         if others || accounts.iter().any(|topic| news.topics.contains(topic)) {

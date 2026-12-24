@@ -198,7 +198,10 @@ suite fails on any difference.
   stores readings, or they cannot be stored, they count from where they wait. Nor does it
   have the daemon store first what it heard (`/?fresh`): each time that was a write, after
   which every answer is made again, and with a `pacer wait` in each session the daemon did
-  little else. What the server says of the limits the daemon stores as soon as it hears it.
+  little else. What the server says of the limits, and whose login is where, the daemon stores
+  as soon as it hears it. What only a transcript tells (the model a session is on now, for
+  `--model auto`; a session's first request) may reach a verdict up to five seconds late, the
+  daemon's own pace: an agent that names its model is not affected.
 - **Whose a reading is** (no vector) The Mac asks with a login's own token. Here a statusline
   names no account, and the plugin none where the answers are kept from it. Such a reading is of
   the account its session was last heard on, until something speaks against it: its windows reset

@@ -331,6 +331,18 @@ mod tests {
         assert_eq!(bell.take().pushed.len(), 1);
         bell.done();
 
+        // So does one of whose login is where (a switch of claude-swap).
+        let start = Instant::now();
+        ring(&bell);
+        thread::scope(|scope| {
+            let gathering = scope.spawn(|| bell.gather(LONG));
+            assert!(bell.push(vec![crate::testing::link("s1", "acme", 0)]));
+            gathering.join().unwrap();
+        });
+        assert!(start.elapsed() < LONG);
+        assert_eq!(bell.take().pushed.len(), 1);
+        bell.done();
+
         let writer = pacer_domain::WriterId::new("w1");
         let request = crate::testing::request(&writer, "r1", 0, None);
         assert!(bell.push(vec![request.into()]));
