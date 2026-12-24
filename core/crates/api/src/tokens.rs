@@ -56,6 +56,10 @@ pub struct HeldToken {
     /// again: it is for requests only, it ended, or it was not accepted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_ask_at: Option<Moment>,
+    /// When an account switcher (claude-swap) last got an answer with this same token. Pacer
+    /// leaves a token that it answers for to it, so that this can be later than `lastAskedAt`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub switcher_answered_at: Option<Moment>,
 }
 
 /// `POST /v1/tokens`, when the token answered for an account.
