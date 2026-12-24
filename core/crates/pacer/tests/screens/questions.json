@@ -19,5 +19,6 @@
   "projects-in-a-folder.json": "/v1/projects?inside=/work/*/site",
   "usage-of-subfolders.json": "/v1/usage?by=subfolder,project",
   "collections.json": "/v1/collections",
-  "accounts.json": "/v1/accounts"
+  "accounts.json": "/v1/accounts",
+  "tokens.json": "/v1/tokens"
 }
