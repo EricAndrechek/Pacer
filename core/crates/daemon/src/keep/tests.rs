@@ -669,7 +669,9 @@ fn a_link_that_moves_nothing_has_nobody_start_again() {
     // One that has a request of this morning another account's: only the live estimates
     // and the forecasts read that again, from there.
     let morning = UtcMs(NOW - 2 * HOUR);
-    world.keep.hear(&linked(to, Some(morning), None), midnights());
+    world
+        .keep
+        .hear(&linked(to, Some(morning), None), midnights());
     let after = listeners.ask();
     assert_eq!(after.used, [before.used.as_slice(), &[morning]].concat());
     assert_eq!((after.counted, after.days), (before.counted, before.days));
@@ -677,7 +679,9 @@ fn a_link_that_moves_nothing_has_nobody_start_again() {
 
     // Of yesterday: the days before today are other days now, and of a reading: its windows.
     let yesterday = UtcMs(NOW - 20 * HOUR);
-    world.keep.hear(&linked(to, Some(yesterday), Some(yesterday)), midnights());
+    world
+        .keep
+        .hear(&linked(to, Some(yesterday), Some(yesterday)), midnights());
     let after = listeners.ask();
     assert_eq!(after.counted, before.counted + 3);
     assert_eq!(after.days.before_today, to);
@@ -721,7 +725,10 @@ fn an_ask_between_the_daemons_commit_and_its_news_has_nobody_start_again() {
     assert!(!world.keep.hear(&news, midnights()));
     drop(writing);
     let after = listeners.ask();
-    assert_eq!(after.used, [before.used.as_slice(), &[UtcMs(NOW - 3 * HOUR)]].concat());
+    assert_eq!(
+        after.used,
+        [before.used.as_slice(), &[UtcMs(NOW - 3 * HOUR)]].concat()
+    );
     assert_eq!((after.counted, after.days), (before.counted, before.days));
     assert_eq!((after.cycles, &after.heard), (before.cycles, &before.heard));
 

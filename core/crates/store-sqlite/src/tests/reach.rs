@@ -62,7 +62,13 @@ fn a_link_that_moves_nothing_reaches_nowhere() {
     let folder = Folder::new();
     let store = SqliteStore::open(folder.path()).unwrap();
     apply(&store, [link(START, "acme", None)]);
-    apply(&store, [request("r1", START + HOUR, "s1"), request("r2", START + 2 * HOUR, "s1")]);
+    apply(
+        &store,
+        [
+            request("r1", START + HOUR, "s1"),
+            request("r2", START + 2 * HOUR, "s1"),
+        ],
+    );
     let reading = LimitReading {
         session: Some(SessionId::new("s1")),
         at: UtcMs(START + 2 * HOUR),
@@ -86,8 +92,14 @@ fn a_link_reaches_back_to_the_first_request_it_moves() {
     apply(&store, [link(START, "acme", None)]);
     // What the session did over an hour before it was heard goes by the login of that time.
     apply(&store, [request("r0", START + HOUR, "s1")]);
-    let (first, second) = (START + 3 * HOUR + 10 * MINUTE, START + 3 * HOUR + 40 * MINUTE);
-    apply(&store, [request("r1", first, "s1"), request("r2", second, "s1")]);
+    let (first, second) = (
+        START + 3 * HOUR + 10 * MINUTE,
+        START + 3 * HOUR + 40 * MINUTE,
+    );
+    apply(
+        &store,
+        [request("r1", first, "s1"), request("r2", second, "s1")],
+    );
 
     let linked = apply(&store, [link(START + 4 * HOUR, "globex", Some("s1"))]);
     assert_eq!(linked.reach.moved, Some(UtcMs(first)));
@@ -101,8 +113,17 @@ fn what_is_read_again_and_found_as_it_was_reaches_nowhere() {
     let folder = Folder::new();
     let store = SqliteStore::open(folder.path()).unwrap();
     apply(&store, [request("r1", START, "s1")]);
-    let again = apply(&store, [request("r1", START, "s1"), request("r2", START + 9 * HOUR, "s1")]);
+    let again = apply(
+        &store,
+        [
+            request("r1", START, "s1"),
+            request("r2", START + 9 * HOUR, "s1"),
+        ],
+    );
     assert_eq!((again.added, again.unchanged), (1, 1));
     assert_eq!(again.reach.stored, Some(UtcMs(START + 9 * HOUR)));
-    assert_eq!(apply(&store, [request("r1", START, "s1")]).reach, Reached::default());
+    assert_eq!(
+        apply(&store, [request("r1", START, "s1")]).reach,
+        Reached::default()
+    );
 }

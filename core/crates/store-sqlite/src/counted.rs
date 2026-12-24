@@ -62,18 +62,13 @@ pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<Coun
             }
         }
     }
-    // As the memory store has them: by time, then by what each is.
-    let mut keyed: Vec<_> = page
-        .requests
-        .into_iter()
-        .map(|one| {
-            (
-                (one.request.at, Fact::Request(one.request.clone()).key()),
-                one,
-            )
-        })
-        .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    page.requests = keyed.into_iter().map(|(_, one)| one).collect();
+    // As the memory store has them: by time, then by what each is. What each is, is only
+    // worked out of two of one moment: it takes a copy of the request, and that for each of
+    // them was a sixth of the time it took to read all of them.
+    let key = |one: &CountedRequest| Fact::Request(one.request.clone()).key();
+    page.requests.sort_by(|a, b| {
+        let by_time = a.request.at.cmp(&b.request.at);
+        by_time.then_with(|| key(a).cmp(&key(b)))
+    });
     Ok(page)
 }

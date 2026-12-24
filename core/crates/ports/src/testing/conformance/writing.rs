@@ -320,7 +320,12 @@ pub fn a_change_says_how_far_back_it_reaches(open: Open) {
     let new = generate::request(START + 5 * HOUR, id("r2"), 1);
     let again = apply(&*store, batch([old.clone().into(), new.into()]));
     assert_eq!((again.added, again.unchanged), (1, 1));
-    assert!(again.reach.stored.is_some_and(|at| at.0 <= START + 5 * HOUR));
+    assert!(
+        again
+            .reach
+            .stored
+            .is_some_and(|at| at.0 <= START + 5 * HOUR)
+    );
 
     let same = apply(&*store, batch([old.into()]));
     assert_eq!(same.reach, crate::Reached::default());

@@ -1255,6 +1255,117 @@ fn what_agents_at_work_cost() {
     );
 }
 
+// ---------------------------------------------------------------------------------------------
+// The live estimates.
+
+/// The thread that works the live estimates out.
+const LIVE: &str = "live";
+
+/// The routes whose answers ask for the live estimates.
+const LIVE_ASKERS: [&str; 3] = ["/v1/limits", "/v1/snapshot", "/v1/metrics"];
+
+/// What the thread of the live estimates did since the byte `from` of the counts, once it did
+/// nothing more for a second and a half.
+fn live_work(engine: &Engine, from: u64) -> Counts {
+    let read = || Counts::read(&engine.counts, from, |thread| thread == LIVE).unwrap();
+    let mut before = read().0.statements;
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let (counts, _) = read();
+        if counts.statements == before {
+            return counts;
+        }
+        before = counts.statements;
+    }
+}
+
+/// What reading all of 71 days once may cost the thread, and what taking on what is new may:
+/// the hour before now read again. All of it was 2,900 statements and 2.1 million steps when
+/// this was set, and what is new 60 statements and 4,000 steps. The first is not twice what
+/// was measured, as the other budgets are: twice is what reading all of it two times costs,
+/// which is what this is here to catch.
+const LIVE_ALL: Budget = Budget {
+    statements: 4_400,
+    steps: 3_200_000,
+};
+const LIVE_NEW: Budget = Budget {
+    statements: 120,
+    steps: 8_000,
+};
+
+/// The live estimates read all of 71 days once, when they are first asked for, and after that
+/// only what is new: not again for each of the answers that ask for them, and not when a
+/// session says whose it is, which every session does when it starts. On 2026-12-24 that link
+/// alone had all of it read again each time (6 to 12 s of a core on a heavy user's store, six
+/// times in five minutes), as an answer between a write and its news had.
+#[test]
+fn what_the_live_estimates_cost() {
+    let mut engine = Engine::start(HEAVY);
+    engine.since(|_| true);
+    let from = engine.read;
+    for path in LIVE_ASKERS {
+        engine.daemon.get(path);
+    }
+    let first = live_work(&engine, from);
+    assert!(
+        first.statements > 0,
+        "nothing counted: is the thread {LIVE}?"
+    );
+    let why = || first.dearest(6);
+    let what = "the live estimates, first asked for";
+    let (statements, steps) = (first.statements, first.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        LIVE_ALL.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, LIVE_ALL.steps, why);
+
+    // Asked for again by all that ask: nothing is read.
+    engine.since(|_| true);
+    let from = engine.read;
+    for _ in 0..3 {
+        for path in LIVE_ASKERS {
+            engine.daemon.get(path);
+        }
+    }
+    let again = live_work(&engine, from);
+    let why = || again.dearest(6);
+    within(
+        "the live estimates, asked for again: statements",
+        again.statements,
+        0,
+        why,
+    );
+
+    // A session's first answer: the plugin says whose it is, and where its limits are.
+    engine.since(|_| true);
+    let from = engine.read;
+    let (inbox, now) = (engine.home.data().join("inbox"), now_ms());
+    fs::create_dir_all(&inbox).unwrap();
+    let message = plugin_message(&account(0), now, "a-new-session", MODELS[0].0);
+    fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
+    common::wait_for("the message to be taken in", || {
+        let left = fs::read_dir(&inbox).unwrap().flatten();
+        left.filter(|it| it.path().is_file()).count() == 0
+    });
+    for path in LIVE_ASKERS {
+        engine.daemon.get(path);
+    }
+    let linked = live_work(&engine, from);
+    let why = || linked.dearest(6);
+    let what = "the live estimates, after a session's first answer";
+    let (statements, steps) = (linked.statements, linked.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        LIVE_NEW.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, LIVE_NEW.steps, why);
+}
+
 /// What the Mac app asks for its first tab each time the daemon has news, as its asks were
 /// counted on 2026-12-24. `{today}`, `{month}` (30 days before) and `{hour}` (an hour before now)
 /// stand for moments, `{session}` for a session at work.
