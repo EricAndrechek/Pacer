@@ -327,18 +327,23 @@ impl Engine<'_> {
         progress: &mut dyn FnMut(Progress),
         news: &mut News,
     ) -> StoreResult<bool> {
+        let mut finished = true;
         while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
             progress(Progress::CountingAnew);
             if stopping.load(Ordering::Relaxed) {
-                return Ok(false);
+                finished = false;
+                break;
             }
         }
+        // Also when stopped: what was counted anew until then is told. The pass that goes on
+        // finds nothing left to count and tells nothing, so whoever keeps answers would keep
+        // the old ones.
         if self.store.revision()? != news.from {
             // All of it may be about other money and other projects now.
             news.topics.extend([Topic::Usage, Topic::Sessions]);
             news.oldest = Some(UtcMs(i64::MIN));
         }
-        Ok(true)
+        Ok(finished)
     }
 
     fn take_in(
