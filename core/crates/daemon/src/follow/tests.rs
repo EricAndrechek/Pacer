@@ -89,6 +89,95 @@ impl UsageSource for Folder {
     }
 }
 
+/// A long history, handed over in batches as a first look at one is.
+struct Long {
+    writer: WriterId,
+    /// What happens while it reads, after the first batch, once.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    looks: Mutex<usize>,
+}
+
+impl Long {
+    const BATCHES: usize = 3;
+
+    fn root() -> PathBuf {
+        "/long".into()
+    }
+}
+
+impl UsageSource for Long {
+    fn id(&self) -> SourceId {
+        SourceId::new("long")
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::Changes(vec![Self::root()])
+    }
+
+    fn catch_up(
+        &self,
+        _: Option<&[PathBuf]>,
+        _: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        *self.looks.lock().unwrap() += 1;
+        for nth in 0..Self::BATCHES {
+            if nth == 1
+                && let Some(happens) = self.meanwhile.lock().unwrap().take()
+            {
+                happens();
+            }
+            let request = request(&self.writer, &format!("h{nth}"), NOW, Some("/w/acme"));
+            out(Batch {
+                facts: vec![request.into()],
+                ..Batch::default()
+            })?;
+        }
+        Ok(Pass::default())
+    }
+}
+
+/// What is gone once it is stored, as the readings in an inbox.
+#[derive(Default)]
+struct Readings(Mutex<Vec<Fact>>);
+
+impl Readings {
+    fn root() -> PathBuf {
+        "/readings".into()
+    }
+}
+
+impl UsageSource for Readings {
+    fn id(&self) -> SourceId {
+        SourceId::new("readings")
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::Changes(vec![Self::root()])
+    }
+
+    fn is_only_copy(&self) -> bool {
+        true
+    }
+
+    fn catch_up(
+        &self,
+        _: Option<&[PathBuf]>,
+        _: &[Checkpoint],
+        out: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        let facts = std::mem::take(&mut *self.0.lock().unwrap());
+        if !facts.is_empty() {
+            out(Batch {
+                facts,
+                only_copy: true,
+                ..Batch::default()
+            })?;
+        }
+        Ok(Pass::default())
+    }
+}
+
 /// Every folder is gone, and finding that out takes a second.
 struct Gone(Arc<ManualClock>);
 
@@ -135,7 +224,7 @@ struct World {
     clock: Arc<ManualClock>,
     folder: Arc<Folder>,
     agents: [Provider; 1],
-    watcher: Moody,
+    watcher: Arc<Moody>,
     hub: Arc<Hub>,
     said: Arc<Mutex<Vec<String>>>,
 }
@@ -172,7 +261,7 @@ impl World {
                 sources: vec![folder.clone()],
                 pushed: vec![],
             }],
-            watcher: Moody::default(),
+            watcher: Arc::default(),
             store,
             clock,
             folder,
@@ -186,7 +275,7 @@ impl World {
         let with = Follow {
             engine: Engine::new(self.store.as_ref(), &rules, self.clock.as_ref(), &gone),
             agents: &self.agents,
-            watcher: &self.watcher,
+            watcher: self.watcher.as_ref(),
             before: &|| {},
             after: &|_| {},
         };
@@ -742,5 +831,50 @@ fn whoever_sets_something_does_not_wait_for_a_long_history() {
         following.take_changes();
         assert_eq!(world.output(), 10);
         assert_eq!(world.hub.bell.waiting_since(), None);
+    });
+}
+
+/// A reading in the inbox, or what an agent sends, does not wait until a long history is read:
+/// on a first start that can take minutes, and the limits would be as late. The history goes
+/// on from where it was, and does not stop again before changes may be taken in again.
+#[test]
+fn what_is_the_only_copy_does_not_wait_for_a_long_history() {
+    let mut world = World::new();
+    let readings = Arc::new(Readings::default());
+    let long = Arc::new(Long {
+        writer: world.store.id().clone(),
+        meanwhile: Mutex::default(),
+        looks: Mutex::default(),
+    });
+    world.agents[0].sources = vec![readings.clone(), long.clone()];
+    let arrives = |id: &str| {
+        let (readings, watcher) = (Arc::clone(&readings), Arc::clone(&world.watcher));
+        let reading = request(world.store.id(), id, NOW, None);
+        let arrives = move || {
+            readings.0.lock().unwrap().push(reading.into());
+            watcher.inner.change(&[Readings::root().join("a")]);
+        };
+        *long.meanwhile.lock().unwrap() = Some(Box::new(arrives));
+    };
+    world.follow(|following| {
+        arrives("reading-1");
+        following.look();
+        // Of the history what came before, and not yet the reading.
+        assert_eq!(world.output(), 5);
+        assert!(!world.hub.read_all());
+        assert!(world.hub.bell.waiting_since().is_some());
+        following.take_changes();
+        assert_eq!(world.output(), 10);
+
+        // Then the rest, and what comes meanwhile waits until it is time.
+        arrives("reading-2");
+        following.look();
+        assert_eq!(world.output(), 20);
+        assert!(world.hub.read_all());
+        assert_eq!(*long.looks.lock().unwrap(), 2);
+        assert!(world.hub.bell.waiting_since().is_some());
+        world.wait(APART);
+        following.take_changes();
+        assert_eq!(world.output(), 25);
     });
 }

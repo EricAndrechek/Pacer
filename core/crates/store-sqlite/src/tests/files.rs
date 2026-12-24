@@ -666,6 +666,48 @@ fn a_fill_leaves_no_long_log() {
     assert_eq!(size(), 0);
 }
 
+/// A daemon's commits change the same dozen pages each time. Each page in the log is written
+/// into the store once, however often it changed there, so the log is emptied only once it
+/// holds 4,000 pages, and grows by a few for each commit.
+#[test]
+fn what_a_daemon_takes_in_waits_in_the_log() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let log = folder.path().join("store.sqlite-wal");
+    // A page of 4 kB and what SQLite writes before it, after a header of 32 bytes.
+    let pages = || {
+        log.metadata()
+            .map_or(0, |log| log.len().saturating_sub(32) / 4120)
+    };
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let mut n = 0;
+    let mut take_in = |ledger: &mut Box<dyn Ledger + '_>| {
+        let request = super::dice::request_named(UtcMs(n), format!("r{n}"));
+        n += 1;
+        let batch = Batch {
+            facts: vec![request.into()],
+            ..Batch::default()
+        };
+        ledger.apply(batch, &RULES).unwrap();
+    };
+    for _ in 0..100 {
+        take_in(&mut ledger);
+    }
+    assert!((100..=1_500).contains(&pages()), "{}", pages());
+    // Past SQLite's 1,000 pages the log is still there, and at 4,000 it starts again.
+    for _ in 0..2_000 {
+        if pages() >= 3_900 {
+            break;
+        }
+        take_in(&mut ledger);
+    }
+    assert!(pages() >= 3_900, "{}", pages());
+    for _ in 0..200 {
+        take_in(&mut ledger);
+    }
+    assert!(pages() < 4_100, "{}", pages());
+}
+
 /// A writer remembers the numbers of what it stored. Those of a batch that was taken
 /// back mean nothing, or soon something else.
 #[test]
