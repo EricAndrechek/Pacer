@@ -121,6 +121,24 @@ port) go off many times, the look for news (every 2 s) a few times, the errands'
 once. During 100 asks at once there are 41–54 threads; workstream 9 (`core/answer-crew`) holds
 that to a fixed crew, and adds that line.
 
+### The Linux release (built with musl)
+
+The release for Linux has an allocator and a `memcpy` that no other build has (mimalloc, and
+`copies.rs` on x86-64): a busy daemon took a third more of a processor with musl's own two. CI
+builds the program that way too (`Core (Linux, as released)`) and runs these there.
+
+| What | Today | Budget |
+| --- | --- | --- |
+| Memory of its own that a daemon holds, the heavy store read and every route asked once | 32.6–34.1 MB | 38 MB |
+| The same once 8 at once asked every route five times, 12 s later | 38.6–39.9 MB (51–53 MB during them); 42.7 MB on CI's runner | 47 MB |
+| `memcpy`, `memmove` and `pacer_copy` in the program (x86-64) | one place | one place |
+| The standard library's way to the system's allocator in the program | not there | not there |
+
+The two of memory are a tenth over the most that was measured and not twice it, as they are there
+to catch an allocator that keeps what was freed: mimalloc as it comes holds 43–46 MB and 50–66 MB
+in the same test, and musl's own 32 MB and 34 MB. `install/build.sh` looks for the same names in
+the program that is released, and does not make one without them.
+
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
 time, 5 statements every 5 s.
 

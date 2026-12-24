@@ -1589,3 +1589,125 @@ fn files_opened_for_an_answer() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// The Linux release: built with musl, with an allocator and a `memcpy` that no other build has
+// (`src/allocator.rs`, `pacer_platform_native`'s `copies.rs`). These run only so built, and CI
+// runs the three by the start of their names.
+
+/// kB of memory of its own (no file's) that a daemon holds once the heavy store is read and
+/// every route was asked once, and once many answers at once are given and what they freed is
+/// given back. Not twice what was measured, as the other budgets: 33,400–34,100 and
+/// 39,600–39,900 on a Linux box of 16 cores, two runs, and 33,900 and 42,700 on CI's runner
+/// of 4, where the eight wait for one another longer. There musl's own allocator holds
+/// 31,800–32,000 and 33,500–34,000, and mimalloc as it comes (a wait before a free page goes
+/// back, and then only as a part of some later allocation) 42,900–45,900 and 49,800–66,100.
+/// That is what these are to catch, so they are a tenth over the most that was measured.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+const HELD: (u64, u64) = (38_000, 47_000);
+
+/// What the allocator keeps of a burst of answers.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[test]
+fn the_linux_release_holds_little_more_after_many_answers_than_before() {
+    let engine = Engine::start(HEAVY);
+    let pid = engine.daemon.process.id();
+    // Once, so that what an answer keeps for the next one (connections, plans) is there.
+    for (path, _, _) in ASKED {
+        engine.daemon.get(path);
+    }
+    thread::sleep(GIVEN_BACK);
+    let rest = held(pid);
+    within("kB held at rest", rest, HELD.0, String::new);
+    // Eight at once, as many sessions ask: each the dear routes, five times over.
+    let asks: Vec<_> = (0..8)
+        .map(|_| {
+            let socket = engine.daemon.socket.clone();
+            thread::spawn(move || {
+                use std::io::{Read, Write};
+                for _ in 0..5 {
+                    for (path, _, _) in ASKED {
+                        let mut line = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+                        let ask = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+                        let _ = line.write_all(ask.as_bytes());
+                        let mut answer = String::new();
+                        let _ = line.read_to_string(&mut answer);
+                    }
+                }
+            })
+        })
+        .collect();
+    let mut most = rest;
+    while asks.iter().any(|ask| !ask.is_finished()) {
+        most = most.max(held(pid));
+        thread::sleep(Duration::from_millis(5));
+    }
+    for ask in asks {
+        ask.join().unwrap();
+    }
+    thread::sleep(GIVEN_BACK);
+    println!("cost: kB held during 8 asks at once, at the most seen: {most}");
+    within("kB held after them", held(pid), HELD.1, String::new);
+}
+
+/// Longer than the crew waits before it gives memory back, and than it leaves between two of
+/// those (`pacer_daemon`'s `crew.rs`: 250 ms and 10 s).
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+const GIVEN_BACK: Duration = Duration::from_secs(12);
+
+/// The resident memory of a process that is no file's, in kB.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn held(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    let kb = line.unwrap().trim().trim_end_matches("kB");
+    kb.trim().parse().unwrap()
+}
+
+/// Every name in the program with its place, as `nm` says.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn names() -> Vec<(String, String)> {
+    let listed = Command::new("nm")
+        .arg(env!("CARGO_BIN_EXE_pacer"))
+        .output()
+        .expect("nm, which comes with the C compiler");
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    let named = listed.lines().filter_map(|line| {
+        let mut words = line.split_whitespace();
+        let (place, _, name) = (words.next()?, words.next()?, words.next()?);
+        Some((name.to_owned(), place.to_owned()))
+    });
+    named.collect()
+}
+
+/// What Rust allocates goes to mimalloc. A program that names no allocator has the standard
+/// library's way to the system's in it (`__rdl_alloc`, in a build for tests), and one that
+/// names another has not.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[test]
+fn the_linux_release_has_its_allocator() {
+    let names = names();
+    assert!(names.iter().any(|(name, _)| name == "mi_free"));
+    let systems: Vec<_> = names
+        .iter()
+        .filter(|(name, _)| name.ends_with("__rdl_alloc"))
+        .collect();
+    assert!(systems.is_empty(), "{systems:?}");
+}
+
+/// Every copy of the program, SQLite's and the C library's too, is `copies.rs`'s: one place
+/// for the three names. A linker that took the C library's would leave them apart.
+#[cfg(all(target_os = "linux", target_env = "musl", target_arch = "x86_64"))]
+#[test]
+fn the_linux_release_copies_with_its_own() {
+    let names = names();
+    let place = |of: &str| {
+        let found = names.iter().find(|(name, _)| name == of);
+        &found.unwrap_or_else(|| panic!("no {of}")).1
+    };
+    assert_eq!(place("memcpy"), place("pacer_copy"));
+    assert_eq!(place("memmove"), place("pacer_copy"));
+}

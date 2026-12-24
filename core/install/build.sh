@@ -65,6 +65,18 @@ docker run "$@" \
     CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
     # Where cargo put the one program it built.
     program=$(sed -n "s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" /tmp/built)
+    # `pacer` allocates with mimalloc, and on x86-64 every copy in it is its own routine
+    # (crates/pacer/src/allocator.rs, crates/platform-native/src/copies.rs): one whose linker
+    # took the C library for either is a third slower, and is not released.
+    if [ "$(basename "$program")" = pacer ]; then
+      nm --defined-only "$program" >/tmp/names
+      grep -q " mi_free\$" /tmp/names || { echo "build.sh: pacer has no mimalloc in it" >&2; exit 1; }
+      if [ "$TRIPLE" = x86_64-unknown-linux-musl ]; then
+        awk "\$3 == \"memcpy\" || \$3 == \"memmove\" || \$3 == \"pacer_copy\" { names++; places[\$1] }
+          END { for (place in places) n++; exit !(names == 3 && n == 1) }" /tmp/names ||
+          { echo "build.sh: memcpy and memmove are not the copy of copies.rs" >&2; exit 1; }
+      fi
+    fi
     sh install/names.sh "$program" /out/pacer
     chmod 755 /out/pacer
     chown "$OWNER" /out/pacer

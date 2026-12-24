@@ -10,8 +10,8 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 
 use crate::clock;
 use crate::engine::{Engine, Trouble};
-use crate::feed::{self, Told};
-use crate::screen::{self, Known, SettingKnown};
+use crate::feed::{self, Told, Watched};
+use crate::screen::{self, Known};
 use crate::single;
 use crate::tray::{Action, Tray};
 use crate::ui::{self, MainWindow};
@@ -25,12 +25,16 @@ struct App {
     known: Known,
     state: screen::Engine,
     window: Option<MainWindow>,
+    /// What the window was last given, so that an answer draws only what it changes.
+    drawn: ui::Drawn,
+    /// Tells the feed whether there is a window, which it asks more for.
+    watched: Watched,
     page: i32,
     /// What Settings says of the last change it asked for.
     note: String,
-    /// The settings as last given to the switches.
-    switches: Vec<SettingKnown>,
     tray: Option<Tray>,
+    /// What the tray was last given: the same again is not given.
+    tray_given: Option<screen::TrayView>,
     minute: Timer,
     zone: clock::System,
     hour12: bool,
@@ -101,15 +105,18 @@ pub fn run(tray_only: bool) -> Result<(), String> {
         Ok("light") => Some(false),
         _ => None,
     };
+    let watched = Watched::default();
     let app = App {
         engine: engine.clone(),
         known: Known::default(),
         state: screen::Engine::Looking,
         window: None,
+        drawn: ui::Drawn::default(),
+        watched: watched.clone(),
         page: DASHBOARD,
         note: String::new(),
-        switches: Vec::new(),
         tray,
+        tray_given: None,
         minute: Timer::default(),
         zone: clock::System,
         hour12: clock::hour12(),
@@ -117,10 +124,11 @@ pub fn run(tray_only: bool) -> Result<(), String> {
     };
     let shown = app.tray.as_ref().is_some_and(Tray::is_shown);
     APP.with(|cell| *cell.borrow_mut() = Some(app));
-    feed::follow(engine, |told| send(move |app| app.told(told)));
+    // The window first, so that the feed's first questions are those of what is shown.
     if !tray_only || !shown {
         with_app(|app| app.open(DASHBOARD));
     }
+    feed::follow(engine, watched, |told| send(move |app| app.told(told)));
     with_app(App::tick_each_minute);
     let ran = slint::run_event_loop_until_quit().map_err(|error| error.to_string());
     // The window, the tray and the timer go before Slint's platform does.
@@ -144,18 +152,27 @@ impl App {
     }
 
     fn draw(&mut self) {
-        let time = self.time();
+        // Not `self.time()`: what was given is kept beside what it borrows.
+        let time = Time {
+            now: clock::now(),
+            zone: &self.zone,
+            hour12: self.hour12,
+        };
         if let Some(tray) = &self.tray {
-            tray.show(&screen::tray_view(&self.known, self.state, &time));
+            // Every answer and every minute comes by here, and most change nothing in the
+            // tray: giving it the same again has it draw its icons and build its menu to find
+            // that out.
+            let view = screen::tray_view(&self.known, self.state, &time);
+            if self.tray_given.as_ref() != Some(&view) {
+                tray.show(&view);
+                self.tray_given = Some(view);
+            }
         }
         let Some(window) = &self.window else {
             return;
         };
-        ui::fill(window, &self.known, self.state, &self.note, &time);
-        if self.switches != self.known.settings {
-            self.switches = self.known.settings.clone();
-            ui::fill_switches(window, &self.known);
-        }
+        let (known, note) = (&self.known, &self.note);
+        ui::fill(window, &mut self.drawn, known, self.state, note, &time);
     }
 
     /// Again at each minute, from what is known: the countdowns and the ages move with the
@@ -219,21 +236,35 @@ impl App {
             with_app(App::closed);
             CloseRequestResponse::HideWindow
         });
-        self.switches = self.known.settings.clone();
+        // A new window has nothing of what the last one was given.
+        let mut drawn = ui::Drawn::default();
         let time = self.time();
-        ui::fill(&window, &self.known, self.state, &self.note, &time);
+        ui::fill(
+            &window,
+            &mut drawn,
+            &self.known,
+            self.state,
+            &self.note,
+            &time,
+        );
+        self.drawn = drawn;
         if let Err(error) = window.show() {
             eprintln!("pacer-window: cannot show the window ({error})");
             return;
         }
         self.window = Some(window);
+        self.watched.set(true);
     }
 
     /// The window goes, and with it everything it held; the tray stays where there is one.
     fn closed(&mut self) {
         if self.tray.as_ref().is_some_and(Tray::is_shown) {
             // Not while Slint is still in its close: on the next turn of the loop.
-            later(|app| app.window = None);
+            later(|app| {
+                app.window = None;
+                app.drawn = ui::Drawn::default();
+                app.watched.set(false);
+            });
         } else {
             let _ = slint::quit_event_loop();
         }
@@ -273,7 +304,7 @@ impl App {
         };
         if !self.note.is_empty() {
             // The switch goes back to what the daemon has.
-            self.switches.clear();
+            self.drawn.switches_again();
         }
         self.draw();
     }

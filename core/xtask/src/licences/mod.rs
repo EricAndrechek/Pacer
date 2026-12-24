@@ -162,6 +162,9 @@ const SHIPS_NONE: &[(&str, &[&str])] = &[
         "clipboard-win",
         &[include_str!("../../licences/clipboard-win.txt")],
     ),
+    // The text is beside the C source, a folder further in than is looked at.
+    ("libmimalloc-sys", &[MIMALLOC]),
+    ("mimalloc", &[MIMALLOC]),
 ];
 
 const OBJC2: &str = include_str!("../../licences/objc2.txt");
@@ -169,6 +172,7 @@ const ACCESSKIT_MIT: &str = include_str!("../../licences/accesskit-mit.txt");
 const ACCESSKIT_APACHE: &str = include_str!("../../licences/accesskit-apache.txt");
 const CHROMIUM: &str = include_str!("../../licences/accesskit-chromium.txt");
 const LYON: &str = include_str!("../../licences/lyon.txt");
+const MIMALLOC: &str = include_str!("../../licences/mimalloc.txt");
 
 impl Release {
     fn file(&self) -> String {

@@ -91,6 +91,12 @@ first() {
   # So the kernel says it: what is in /proc of a process that nobody may look into is root's.
   [ "$(stat -c %u "/proc/$pid/environ")" = 0 ] || fail 'other programs can read its memory'
 
+  echo '  it makes way for what the person works with'
+  # Field 19 of stat, after a name without a space in it.
+  [ "$(awk '{ print $19 }' "/proc/$pid/stat")" = 5 ] || fail 'the daemon is as nice as everything else'
+  [ "$(user show pacer --property CPUWeight --value)" = 50 ] || fail 'systemd does not know its share of the processors'
+  [ "$(user show pacer --property IOWeight --value)" = 50 ] || fail 'systemd does not know its share of the disk'
+
   echo '  killed, it is started again'
   before=$(user show pacer --property MainPID --value)
   user kill --signal=KILL pacer
@@ -119,6 +125,9 @@ first() {
   rm -r $quick
   user daemon-reload
   user reset-failed pacer
+  # Doctor goes on telling for a day of those that got as far as to say that they run, five or
+  # more of them: as a day later.
+  person rm -f /person/.local/share/pacer/daemon.running
   user restart pacer
   wait_for doctor_is_content
 

@@ -78,8 +78,22 @@ colours are the Mac's system colours, the fonts the desktop's own, the controls 
 - **When.** One connection to `/v1/changes` for as long as the program runs. Each event names its
   topics, and only what they name is asked again: `limits` the limits and charts, `usage` Today,
   `accounts` both, `settings` Settings. Nothing polls.
+- **Only what is shown.** The tray shows the limits and what today cost, so without a window
+  only `/v1/limits` and today's `/v1/usage` are asked: not the charts' readings, the Now card,
+  the accounts' totals, the comparison with other days or the settings, and the end of a minute
+  asks nothing. A window that opens asks for everything at once (it ends the wait on
+  `/v1/changes` and begins as after a start), and shows what was known last until the answers
+  are there.
+- **A chart grows.** The readings of a week are the longest answer there is, 0.5 to 1 MB for one
+  login. They are asked whole when a window opens, when a limit is new or in another cycle, and
+  every half hour. In between, an account none of whose limits was read again is not asked, and
+  one that was is asked for what came since the last reading that the window has, two minutes
+  before it for one that was told late. The line is thinned as the daemon thins an answer with
+  `stretch`, so that it does not become every reading of the week.
 - **The clock.** "Resets in", "read 3m ago" and where the even pace is move with time, and no event
-  says so. They are drawn again once a minute from the answers already there, without asking. Three
+  says so. They are drawn again once a minute from the answers already there, without asking, and
+  only what then reads differently is given to the tray and to the window: an answer or a minute
+  that changes nothing that is shown draws nothing. Three
   moments do change answers, and the daemon tells none: a reset, the end of the day and the end
   of each minute (the Now card). At those the window asks again, once, for each that has passed
   (after a suspend, more than one; at midnight, two at the same instant).

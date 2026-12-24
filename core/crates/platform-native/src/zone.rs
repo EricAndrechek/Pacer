@@ -43,6 +43,10 @@ fn between(from: UtcMs, to: UtcMs, minutes_at: impl Fn(i64) -> i32) -> Zone {
 }
 
 #[cfg(unix)]
+// The type's name is one that `libc` warns of for musl, where it was 32 bits on machines of 32
+// bits and is to become 64 there too. On those of 64, which are all that Pacer is built for, it
+// is 64 with every C library.
+#[cfg_attr(target_env = "musl", allow(deprecated))]
 fn local_minutes(at: i64) -> i32 {
     let at = at as libc::time_t;
     let mut local = std::mem::MaybeUninit::<libc::tm>::uninit();

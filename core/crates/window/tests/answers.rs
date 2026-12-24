@@ -5,10 +5,10 @@
 
 use pacer_domain::UtcMs;
 use pacer_window::answers::{
-    self, Accounts, AllLimits, Compared, Daily, Readings, Settings, Usage,
+    self, Accounts, AllLimits, Compared, Daily, Reading, Readings, Settings, Usage,
 };
 use pacer_window::band::{Band, PaceBand};
-use pacer_window::screen::{self, Engine, Known, Tint};
+use pacer_window::screen::{self, Engine, Known, LimitKnown, Since, Tint};
 use pacer_window::tray::{self, Action, Row};
 use pacer_window::words::{Fixed, Time};
 
@@ -557,4 +557,103 @@ fn the_days_of_a_week_with_a_clock_change_have_their_own_midnights() {
         );
     }
     assert!(chart.grid.len() >= 5);
+}
+
+const MINUTE: i64 = 60_000;
+const WEEK: i64 = 7 * 24 * 60 * MINUTE;
+
+/// A week's limit that began two days before the recorded answers, as last read at `read`.
+fn week(read: Option<(UtcMs, f64)>) -> LimitKnown {
+    LimitKnown {
+        identity: "week".to_owned(),
+        label: "7-day".to_owned(),
+        used: read.map(|(_, used)| used),
+        read_at: read.map(|(at, _)| at),
+        resets_at: Some(UtcMs(then().0 + 5 * WEEK / 7)),
+        length_ms: Some(WEEK),
+        ..LimitKnown::default()
+    }
+}
+
+#[test]
+fn a_chart_that_grows_by_what_came_since_is_the_one_asked_whole() {
+    let starts = week(None).starts_at().expect("a window");
+    // A day of readings a minute apart, as sessions tell them: rising, and back to nothing in
+    // the middle, as when Anthropic resets a limit early.
+    let raw: Vec<(UtcMs, f64)> = (0..1440)
+        .map(|nth| (UtcMs(starts.0 + nth * MINUTE), (nth % 700) as f64 * 0.05))
+        .collect();
+    // What the daemon answers once `heard` of them are stored, asked from `from`.
+    let answer = |from: UtcMs, heard: usize| Readings {
+        readings: (raw[..heard].iter().filter(|(at, _)| *at >= from))
+            .map(|(at, used)| Reading {
+                window: "week".to_owned(),
+                at: pacer_api::Moment(*at).to_string(),
+                used_percent: Some(*used),
+            })
+            .collect(),
+    };
+    let whole = |heard: usize| {
+        let mut limits = [week(Some(raw[heard - 1]))];
+        limits[0].line = screen::line(&answer(starts, heard), &limits[0]);
+        screen::thin(&mut limits);
+        limits
+    };
+
+    // Whole after the first hour, and from then on what came since, every seven minutes.
+    let mut known = whole(60);
+    let mut longest = 0;
+    for heard in (67..raw.len()).step_by(7).chain([raw.len()]) {
+        let mut now = [week(Some(raw[heard - 1]))];
+        let Since::From(from) = screen::readings_since(&known, &now) else {
+            panic!("a limit that was read again is asked whole, or not at all");
+        };
+        // Two minutes back from the last that was heard, for one that is told late.
+        let last = known[0].line.last().expect("a line").0;
+        assert_eq!(from.0, last.0 - 2 * MINUTE);
+        let answer = answer(from, heard);
+        longest = longest.max(answer.readings.len());
+        now[0].line = screen::line_grown(&known, &now[0], from, &answer);
+        screen::thin(&mut now);
+        known = now;
+    }
+    assert!(longest <= 10, "an answer of {longest} readings");
+    assert_eq!(known[0].line, whole(raw.len())[0].line);
+    // Thinned as the daemon thins a whole answer: the ends of each 25 minutes, and the fall.
+    let dots = known[0].line.len();
+    assert!(
+        dots > 100 && dots < raw.len() / 10,
+        "{dots} of {}",
+        raw.len()
+    );
+    assert!(known[0].line.contains(&raw[699]) && known[0].line.contains(&raw[700]));
+}
+
+#[test]
+fn a_chart_is_asked_whole_when_there_is_nothing_to_go_on_from() {
+    let read = (UtcMs(then().0 - 10 * MINUTE), 40.0);
+    let mut before = [week(Some(read))];
+    before[0].line = vec![(UtcMs(read.0.0 - MINUTE), 39.0), read];
+
+    // Told of a change that read no limit of this account again: nothing is asked.
+    assert_eq!(screen::readings_since(&before, &before), Since::Nothing);
+    // The reset is said anew with each reading, some seconds off: the same cycle.
+    let mut again = [week(Some((then(), 41.0)))];
+    again[0].resets_at = again[0].resets_at.map(|at| UtcMs(at.0 + 7_000));
+    assert!(matches!(
+        screen::readings_since(&before, &again),
+        Since::From(_)
+    ));
+    // The next cycle has its own line.
+    let mut next = [week(Some((then(), 1.0)))];
+    next[0].resets_at = next[0].resets_at.map(|at| UtcMs(at.0 + WEEK));
+    assert_eq!(screen::readings_since(&before, &next), Since::Whole);
+    // So has a limit that was not there.
+    let mut two = [week(Some((then(), 41.0))), week(Some((then(), 3.0)))];
+    two[1].identity = "day".to_owned();
+    assert_eq!(screen::readings_since(&before, &two), Since::Whole);
+    // And one of which no reading was heard yet.
+    before[0].line.clear();
+    let again = [week(Some((then(), 41.0)))];
+    assert_eq!(screen::readings_since(&before, &again), Since::Whole);
 }
