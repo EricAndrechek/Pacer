@@ -76,8 +76,13 @@ const WITHIN_MS: i64 = 10 * 60_000;
 pub struct Score {
     /// How many moments' worth.
     pub moments: f64,
-    /// What each rule said missed by, added up, in points. By [`Rule::index`].
+    /// What each rule said missed by, added up, in points, where it had an answer. By
+    /// [`Rule::index`].
     pub missed: [f64; Rule::ALL.len()],
+    /// How many moments' worth each rule had an answer at, and what the average pace missed by
+    /// at those: of a rule that always has one, [`Self::moments`] and what the pace missed.
+    pub answered: [f64; Rule::ALL.len()],
+    pub pace_where: [f64; Rule::ALL.len()],
     /// How many said that the limit would be reached before its reset, of those where it was
     /// not yet; how many of those were right, and how many of these crossed near the time
     /// said.
@@ -98,15 +103,15 @@ impl Score {
         self.rule_beats_pace_by(KEPT, margin)
     }
 
-    /// What `rule` says missed less than the average pace, by [`MARGIN`], with enough to go by.
-    /// Never the average pace itself.
+    /// What `rule` says missed less than the average pace, by [`MARGIN`], with enough to go by:
+    /// at the moments it had an answer at. Never the average pace itself.
     pub fn rule_beats_pace(&self, rule: Rule) -> bool {
         self.rule_beats_pace_by(rule, MARGIN)
     }
 
     fn rule_beats_pace_by(&self, rule: Rule, margin: f64) -> bool {
-        let pace = self.missed(Rule::Pace);
-        self.enough() && self.missed(rule) < (1.0 - margin) * pace
+        let (answered, pace) = (self.answered[rule.index()], self.pace_where[rule.index()]);
+        answered >= ENOUGH_MOMENTS && self.missed(rule) < (1.0 - margin) * pace
     }
 
     /// What `rule` missed by, added up.
@@ -115,9 +120,10 @@ impl Score {
     }
 
     /// How far, on average, what `rule` said was from where the window ended, in points:
-    /// nothing before any moment is on record.
+    /// nothing before any moment it had an answer at is on record.
     pub fn typical_miss(&self, rule: Rule) -> Option<f64> {
-        (self.moments > 0.0).then(|| self.missed(rule) / self.moments)
+        let answered = self.answered[rule.index()];
+        (answered > 0.0).then(|| self.missed(rule) / answered)
     }
 
     /// Enough moments near this share to tell.
@@ -246,9 +252,11 @@ pub(crate) fn score(table: &Table, series: usize, now: &Now) -> Score {
     let count = table.count(series);
     let mut score = Score::default();
     for nth in Table::moments_near(now.share, NEAR) {
-        let misses = table.misses_at(series, nth).as_of(count);
-        for (sum, missed) in score.missed.iter_mut().zip(misses) {
-            *sum += missed;
+        let sums = table.misses_at(series, nth).as_of(count);
+        for rule in 0..Rule::ALL.len() {
+            score.missed[rule] += sums.misses[rule];
+            score.answered[rule] += sums.answered[rule];
+            score.pace_where[rule] += sums.pace[rule];
         }
         let [moments, claims, right, timed] = table.tally_at(series, nth).as_of(count);
         score.moments += moments;

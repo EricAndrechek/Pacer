@@ -38,7 +38,7 @@
 //! Such a panic is told of as a problem, once a day, and not as a crash ([`catching`]).
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering as Atomic};
@@ -48,16 +48,63 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
-use pacer_forecast::{Forecast, History, KEPT, Rule, Series, Withheld};
+use pacer_forecast::{
+    Besides, Family, Forecast, History, KEPT, Rule, Series, Spend, Spent, Withheld,
+};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
-    Ask, AtReset, Clock, Compared, Forecasts, Holder, Kind, Outlook, Readings, Revision, RuleSaid,
-    StoreError, StoreResult, Unsaid,
+    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, Outlook,
+    Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery, Views,
 };
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
 pub type Page = Box<dyn Fn(&LimitId, Range<UtcMs>, usize) -> StoreResult<Readings> + Send + Sync>;
+
+/// What each of these accounts spent ([`spend`]), in their order.
+pub type Spending = Box<dyn Fn(&[Option<AccountId>]) -> StoreResult<Spend> + Send + Sync>;
+
+/// What each of `accounts` spent, by quarter hour and model family, in their order: what the
+/// forecasts go by besides the readings. Nothing of an account that is not known. A quarter
+/// hour with a request that has no price has no amount, as nothing is known of what it cost.
+pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<Spend> {
+    let known: BTreeSet<AccountId> = accounts.iter().flatten().cloned().collect();
+    if known.is_empty() {
+        return Ok(Spend::NONE);
+    }
+    let query = UsageQuery {
+        filter: Filter {
+            accounts: Some(known),
+            ..Filter::default()
+        },
+        grain: Grain::Slot,
+        by: vec![Dim::Account, Dim::Model],
+        ..UsageQuery::default()
+    };
+    let mut by: BTreeMap<String, BTreeMap<_, Option<f64>>> = BTreeMap::new();
+    for row in views.usage(&query)?.value {
+        let (Bucket::Slot(slot), [Some(account), model]) = (row.bucket, row.by.as_slice()) else {
+            continue;
+        };
+        let family = model.as_deref().map_or(Family::Other, Family::of);
+        let dollars = (row.usage.unpriced == 0).then(|| row.usage.cost.all().0 as f64 / 1e9);
+        let spent = by.entry(account.clone()).or_default();
+        let sum = spent.entry((slot, family)).or_insert(Some(0.0));
+        *sum = sum.zip(dollars).map(|(sum, more)| sum + more);
+    }
+    let of = |account: &Option<AccountId>| -> Vec<Spent> {
+        let spent = account.as_ref().and_then(|it| by.get(it.as_str()));
+        let spent = spent.into_iter().flatten();
+        spent
+            .map(|((slot, family), dollars)| Spent {
+                slot: *slot,
+                family: *family,
+                dollars: *dollars,
+            })
+            .collect()
+    };
+    Ok(Spend::new(accounts.iter().map(of).collect()))
+}
 
 /// The thread's name. What goes wrong in it ends nothing but what it was working out
 /// (`crate::parts`).
@@ -146,6 +193,8 @@ enum Work {
 
 struct Shared {
     page: Page,
+    /// What was spent, which some rules go by: none where nothing is known of it.
+    spending: Option<Spending>,
     clock: Arc<dyn Clock>,
     /// Called when somebody heard "building" of what is there now.
     told: Box<dyn Fn() + Send + Sync>,
@@ -198,6 +247,9 @@ struct Model {
     history: Option<History>,
     /// What was heard before this was read; what was heard later is read again each time.
     settled: i64,
+    /// The day, in `zone`, that what `history` goes by besides was read on: what was spent is
+    /// asked for on the days before a moment's, so it is read again once a day.
+    besides_of: i64,
     /// `history` taken on to the last ask that needed it, of these series: so that the asks
     /// that follow walk only what happened since.
     ahead: Option<History>,
@@ -225,6 +277,7 @@ impl Foresight {
         Self {
             shared: Arc::new(Shared {
                 page,
+                spending: None,
                 clock,
                 told,
                 say,
@@ -236,6 +289,14 @@ impl Foresight {
             }),
             work: Mutex::default(),
         }
+    }
+
+    /// Going by what was spent too, as `spending` says it.
+    pub fn spending(mut self, spending: Spending) -> Self {
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.spending = Some(spending);
+        }
+        self
     }
 
     /// With no rest after work, which tests of years would wait for.
@@ -646,11 +707,12 @@ fn outlook(said: Forecast) -> Outlook {
     })
 }
 
-/// Every rule, and its record at this share of the window: the kept one's are those of the
-/// forecast, as a day one is never said.
+/// Every rule that has anything to say now, and its record at this share of the window: the
+/// kept one's are those of the forecast, as a day one is never said.
 fn compared(said: &Forecast) -> Compared {
     let (answer, score) = (&said.answer, &said.answer.score);
-    let rules = Rule::ALL.map(|rule| RuleSaid {
+    let rules = Rule::ALL.into_iter().filter(|rule| answer.had(*rule));
+    let rules = rules.map(|rule| RuleSaid {
         rule: word(rule.name()),
         percent: answer.of(rule),
         range: answer.range(rule),
@@ -661,7 +723,7 @@ fn compared(said: &Forecast) -> Compared {
     Compared {
         own_windows: answer.own_windows,
         other_windows: answer.other_windows,
-        rules: rules.into(),
+        rules: rules.collect(),
     }
 }
 
@@ -821,6 +883,7 @@ fn take_in(
         series: whole.series,
         history: whole.history,
         settled,
+        besides_of: job.zone.day_of(now).0,
         ahead: None,
     }))
 }
@@ -883,7 +946,9 @@ fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
         };
         // Walked from the beginning as what it is of is read.
         let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
-        let made = History::new(&refs, of, &job.zone, UtcMs(i64::MIN));
+        let had = holding.iter().map(|it| it.series.is_some());
+        let besides = besides(shared, job, had)?;
+        let made = History::new_with(&refs, of, &job.zone, UtcMs(i64::MIN), besides);
         drop(refs);
         let Some(history) = walk_on(shared, job, &mut holding, made, settled)? else {
             // What was read does not go together: something was stored meanwhile.
@@ -1017,8 +1082,13 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
             next: Some(model.settled),
         })
         .collect();
+    let today = job.zone.day_of(now).0;
     let history = match model.history.clone() {
-        Some(history) => {
+        Some(mut history) => {
+            if model.besides_of != today {
+                let have = model.series.iter().map(Option::is_some);
+                history.go_by(besides(shared, job, have)?);
+            }
             let Some(history) = walk_on(shared, job, &mut holding, history, settled)? else {
                 return Ok(None);
             };
@@ -1047,7 +1117,32 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
         series: holding.into_iter().map(|it| it.series).collect(),
         history,
         settled,
+        besides_of: today,
         ahead: None,
+    }))
+}
+
+/// What a history of `job`'s kind goes by besides the readings: what the accounts of the holders
+/// that `have` a series spent, in their order.
+fn besides(
+    shared: &Shared,
+    job: &Job,
+    have: impl Iterator<Item = bool>,
+) -> StoreResult<Arc<Besides>> {
+    let Some(spending) = &shared.spending else {
+        return Ok(Arc::default());
+    };
+    let accounts: Vec<Option<AccountId>> = job
+        .kind
+        .accounts
+        .iter()
+        .zip(have)
+        .filter(|(_, has)| *has)
+        .map(|(holder, _)| holder.account.clone())
+        .collect();
+    Ok(Arc::new(Besides {
+        spend: spending(&accounts)?,
+        ..Besides::NONE
     }))
 }
 

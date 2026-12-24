@@ -4,7 +4,11 @@ use std::cmp::Reverse;
 
 use pacer_domain::{UtcMs, Zone};
 
+use crate::Besides;
 use crate::claims::{self, Said};
+use crate::diurnal;
+use crate::fits::{self, Seen};
+use crate::spend::Grid;
 use crate::table::{Record, Table};
 use crate::windows::Window;
 use crate::{
@@ -36,10 +40,27 @@ pub enum Rule {
     /// [`Rule::Picked`] where its own record at this share of the window is better than that of
     /// [`Rule::PastAndRecent`], and that rule elsewhere.
     Chosen,
+    // Pacer 0.9's curve fits (`fits.rs`, `diurnal.rs`), named by its ids. Each fits the readings
+    // of the open window so far, and says nothing where it has too little to go by.
+    /// A straight line through the readings of the last 30% of the window.
+    LinearRecent,
+    /// The rise of the last hour, or day of a weekly window, held to the reset.
+    RecentRate,
+    /// One line through the whole window, a reading counting half as much 15% of it older.
+    RecencyWeighted,
+    /// A rise that slows toward a ceiling it fits.
+    Saturating,
+    /// The pace of each hour of each weekday in the limit's past windows, added up to the reset
+    /// at the window's own pace so far.
+    DiurnalRate,
+    /// [`Rule::RecencyWeighted`], with a speed-up that fades before the reset.
+    DampedAcceleration,
+    /// A level and its pace, filtered reading by reading.
+    KalmanTrend,
 }
 
 impl Rule {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 15] = [
         Self::Stays,
         Self::Pace,
         Self::Last,
@@ -48,6 +69,24 @@ impl Rule {
         Self::PastScaled,
         Self::Picked,
         Self::Chosen,
+        Self::LinearRecent,
+        Self::RecentRate,
+        Self::RecencyWeighted,
+        Self::Saturating,
+        Self::DiurnalRate,
+        Self::DampedAcceleration,
+        Self::KalmanTrend,
+    ];
+
+    /// 0.9's curve fits.
+    pub const FITS: [Self; 7] = [
+        Self::LinearRecent,
+        Self::RecentRate,
+        Self::RecencyWeighted,
+        Self::Saturating,
+        Self::DiurnalRate,
+        Self::DampedAcceleration,
+        Self::KalmanTrend,
     ];
 
     pub fn name(self) -> &'static str {
@@ -60,6 +99,13 @@ impl Rule {
             Self::PastScaled => "past, self-scaled",
             Self::Picked => "picked by likeness",
             Self::Chosen => "chosen by record",
+            Self::LinearRecent => "linear-recent",
+            Self::RecentRate => "recent-rate",
+            Self::RecencyWeighted => "recency-weighted",
+            Self::Saturating => "saturating",
+            Self::DiurnalRate => "diurnal-rate",
+            Self::DampedAcceleration => "damped-acceleration",
+            Self::KalmanTrend => "kalman-trend",
         }
     }
 
@@ -142,6 +188,10 @@ pub(crate) fn rise(window: &Window, at: i64, length_ms: i64, level: f64) -> Opti
 pub struct Answer {
     /// By [`Rule::index`]. Where a rule has nothing to go by, the pace.
     pub values: [f64; Rule::ALL.len()],
+    /// Whether each rule had anything to say, by [`Rule::index`]. One that had not is not
+    /// scored there: not in its misses, its range or the chooser's record. Those that never
+    /// lack an answer always have one: what they have to say with nothing to go by is the pace.
+    pub had: [bool; Rule::ALL.len()],
     /// No past moment was there: past moments said the pace.
     pub day_one: bool,
     /// How many windows of this limit were over by then, and of the same kind of others.
@@ -168,37 +218,104 @@ impl Answer {
     pub fn range(&self, rule: Rule) -> Option<(f64, f64)> {
         self.ranges[rule.index()]
     }
+
+    /// Whether `rule` had anything to say.
+    pub fn had(&self, rule: Rule) -> bool {
+        self.had[rule.index()]
+    }
 }
 
-/// `series` is the place in `table` of the limit asked about.
-pub(crate) fn answer(table: &Table, series: usize, now: &Now) -> Answer {
+/// What the rules worked out apart from the others said, by [`Rule::index`]: none of a rule
+/// that is worked out with the others, and `Some(None)` of one that had nothing to say.
+pub(crate) type Given = [Option<Option<f64>>; Rule::ALL.len()];
+
+/// What the fits say of `window` at `now`, and what was handed in for the rules worked out
+/// elsewhere: at moment `nth` of the grid, or where none is given, of a window still open.
+/// `prior` is how often anything was used at each hour of each weekday, which
+/// [`Rule::DiurnalRate`] leans toward.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn given(
+    table: &Table,
+    place: usize,
+    window: &Window,
+    now: &Now,
+    zone: &Zone,
+    besides: &Besides,
+    prior: Option<&Grid>,
+    nth: Option<usize>,
+) -> Given {
+    let mut given: Given = [None; Rule::ALL.len()];
+    let foreign = &besides.foreign;
+    let seen = Seen::of(window, now.at);
+    for rule in Rule::FITS
+        .into_iter()
+        .filter(|rule| !foreign.answers(*rule))
+    {
+        let said = seen.as_ref().and_then(|seen| {
+            let displayed = |curve: Option<fits::Curve>| fits::displayed(&curve?, seen);
+            match rule {
+                Rule::LinearRecent => displayed(fits::linear_recent(seen)),
+                Rule::RecentRate => displayed(fits::recent_rate(seen)),
+                Rule::RecencyWeighted => displayed(fits::recency_weighted(seen)),
+                Rule::Saturating => displayed(fits::saturating(seen)),
+                Rule::DampedAcceleration => displayed(fits::damped_acceleration(seen)),
+                Rule::KalmanTrend => displayed(fits::kalman_trend(seen)),
+                _ => diurnal::at_reset(&table.cells(place).shape(prior), zone, seen),
+            }
+        });
+        given[rule.index()] = Some(said);
+    }
+    for &rule in foreign.rules() {
+        let value = match nth {
+            Some(nth) => foreign.graded(rule, place, window.resets, nth),
+            None => foreign.live(rule, place, window.resets, now.at, table.length_ms()),
+        };
+        let percent = value.map(|it| it.percent).filter(|it| it.is_finite());
+        given[rule.index()] = Some(percent);
+    }
+    given
+}
+
+/// `series` is the place in `table` of the limit asked about. `given` is what the rules worked
+/// out apart said ([`given`]).
+pub(crate) fn answer(table: &Table, series: usize, now: &Now, given: &Given) -> Answer {
     let pace = now.clamp(now.level / now.share);
     let past = past_moments(table, series, now);
     let day_one = past.is_none();
     let past = past.unwrap_or(pace);
     let last = last_ends(table, series).map_or(pace, |last| now.clamp(last));
-    let mut values = [0.0; Rule::ALL.len()];
+    let mut values = [pace; Rule::ALL.len()];
     values[Rule::Stays.index()] = now.level;
     values[Rule::Pace.index()] = pace;
     values[Rule::Last.index()] = last;
     values[Rule::Past.index()] = past;
     values[Rule::PastAndRecent.index()] = with_recent(now, past);
     values[Rule::PastScaled.index()] = scaled(table, series, now, past);
+    let mut had = [true; Rule::ALL.len()];
+    for (index, said) in given.iter().enumerate() {
+        match said {
+            Some(Some(value)) => values[index] = now.clamp(*value),
+            Some(None) => (values[index], had[index]) = (pace, false),
+            None => {}
+        }
+    }
     let (picked, chosen) = if day_one {
         (Rule::Pace, Rule::Pace)
     } else {
-        let picked = pick(table, now);
+        let picked = pick(table, now, &had);
         (picked, guard(table, now, picked))
     };
     values[Rule::Picked.index()] = values[picked.index()];
     values[Rule::Chosen.index()] = values[chosen.index()];
+    (had[Rule::Picked.index()], had[Rule::Chosen.index()]) = (true, true);
     let own_windows = table.count(series);
     let all: u32 = (0..table.series()).map(|it| table.count(it)).sum();
     Answer {
-        ranges: ranges(table, now, &values),
+        ranges: ranges(table, now, &values, &had),
         said: Said::of(&values, now, table.length_ms()),
         score: claims::score(table, series, now),
         values,
+        had,
         day_one,
         own_windows,
         other_windows: all - own_windows,
@@ -336,8 +453,13 @@ fn scaled(table: &Table, series: usize, now: &Now, past: f64) -> f64 {
 /// here knows which, only what each rule would have said, and how a person uses a limit
 /// changes sooner than how a window fills. Until there are enough such moments,
 /// [`Rule::PastAndRecent`].
-fn pick(table: &Table, now: &Now) -> Rule {
+///
+/// A rule that has nothing to say now is not picked, nor one with too few moments of its own
+/// among them: each is weighed by its own moments, those at which it had an answer.
+fn pick(table: &Table, now: &Now, had: &[bool; Rule::ALL.len()]) -> Rule {
     let mut misses = [0.0; Rule::ALL.len()];
+    let mut masses = [0.0; Rule::ALL.len()];
+    let mut counts = [0; Rule::ALL.len()];
     let (mut mass, mut count) = (0.0, 0);
     for nth in Table::moments_near(now.share, CHOOSER_BAND) {
         for record in table.records_at(nth).take(MOST_MISSES) {
@@ -346,9 +468,11 @@ fn pick(table: &Table, now: &Now) -> Rule {
             let weight = (-age / PICK_HALF_LIFE).exp2() * (-0.5 * apart).exp();
             mass += weight;
             count += 1;
-            for rule in CHOSEN_FROM {
+            for rule in CHOSEN_FROM.iter().filter(|rule| record.had[rule.index()]) {
                 let miss = (record.values[rule.index()] - record.truth).abs();
                 misses[rule.index()] += weight * miss;
+                masses[rule.index()] += weight;
+                counts[rule.index()] += 1;
             }
         }
     }
@@ -357,7 +481,18 @@ fn pick(table: &Table, now: &Now) -> Rule {
     }
     let mut best = CHOSEN_FROM[0];
     for rule in CHOSEN_FROM {
-        if misses[rule.index()] < misses[best.index()] {
+        let (one, other) = (rule.index(), best.index());
+        if !had[one] || masses[one] < PICK_MASS || counts[one] < RECORD {
+            continue;
+        }
+        // Of as many moments, by what they missed in all, as it always was: a mean can differ
+        // from it in the last bit.
+        let better = if masses[one].to_bits() == masses[other].to_bits() {
+            misses[one] < misses[other]
+        } else {
+            misses[one] / masses[one] < misses[other] / masses[other]
+        };
+        if better {
             best = rule;
         }
     }
@@ -373,7 +508,7 @@ fn guard(table: &Table, now: &Now, picked: Rule) -> Rule {
     let (mut picking, mut blend) = (0.0, 0.0);
     for nth in Table::moments_near(now.share, CHOOSER_BAND) {
         for limit in 0..table.series() {
-            let misses = table.misses_at(limit, nth).as_of(table.count(limit));
+            let misses = table.misses_at(limit, nth).as_of(table.count(limit)).misses;
             picking += misses[Rule::Picked.index()];
             blend += misses[Rule::PastAndRecent.index()];
         }
@@ -389,11 +524,13 @@ fn guard(table: &Table, now: &Now, picked: Rule) -> Rule {
 /// at this share of the window, around what it says now: of the newest moments there, those
 /// that rose lately, or did not, as now, once there are enough of them. Each counts less the
 /// older it is, as habits change. How much it holds follows how often its ranges held so far,
-/// so that four in five do ([`Table::level`]).
+/// so that four in five do ([`Table::level`]). Of a rule only from its own moments, those it
+/// had an answer at, and none where it has none now.
 fn ranges(
     table: &Table,
     now: &Now,
     values: &[f64; Rule::ALL.len()],
+    had: &[bool; Rule::ALL.len()],
 ) -> [Option<(f64, f64)>; Rule::ALL.len()] {
     let rising = now.rise.is_none_or(|rise| rise > 0.0);
     let mut newest: Vec<&Record> = Table::moments_near(now.share, BAND)
@@ -420,13 +557,20 @@ fn ranges(
         .collect();
     let mut misses = Vec::with_capacity(records.len());
     Rule::ALL.map(|rule| {
+        if !had[rule.index()] {
+            return None;
+        }
         misses.clear();
         misses.extend(
             records
                 .iter()
                 .zip(&weights)
+                .filter(|(record, _)| record.had[rule.index()])
                 .map(|(record, weight)| (record.truth - record.values[rule.index()], *weight)),
         );
+        if misses.len() < RANGE_MISSES {
+            return None;
+        }
         let value = values[rule.index()];
         let (from, to) = narrowest(&mut misses, table.level(rule))?;
         Some((now.clamp(value + from), now.clamp(value + to)))

@@ -3,18 +3,27 @@ use pacer_domain::{
     WindowId, WindowKind, WriterId, Zone,
 };
 
-use crate::{CHOSEN_FROM, FIRST, Forecast, History, KEPT, Rule, Series, forecast, replay};
+use crate::{
+    Besides, CHOSEN_FROM, FIRST, Family, Forecast, Foreign, History, KEPT, Rule, Series, Spend,
+    Spent, Value, forecast, replay, replay_at, replay_with,
+};
 
 /// What is shown of a forecast, by its record.
 mod shown;
 
-const MINUTE: i64 = 60_000;
-const HOUR: i64 = 60 * MINUTE;
-const DAY: i64 = 24 * HOUR;
+pub(crate) const MINUTE: i64 = 60_000;
+pub(crate) const HOUR: i64 = 60 * MINUTE;
+pub(crate) const DAY: i64 = 24 * HOUR;
 /// Midnight, UTC.
-const T0: i64 = 1_796_342_400_000;
+pub(crate) const T0: i64 = 1_796_342_400_000;
 
-fn reading(account: &str, at: i64, percent: f64, resets: Option<i64>, length: i64) -> LimitReading {
+pub(crate) fn reading(
+    account: &str,
+    at: i64,
+    percent: f64,
+    resets: Option<i64>,
+    length: i64,
+) -> LimitReading {
     LimitReading {
         provider: ProviderId::new("claude-code"),
         writer: WriterId::new("w1"),
@@ -138,7 +147,7 @@ fn eventful(account: &str, seed: u64, from: i64, length: i64, windows: usize) ->
     out
 }
 
-fn series(readings: &[LimitReading]) -> Series {
+pub(crate) fn series(readings: &[LimitReading]) -> Series {
     Series::of(readings).unwrap()
 }
 
@@ -679,6 +688,14 @@ fn a_history_taken_on_says_what_one_made_then_says() {
 }
 
 fn taken_on_and_made(asked: &[LimitReading], other: &[LimitReading]) {
+    taken_on_and_made_with(asked, other, &std::sync::Arc::default());
+}
+
+fn taken_on_and_made_with(
+    asked: &[LimitReading],
+    other: &[LimitReading],
+    besides: &std::sync::Arc<Besides>,
+) {
     let length = 5 * HOUR;
     let zone = Zone::fixed(60);
     // As a daemon has them: only what was read by then.
@@ -690,14 +707,20 @@ fn taken_on_and_made(asked: &[LimitReading], other: &[LimitReading]) {
     };
     let made = T0 + 20 * length;
     let then = by(made);
-    let mut kept = History::new(&[&then[0], &then[1]], length, &zone, UtcMs(made));
+    let mut kept = History::new_with(
+        &[&then[0], &then[1]],
+        length,
+        &zone,
+        UtcMs(made),
+        besides.clone(),
+    );
     let mut answered = 0;
     for step in 1..=30 {
         let now = made + step * 2 * HOUR + 17 * MINUTE;
         let all = by(now);
         let refs = [&all[0], &all[1]];
         assert!(kept.update(&refs, &zone, UtcMs(now)), "at {step}");
-        let fresh = History::new(&refs, length, &zone, UtcMs(now));
+        let fresh = History::new_with(&refs, length, &zone, UtcMs(now), besides.clone());
         let said = kept.forecast(&refs, 0, &zone, UtcMs(now));
         assert_eq!(
             bits(&said),
@@ -1190,4 +1213,223 @@ fn the_point_said_is_within_its_range_and_over_what_is_used() {
     }
     assert!(ranged > 1000, "{ranged}");
     assert_eq!((outside, under), (0, 0), "of {ranged}");
+}
+
+/// The moment of the grid a moment of a replay was asked at.
+fn grid_of(moment: &crate::Moment) -> usize {
+    (moment.share * crate::GRID as f64 - 0.5).round() as usize
+}
+
+fn handed_in(percent: f64) -> Value {
+    Value {
+        percent,
+        version: 3,
+        weights: Some([7; 32]),
+    }
+}
+
+#[test]
+fn a_rule_that_has_no_answer_at_a_moment_is_not_scored_there_and_the_others_are_as_before() {
+    let (asked, other) = two_accounts();
+    let zone = Zone::fixed(60);
+    let all = [series(&asked), series(&other)];
+    let (plain, _) = replay(&all, &zone);
+    // "Ends where my last eight ended", worked out elsewhere: what it says here, handed in at
+    // every moment, is what it says here.
+    let mut every = Foreign::of(&[Rule::Last, Rule::Chosen]);
+    assert_eq!(every.rules(), [Rule::Last]);
+    let mut some = every.clone();
+    for moment in &plain {
+        let (resets, grid) = (moment.resets.0, grid_of(moment));
+        let value = handed_in(moment.answer.of(Rule::Last));
+        every.add_graded(Rule::Last, moment.series, resets, grid, value);
+        if grid % 2 == 0 {
+            some.add_graded(Rule::Last, moment.series, resets, grid, value);
+        }
+    }
+    let with = |foreign: Foreign| {
+        let besides = Besides {
+            foreign,
+            ..Besides::NONE
+        };
+        replay_with(&all, &zone, &besides).0
+    };
+    assert_eq!(format!("{plain:?}"), format!("{:?}", with(every)));
+    // Handed in at half the moments: at the others it has nothing to say, and nothing of it
+    // is scored there.
+    let masked = with(some);
+    assert_eq!(masked.len(), plain.len());
+    let (mut lacked, mut fewer) = (0, 0);
+    for (one, other) in plain.iter().zip(&masked) {
+        let (before, now) = (&one.answer, &other.answer);
+        assert_eq!((one.series, one.at), (other.series, other.at));
+        for rule in Rule::ALL {
+            if !matches!(rule, Rule::Last | Rule::Picked | Rule::Chosen) {
+                assert_eq!(
+                    before.of(rule).to_bits(),
+                    now.of(rule).to_bits(),
+                    "{rule:?}"
+                );
+                assert_eq!(before.had(rule), now.had(rule));
+            }
+        }
+        let score = &now.score;
+        assert_eq!(
+            score.missed(Rule::Pace).to_bits(),
+            before.score.missed(Rule::Pace).to_bits()
+        );
+        assert_eq!(score.moments.to_bits(), before.score.moments.to_bits());
+        if grid_of(other) % 2 == 0 {
+            assert!(now.had(Rule::Last));
+            assert_eq!(
+                now.of(Rule::Last).to_bits(),
+                before.of(Rule::Last).to_bits()
+            );
+        } else {
+            lacked += 1;
+            assert!(!now.had(Rule::Last));
+            assert_eq!(now.range(Rule::Last), None);
+            assert_ne!(now.chosen, Rule::Last);
+        }
+        let answered = |rule: Rule| score.answered[rule.index()];
+        assert_eq!(answered(Rule::Pace).to_bits(), score.moments.to_bits());
+        if answered(Rule::Last) < answered(Rule::Pace) {
+            fewer += 1;
+            let pace_then = score.pace_where[Rule::Last.index()];
+            assert!(pace_then < score.missed(Rule::Pace), "{pace_then}");
+        }
+    }
+    assert!(lacked > 500, "{lacked}");
+    assert!(fewer > 500, "{fewer}");
+}
+
+#[test]
+fn what_is_handed_in_of_an_open_window_is_said_while_it_is_fresh() {
+    let length = 5 * HOUR;
+    let (asked, other) = two_accounts();
+    let zone = Zone::utc();
+    let all = [series(&asked), series(&other)];
+    let refs: Vec<&Series> = all.iter().collect();
+    let made = T0 + 50 * length + length / 3;
+    let resets = all[0].open_at(made).unwrap().resets;
+    let mut foreign = Foreign::of(&[Rule::Last]);
+    foreign.add_live(Rule::Last, 0, resets, made - 3 * MINUTE, handed_in(99.0));
+    foreign.add_live(Rule::Last, 0, resets, made - MINUTE, handed_in(97.0));
+    // Of another window, and of a rule it is not of.
+    foreign.add_live(Rule::Last, 0, resets + length, made, handed_in(1.0));
+    foreign.add_live(Rule::Past, 0, resets, made, handed_in(1.0));
+    let besides = std::sync::Arc::new(Besides {
+        foreign,
+        ..Besides::NONE
+    });
+    let history = History::new_with(&refs, length, &zone, UtcMs(made), besides);
+    let at = |minutes: i64| {
+        let said = history.forecast(&refs, 0, &zone, UtcMs(made + minutes * MINUTE));
+        said.unwrap().answer
+    };
+    assert_eq!(at(0).of(Rule::Last), 97.0);
+    assert!(at(0).had(Rule::Last));
+    assert_eq!(at(4).of(Rule::Last), 97.0);
+    // Six minutes on, the newest is too old to be what it says now.
+    assert!(!at(6).had(Rule::Last));
+    assert!(at(6).had(Rule::Past));
+    let plain = History::new(&refs, length, &zone, UtcMs(made));
+    let past = plain.forecast(&refs, 0, &zone, UtcMs(made)).unwrap().answer;
+    assert_eq!(
+        at(0).of(Rule::Past).to_bits(),
+        past.of(Rule::Past).to_bits()
+    );
+}
+
+#[test]
+fn what_is_asked_besides_counts_for_nothing_and_is_what_was_said_then() {
+    let (asked, other) = two_accounts();
+    let zone = Zone::fixed(60);
+    let all = [series(&asked), series(&other)];
+    let (plain, _) = replay(&all, &zone);
+    let shares = [0.1, 0.325, 0.55, 0.925];
+    let (moments, probed, _) = crate::walked(&all, &zone, &Besides::NONE, &shares);
+    assert_eq!(format!("{plain:?}"), format!("{moments:?}"));
+    assert!(probed.len() > 400, "{}", probed.len());
+    assert_eq!(probed, replay_at(&all, &zone, &shares, &Besides::NONE));
+    let refs: Vec<&Series> = all.iter().collect();
+    for moment in probed.iter().step_by(37) {
+        assert!(
+            shares
+                .iter()
+                .any(|share| (share - moment.share).abs() < 1e-6)
+        );
+        let history = History::new(&refs, 5 * HOUR, &zone, moment.at);
+        let then = history
+            .forecast(&refs, moment.series, &zone, moment.at)
+            .unwrap();
+        assert_eq!(format!("{:?}", then.answer), format!("{:?}", moment.answer));
+    }
+}
+
+/// Of `account`, what was spent: a dollar of `model` in each quarter hour of `hours` of each day.
+fn spent(from_day: i64, days: i64, hours: std::ops::Range<i64>, model: &str) -> Vec<Spent> {
+    let mut spent = vec![];
+    for day in from_day..from_day + days {
+        for hour in hours.clone() {
+            for quarter in 0..4 {
+                let at = T0 + day * DAY + hour * HOUR + quarter * 15 * MINUTE;
+                spent.push(Spent {
+                    slot: UtcMs(at).slot(),
+                    family: Family::of(model),
+                    dollars: Some(1.0),
+                });
+            }
+        }
+    }
+    spent
+}
+
+#[test]
+fn a_history_given_what_was_spent_taken_on_says_what_one_made_then_says() {
+    let (asked, other) = two_accounts();
+    // Of the first account, from the first day: busy from 9 to 17, and one hour unpriced.
+    let mut first = spent(0, 20, 9..17, "claude-fable-4");
+    first[3].dollars = None;
+    let besides = Besides {
+        spend: Spend::new(vec![first]),
+        ..Besides::NONE
+    };
+    taken_on_and_made_with(&asked, &other, &std::sync::Arc::new(besides));
+}
+
+#[test]
+fn what_was_spent_says_when_anything_was_used() {
+    assert_eq!(Family::of("claude-opus-4-1"), Family::Opus);
+    assert_eq!(Family::of("Claude-Sonnet-4.5"), Family::Sonnet);
+    assert_eq!(Family::of("gpt-5"), Family::Other);
+    let zone = Zone::fixed(60);
+    let mut spent = spent(0, 14, 9..12, "claude-haiku-4");
+    // Nothing priced at 20:00 on the third day, and nothing at all at 21:00 on the fourth.
+    spent.push(Spent {
+        slot: UtcMs(T0 + 2 * DAY + 20 * HOUR).slot(),
+        family: Family::Other,
+        dollars: None,
+    });
+    spent.push(Spent {
+        slot: UtcMs(T0 + 3 * DAY + 21 * HOUR).slot(),
+        family: Family::Other,
+        dollars: Some(0.0),
+    });
+    let activity = crate::spend::Activity::of(&spent, &zone).unwrap();
+    let today = zone.day_of(UtcMs(T0 + 14 * DAY));
+    // Nothing of the first day before it is over.
+    assert_eq!(activity.grid(zone.day_of(UtcMs(T0))), None);
+    let grid = activity.grid(today).unwrap();
+    // On the clock an hour ahead of UTC: 10 to 13. T0 was a Friday; two of each weekday.
+    let friday = crate::spend::weekday(zone.day_of(UtcMs(T0)));
+    assert_eq!(friday, 5);
+    assert_eq!(grid[friday][10], 1.0);
+    assert_eq!(grid[friday][12], 1.0);
+    assert_eq!(grid[friday][13], 0.0);
+    assert_eq!(grid[friday][9], 0.0);
+    // Something unpriced was used, once in two Sundays; nothing that cost nothing was.
+    let sunday = (friday + 2) % 7;
+    assert_eq!(grid[sunday][21], 0.5);
+    assert_eq!(grid[(friday + 3) % 7][22], 0.0);
 }

@@ -30,22 +30,35 @@
 //! The range is the rule's own: the narrowest one that would have held so much of its earlier
 //! misses at that share of the window, the newer counting more, once there are enough of
 //! them. How much follows how often its ranges held so far, so that four in five did.
+//!
+//! **Pacer 0.9's curve fits** are asked too, each through the readings of the open window so
+//! far ([`Rule::FITS`]), and so are rules worked out elsewhere and handed in ([`Foreign`]). A
+//! rule with nothing to say at a moment is not scored there ([`Answer::had`]).
 
 mod claims;
+mod diurnal;
+mod fits;
+mod foreign;
 mod rules;
+mod spend;
 mod table;
 mod windows;
 
 #[cfg(test)]
 mod tests;
 
+use std::sync::Arc;
+
 use pacer_domain::{UtcMs, Zone};
 
 pub use claims::{MARGIN, Said, Score, Withheld};
+pub use foreign::{Foreign, Value};
 pub use rules::{Answer, CHOSEN_FROM, Rule};
+pub use spend::{Family, Spend, Spent};
 pub use table::Moment;
 pub use windows::Series;
 
+use crate::spend::Activity;
 use crate::table::Walk;
 use crate::windows::Mark;
 
@@ -114,6 +127,22 @@ const RANGE_GAIN: f64 = 0.01;
 /// What [`forecast`] answers with.
 pub const KEPT: Rule = Rule::Chosen;
 
+/// What the rules go by besides the readings, of the same series in the same order: what each
+/// limit's account spent, and what rules worked out elsewhere said.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Besides {
+    pub spend: Spend,
+    pub foreign: Foreign,
+}
+
+impl Besides {
+    /// Nothing.
+    pub const NONE: Self = Self {
+        spend: Spend::NONE,
+        foreign: Foreign::NONE,
+    };
+}
+
 /// Where a limit will stand at its reset.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forecast {
@@ -180,6 +209,8 @@ pub struct History {
     marks: Vec<Mark>,
     /// Made of series that forgot nothing: else it answers nothing.
     of_all: bool,
+    /// What it goes by besides, as it walks on and answers.
+    besides: Arc<Besides>,
 }
 
 impl History {
@@ -187,16 +218,34 @@ impl History {
     /// out. Of a series that [forgot](Series::forget) windows, one that answers nothing, as
     /// what it forgot is what this is made of.
     pub fn new(series: &[&Series], length_ms: i64, zone: &Zone, now: UtcMs) -> Self {
+        Self::new_with(series, length_ms, zone, now, Arc::default())
+    }
+
+    /// [`Self::new`], going by `besides` as well.
+    pub fn new_with(
+        series: &[&Series],
+        length_ms: i64,
+        zone: &Zone,
+        now: UtcMs,
+        besides: Arc<Besides>,
+    ) -> Self {
         let of_all = !series.iter().any(|one| one.forgot_any());
         let mut walk = Walk::new(series.len(), length_ms);
         if of_all {
-            walk.to(series, zone, now.0);
+            walk.to(series, zone, now.0, &besides);
         }
         Self {
             marks: marks(series, walk.until()),
             walk,
             of_all,
+            besides,
         }
+    }
+
+    /// From now on it goes by `besides`: what is known of what was spent, and what was handed
+    /// in, as it is now. What it walked past stays as it was.
+    pub fn go_by(&mut self, besides: Arc<Besides>) {
+        self.besides = besides;
     }
 
     /// When it is of: when it was made, or the last time it was taken on to. The series it is
@@ -230,7 +279,7 @@ impl History {
         if now.0 < self.walk.until() || !self.of_all || !self.is_of(series) {
             return false;
         }
-        self.walk.to(series, zone, now.0);
+        self.walk.to(series, zone, now.0, &self.besides);
         self.marks = marks(series, self.walk.until());
         true
     }
@@ -261,7 +310,20 @@ impl History {
             return None;
         }
         let state = rules::Now::of(window, now.0, length_ms, zone)?;
-        let answer = rules::answer(&self.walk.table, asked, &state);
+        let activity = Activity::of(self.besides.spend.of(asked), zone);
+        let prior = activity.and_then(|it| it.grid(zone.day_of(now)));
+        let table = &self.walk.table;
+        let given = rules::given(
+            table,
+            asked,
+            window,
+            &state,
+            zone,
+            &self.besides,
+            prior.as_ref(),
+            None,
+        );
+        let answer = rules::answer(table, asked, &state, &given);
         let kept = if answer.day_one { Rule::Pace } else { KEPT };
         Some(Forecast {
             at_reset: answer.of(kept),
@@ -295,7 +357,7 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
     let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
     let mut walk = Walk::new(all.len(), series[0].length_ms());
-    walk.to(&all, zone, until.unwrap_or(i64::MIN));
+    walk.to(&all, zone, until.unwrap_or(i64::MIN), &Besides::NONE);
     walk.table.weighed.0.get()
 }
 
@@ -304,16 +366,39 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
 /// of the first are left out. Also what the windows and the table took in the end, in bytes.
 /// Nothing of series that [forgot](Series::forget) any window.
 pub fn replay(series: &[Series], zone: &Zone) -> (Vec<Moment>, usize) {
+    replay_with(series, zone, &Besides::NONE)
+}
+
+/// [`replay`], going by `besides` as well.
+pub fn replay_with(series: &[Series], zone: &Zone, besides: &Besides) -> (Vec<Moment>, usize) {
+    let (moments, _, bytes) = walked(series, zone, besides, &[]);
+    (moments, bytes)
+}
+
+/// What every rule said at each share of `shares` of every finished window of `series`, as
+/// [`replay`] has it at the moments of its grid, from what was known then: those moments count
+/// for nothing, so what is said at the others is as without them. A share before the first
+/// tenth of a window says nothing.
+pub fn replay_at(series: &[Series], zone: &Zone, shares: &[f64], besides: &Besides) -> Vec<Moment> {
+    walked(series, zone, besides, shares).1
+}
+
+fn walked(
+    series: &[Series],
+    zone: &Zone,
+    besides: &Besides,
+    shares: &[f64],
+) -> (Vec<Moment>, Vec<Moment>, usize) {
     let Some(length_ms) = series.first().map(Series::length_ms) else {
-        return (vec![], 0);
+        return (vec![], vec![], 0);
     };
     if series.iter().any(Series::forgot_any) {
-        return (vec![], 0);
+        return (vec![], vec![], 0);
     }
     let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
     let mut walk = Walk::new(all.len(), length_ms);
-    let moments = walk.to(&all, zone, until.unwrap_or(i64::MIN));
+    let (moments, probed) = walk.probing(&all, zone, until.unwrap_or(i64::MIN), besides, shares);
     let windows: usize = all.iter().map(|one| one.bytes()).sum();
-    (moments, walk.table.bytes() + windows)
+    (moments, probed, walk.table.bytes() + windows)
 }

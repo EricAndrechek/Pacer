@@ -1364,6 +1364,7 @@ fn model_of(whole: &Whole, kind: &Kind, zone: &Zone, now: UtcMs) -> Box<Model> {
         series: whole.series.clone(),
         history: whole.history.clone(),
         settled: settled_at(now),
+        besides_of: zone.day_of(now).0,
         ahead: None,
     })
 }
@@ -1428,6 +1429,34 @@ fn a_kind_kept_from_before_is_taken_on_as_with_one_read() {
             same_to_the_bit(&taken, &once, &zone, UtcMs(NOW), &what);
         }
     }
+}
+
+/// What was spent is read with all of a kind's readings, and again only on another day: the
+/// forecasts go by it of the days before a moment's.
+#[test]
+fn what_was_spent_is_read_again_once_a_day() {
+    let zone = Zone::fixed(-300);
+    assert_eq!(zone.day_of(UtcMs(NOW)), zone.day_of(UtcMs(NOW + MINUTE)));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let spending = move |accounts: &[Option<AccountId>]| {
+        count.fetch_add(1, Atomic::Relaxed);
+        Ok(Spend::new(accounts.iter().map(|_| vec![]).collect()))
+    };
+    let world = World::new();
+    let world = World {
+        foresight: world.foresight.spending(Box::new(spending)),
+        ..world
+    };
+    let kind = six_ways(&world, NOW);
+    let (shared, job) = (&world.foresight.shared, job(&kind, &zone));
+    let times = |at: i64, model| take_in(shared, &job, model, i64::MAX, UtcMs(at)).ok();
+    let made = times(NOW, None).unwrap();
+    assert_eq!(asked.load(Atomic::Relaxed), 1);
+    let later = times(NOW + MINUTE, Some(made)).unwrap();
+    assert_eq!((asked.load(Atomic::Relaxed), world.built()), (1, 1));
+    times(NOW + DAY, Some(later)).unwrap();
+    assert_eq!(asked.load(Atomic::Relaxed), 2);
 }
 
 /// Windows that were twice as long for months: the history is of the length heard last, which
