@@ -197,4 +197,24 @@ fn a_panel_reads_the_menu_and_presses_quit() {
         presses.recv_timeout(Duration::from_secs(5)),
         Ok(Action::Quit)
     );
+
+    // A tray that nobody asks anything has no thread that wakes. zbus gives what blocks to the
+    // pool of the `blocking` crate, which ends a thread that had nothing to do for half a
+    // second, up to 1.6. From 1.7.0 it ends one only above its limit of threads, so the last
+    // one stays and wakes every half second for as long as the program runs: 2 of the 2.3
+    // times a second that a pacer-window with nothing to do woke. Cargo.lock holds it at 1.6.2
+    // (`cargo update -p blocking --precise 1.6.2`), and this fails when an update moves it.
+    std::thread::sleep(Duration::from_millis(1500));
+    let tasks = std::fs::read_dir("/proc/self/task").expect("this process's threads");
+    let names = tasks
+        .flatten()
+        .filter_map(|task| std::fs::read_to_string(task.path().join("comm")).ok());
+    let waiting: Vec<String> = names
+        .map(|name| name.trim().to_owned())
+        .filter(|name| name.starts_with("blocking-"))
+        .collect();
+    assert!(
+        waiting.is_empty(),
+        "idle threads that wake twice a second: {waiting:?}"
+    );
 }
