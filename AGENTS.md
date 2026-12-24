@@ -360,9 +360,11 @@ promise). Read this before adding any signal.
   app forwards its macOS crash reports (`CrashReportForwarder`), and those of an engine that a
   signal ended. Do not give either the SDK.
 - **The engine tells of itself, the app of itself** (`core/docs/reports.md`, "In the Mac app"):
-  nothing is passed on and nothing counted by both. The app's two toggles hold for both, and
-  `EngineSwitches` says them to the engine at each launch and click; until it has, the engine in an
-  app sends nothing. Only a release's engine has an address to send to.
+  nothing is passed on and nothing counted by both. The two toggles are the engine's settings
+  `telemetry.crashes` and `telemetry.usage`, and hold for both: `AppSettingsFollower` follows them
+  into the copy that every send reads, and an off turned in the app holds there at once. Until the
+  app has carried what an app before it had (`PUT /v1/reports/carried`), the engine in an app sends
+  nothing. Only a release's engine has an address to send to.
 - **PostHog carries usage data** (since 2026-11-03; "Usage data" toggle;
   Sentry keeps crashes and performance under "Crash reports and
   performance"; `TelemetryConsent` says what each allows). The door is
@@ -911,7 +913,8 @@ while the screen is locked", says how.
   can be a synchronous `cfprefsd` round trip, which hung the app once (PACER-1S).
 - **`@AppStorage` re-runs its view on every write to its store, not only to its key** (#505). An
   always-mounted view (the menu bar label, the dropdown) reads an observable that is assigned only
-  when its values change (`MenuBarLabelSettings`; its writer calls `settingsWritten()`).
+  when its values change (`MenuBarLabelSettings`, which `AppSettingsFollower` gives what the engine's
+  `menubar` comes to with `apply`, and nothing else writes).
 - State that nothing displays goes in `PacerPreferences.privateStore`, which no view watches.
 
 ### The menu bar is built once and kept

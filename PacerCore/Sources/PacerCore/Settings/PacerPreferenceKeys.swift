@@ -35,6 +35,10 @@ public enum PacerPreferenceKeys {
     /// and the two toggles' are not read after that.
     public static let carriedMenuBar         = "pacer.engine.carriedMenuBar"
     public static let carriedTelemetry       = "pacer.engine.carriedTelemetry"
+    /// In `PacerPreferences.privateStore`: the switches of Privacy that were turned off here and
+    /// that the engine has not stored yet, by their names. Until it has, they stay off here, also
+    /// across a quit, whatever an engine says.
+    public static let telemetryOffUnsent     = "pacer.engine.telemetryOffUnsent"
     /// A copy of the engine's `telemetry.crashes` and `telemetry.usage` as the app read them last,
     /// which every send checks (`TelemetryConsent`). Missing until they were read once: until then
     /// nothing is sent.
@@ -153,11 +157,12 @@ public enum PacerPreferences {
         store.object(forKey: PacerPreferenceKeys.telemetryUsage) as? Bool
     }
 
-    /// As an app before the engine kept them had them, to carry them there: on where missing, as
-    /// decided.
-    public static func telemetryBefore(from store: UserDefaults = store) -> (crashes: Bool, usage: Bool) {
-        ((store.object(forKey: PacerPreferenceKeys.telemetryCrashReports) as? Bool) ?? true,
-         (store.object(forKey: PacerPreferenceKeys.telemetryUsageData) as? Bool) ?? true)
+    /// As an app before the engine kept them had them, to carry them there. Nil where nobody turned
+    /// one: that is not carried, as what nobody said is never written as said (on holds there, as
+    /// decided, and would go to the person's other computers as a "yes" nobody gave).
+    public static func telemetryBefore(from store: UserDefaults = store) -> (crashes: Bool?, usage: Bool?) {
+        (store.object(forKey: PacerPreferenceKeys.telemetryCrashReports) as? Bool,
+         store.object(forKey: PacerPreferenceKeys.telemetryUsageData) as? Bool)
     }
 
     /// Whether the engine goes on while the app is closed. Only once somebody has said so, with

@@ -31,7 +31,8 @@ the app's copy of what the engine said last ("The engine's switches"):
 | Usage data | `telemetry.usage` | `pacer.telemetry.usage` | PostHog | every event in "PostHog" |
 
 Until 1.0 the keys were `pacer.telemetry.crashReports` and `pacer.telemetry.usageData`, which the
-app kept itself; they are read once more, to carry them to the engine, and by the migration below.
+app kept itself; they are read once more, to carry what was turned in them to the engine, and by the
+migration below.
 
 "Performance" inside the first toggle is `TelemetryConsent.State.performance`:
 the crash toggle, unless the migration hold is set.
@@ -79,15 +80,26 @@ while every display sleeps or the screen is locked. It keeps a copy in the App G
 (`TelemetryConsent.current`). **Until the app has read them once, nothing is sent:** a no may have
 been said on another computer or at a terminal, which only the engine knows. A crash from before that
 moment is not sent later. Sentry starts unless the copy says both are off, so a crash at the first
-launch of a new version is caught and waits for the engine's word. A switch turned off in the card
-holds at once, before the engine answers; one turned on waits for the engine.
+launch of a new version is caught and waits for the engine's word.
 
-Where nobody has said them, both are off in an app (`core/docs/reports.md`, "In the Mac app"). The
-first start of 1.0 carries the toggles of the app before it to the engine (on where missing), and
-only where the engine has nothing said yet; after that the old keys are not read. The engine itself
-sends and notes nothing until they are said, which covers the first launch, an update from 0.9 with
-a toggle off, and an engine that macOS starts before the app. `PACER_TELEMETRY=off` and
-`DO_NOT_TRACK=1` are both off for the process they are set for.
+**A switch turned off in the card holds at once,** in the copy, before the engine answers, also
+while it is not running (the card lets an "off" be turned then; an "on" waits for it). Until a read
+of the engine has what was stored, nothing the engine says turns it back on, a read that was on its
+way included, and an "off" it has not stored yet is kept (`pacer.engine.telemetryOffUnsent`, in the
+app's private store) and sent first at the next launch. The engine turns its own copy off before it
+answers the change.
+
+**Where nobody turned a switch it is on,** in the app as everywhere else (decided 2026-12-23): a
+switch that nobody turned is never written into the settings as said, so nobody's settings file
+carries a "yes" they did not give. The first start of 1.0 carries to the engine each toggle that
+somebody turned in the app before it (`telemetryBefore`: explicit values only, an absent key sends
+nothing), where the engine has nothing said yet, and then says it is done (`PUT
+/v1/reports/carried`); after that the old keys are not read. **Until the engine has heard that, it
+sends and notes nothing, and says both switches are off where nobody turned them,** so the copy is
+off too: nothing leaves for somebody whose old choice was off, not for a moment. That covers the
+first launch, an update from 0.9 with a toggle off, and an engine that macOS starts before the app
+(`core/docs/reports.md`, "In the Mac app"). `PACER_TELEMETRY=off` and `DO_NOT_TRACK=1` are both off
+for the process they are set for.
 Only the release workflow builds an engine that has anywhere to send to (`bin/build-pacerd.sh both
 release`).
 

@@ -18,9 +18,10 @@ struct TelemetryConsentTests {
         if let usage { s.set(usage, forKey: PacerPreferenceKeys.telemetryUsageData) }
         // Set here, not through `follow`: that notes the write for the whole process, which the
         // main-actor tests of it in `QuietDefaultsTests` check.
+        // Where nobody turned one, nothing is carried, and the engine says it is on.
         let carried = PacerPreferences.telemetryBefore(from: s)
-        s.set(carried.crashes, forKey: PacerPreferenceKeys.telemetryCrashes)
-        s.set(carried.usage, forKey: PacerPreferenceKeys.telemetryUsage)
+        s.set(carried.crashes ?? true, forKey: PacerPreferenceKeys.telemetryCrashes)
+        s.set(carried.usage ?? true, forKey: PacerPreferenceKeys.telemetryUsage)
         return s
     }
 
