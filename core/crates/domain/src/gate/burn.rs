@@ -50,7 +50,7 @@ pub fn burn(readings: &[Reading], now: UtcMs, length_ms: i64) -> Burn {
     let within = since(readings, UtcMs(now.0 - reach_ms(length_ms)));
     let run = unbroken(within);
     Burn {
-        half_hour: half_hour(this_cycle(run, length_ms), now),
+        half_hour: half_hour(&this_cycle(run, length_ms), now),
         ten_minutes: ten_minutes(readings, now, length_ms),
         read_for: run
             .first()
@@ -71,18 +71,24 @@ fn unbroken(readings: &[Reading]) -> &[Reading] {
     &readings[cut.map_or(0, |before| before + 1)..]
 }
 
-/// The last readings that are of the window that is open now (B4).
-fn this_cycle(readings: &[Reading], length_ms: i64) -> &[Reading] {
+/// The last readings that are of the window that is open now (B4), each as it would be had
+/// nothing been given back since.
+///
+/// A fall is a reset, unless both readings say when their window resets and it is the same
+/// moment: then some of the limit was given back, and it fills on as fast as it did. What came
+/// before is moved up to the reading after the fall and down by what fell, so that the stretch
+/// in which it fell is left out: what was used in it is not known, and the step is no rate,
+/// never one below nothing.
+fn this_cycle(readings: &[Reading], length_ms: i64) -> Vec<Reading> {
     let Some(newest) = readings.last() else {
-        return readings;
+        return vec![];
     };
     let mut cycle = newest.resets;
-    let mut start = readings.len() - 1;
-    while start > 0 {
-        let earlier = &readings[start - 1];
-        if earlier.percent > readings[start].percent {
-            break;
-        }
+    // Given back since, and the stretches it was given back in.
+    let (mut back, mut left_out) = (0.0, 0);
+    let mut kept = vec![*newest];
+    for pair in readings.windows(2).rev() {
+        let (earlier, later) = (pair[0], pair[1]);
         if let Some(resets) = earlier.resets {
             let over = resets <= newest.at;
             if over || cycle.is_some_and(|cycle| !same_cycle(Some(resets), cycle, length_ms)) {
@@ -90,9 +96,22 @@ fn this_cycle(readings: &[Reading], length_ms: i64) -> &[Reading] {
             }
             cycle = cycle.or(Some(resets));
         }
-        start -= 1;
+        if earlier.percent > later.percent {
+            let ends = earlier.resets.zip(later.resets);
+            if !ends.is_some_and(|(earlier, later)| same_cycle(Some(earlier), later, length_ms)) {
+                break;
+            }
+            back += earlier.percent - later.percent;
+            left_out += later.at.0 - earlier.at.0;
+        }
+        kept.push(Reading {
+            at: UtcMs(earlier.at.0 + left_out),
+            percent: earlier.percent - back,
+            ..earlier
+        });
     }
-    &readings[start..]
+    kept.reverse();
+    kept
 }
 
 fn half_hour(cycle: &[Reading], now: UtcMs) -> Option<f64> {
@@ -111,7 +130,7 @@ fn ten_minutes(readings: &[Reading], now: UtcMs, length_ms: i64) -> Option<f64> 
         return None;
     }
     let recent = since(readings, UtcMs(newest.at.0 - TEN_MINUTES_MS));
-    climb(this_cycle(unbroken(recent), length_ms))
+    climb(&this_cycle(unbroken(recent), length_ms))
 }
 
 /// First to last, when that is enough of a climb over enough time.

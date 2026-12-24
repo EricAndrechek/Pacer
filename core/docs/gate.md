@@ -87,7 +87,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | B1 | Burn is points per hour from the first to the last reading of the past 30 minutes, if they climb 2 points over at least 5. None when the newest is over 30 minutes old. | now |
 | B2 | With a smaller climb it is measured between whole-point ticks, back to a tenth of the window (16.8 hours for a week), and is at most one point over the time since the last tick. No tick is a burn of 0, which is not the same as none. | now |
 | B3 | A second rate covers the 10 minutes up to the newest reading, if that is at most 10 minutes old and they climb 2 points over at least 5. | now |
-| B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset. Reset times less than half a window apart are one cycle: the server's jitter. | now |
+| B4 | Only readings of one cycle count, with no gap over 30 minutes. A fall is a reset, unless the readings on both sides of it name the same reset: then some of the limit was given back, and the burn goes on across it, as fast as before and after, never from the step itself. Reset times less than half a window apart are one cycle: the server's jitter. | now |
 | L1 | With no burn, the limit is 98%. A GO from a reading older than `--max-age` says how old it is; it stays a GO. | now |
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
 | L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |

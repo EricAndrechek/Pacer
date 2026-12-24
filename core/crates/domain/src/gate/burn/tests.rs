@@ -81,3 +81,43 @@ fn the_next_reading_is_as_far_off_as_the_last_ones_were_apart() {
     assert_eq!(every(600), 300);
     assert_eq!(burn(&[], NOW, 5 * HOUR_MS).read_every, 300);
 }
+
+/// The owner's week on 2026-12-24: it rose about 36 points an hour to 98, half of it was given
+/// back with its moment of reset where it was, and it rose on. A reading a minute.
+#[test]
+fn a_limit_given_back_burns_on_as_fast() {
+    let week = 7 * 24 * HOUR_MS;
+    let resets = Some(5 * 24 * 3600);
+    // Minutes before the fall: 98 a minute before, 50 at it, whole points as the server says.
+    let burn_at = |minutes: i64| {
+        let rising = |at: i64, percent: f64| (at * 60, percent.floor(), resets);
+        let before = (1..=13).map(|ago| rising(ago + minutes, 98.0 - 0.6 * (ago - 1) as f64));
+        let after = (0..=minutes).map(|since| rising(minutes - since, 50.0 + 0.6 * since as f64));
+        burn(
+            &readings(&before.chain(after).collect::<Vec<_>>()),
+            NOW,
+            week,
+        )
+    };
+    for minutes in [0, 1, 5, 15] {
+        let burn = burn_at(minutes);
+        let half_hour = burn.half_hour.expect("a burn across the step");
+        assert!(
+            (30.0..=42.0).contains(&half_hour),
+            "{minutes} min after: {half_hour}"
+        );
+    }
+    // A fall with no moment of reset on one side, or with another one, is a reset.
+    let reset = readings(&[
+        (1500, 80.0, None),
+        (900, 5.0, Some(9000)),
+        (0, 15.0, Some(9000)),
+    ]);
+    assert_eq!(burn(&reset, NOW, 5 * HOUR_MS).half_hour, Some(40.0));
+    let other = readings(&[
+        (1500, 80.0, Some(600)),
+        (900, 5.0, Some(9000)),
+        (0, 15.0, Some(9000)),
+    ]);
+    assert_eq!(burn(&other, NOW, 5 * HOUR_MS).half_hour, Some(40.0));
+}
