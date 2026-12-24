@@ -77,6 +77,31 @@ struct SettingEditsTests {
         #expect(edits.value(hour, in: before)?["hour"] == 21)
     }
 
+    /// `alert.estimates` is `{"on":true}`, also where nothing was said, and off until it is.
+    @Test("Alerts from live estimates are switched with an object, and are off where nothing was said")
+    func estimates() async throws {
+        let daemon = FakeDaemon { request in
+            request.answer(body: #"{"name":"alert.estimates","here":false,"value":{"on":true},"revision":4}"#)
+        }
+        let nothing = try Recorded.read(#"{"revision":3,"settings":[]}"#) as Settings
+        let turned = Mutex<[String]>([])
+        let edits = SettingEdits(client: PacerClient(socket: daemon.socket)) { name, on in
+            turned.withLock { $0.append("\(name.word) \(on)") }
+        }
+        #expect(!edits.isOn(.alertEstimates, in: nothing))
+        edits.turnField(.alertEstimates, true, in: nothing)
+        #expect(edits.isOn(.alertEstimates, in: nothing))
+        #expect(turned.withLock { $0 } == ["alert.estimates true"])
+        #expect(await until { daemon.changes.count == 1 })
+        #expect(daemon.changes == [#"PUT /v1/settings/alert.estimates {"on":true}"#])
+        // Off keeps what else a later Pacer put in it, and is an object too.
+        let more = try Recorded.read(
+            #"{"revision":5,"settings":[{"name":"alert.estimates","here":false,"value":{"on":true,"new":1}}]}"#) as Settings
+        edits.turnField(.alertEstimates, false, in: more)
+        #expect(await until { daemon.changes.count == 2 })
+        #expect(daemon.changes.last == #"PUT /v1/settings/alert.estimates {"new":1,"on":false}"#)
+    }
+
     @Test("What was chosen after one that is refused is written all the same")
     func afterRefused() async throws {
         let isOpen = Mutex(false)

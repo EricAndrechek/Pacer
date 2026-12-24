@@ -28,12 +28,24 @@ public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
     /// Of those of one model, the one that binds now, as the server last said it. Never one of the
     /// account's two: what the server says of those is not what the dot means.
     public let isActive: Bool
+    /// The daemon's estimate between two readings, as it said it. Whether it still holds is a
+    /// question of the moment shown (`fuelRow(now:)`).
+    public let live: LiveEstimate?
 
     public var id: String { key }
 
+    /// As it was read, without the estimate: for what is of readings alone, and is not to be asked
+    /// for again each time an estimate moves.
+    public var asRead: MenuBarWindowItem {
+        MenuBarWindowItem(
+            key: key, displayName: displayName, usedPercentage: usedPercentage, sampledAt: sampledAt,
+            resetsAt: resetsAt, duration: duration, group: group, isScoped: isScoped, isActive: isActive)
+    }
+
     public init(
         key: String, displayName: String, usedPercentage: Double?, sampledAt: Date? = nil,
-        resetsAt: Date?, duration: TimeInterval, group: String, isScoped: Bool, isActive: Bool = false
+        resetsAt: Date?, duration: TimeInterval, group: String, isScoped: Bool, isActive: Bool = false,
+        live: LiveEstimate? = nil
     ) {
         self.key = key
         self.displayName = displayName
@@ -44,6 +56,7 @@ public struct MenuBarWindowItem: Equatable, Sendable, Identifiable {
         self.group = group
         self.isScoped = isScoped
         self.isActive = isScoped && isActive
+        self.live = live
     }
 
     /// Where this window sits in the sorted run — reusing the dashboard's
@@ -248,16 +261,23 @@ public struct MenuBarFuelRow: Sendable, Equatable {
         case percent(Double)
     }
 
+    /// Of the reading: `.percent` is what was read, and the solid part of the bar.
     public let value: Value
     /// Where even pace would have the window by now, 0–1; nil when none is running.
     public let pace: Double?
     /// The running window's reset, for the caption.
     public let resetsAt: Date?
+    /// The number as it is shown, with the daemon's estimate while that holds. Nil where nothing
+    /// was read.
+    public var readout: LiveReadout? = nil
 
-    /// How far the bar goes; nil draws the empty track.
+    /// How far the solid bar goes, the reading; nil draws the empty track.
     public var filled: Double? {
         if case .percent(let percent) = value { percent } else { nil }
     }
+
+    /// How far the lighter tail goes past it: the estimate, when the number is one.
+    public var estimate: Double? { readout?.estimate }
 }
 
 public extension MenuBarWindowItem {
@@ -279,16 +299,23 @@ public extension MenuBarWindowItem {
         }
     }
 
-    /// The row at `now`. Past its reset, what was read is of the window before.
+    /// The row at `now`. Past its reset, what was read is of the window before: then only an
+    /// estimate that the daemon started anew after that reset fills it, as a tail from nothing.
     func fuelRow(now: Date) -> MenuBarFuelRow {
         guard let used = usedPercentage else {
             return MenuBarFuelRow(value: .noReading, pace: nil, resetsAt: nil)
         }
+        let readout = LiveReadout(reading: used, readAt: sampledAt, resetsAt: resetsAt, live: live, now: now)
         guard let resetsAt else {
-            return MenuBarFuelRow(value: used > 0 ? .percent(used) : .idle, pace: nil, resetsAt: nil)
+            let value: MenuBarFuelRow.Value = used > 0 || readout.isEstimate ? .percent(used) : .idle
+            return MenuBarFuelRow(value: value, pace: nil, resetsAt: nil, readout: readout)
         }
         let cycle = DisplayCycle.resolve(resetsAt: resetsAt, duration: duration, now: now)
-        guard !cycle.isAwaiting else { return MenuBarFuelRow(value: .idle, pace: nil, resetsAt: nil) }
-        return MenuBarFuelRow(value: .percent(used), pace: cycle.paceFraction, resetsAt: resetsAt)
+        guard !cycle.isAwaiting else {
+            guard readout.isEstimate else { return MenuBarFuelRow(value: .idle, pace: nil, resetsAt: nil) }
+            // Nothing is read of the new window yet, and nobody said when it resets.
+            return MenuBarFuelRow(value: .percent(0), pace: nil, resetsAt: nil, readout: readout)
+        }
+        return MenuBarFuelRow(value: .percent(used), pace: cycle.paceFraction, resetsAt: resetsAt, readout: readout)
     }
 }

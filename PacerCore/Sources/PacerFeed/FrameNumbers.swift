@@ -7,10 +7,13 @@ import PacerUI
 // it shows.
 
 public extension ShownLimits {
-    /// "5h 23% • 7d 41%", which the Dock and ⌘-Tab show too. Empty until something was read.
+    /// "5h 23% • 7d 41%", which the Dock and ⌘-Tab show too, with an estimate's decimal as the menu
+    /// bar has it: "5h 23.4%". Empty until something was read.
     func title(now: Date) -> String {
         windows.filter { !$0.isScoped }.compactMap { window in
-            window.fuelRow(now: now).used.map { "\(window.shortName) \(pacerWholePercent($0))" }
+            let row = window.fuelRow(now: now)
+            guard let shown = row.shown else { return nil }
+            return "\(window.shortName) \(PacerMeterFormat.percent(shown, isEstimate: row.estimate != nil))"
         }.joined(separator: " • ")
     }
 }

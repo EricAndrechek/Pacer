@@ -73,8 +73,22 @@ public struct PaceCard: Equatable, Sendable {
         let earlyReset: PaceChartView.Data.Point?
         /// Where the daemon has it at the reset of this cycle, where it says that.
         var forecast: AtReset?
+        /// What the daemon says of it between two readings.
+        var live: LiveEstimate?
 
         static func id(account: String?, window: String) -> String { "\(account ?? "")|\(window)" }
+
+        /// The number as it is shown at `now`: the daemon's estimate while that holds, else the
+        /// reading. Nil where nothing was read.
+        public func readout(at now: Date) -> LiveReadout? {
+            used.map { LiveReadout(reading: $0, readAt: readAt, resetsAt: resetsAt, live: live, now: now) }
+        }
+
+        /// When an estimate that is shown stops on its own and the reading is shown again, with
+        /// nothing new said: the one moment the column must be drawn anew of itself.
+        public func estimateEnds(at now: Date) -> Date? {
+            readout(at: now)?.isEstimate == true ? live?.until : nil
+        }
 
         public func cycle(at now: Date) -> DisplayCycle? {
             resetsAt.map { DisplayCycle.resolve(resetsAt: $0, duration: duration, now: now) }
@@ -268,7 +282,7 @@ public struct PaceCard: Equatable, Sendable {
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
                 whyStale: its?.trouble?.sentence, resetEarlyAt: fell, burnPerHour: window?.recentBurnPercentPerHour,
                 line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } },
-                forecast: Self.forecast(of: item, in: forecasts, now: now))
+                forecast: Self.forecast(of: item, in: forecasts, now: now), live: item.live)
         }
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
@@ -349,7 +363,8 @@ public actor PaceLines {
         _ items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, now: Date
     ) async throws -> [String: PaceChartView.Data] {
         var all: [String: PaceChartView.Data] = [:]
-        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }
+        // An estimate moves every few seconds while somebody works, and a line is of readings only.
+        let running = items.filter { ($0.resetsAt ?? .distantPast) > now }.map(\.asRead)
         for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
             let asked = Asked(account: account, duration: duration)
             if let told = told[asked], told.items == items, (0..<Self.longest).contains(now.timeIntervalSince(told.at)) {

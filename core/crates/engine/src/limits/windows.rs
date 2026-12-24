@@ -410,6 +410,7 @@ fn standing(
         read_ago: Some((now.0 - level.at.0) / 1000),
         read_every: burn.read_every,
         read_for: burn.read_for,
+        live: None,
     };
     let numbers = match &reading.scope_of {
         Some(number) if reading.scope_is_number => [number.clone()].into(),

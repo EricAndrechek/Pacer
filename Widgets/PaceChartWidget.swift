@@ -9,9 +9,10 @@ import PacerUI
 /// app card. This file is just family-aware layout scaffolding.
 
 private extension WidgetLimit {
+    /// Of the number shown: an estimate's, while it holds.
     var band: PaceBand? {
-        guard case .running(let percent, _, _) = state else { return nil }
-        return PaceBand(usedPct: percent, paceEndPct: evenPercent)
+        guard case .running = state, let shown else { return nil }
+        return PaceBand(usedPct: shown, paceEndPct: evenPercent)
     }
 }
 
@@ -70,8 +71,8 @@ struct PaceChartWidgetView: View {
                 dotColor: target.state == .over ? .secondary : target.band?.color
             ) {
                 switch target.state {
-                case .running(let percent, _, _):
-                    paceFraction(used: percent, pace: target.evenPercent, compact: true)
+                case .running:
+                    paceFraction(target, compact: true)
                 case .idle(let percent): idleNumber(percent)
                 case .over, .unread: EmptyView()
                 }
@@ -170,8 +171,8 @@ struct PaceChartWidgetView: View {
                 Spacer()
             }
             switch limit.state {
-            case .running(let percent, let resetsAt, _):
-                paceFraction(used: percent, pace: limit.evenPercent, compact: true)
+            case .running(_, let resetsAt, _):
+                paceFraction(limit, compact: true, read: limit.readBeside)
                 // Caption goes above the chart so it has the column's
                 // full width (~148pt at medium) instead of being squeezed
                 // by the chart filling vertically below. Compact format
@@ -221,8 +222,8 @@ struct PaceChartWidgetView: View {
                     .lineLimit(1)
                 Spacer()
                 switch limit.state {
-                case .running(let percent, _, _):
-                    paceFraction(used: percent, pace: limit.evenPercent, compact: dense)
+                case .running:
+                    paceFraction(limit, compact: dense, read: limit.readBeside)
                 case .idle(let percent): idleNumber(percent, large: !dense)
                 case .over, .unread: EmptyView()
                 }
@@ -267,14 +268,15 @@ struct PaceChartWidgetView: View {
         }
     }
 
-    /// "38% / 45%" — used vs theoretical pace endpoint, color-banded.
+    /// "38% / 45%" — used vs theoretical pace endpoint, color-banded. An estimate has its decimal,
+    /// and `read` ("read 37%") follows it, muted, where the caller has room.
     @ViewBuilder
-    private func paceFraction(used: Double, pace: Double, compact: Bool) -> some View {
+    private func paceFraction(_ limit: WidgetLimit, compact: Bool, read: String? = nil) -> some View {
+        let used = limit.shown ?? 0
+        let pace = limit.evenPercent
         HStack(alignment: .firstTextBaseline, spacing: 2) {
-            Text(pacerWholePercent(used))
+            PacerMeterValue(used, isEstimate: limit.estimate != nil, color: PaceBand(usedPct: used, paceEndPct: pace).color)
                 .font(.system(size: compact ? 16 : 22, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(PaceBand(usedPct: used, paceEndPct: pace).color)
             Text("/")
                 .font(.system(size: compact ? 11 : 14))
                 .foregroundStyle(.tertiary)
@@ -282,6 +284,14 @@ struct PaceChartWidgetView: View {
                 .font(.system(size: compact ? 11 : 14, weight: .medium, design: .rounded))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+            if let read {
+                Text(read)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                    .padding(.leading, 3)
+            }
         }
         // Beside a title that is too long for both, the title gives way: "25%" on two lines reads
         // as another number.
