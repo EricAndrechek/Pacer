@@ -180,6 +180,14 @@ without which systemd would say no. Commands need no service and go on.
 No file is ever made of what the daemon has in memory (`LimitCORE=0`, and `PR_SET_DUMPABLE` for one
 that was started by hand), as the token of a login is in there.
 
+It makes way for what the person works with, as on a Mac: `Nice=5`, `CPUWeight=50` and `IOWeight=50`.
+Which of them counts is for the system to say. Where systemd gives each service of a person a share of
+the processors of its own (it can since 252), the weight is half that of another service or of an app
+that the desktop started, when both want more than there is, and nothing when they do not. Where it
+does not, `Nice` is what the kernel goes by. The disk's weight counts only where somebody gave the
+person's systemd the disk to share out, and otherwise changes nothing. No limit is set on its memory
+or its processors: a first read of years of transcripts needs what it needs.
+
 How often the daemon fell over is for itself to say: systemd and launchd count each end alike, also
 one for a new version. Every run writes down when it began and its process, in `daemon.running` in Pacer's folder, and
 takes that out again as it ends for a reason (asked to, or for another program or store in its place).

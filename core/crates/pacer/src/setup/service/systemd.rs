@@ -41,6 +41,12 @@ pub fn folder(here: &Locations) -> PathBuf {
 /// It ends well when its program was replaced, to be started again as the new one. Not
 /// restricted by `PrivateTmp`, `ProtectHome` and the like: it looks at the folders that
 /// work is done in, wherever they are.
+///
+/// It makes way for what the person works with, as on a Mac (`taskpolicy -c utility` there):
+/// `Nice` where all of a person's programs share the processors as one group, the weights
+/// where systemd gives each service a share of its own (it does for the processors since 252;
+/// for the disk only where somebody set that up, and else the line changes nothing). Half the
+/// usual share when others want it, and all of it when nobody else does.
 pub fn text(program: &str, environment: &str, _log: &str) -> String {
     let seconds = WITHIN * 60;
     // A dollar sign is a variable in a command and only there.
@@ -65,6 +71,10 @@ RestartPreventExitStatus={MAKES_NO_SENSE}
 TimeoutStopSec=5
 # It has the token of a login in memory.
 LimitCORE=0
+# It makes way for what you work with.
+Nice=5
+CPUWeight=50
+IOWeight=50
 {environment}
 [Install]
 WantedBy=default.target
@@ -154,6 +164,9 @@ mod tests {
             "RestartPreventExitStatus=1",
             "TimeoutStopSec=5",
             "LimitCORE=0",
+            "Nice=5",
+            "CPUWeight=50",
+            "IOWeight=50",
             "WantedBy=default.target",
             "Environment=\"PATH=/usr/local/bin:/usr/bin:/bin\"",
         ] {
