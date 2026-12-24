@@ -304,6 +304,7 @@ impl<F: FnMut(Told)> Feed<F> {
 }
 
 #[cfg(all(test, unix))]
+#[allow(clippy::disallowed_methods, clippy::expect_used)] // tests wait and may panic
 mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixListener;

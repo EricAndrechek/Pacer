@@ -386,6 +386,7 @@ impl Changing {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods, clippy::expect_used)] // tests wait and may panic
 mod tests {
     use super::*;
 
