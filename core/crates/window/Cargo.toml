@@ -1,0 +1,82 @@
+[package]
+name = "pacer-window"
+description = "Pacer's tray icon and window on Linux and Windows, drawn with Slint from what the daemon answers."
+version = "0.1.0"
+edition = "2024"
+# Pacer's own sources here are MIT, as the rest of Pacer's are. The program as it is built links
+# Slint under the GPLv3, so as it is given out it is GPL-3.0 as a whole (COPYING), and nothing
+# else of Pacer links it (core/docs/window-design.md, "The licence split").
+license = "MIT"
+repository = "https://github.com/EricAndrechek/Pacer"
+publish = false
+
+[[bin]]
+name = "pacer-window"
+path = "src/main.rs"
+
+[dependencies]
+# The names of the API, and the moments and days in its answers. No other crate of Pacer's:
+# `cargo xtask check` holds it to these two (xtask/src/edges.rs).
+pacer-api = { path = "../api" }
+pacer-domain = { path = "../domain" }
+# Reading the answers, which are JSON.
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+# The offset of this computer's clock at a moment, for "resets Mon 3 PM": the standard library
+# has none. Only that; the words are ours.
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+# The window. Under its GPL-3.0 option. winit for Linux (X11 and Wayland) and Windows, the
+# software renderer, which needs no GPU and keeps the program at about 20 MiB, with paths for the
+# charts and the system's fonts, and AccessKit for screen readers.
+slint = { version = "1.19.1", default-features = false, features = [
+  "std",
+  "compat-1-2",
+  "backend-winit",
+  "renderer-software",
+  "software-renderer-path",
+  "software-renderer-systemfonts",
+  "accessibility",
+] }
+
+# The tray on Linux: a StatusNotifierItem over D-Bus, without GTK.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["blocking", "async-io", "ayatana"] }
+
+# The tray on Windows.
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.29.0", default-features = false }
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[dev-dependencies]
+# The pictures of the render test.
+png = "0.18.1"
+
+# The tray test is a StatusNotifierWatcher of its own and reads the menu back over dbusmenu.
+# ksni brings zbus already.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
+
+[lints]
+workspace = true
+
+# A workspace of its own, so that Slint is in no lock file, build or test of the engine's: the
+# engine's CI never builds it, and nothing there can link it by a feature or a mistake.
+[workspace]
+
+[workspace.lints.rust]
+# Not `forbid`, as the engine's: the code Slint generates allows itself what it needs. None of
+# this crate's own sources may.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+disallowed_methods = "warn" # core/clippy.toml: the clock is in src/clock.rs
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+# As the experiment measured it (research/linux-ui on exp/linux-ui), so the numbers compare.
+[profile.release]
+lto = "thin"
+strip = true
