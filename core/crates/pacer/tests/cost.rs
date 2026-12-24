@@ -940,9 +940,12 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
     (
         "/v1/limits",
+        // Worked out anew, which is what a first ask is when another route's answer (accounts
+        // and the snapshot ask the limits too) lapsed after its second: 409 statements and
+        // 18,600 steps on 2026-12-24, 160 and 1,730 when that one was still kept.
         Budget {
-            statements: 320,
-            steps: 5_500,
+            statements: 420,
+            steps: 19_500,
         },
         Budget {
             statements: 320,
@@ -962,30 +965,71 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
 ];
 
+/// How long an answer is reused for, where that is a time and not only "until something is
+/// written": the limits' window slides, so `AS_THEY_WERE_MS` in the daemon's `keep.rs` is
+/// all they are reused for, and so for the accounts and the snapshot, which both ask them
+/// (`answers/accounts.rs`, `answers.rs`). Usage is kept by what was written.
+fn reused_for(path: &str) -> Option<Duration> {
+    matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
+        .then(|| Duration::from_millis(1000))
+}
+
 #[test]
 fn what_an_answer_costs() {
     let mut engine = Engine::start(HEAVY);
     within("/: statements", engine.ask("/").statements, 0, String::new);
-    for (time, kept) in ["first", "again"].into_iter().zip([false, true]) {
-        for (path, first, again) in ASKED {
-            let budget = if kept { again } else { first };
-            let counts = engine.ask(path);
-            // Nothing counted: the threads that answer have another name now than `GUEST`.
-            assert!(kept || counts.statements > 0, "{path}: nothing counted");
-            let why = || counts.dearest(4);
-            within(
-                &format!("{path}, {time}: statements"),
-                counts.statements,
-                budget.statements,
-                why,
+    // Each route is asked again right after its own first ask, so that what is kept is asked
+    // within milliseconds and not after the other routes, which on a loaded runner took more
+    // than a second (2026-12-24, Core (macOS)). And where the gap was longer than the time an
+    // answer is reused for, the ask is judged as a first one, not failed on the reuse budget.
+    for (path, first, again) in ASKED {
+        let began = Instant::now();
+        let counts = engine.ask(path);
+        // Nothing counted: the threads that answer have another name now than `GUEST`.
+        assert!(counts.statements > 0, "{path}: nothing counted");
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, first: statements"),
+            counts.statements,
+            first.statements,
+            why,
+        );
+        within(
+            &format!("{path}, first: steps"),
+            counts.all.steps,
+            first.steps,
+            why,
+        );
+
+        let gap = began.elapsed();
+        let past = reused_for(path).is_some_and(|reused| gap >= reused);
+        let (budget, time) = if past {
+            println!(
+                "cost: {path}, again: past its reuse ({} ms), judged as a first ask",
+                gap.as_millis()
             );
-            within(
-                &format!("{path}, {time}: steps"),
-                counts.all.steps,
-                budget.steps,
-                why,
+            (first, "first")
+        } else {
+            println!(
+                "cost: {path}, again: {} ms after the first ask",
+                gap.as_millis()
             );
-        }
+            (again, "again")
+        };
+        let counts = engine.ask(path);
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, {time}: statements"),
+            counts.statements,
+            budget.statements,
+            why,
+        );
+        within(
+            &format!("{path}, {time}: steps"),
+            counts.all.steps,
+            budget.steps,
+            why,
+        );
     }
 }
 
