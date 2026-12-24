@@ -81,8 +81,8 @@ impl Believed {
 ///
 /// What has none is drawn again, from whenever, as by a session that nobody works in. It
 /// can only show that more is used than anyone knew: not when it is lower, and not when
-/// its session said the same before. Nor does it say when the limit was looked at, so a
-/// level that had a date keeps it.
+/// its session said the same before, of a window that is not long over. Nor does it say
+/// when the limit was looked at, so a level that had a date keeps it.
 pub fn believe<T: Ord>(told: impl IntoIterator<Item = Told<T>>, length_ms: i64) -> Vec<Reading> {
     let mut belief = Belief::default();
     let mut believed = vec![];
@@ -103,7 +103,7 @@ pub struct Belief<T> {
     levels: Vec<Reading>,
     /// Whether the last of them has a date.
     is_dated: bool,
-    /// What each said last.
+    /// What each said last. Of a window long over it is never read ([`is_long_over`]).
     last: BTreeMap<T, (f64, Option<UtcMs>)>,
     /// When those of windows long over were last left out of `last`.
     swept: i64,
@@ -184,7 +184,13 @@ impl<T: Ord> Belief<T> {
             let is_before = !same && reading.resets < cycle;
             let repeats = before.is_some_and(|(percent, then)| {
                 let cycle = match then {
-                    Some(then) => same_cycle(reading.resets, then, length_ms),
+                    // What it said of a window long over is no word on one with no time of
+                    // reset, which is of any cycle: it is what `sweep` forgets, and a belief
+                    // that did not forget it would believe otherwise.
+                    Some(then) => {
+                        !is_long_over(then, reading.at, length_ms)
+                            && same_cycle(reading.resets, then, length_ms)
+                    }
                     None => reading.resets.is_none(),
                 };
                 cycle && percent == reading.percent
@@ -239,18 +245,25 @@ impl<T: Ord> Belief<T> {
     }
 
     /// Leaves out what each said last of a window that ended at least as long ago as it is
-    /// long, once in that time: what one of them says again is of a window over, whatever it
-    /// said before.
+    /// long, once in that time: that is never read again ([`is_long_over`]).
     fn sweep(&mut self, at: UtcMs, length_ms: i64) {
         if at.0.saturating_sub(self.swept) < length_ms || !self.forgets() {
             return;
         }
         self.swept = at.0;
         let is_kept = |resets: &Option<UtcMs>| {
-            resets.is_none_or(|resets| resets.0.saturating_add(length_ms) > at.0)
+            resets.is_none_or(|resets| !is_long_over(resets, at, length_ms))
         };
         self.last.retain(|_, (_, resets)| is_kept(resets));
     }
+}
+
+/// Whether the window that resets at `resets` ended at least as long ago as it is long, at
+/// `at`. What a session said of it says nothing of now: what it says of that window again is
+/// of one that ended, and what it says with no time of reset is of whichever is open. A belief
+/// that never reads it can forget it once in a while and believe what it would have.
+fn is_long_over(resets: UtcMs, at: UtcMs, length_ms: i64) -> bool {
+    resets.0.saturating_add(length_ms) <= at.0
 }
 
 /// Whether `reading` is under the level of [`PAST_ANSWERS_MS`] before it, and under every level
@@ -283,6 +296,14 @@ mod tests {
     /// `(who, minute, percent, the minute it resets in)`. Who has no date ends in `?`, who
     /// asked in `!`.
     fn by(told: &[(&str, i64, f64, i64)]) -> Vec<(i64, f64)> {
+        let believed = believe(said(told), 5 * HOUR_MS).into_iter();
+        believed
+            .map(|reading| (reading.at.0 / MINUTE_MS, reading.percent))
+            .collect()
+    }
+
+    /// What [`by`] believes of.
+    fn said<'a>(told: &[(&'a str, i64, f64, i64)]) -> Vec<Told<&'a str>> {
         let told = told.iter().map(|(who, minute, percent, resets)| {
             let reading = Reading {
                 at: UtcMs(minute * MINUTE_MS),
@@ -299,10 +320,7 @@ mod tests {
                 by_at_most: if asked { 1.0 } else { 2.0 },
             }
         });
-        let believed = believe(told, 5 * HOUR_MS).into_iter();
-        believed
-            .map(|reading| (reading.at.0 / MINUTE_MS, reading.percent))
-            .collect()
+        told.collect()
     }
 
     #[test]
@@ -647,6 +665,33 @@ mod tests {
             ("c", 4, 50.0, 200),
         ]);
         assert_eq!(told.last(), Some(&(4, 56.0)));
+    }
+
+    /// What a session said of a window that has been over for as long as it lasts is no word on
+    /// what it says with no date and no time of reset, which is of any cycle: so a belief that
+    /// forgot it believes what one that keeps it does. The property below found it, about one
+    /// run in six.
+    #[test]
+    fn what_was_said_of_a_window_long_over_is_not_said_again() {
+        let told = said(&[
+            ("b", 0, 98.0, 300),
+            ("a", 605, 0.0, 0), // b's window ended as long ago as it lasts
+            ("b?", 610, 98.0, 0),
+        ]);
+        let (mut forgets, mut keeps) = (Belief::default(), Belief::keeping_all());
+        for one in told {
+            assert_eq!(forgets.hear(one, 5 * HOUR_MS), keeps.hear(one, 5 * HOUR_MS));
+        }
+        // More than was known, and as old as the level it raised.
+        let raised = Reading {
+            at: UtcMs(605 * MINUTE_MS),
+            percent: 98.0,
+            resets: None,
+        };
+        assert_eq!(keeps.level(), Some(raised));
+        // What it said of the window that is open is said again.
+        let open = by(&[("b", 0, 98.0, 300), ("a", 15, 0.0, 0), ("b?", 20, 98.0, 0)]);
+        assert_eq!(open, [(0, 98.0), (15, 0.0)]);
     }
 
     /// What a belief leaves out as it goes, the levels of long before and what each session

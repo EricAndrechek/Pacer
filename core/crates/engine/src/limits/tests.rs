@@ -352,8 +352,9 @@ fn a_limit_given_back_is_told_as_soon_as_a_poll_says_so() {
 
 /// Believed in parts, each from where the one before stopped, the readings of a limit give
 /// what all of them at once do: whoever said them, polls or sessions, a point or two apart,
-/// late, with no date, of the next window; and over more than twenty minutes, so that the
-/// levels long before and the last fall that was asked for count.
+/// late, with no date or no time of reset, of the window before or the next; over more than
+/// twenty minutes, so that the levels long before and the last fall that was asked for count;
+/// and over more than two windows, so that what each said of one long over is left out.
 #[test]
 fn a_limit_believed_on_from_before_is_believed_as_all_at_once() {
     // A small generator of its own: the same cases every time.
@@ -364,22 +365,37 @@ fn a_limit_believed_on_from_before_is_believed_as_all_at_once() {
         seed ^= seed << 17;
         seed % below
     };
-    for _ in 0..400 {
+    for case in 0..800 {
+        // Of the week over some hours, or of the (short) day over several of its windows.
+        let is_day = case % 2 == 1;
+        let (length, most) = if is_day {
+            (5 * HOUR, 50)
+        } else {
+            (7 * 24 * HOUR, 4)
+        };
         let count = 1 + next(60);
-        let mut ago = 120;
+        let mut ago = 120 + i64::try_from(most * 30).unwrap();
         let mut readings = vec![];
         for _ in 0..count {
-            ago -= i64::try_from(next(4)).unwrap();
+            ago -= i64::try_from(next(most)).unwrap();
             let percent = 40.0 + next(60) as f64;
             let session = ["s1", "s2", "s3"][usize::try_from(next(3)).unwrap()];
-            let mut reading = of("one", week(ago, percent, session));
-            match next(6) {
+            let window = if is_day { day } else { week };
+            let mut reading = of("one", window(ago, percent, session));
+            // The window open then: one resets every `length` from the time the first does.
+            let first = reading.resets.unwrap().0;
+            let open = first + ((reading.at.0 - first).div_euclid(length) + 1) * length;
+            reading.resets = Some(UtcMs(open));
+            match next(8) {
                 0 | 1 => {
                     reading.source = SourceId::new("usage-endpoint");
                     (reading.session, reading.low_by) = (None, None);
                 }
                 2 => reading.undated = true,
-                3 => reading.resets = Some(UtcMs(NOON + 218 * HOUR)),
+                3 => reading.resets = Some(UtcMs(open + length)),
+                4 => reading.resets = Some(UtcMs(open - length)),
+                5 => reading.resets = None,
+                6 => (reading.undated, reading.resets) = (true, None),
                 _ => {}
             }
             readings.push(reading);
