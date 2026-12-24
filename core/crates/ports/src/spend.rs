@@ -69,6 +69,11 @@ pub struct AtMidnight {
     pub range: Option<(f64, f64)>,
     /// The rule that said it, in a word of the implementation's (`past-moments`).
     pub rule: String,
+    /// How far its earlier forecasts near this hour were from where those days ended, as a
+    /// share of what they cost, on average: 0.12 for 12%. None until one of them is known.
+    pub typical_miss: Option<f64>,
+    /// How many earlier days it goes by.
+    pub days: u32,
 }
 
 /// Why nothing is said.
