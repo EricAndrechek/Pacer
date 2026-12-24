@@ -4,7 +4,10 @@
 //! Every five minutes, of each limit and source, the newest reading is taken as the last one,
 //! and it is pretended that nothing came after it for a while: the estimate then is scored
 //! against the first real reading of the same source and window that came at that age (within
-//! a fifth more and a minute), beside the reading itself. Rates, the record and the range use
+//! a fifth more and a minute), beside the reading itself. The estimate is of that reading's own
+//! moment, with what was spent by then: what the gate judges is the estimate of the moment it
+//! looks (`--spend-at age` takes what was spent by the age instead, and so reads low by what was
+//! spent while the reading was still to come). Rates, the record and the range use
 //! only what came before each moment. Only the last 30 days of each limit's own history are
 //! scored, and only moments when something was spent here since or the reading moved: when
 //! neither, both are right. The stand-down of an hour is left out, so that the table shows
@@ -22,7 +25,7 @@ use pacer_domain::gate::{self, names_match, reach_ms};
 use pacer_domain::{AccountId, LimitReading, LimitScope, UtcMs, Zone, same_cycle};
 use pacer_engine::Rules;
 use pacer_engine::limits::levels_after;
-use pacer_forecast::now::{self, Carry, Frozen, Meters, Reading, Rule, Share, Spent, Tuning};
+use pacer_forecast::now::{self, Basis, Frozen, Meters, Reading, Rule, Spent};
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{Deriver, StoreResult, Views};
 use pacer_store_sqlite::SqliteStore;
@@ -50,54 +53,35 @@ const PAGE: usize = 20_000;
 /// What the replay is asked to change from the product, to compare.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Switches {
-    pub tuning: Tuning,
     /// Every source's newest reading is scored, not only the one an estimate is built on.
     pub all_bases: bool,
-    /// What was spent is taken when the reading that scores it came, not at the age scored.
-    pub spend_at_reading: bool,
+    /// What was spent is taken at the age scored, not when the reading that scores it came.
+    pub spend_at_age: bool,
     /// Each account's limits apart, by a number.
     pub by_account: bool,
 }
 
 impl Switches {
-    /// `--carry`, `--share`, `--bases` or `--spend-at`, set to `value`.
+    /// `--bases` or `--spend-at`, set to `value`.
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         match (name, value) {
-            ("carry", "source") => self.tuning.carry = Carry::Source,
-            ("carry", "proto") => self.tuning.carry = Carry::Sequence,
-            ("carry", "0.9") => self.tuning.carry = Carry::Hour,
-            ("carry", "chain") => self.tuning.carry = Carry::Chain,
-            ("share", "fitted") => self.tuning.share = Share::Fitted,
-            ("share", "day") => self.tuning.share = Share::Day,
-            ("share", "both") => self.tuning.share = Share::Both,
             ("bases", "newest") => self.all_bases = false,
             ("bases", "all") => self.all_bases = true,
-            ("spend-at", "age") => self.spend_at_reading = false,
-            ("spend-at", "reading") => self.spend_at_reading = true,
-            _ => return Err(format!("--{name} {value} is not one of those its help names.")),
+            ("spend-at", "age") => self.spend_at_age = true,
+            ("spend-at", "reading") => self.spend_at_age = false,
+            _ => {
+                return Err(format!(
+                    "--{name} {value} is not one of those its help names."
+                ));
+            }
         }
         Ok(())
     }
 
     fn words(&self) -> String {
-        let carry = match self.tuning.carry {
-            Carry::Source => "source",
-            Carry::Sequence => "proto",
-            Carry::Hour => "0.9",
-            Carry::Chain => "chain",
-        };
-        let share = match self.tuning.share {
-            Share::Fitted => "fitted",
-            Share::Day => "day",
-            Share::Both => "both",
-        };
         let bases = if self.all_bases { "all" } else { "newest" };
-        let spend = if self.spend_at_reading {
-            "reading"
-        } else {
-            "age"
-        };
-        format!("--carry {carry} --share {share} --bases {bases} --spend-at {spend}")
+        let spend = if self.spend_at_age { "age" } else { "reading" };
+        format!("--bases {bases} --spend-at {spend}")
     }
 }
 
@@ -163,13 +147,24 @@ struct Score {
     signed: (f64, f64),
 }
 
+/// An estimate that stood, at most 15 minutes after its reading, as the gate's L5 would judge
+/// it.
+struct Gated {
+    /// In points an hour.
+    burn: f64,
+    /// How far the next reading was over the estimate, and over the reading.
+    over: f64,
+    over_reading: f64,
+    /// Whether it went by the account's own mature rates, which L5 pads no more for.
+    own: bool,
+}
+
 #[derive(Default)]
 struct Kind {
     by_age: [Score; 8],
-    /// Of estimates that stood, at most 15 minutes after their reading: the burn, and how far
-    /// the next reading was over the estimate and over the reading.
-    gate: Vec<(f64, f64, f64)>,
+    gate: Vec<Gated>,
     rules: BTreeMap<&'static str, usize>,
+    bases: BTreeMap<&'static str, usize>,
 }
 
 pub fn run(
@@ -182,7 +177,7 @@ pub fn run(
     let mut sources: Vec<String> = vec![];
     let mut groups: Vec<Group> = vec![];
     let mut reads: Vec<Read> = vec![];
-    let mut meters: Meters<usize> = Meters::tuned(switches.tuning);
+    let mut meters: Meters<usize> = Meters::default();
     let plans = plans(store)?;
     let models = store.limit_models()?.value;
     let mut numbers: HashMap<AccountId, usize> = HashMap::new();
@@ -337,7 +332,7 @@ pub fn run(
         }
         // A moment, once everything up to it is in.
         if event.is_none_or(|at| at > moment) {
-            if !switches.spend_at_reading {
+            if switches.spend_at_age {
                 settle(moment.0 + 1, &mut due, &mut waiting, &meters);
             }
             meters.advance(moment);
@@ -354,7 +349,7 @@ pub fn run(
             continue;
         }
         let Some(at) = event else { break };
-        if !switches.spend_at_reading {
+        if switches.spend_at_age {
             settle(at.0, &mut due, &mut waiting, &meters);
         }
         if read_at == Some(at) {
@@ -484,9 +479,10 @@ fn freeze(
             let Some(frozen) = meters.frozen(&place, name, &HOLDS) else {
                 continue;
             };
-            if let Some(rule) = frozen.rule() {
+            if let (Some(rule), Some(basis)) = (frozen.rule(), frozen.basis()) {
                 let kind = kinds.entry(group.name.clone()).or_default();
                 *kind.rules.entry(rule.word()).or_default() += 1;
+                *kind.bases.entry(basis.word()).or_default() += 1;
             }
             let frozen = Rc::new(frozen);
             for (age, minutes) in AGES_MIN.iter().enumerate() {
@@ -583,7 +579,12 @@ fn score(kind: &mut Kind, age: usize, pending: &Pending, next: f64) {
         }
     }
     if AGES_MIN[age] <= 15 && spent {
-        kind.gate.push((pending.burn, next - said, next - read));
+        kind.gate.push(Gated {
+            burn: pending.burn,
+            over: next - said,
+            over_reading: next - read,
+            own: frozen.basis() == Some(Basis::Own),
+        });
     }
 }
 
@@ -658,32 +659,53 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
     let _ = writeln!(
         out,
         "\nThe gate: how far the next reading was over the estimate, 95 times in 100, by the \
-         burn, at most 15 minutes after a reading.\n"
+         burn, at most 15 minutes after a reading; how often it was more than 1, 2 and 3 points \
+         over; and the same 95 of the estimates on the account's own mature rates alone, which \
+         L5 pads no more for.\n"
     );
     let _ = writeln!(
         out,
-        "| Limit | Burn | Moments | Estimate | Reading alone |\n| --- | --- | --- | --- | --- |"
+        "| Limit | Burn | Moments | Estimate | Reading alone | Over 1 | Over 2 | Over 3 | Own: \
+         moments | Own: estimate |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     );
+    let ninety_fifth = |mut over: Vec<f64>| {
+        over.sort_by(f64::total_cmp);
+        let n = over.len();
+        over.get((n * 95 / 100).min(n.max(1) - 1)).copied()
+    };
     for name in &names {
         let kind = &kinds[*name];
         let mut from = 0.0;
         for (to, band) in BANDS {
-            let mut over: Vec<(f64, f64)> = kind
+            let gated: Vec<&Gated> = kind
                 .gate
                 .iter()
-                .filter(|(burn, _, _)| *burn >= from && *burn < to)
-                .map(|(_, estimate, reading)| (*estimate, *reading))
+                .filter(|it| it.burn >= from && it.burn < to)
                 .collect();
             from = to;
-            if over.is_empty() {
+            let n = gated.len();
+            if n == 0 {
                 continue;
             }
-            let n = over.len();
-            over.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let estimate = over[(n * 95 / 100).min(n - 1)].0;
-            over.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let reading = over[(n * 95 / 100).min(n - 1)].1;
-            let _ = writeln!(out, "| {name} | {band} | {n} | {estimate} | {reading} |");
+            let estimate = ninety_fifth(gated.iter().map(|it| it.over).collect());
+            let reading = ninety_fifth(gated.iter().map(|it| it.over_reading).collect());
+            let share = |points: f64| {
+                let over = gated.iter().filter(|it| it.over > points).count();
+                format!("{:.1}%", 100.0 * over as f64 / n as f64)
+            };
+            let own: Vec<f64> = gated.iter().filter(|it| it.own).map(|it| it.over).collect();
+            let owned = own.len();
+            let point = |it: Option<f64>| it.map_or("–".to_owned(), |it| format!("{it}"));
+            let _ = writeln!(
+                out,
+                "| {name} | {band} | {n} | {} | {} | {} | {} | {} | {owned} | {} |",
+                point(estimate),
+                point(reading),
+                share(1.0),
+                share(2.0),
+                share(3.0),
+                point(ninety_fifth(own))
+            );
         }
     }
     let _ = writeln!(
@@ -729,7 +751,7 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
     }
     let _ = writeln!(
         out,
-        "\nThe rule each estimate went by, at each moment it stood:\n"
+        "\nThe rule each estimate went by, and whose rates, at each moment it stood:\n"
     );
     for name in &names {
         let rules = &kinds[*name].rules;
@@ -738,7 +760,17 @@ fn write(out: &mut String, kinds: &BTreeMap<String, Kind>) {
             .iter()
             .map(|(rule, n)| format!("{rule} {:.0}%", 100.0 * *n as f64 / all.max(1) as f64))
             .collect();
-        let _ = writeln!(out, "- {name}: {}", said.join(", "));
+        let bases = &kinds[*name].bases;
+        let based: Vec<String> = bases
+            .iter()
+            .map(|(basis, n)| format!("{basis} {:.0}%", 100.0 * *n as f64 / all.max(1) as f64))
+            .collect();
+        let _ = writeln!(
+            out,
+            "- {name}: {}; on {}",
+            said.join(", "),
+            based.join(", ")
+        );
     }
 }
 

@@ -343,11 +343,11 @@ fn the_carry_is_a_quarter_up_where_the_level_can_be() {
     let mut meters = one(None);
     steady(&mut meters, 0, 0, 30, 0.0);
     let carry = |meters: &Meters<u8>| {
-        let source = &meters.meters[&0].meter.sources[0];
-        let range = source.range[Rule::PerModel.at()];
+        let meter = &meters.meters[&0].meter;
+        let range = meter.range[Rule::PerModel.at()];
         (
             range,
-            source.recent.back().unwrap().carry[Rule::PerModel.at()],
+            meter.sources[0].recent.back().unwrap().carry[Rule::PerModel.at()],
         )
     };
     let at = 31 * HOUR_MS;
@@ -374,6 +374,32 @@ fn the_carry_is_a_quarter_up_where_the_level_can_be() {
     // A fall starts it again.
     meters.read(&0, &reading(at + 7 * MIN, 3.0, RESETS));
     assert_eq!(carry(&meters).0, (3.0, 4.0));
+}
+
+#[test]
+fn the_carry_goes_on_from_one_source_to_another() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let at = 31 * HOUR_MS;
+    meters.read(&0, &reading(at, 10.0, RESETS));
+    let rate = meters.meters[&0].meter.own.as_ref().unwrap().rates.models[0].1;
+    // Dollars that move the range on by 0.6 points: half of what they add.
+    meters.spend(&0, UtcMs(at + MIN), "claude-opus", &opus(1.2 / rate));
+    // The plugin reads next: the range the usage endpoint's reading began goes on in it.
+    let plugin = Reading {
+        source: "plugin",
+        ..reading(at + 2 * MIN, 10.0, RESETS)
+    };
+    meters.read(&0, &plugin);
+    let meter = &meters.meters[&0].meter;
+    let (from, to) = meter.range[Rule::PerModel.at()];
+    assert!((from - 10.6).abs() < 1e-6 && to == 11.0, "{from} {to}");
+    let seen = meter.sources[1].recent.back().unwrap();
+    assert!((seen.carry[Rule::PerModel.at()] - 0.7).abs() < 1e-6);
+    // And an estimate built on the plugin's reading carries it.
+    meters.spend(&0, UtcMs(at + 3 * MIN), "claude-opus", &opus(0.0001));
+    let live = meters.estimate(&0, UtcMs(at + 4 * MIN)).unwrap();
+    assert!(live.exact - 10.0 >= 0.7 - 1e-6, "{live:?}");
 }
 
 #[test]

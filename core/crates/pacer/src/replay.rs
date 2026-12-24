@@ -45,16 +45,11 @@ the store; it is only read.
   --live            the live estimate between readings instead: how far it and
                     the reading alone missed the next reading, by its age, on
                     the last 30 days of each limit
-  --carry RULE      with --live, the carry: source (a range for each source),
-                    proto (one range, again where the source changes), 0.9
-                    (built again over the last hour of every source) or chain
-                    (one range over every source, carried on)
-  --share SPAN      with --live, what local spend must explain: fitted (the
-                    fitted hours), day (the last day) or both
   --bases WHICH     with --live, newest (the reading an estimate is built on) or
                     all (every source's newest)
-  --spend-at WHEN   with --live, age (what was spent at the age scored) or
-                    reading (when the reading that scores it came)
+  --spend-at WHEN   with --live, reading (what was spent when the reading that
+                    scores it came, its own moment: the default) or age (at
+                    the age scored)
   --by-account      with --live, each account's limits apart, by number
 
 Moments before a limit was given back early, and those of windows nobody read
@@ -161,10 +156,13 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .map_err(misused)?)?)
             }
             Long("live") => asked.live = true,
-            Long(name @ ("carry" | "share" | "bases" | "spend-at")) => {
+            Long(name @ ("bases" | "spend-at")) => {
                 let name = name.to_owned();
                 let value = words.value().map_err(misused)?.string().map_err(misused)?;
-                asked.switches.set(&name, &value).map_err(Failure::misused)?;
+                asked
+                    .switches
+                    .set(&name, &value)
+                    .map_err(Failure::misused)?;
             }
             Long("by-account") => asked.switches.by_account = true,
             Long("split") => {
