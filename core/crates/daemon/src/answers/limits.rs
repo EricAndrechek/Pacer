@@ -11,6 +11,7 @@ use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
 use super::accounts::in_order;
+use super::live::Asking;
 use super::{Answers, Whose};
 
 const HOUR: i64 = 60 * 60;
@@ -38,16 +39,18 @@ impl Answers<'_> {
         let account = self.limited(whose)?;
         let now = self.keep.limits(self.store, self.now)?;
         let early = self.resets_early(&now)?;
-        Ok(self.limits_of(&now, account.as_ref(), &early))
+        let asking = self.asking(&now);
+        Ok(self.limits_of(&now, account.as_ref(), &early, asking.as_ref()))
     }
 
     /// Those of one account among `all`. `early` has when those that were reset early were
-    /// read low.
+    /// read low; `asking`, what their estimates are asked by.
     pub(super) fn limits_of(
         &self,
         all: &[LimitNow],
         account: Option<&AccountId>,
         early: &BTreeMap<LimitId, UtcMs>,
+        asking: Option<&Asking<'_>>,
     ) -> (Limits, DataSource) {
         let mut limits = Limits::default();
         let mut source = DataSource::default();
@@ -63,7 +66,7 @@ impl Answers<'_> {
         }
         source.trouble = self.online.trouble(account);
         let shown: Vec<&LimitNow> = now().collect();
-        let lives = self.lives(all, &shown);
+        let lives = self.lives(asking, &shown);
         for (limit, live) in shown.into_iter().zip(lives) {
             let mut window = self.window(limit);
             window.live = live.map(|live| super::live::told(live, self.now, self.lag));
@@ -146,8 +149,10 @@ impl Answers<'_> {
         let early = self.resets_early(&now)?;
         let known = self.keep.accounts(self.store, self.now)?;
         let accounts = in_order(&known, &(self.switcher)());
+        // Once for every account: the kinds are read from the store.
+        let asking = self.asking(&now);
         let of = |account: Option<&AccountId>| {
-            let (limits, source) = self.limits_of(&now, account, &early);
+            let (limits, source) = self.limits_of(&now, account, &early, asking.as_ref());
             LimitsOfOne {
                 account: account.map(|id| public_id(id).to_owned()),
                 limits,

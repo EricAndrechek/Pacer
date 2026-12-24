@@ -76,11 +76,12 @@ impl Answers<'_> {
         asked.sort();
         // No metric tells of a reset that came early.
         let early = BTreeMap::new();
+        let asking = self.asking(&limits);
         for (_, id) in &asked {
-            let (its, _) = self.limits_of(&limits, Some(id), &early);
+            let (its, _) = self.limits_of(&limits, Some(id), &early, asking.as_ref());
             add_limits(&mut metrics, &its, Some(pacer_api::public_id(id)), self.now);
         }
-        let (own, source) = self.limits_of(&limits, current, &early);
+        let (own, source) = self.limits_of(&limits, current, &early, asking.as_ref());
         if asked.is_empty() {
             add_limits(&mut metrics, &own, None, self.now);
         }

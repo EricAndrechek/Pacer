@@ -140,7 +140,8 @@ impl Answers<'_> {
             (ProviderId, String),
             BTreeMap<Option<AccountId>, BTreeSet<LimitId>>,
         > = BTreeMap::new();
-        let ever = self.store.latest_limits(None, self.now)?.value;
+        // As the limits were read: no store is asked again.
+        let ever = self.keep.newest(self.store, self.now)?;
         let shown = now.iter().map(|it| &it.reading);
         for reading in ever.iter().chain(shown) {
             // Nothing gives a pool back, so it has no reset to stand at.

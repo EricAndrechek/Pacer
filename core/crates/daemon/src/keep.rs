@@ -5,8 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use pacer_domain::{AccountLink, Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone};
-use pacer_engine::limits::{LimitNow, limits_now_with};
+use pacer_domain::{
+    AccountLink, Day, LimitId, LimitReading, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone,
+};
+use pacer_engine::limits::{LimitNow, limits_now_of};
 use pacer_engine::{KnownAccounts, KnownProjects, News, SessionNow, sessions_now};
 use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
@@ -143,7 +145,7 @@ struct Kept {
     hours: Option<Arc<Hours>>,
     cycles: Arc<Cycles>,
     /// And when they were looked at.
-    limits: Option<(UtcMs, Arc<Vec<LimitNow>>)>,
+    limits: Option<(UtcMs, Arc<Vec<LimitNow>>, Arc<Vec<LimitReading>>)>,
     /// Only where somebody asked for the widgets' file.
     past: Option<Arc<Past>>,
     filled: Filled,
@@ -365,16 +367,30 @@ impl Keep {
 
     /// All limits of everybody as they are now. Whoever acts on them looks for itself.
     pub fn limits(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitNow>>> {
+        Ok(self.limits_and_newest(store, now)?.0)
+    }
+
+    /// The newest reading of every limit there ever was, as [`Keep::limits`] read them.
+    pub fn newest(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitReading>>> {
+        Ok(self.limits_and_newest(store, now)?.1)
+    }
+
+    fn limits_and_newest(
+        &self,
+        store: &dyn Store,
+        now: UtcMs,
+    ) -> StoreResult<(Arc<Vec<LimitNow>>, Arc<Vec<LimitReading>>)> {
         let mut kept = self.current(store)?;
-        if let Some((at, limits)) = &kept.limits
+        if let Some((at, limits, newest)) = &kept.limits
             && (0..AS_THEY_WERE_MS).contains(&(now.0 - at.0))
         {
-            return Ok(Arc::clone(limits));
+            return Ok((Arc::clone(limits), Arc::clone(newest)));
         }
         let links = Self::links_in(&mut kept, store)?;
-        let limits = Arc::new(limits_now_with(store, &links, now)?);
-        kept.limits = Some((now, Arc::clone(&limits)));
-        Ok(limits)
+        let newest = Arc::new(store.latest_limits(None, now)?.value);
+        let limits = Arc::new(limits_now_of(store, &newest, &links, now)?);
+        kept.limits = Some((now, Arc::clone(&limits), Arc::clone(&newest)));
+        Ok((limits, newest))
     }
 
     /// What [`pacer_ports::Views::account_links`] says, which only a write changes.

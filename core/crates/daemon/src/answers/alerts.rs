@@ -45,7 +45,9 @@ impl Answers<'_> {
         let (estimates, downs) = match wants.estimates() {
             true => {
                 let shown: Vec<&LimitNow> = limits.values().copied().collect();
-                (self.lives(&every, &shown), self.lives_down(&every, &shown))
+                let asking = self.asking(&every);
+                let asking = asking.as_ref();
+                (self.lives(asking, &shown), self.lives_down(asking, &shown))
             }
             false => (vec![None; limits.len()], vec![false; limits.len()]),
         };

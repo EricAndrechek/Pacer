@@ -2,10 +2,12 @@
 //! what the forecasts say of it, for `/v1/limits`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use pacer_api::{Live, Moment};
 use pacer_domain::gate::Counts;
 use pacer_domain::{ProviderId, UtcMs};
+use pacer_engine::KnownAccounts;
 use pacer_engine::limits::LimitNow;
 use pacer_ports::{Forecasts, Kind, LiveAsk, LiveNow};
 
@@ -14,47 +16,74 @@ use super::Answers;
 /// While a change waits so long to be taken in, what was spent is not all in: no estimate.
 pub(super) const LAG_MOST_SECONDS: i64 = 60;
 
+/// What the estimates of an answer are asked by: every kind of limit and the accounts, read
+/// once for all the accounts that the answer shows.
+pub(super) struct Asking<'a> {
+    forecaster: &'a dyn Forecasts,
+    kinds: BTreeMap<(ProviderId, String), Kind>,
+    known: Arc<KnownAccounts>,
+}
+
 impl Answers<'_> {
-    /// Of each of `shown`, which are among `all`, its estimate: none where there is none.
-    pub(super) fn lives(&self, all: &[LimitNow], shown: &[&LimitNow]) -> Vec<Option<LiveNow>> {
+    /// What the estimates of limits among `all` are asked by: none where nobody estimates, or
+    /// while the requests are read late.
+    pub(super) fn asking(&self, all: &[LimitNow]) -> Option<Asking<'_>> {
+        let forecaster = self.keep.forecasts()?;
+        if self.lag.is_some_and(|lag| lag > LAG_MOST_SECONDS) {
+            return None;
+        }
+        Some(Asking {
+            forecaster,
+            kinds: self.kinds(all).ok()?,
+            known: self.keep.accounts(self.store, self.now).ok()?,
+        })
+    }
+
+    /// Of each of `shown`, its estimate: none where there is none.
+    pub(super) fn lives(
+        &self,
+        asking: Option<&Asking<'_>>,
+        shown: &[&LimitNow],
+    ) -> Vec<Option<LiveNow>> {
         let now = self.now;
         let ask = |forecaster: &dyn Forecasts, kind: &Kind, asks: &[LiveAsk]| {
             forecaster.live(kind, asks, now)
         };
-        self.asked_lives(all, shown, None, ask)
+        self.asked_lives(asking, shown, None, ask)
     }
 
     /// Of each of `shown`, whether its estimate stands down for a reason of its own
     /// ([`Forecasts::live_down`]): not while the requests are read late, nor where nothing is
     /// known of it yet.
-    pub(super) fn lives_down(&self, all: &[LimitNow], shown: &[&LimitNow]) -> Vec<bool> {
+    pub(super) fn lives_down(&self, asking: Option<&Asking<'_>>, shown: &[&LimitNow]) -> Vec<bool> {
         let now = self.now;
         let ask = |forecaster: &dyn Forecasts, kind: &Kind, asks: &[LiveAsk]| {
             forecaster.live_down(kind, asks, now)
         };
-        self.asked_lives(all, shown, false, ask)
+        self.asked_lives(asking, shown, false, ask)
     }
 
     /// What `ask` says of each of `shown`, asked of its kind at once: `none` where it cannot
     /// be asked.
     fn asked_lives<T: Clone>(
         &self,
-        all: &[LimitNow],
+        asking: Option<&Asking<'_>>,
         shown: &[&LimitNow],
         none: T,
         ask: impl Fn(&dyn Forecasts, &Kind, &[LiveAsk]) -> Vec<T>,
     ) -> Vec<T> {
         let mut lives = vec![none; shown.len()];
-        let Some(forecaster) = self.keep.forecasts() else {
-            return lives;
-        };
-        if shown.is_empty() || self.lag.is_some_and(|lag| lag > LAG_MOST_SECONDS) {
-            return lives;
-        }
-        let (Ok(kinds), Ok(known)) = (self.kinds(all), self.keep.accounts(self.store, self.now))
+        let Some(Asking {
+            forecaster,
+            kinds,
+            known,
+        }) = asking
         else {
             return lives;
         };
+        if shown.is_empty() {
+            return lives;
+        }
         // Of each kind once, for all of its accounts that are shown.
         let mut asked: BTreeMap<&(ProviderId, String), Vec<(usize, LiveAsk)>> = BTreeMap::new();
         for (row, limit) in shown.iter().enumerate() {
@@ -91,7 +120,7 @@ impl Answers<'_> {
         }
         for (key, rows) in asked {
             let (rows, asks): (Vec<usize>, Vec<LiveAsk>) = rows.into_iter().unzip();
-            let said = ask(forecaster, &kinds[key], &asks);
+            let said = ask(*forecaster, &kinds[key], &asks);
             for (row, live) in rows.into_iter().zip(said) {
                 lives[row] = live;
             }

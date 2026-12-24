@@ -109,6 +109,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
             Arc::clone(&told),
             Box::new(say),
         );
+        live.begin();
         let told = move || told();
         let spending = move |accounts: &[_]| foresight::spend(&*spent, accounts);
         let foresight = Foresight::new(Box::new(page), clock, Box::new(told), Box::new(say));

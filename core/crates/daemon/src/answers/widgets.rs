@@ -87,7 +87,7 @@ impl Answers<'_> {
         let mut now = self.by_day(midnight, Slot(i64::MAX), &projects)?;
         let limits = self.keep.limits(self.store, self.now)?;
         let shown: Vec<&LimitNow> = limits.iter().collect();
-        let lives = self.lives(&limits, &shown);
+        let lives = self.lives(self.asking(&limits).as_ref(), &shown);
         let lives: BTreeMap<LimitId, LiveNow> = limits
             .iter()
             .zip(lives)

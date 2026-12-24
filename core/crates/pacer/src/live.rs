@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -74,6 +75,8 @@ struct Asked {
 pub struct Live {
     shared: Arc<Shared>,
     work: Mutex<Work>,
+    /// An estimate was asked for: until then, nothing that is stored has the thread read.
+    asked: AtomicBool,
 }
 
 #[derive(Default)]
@@ -151,6 +154,7 @@ impl Live {
                 resting: RESTING,
             }),
             work: Mutex::default(),
+            asked: AtomicBool::new(false),
         }
     }
 
@@ -163,23 +167,34 @@ impl Live {
         self
     }
 
+    /// Starts the thread, which reads nothing until an estimate is asked for: it is one of the
+    /// daemon's own from its start, not something that the first answer to ask leaves behind.
+    pub fn begin(&self) {
+        let mut work = lock(&self.work);
+        self.start(&mut work);
+    }
+
+    fn start(&self, work: &mut Work) {
+        if !matches!(*work, Work::NotYet) {
+            return;
+        }
+        let (send, receive) = channel();
+        let shared = Arc::clone(&self.shared);
+        let thread = thread::Builder::new().name(LIVE.to_owned());
+        *work = match thread.spawn(move || work_out(&shared, &receive)) {
+            Ok(thread) => Work::At(send, thread),
+            Err(_) => {
+                (self.shared.say)("There are no live estimates, as a thread cannot be started.");
+                Work::Cannot
+            }
+        };
+    }
+
     /// Has the thread read again, starting it the first time.
     fn wake(&self) {
+        self.asked.store(true, Ordering::Relaxed);
         let mut work = lock(&self.work);
-        if matches!(*work, Work::NotYet) {
-            let (send, receive) = channel();
-            let shared = Arc::clone(&self.shared);
-            let thread = thread::Builder::new().name(LIVE.to_owned());
-            *work = match thread.spawn(move || work_out(&shared, &receive)) {
-                Ok(thread) => Work::At(send, thread),
-                Err(_) => {
-                    (self.shared.say)(
-                        "There are no live estimates, as a thread cannot be started.",
-                    );
-                    Work::Cannot
-                }
-            };
-        }
+        self.start(&mut work);
         if let Work::At(send, thread) = &*work
             && (thread.is_finished() || send.send(()).is_err())
         {
@@ -254,7 +269,7 @@ impl Live {
         state.late = Some(state.late.map_or(at.0, |late| late.min(at.0)));
         state.changed = true;
         drop(state);
-        self.wake_if_started();
+        self.wake_if_asked();
     }
 
     /// The kinds there are: what is kept of any other is let go.
@@ -268,7 +283,7 @@ impl Live {
             state.late = Some(i64::MIN);
             state.changed = true;
             drop(state);
-            self.wake_if_started();
+            self.wake_if_asked();
         }
     }
 
@@ -277,7 +292,7 @@ impl Live {
         state.said_again = readings.to_vec();
         state.changed = true;
         drop(state);
-        self.wake_if_started();
+        self.wake_if_asked();
     }
 
     /// What it holds, about: some kilobytes a limit.
@@ -289,8 +304,8 @@ impl Live {
             .map_or(0, |fresh| fresh.meters.keys().count() * 16 * 1024)
     }
 
-    fn wake_if_started(&self) {
-        if matches!(*lock(&self.work), Work::At(..)) {
+    fn wake_if_asked(&self) {
+        if self.asked.load(Ordering::Relaxed) && matches!(*lock(&self.work), Work::At(..)) {
             self.wake();
         }
     }
