@@ -2,6 +2,8 @@ import Foundation
 
 /// `/v1/store`: how large the store is, and how far Pacer is with what it reads into it.
 public struct Store: Decodable, Sendable, Equatable {
+    /// Pacer's data folder, where the store is. Nil of an engine older than it.
+    public let folder: String?
     /// On the disk, with what belongs to it.
     public let bytes: Int64
     /// What agents wrote themselves, which Pacer reads and never changes. Nil until all is read.
@@ -57,7 +59,7 @@ public struct Store: Decodable, Sendable, Equatable {
         }
     }
 
-    private enum CodingKeys: String, CodingKey { case bytes, transcripts, isRead, reading, imported = "import" }
+    private enum CodingKeys: String, CodingKey { case folder, bytes, transcripts, isRead, reading, imported = "import" }
 }
 
 /// `/v1/api-token`. No answer ever has the token itself.

@@ -86,7 +86,8 @@ import Testing
 
     @Test func eachQuestionAboutUse() async throws {
         let asked = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: Self.screens.appending(path: "questions.json")))
-        #expect(Set(asked.keys.filter { $0.hasPrefix("usage") }) == Set(Self.questions.keys))
+        // The forecasts are asked of in `whereTodayWillLikelyEnd`.
+        #expect(Set(asked.keys.filter { $0.hasPrefix("usage-of") }) == Set(Self.questions.keys))
         for (file, question) in Self.questions {
             let (client, daemon) = try client(of: Self.screens.appending(path: file))
             defer { daemon.stop() }
@@ -151,6 +152,24 @@ import Testing
         // Read at 30%, fallen to zero mid-cycle, and climbing again.
         #expect(answer.readings.map(\.usedPercent) == [30, 2, 1, 5.5])
         #expect(answer.windows.first?.lengthSeconds == 604_800)
+    }
+
+    /// Today's cost at midnight, said with its range and its record; and of an account whose days
+    /// are still being read, only why not.
+    @Test func whereTodayWillLikelyEnd() async throws {
+        let (asker, daemon) = try client(of: Self.screens.appending(path: "usage-forecast.json"))
+        defer { daemon.stop() }
+        let said = try await asker.usageForecast()
+        #expect(daemon.questions == ["/v1/usage/forecast"])
+        #expect(said.atMidnightUSD == 0.61 && said.lowUSD == 0.5 && said.highUSD == 0.88)
+        #expect(said.typicalMissPercent == 18.3 && said.days == 16)
+        #expect(said.endsAt == date("2026-10-16T00:00:00Z") && said.why == nil)
+        let (other, building) = try client(of: Self.screens.appending(path: "usage-forecast-of-an-account.json"))
+        defer { building.stop() }
+        let unsaid = try await other.usageForecast(account: "bbbb")
+        #expect(building.questions == ["/v1/usage/forecast?account=bbbb"])
+        #expect(unsaid.atMidnightUSD == nil && unsaid.typicalMissPercent == nil && unsaid.why == "building")
+        #expect(unsaid.costUSD == 0.034344)
     }
 
     @Test func idsAreQuoted() {

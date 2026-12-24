@@ -16,9 +16,12 @@ public struct UsageCompared: Decodable, Sendable, Equatable {
         public let ratio: Double
         /// How many days that usual one is of.
         public let days: Int
+        /// The share of those days that had cost less by this hour, from 0 to 1. Nil of an engine
+        /// older than it.
+        public let percentile: Double?
 
         private enum CodingKeys: String, CodingKey {
-            case date, costUSD = "costUsd", usualByNowUSD = "usualByNowUsd", ratio, days
+            case date, costUSD = "costUsd", usualByNowUSD = "usualByNowUsd", ratio, days, percentile
         }
     }
 

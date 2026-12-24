@@ -165,6 +165,54 @@ struct GetFiveHourResetIntent: AppIntent {
     }
 }
 
+// MARK: - Get projected today's cost
+
+struct GetProjectedTodayCostIntent: AppIntent {
+    static let title: LocalizedStringResource = "Get Projected Cost Today"
+    static let description = IntentDescription(
+        "Returns Pacer's projected end-of-day Claude Code spend in USD. Falls back to spend-so-far when there isn't enough history to project."
+    )
+    static let openAppWhenRun = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Double> {
+        let answer = try await counted { try await ShortcutAnswers.projectedToday(CoreFeed.shared.client) }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
+    }
+}
+
+// MARK: - Will I hit my limit?
+
+struct GetWillHitLimitIntent: AppIntent {
+    static let title: LocalizedStringResource = "Will I Hit My Limit"
+    static let description = IntentDescription(
+        "Returns true if Pacer projects you'll reach 100% of any of your rate-limit windows before it resets."
+    )
+    static let openAppWhenRun = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<Bool> {
+        let answer = try await counted { try await ShortcutAnswers.willHitLimit(CoreFeed.shared.client) }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
+    }
+}
+
+// MARK: - Get pace status
+
+struct GetPaceStatusIntent: AppIntent {
+    static let title: LocalizedStringResource = "Get Spending Pace"
+    static let description = IntentDescription(
+        "Returns how today's spend so far compares to your own norm: \"running hot\", \"about normal\", or \"quieter than usual\"."
+    )
+    static let openAppWhenRun = false
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog & ReturnsValue<String> {
+        let answer = try await counted { try await ShortcutAnswers.pace(CoreFeed.shared.client) }
+        return .result(value: answer.value, dialog: "\(answer.sentence)")
+    }
+}
+
 // MARK: - Full snapshot (JSON firehose)
 
 struct GetPacerSnapshotIntent: AppIntent {
@@ -208,9 +256,9 @@ struct RefreshScanIntent: AppIntent {
 /// appear in the picker (and Spotlight) without the user authoring a custom
 /// shortcut first. The `phrases` are the natural-language triggers; they
 /// expand `applicationName` into the actual app name at runtime. Apple
-/// surfaces a limited number of gallery entries, so a rarer one (today's
-/// tokens) is intentionally left off this list — it's still available as a
-/// Shortcuts action.
+/// takes at most ten, so rarer ones (today's tokens, the projected cost
+/// today) are left off this list, as in 0.9 — they're still available as
+/// Shortcuts actions.
 struct PacerAppShortcuts: AppShortcutsProvider {
     static let appShortcuts: [AppShortcut] = [
         AppShortcut(
@@ -264,6 +312,23 @@ struct PacerAppShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "5-hour reset",
             systemImageName: "clock.arrow.circlepath"
+        ),
+        AppShortcut(
+            intent: GetWillHitLimitIntent(),
+            phrases: [
+                "Will I hit my \(.applicationName) limit",
+                "Am I going to run out of \(.applicationName)"
+            ],
+            shortTitle: "Will I hit my limit",
+            systemImageName: "exclamationmark.triangle"
+        ),
+        AppShortcut(
+            intent: GetPaceStatusIntent(),
+            phrases: [
+                "What's my \(.applicationName) pace"
+            ],
+            shortTitle: "Spending pace",
+            systemImageName: "speedometer"
         ),
         AppShortcut(
             intent: GetPacerSnapshotIntent(),

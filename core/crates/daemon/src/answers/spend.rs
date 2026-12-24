@@ -1,4 +1,4 @@
-//! Where today's spend will likely stand at midnight. Nothing shows it yet.
+//! Where today's spend will likely stand at midnight. The Mac app's Today tile and menu show it.
 
 use pacer_api::{Moment, SCHEMA_VERSION, SpendForecast, cents, tenth, usd};
 use pacer_domain::{Day, NanoUsd};

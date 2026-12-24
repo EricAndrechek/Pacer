@@ -22,9 +22,10 @@ import Testing
         #","yesterday":{"date":"2026-10-14","costUsd":2701.3,"rank":\#(rank),"of":\#(of)}"#
     }
 
-    private static func today(_ ratio: Double, cost: Double = 489.1) -> String {
-        """
-        ,"today":{"date":"2026-10-15","costUsd":\(cost),"usualByNowUsd":305.2,"ratio":\(ratio),"days":12}
+    private static func today(_ ratio: Double, cost: Double = 489.1, percentile: Double? = nil) -> String {
+        let place = percentile.map { #","percentile":\#($0)"# } ?? ""
+        return """
+        ,"today":{"date":"2026-10-15","costUsd":\(cost),"usualByNowUsd":305.2,"ratio":\(ratio),"days":12\(place)}
         """
     }
 
@@ -94,6 +95,31 @@ import Testing
         #expect(try await texts(read: 50_000, written: 49_000) == [])
     }
 
+    /// 0.9's two top steps of the ladder, where the Today tile also has today above the usual.
+    @Test func aHeavyDayIsSaidFromTheEightyFifthPlaceOn() async throws {
+        func said(_ percentile: Double?, ratio: Double = 1.6) async throws -> Remark? {
+            try await remarks(compared: Self.compared(Self.today(ratio, percentile: percentile))).value.remarks.first
+        }
+        let day = Self.now.formatted(Date.FormatStyle(timeZone: Say.calendar.timeZone).weekday(.wide))
+        let heaviest = try #require(await said(0.9583))
+        #expect(heaviest.text == "Heaviest pace in weeks")
+        #expect(heaviest.symbol == "speedometer" && heaviest.tint == .orange)
+        #expect(heaviest.help == "Today's spend so far sits at the 96th percentile of your \(day)s by this hour.")
+        #expect(try await said(0.95)?.text == "Heaviest pace in weeks")
+        #expect(try await said(0.9167)?.text == "Heavier day than usual")
+        #expect(try await said(0.9167)?.help.contains("92nd percentile") == true)
+        #expect(try await said(0.85)?.text == "Heavier day than usual")
+        #expect(try await said(0.8499) == nil)
+        // Beside "on your usual Thursday pace" it would be two answers.
+        #expect(try await said(0.99, ratio: 1.29) == nil)
+        // An engine older than the percentile.
+        #expect(try await said(nil) == nil)
+        // After yesterday, before the models.
+        let rows = [Say.row("\(Self.before),\(Self.sonnet)", cost: 1), Say.row("\(Self.today),\(Self.opus)", cost: 7)]
+        let all = try await remarks(rows, compared: Self.compared(Self.yesterday(1, of: 20) + Self.today(2, percentile: 0.97)))
+        #expect(all.value.remarks.map(\.text) == ["Yesterday: 1st-highest in 3w", "Heaviest pace in weeks", "Mostly premium models"])
+    }
+
     @Test func anOlderEngineLeavesOnlyYesterdayAway() async throws {
         let rows = [Say.row("\(Self.today),\(Self.opus)", cost: 7), Say.row("\(Self.before),\(Self.sonnet)", cost: 1)]
         #expect(try await remarks(rows, compared: nil).value.remarks.map(\.text) == ["Mostly premium models"])
@@ -121,6 +147,12 @@ import Testing
         // Of a day that just began, a small part says nothing.
         #expect(try await said(0.2, cost: 0.9) == "equal on your usual \(day) pace")
         #expect(try await said(0) == nil)
+        // Where nothing was spent yet, the ladder says it, as 0.9 did.
+        let quiet = try await pace(Self.today(0, cost: 0, percentile: 0))
+        #expect(quiet.map { "\($0.symbol) \($0.text)" } == "waveform.path.ecg a quiet \(day) so far")
+        #expect(quiet?.help == "Today's spend so far sits at the 0th percentile of your \(day)s by this hour.")
+        // A ratio says it first.
+        #expect(try await pace(Self.today(1.6, percentile: 0.97))?.text == "1.6× usual \(day) spend")
         #expect(try await pace(Self.today(3))?.tint == .red)
         #expect(try await pace(Self.today(1.3))?.tint == .orange)
     }

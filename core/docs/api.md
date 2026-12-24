@@ -439,7 +439,8 @@ to say it.
 Where today's spend will likely stand at midnight, in dollars, from one's own earlier days. Without
 `account` it is of all of them. It is said only where, near this hour on earlier days, it missed
 at least a fifth less than the simple rule did, today's spend so far carried on at the same pace to
-midnight; elsewhere `why` says why not, and there is nothing to show. Nothing shows it yet.
+midnight; elsewhere `why` says why not, and there is nothing to show. The Mac app shows it as
+"≈$700 by tonight" under its Today tile and in its menu.
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,

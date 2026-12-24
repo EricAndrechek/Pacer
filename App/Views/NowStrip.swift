@@ -138,11 +138,14 @@ private struct TodayTile: View {
     @State private var pace = Answer<TodaysPace>()
     /// Asked apart too: it changes with a reading of the limits, and not with each request.
     @State private var over = Answer<Overage>()
+    /// Where today will likely end, where the engine says it.
+    @State private var ahead = Answer<TodaysForecast>()
 
     var body: some View {
         let shown = today.value
         let remark = pace.isOfAnother ? nil : pace.value?.remark
         let overUSD = over.isOfAnother ? nil : over.value?.usd
+        let byTonight = ahead.isOfAnother ? nil : shown.flatMap { ByTonight(ahead.value?.forecast, spent: $0.used.costUSD) }
         StripTile(label: "Today", onTap: onToday, tapHelp: "Open today's breakdown") {
             if let shown {
                 VStack(alignment: .leading, spacing: 8) {
@@ -176,17 +179,27 @@ private struct TodayTile: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    if let byTonight {
+                        SpendProgressBar(spent: shown.used.costUSD, projected: byTonight.projectedUSD,
+                                         projectedLabel: byTonight.label, help: byTonight.help)
+                    }
                     if let budget = shown.budgetUSD { BudgetBar(spent: shown.used.costUSD, budget: budget) }
                 }
             }
         }
-        // Only this answer changes its height: the row of chips is always as high as one.
-        .holdsHeight("today-tile", while: shown == nil)
+        // These answers change its height, the row of chips being always as high as one: the bar
+        // comes with the forecast. Until the first of each is there, the tile keeps the height of
+        // the last time.
+        .holdsHeight("today-tile", while: shown == nil || (ahead.value == nil && ahead.refusal == nil))
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
         // The budget is a setting.
         .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
         .reads($pace, on: [.usage], for: account, atMostEvery: .seconds(30)) { try await TodaysPace($0, account: $1) }
+        // The engine works it out again as the day's use changes, and says so.
+        .reads($ahead, on: [.usage], for: account, atMostEvery: .seconds(30)) {
+            try await TodaysForecast($0, account: $1)
+        }
         // Of the one signed in where all are shown: a switch of the login is `accounts`.
         .reads($over, on: [.limits, .accounts], for: account, atMostEvery: .seconds(10)) {
             try await Overage($0, account: $1)

@@ -144,6 +144,13 @@ claim was right at least two times in three, always as "may", and without a cloc
   names: "· ≈67% by then", or in red "· 5-hour may hit limit in 45 min" (`MenuBlock.ahead`). A
   limit not read any more, or full already, has none; a forecast of a full limit that the daemon
   does not back as a claim is shown nowhere.
+- **Today's cost by midnight** (`/v1/usage/forecast`): 0.9's bar under the Today tile's number,
+  filled from spent to "≈$700 by tonight" at two figures, and the menu's Outlook row saying the
+  same; the exact point, the calibrated range ("at least $610 · could reach $910 on a heavy day")
+  and the record ("projections at this hour have landed within ~12% for you") in the tooltip
+  (`ByTonight`). Not 0.9's "$X spent" beside it: the tile's number says that. Where the daemon says
+  nothing, nothing is shown, as in 0.9; the menu's row then says where today stands among one's
+  days, or "—" (`TodaysOutlook`).
 - **Every way of saying it** (`/v1/limits/forecast/compare`): 0.9's chart icon, shown on hover in
   each limit's header beside the share button, opens 0.9's "Compare models" sheet, also where the
   forecast is withheld (the sheet says why); so does a click on the forecast chip

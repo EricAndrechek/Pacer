@@ -11,6 +11,8 @@ import Testing
         "GetTodayCostIntent": "Double", "GetWeekCostIntent": "Double", "GetMonthCostIntent": "Double",
         "GetTodayTokensIntent": "Int", "GetFiveHourResetIntent": "Date",
         "GetPacerSnapshotIntent": "String", "RefreshScanIntent": "",
+        // Pacer 0.9's, back: shortcuts made with it know them by these names.
+        "GetProjectedTodayCostIntent": "Double", "GetWillHitLimitIntent": "Bool", "GetPaceStatusIntent": "String",
     ]
 
     @Test func everyActionIsThereWithTheValueItGave() throws {

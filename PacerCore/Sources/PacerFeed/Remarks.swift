@@ -27,8 +27,23 @@ public struct DashboardRemarks: Equatable, Sendable {
         let week = try await daemon.usage(UsageQuestion(
             from: .day(first), grain: .day, by: [.model], only: .ofAccount(account))).rows
         let today = week.filter { $0.date == DayKey.of(now, in: calendar) }
-        let yesterday = try await daemon.compared(account: account)?.yesterday
-        remarks = [yesterday.flatMap(Self.rank), Self.premium(today, week: week), Self.cache(today)].compactMap(\.self)
+        let compared = try await daemon.compared(account: account)
+        remarks = [
+            compared?.yesterday.flatMap(Self.rank),
+            compared?.today.flatMap { Self.pace($0, day: PaceLadder.day(now, calendar)) },
+            Self.premium(today, week: week), Self.cache(today),
+        ].compactMap(\.self)
+    }
+
+    /// Today, from the top two steps of 0.9's ladder: among the heaviest of one's days so far. And
+    /// above the usual by the Today tile's measure too, which would otherwise say "on your usual
+    /// pace" beside it of a week whose days were all alike.
+    static func pace(_ today: UsageCompared.Today, day: String) -> Remark? {
+        guard let percentile = today.percentile, PaceLadder.step(percentile) >= 3, today.ratio >= 1.3
+        else { return nil }
+        return Remark(
+            text: percentile >= 0.95 ? "Heaviest pace in weeks" : "Heavier day than usual",
+            symbol: "speedometer", tint: .orange, help: PaceLadder.help(percentile, day: day))
     }
 
     /// Yesterday, when it was among the three that cost most or in the top tenth.
@@ -42,7 +57,7 @@ public struct DashboardRemarks: Equatable, Sendable {
             help: "\(pacerCostExact(yesterday.costUSD)) — higher than \(of - rank) of your \(of) tracked days.")
     }
 
-    private static func ordinal(_ number: Int) -> String {
+    static func ordinal(_ number: Int) -> String {
         let format = NumberFormatter()
         // As the words around it.
         format.locale = Locale(identifier: "en_US")
@@ -87,12 +102,19 @@ public struct TodaysPace: Equatable, Sendable {
 
     public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now,
                 calendar: Calendar = .current) async throws {
-        let day = now.formatted(Date.FormatStyle(timeZone: calendar.timeZone).weekday(.wide))
+        let day = PaceLadder.day(now, calendar)
         remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, on: day) }
     }
 
+    /// Beside the usual spend by now, as 0.9 put it first; where nothing was spent yet, where
+    /// today stands on 0.9's ladder.
     private static func remark(_ today: UsageCompared.Today, on day: String) -> Remark? {
-        guard today.ratio > 0 else { return nil }
+        guard today.ratio > 0 else {
+            guard let percentile = today.percentile else { return nil }
+            return Remark(
+                text: PaceLadder.words(step: PaceLadder.step(percentile), day: day), symbol: "waveform.path.ecg",
+                tint: .secondary, help: PaceLadder.help(percentile, day: day))
+        }
         let isLess = today.ratio <= 0.7 && today.costUSD > 1
         guard today.ratio >= 1.3 || isLess else {
             return Remark(
@@ -104,16 +126,5 @@ public struct TodaysPace: Equatable, Sendable {
             text: "\(times) usual \(day) spend", symbol: isLess ? "arrow.down.right" : "arrow.up.right",
             tint: isLess ? .green : today.ratio >= 3 ? .red : .orange,
             help: "Dollars spent so far today vs the median spent by this hour on your \(day)s")
-    }
-}
-
-private extension PacerClient {
-    /// Nil from an engine that does not know the question yet, which is no trouble of what asks it.
-    func compared(account: String?) async throws -> UsageCompared? {
-        do {
-            return try await usageCompared(account: account)
-        } catch PacerClientError.notFound {
-            return nil
-        }
     }
 }
