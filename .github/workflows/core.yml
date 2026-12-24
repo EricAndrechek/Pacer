@@ -70,27 +70,49 @@ jobs:
       # Timestral 5M (21 MB of Mistral AI's weights, never in the repository) for the tests that
       # hold its port to PyTorch's numbers, at the revision crates/forecast-nets/src/pins.rs pins;
       # the tests check every file against the pins. Kept between runs. When Hugging Face cannot
-      # be reached, those tests say they were skipped.
+      # be reached, those tests FAIL: with the folder named they never skip.
       - name: Where the network weights go
         run: echo "PACER_TIMESTRAL_5M=$HOME/.cache/pacer-weights/Timestral-5M@bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f" >>"$GITHUB_ENV"
 
       - name: Network weights
         id: weights
-        uses: actions/cache@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pacer-weights
-          key: weights-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
+          key: weights-checked-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
 
+      # Each file comes to a temporary name, is checked against the pins of src/pins.rs, and is
+      # only then put in place: a half-fetched or wrong file is never cached or tested. A failed
+      # fetch leaves the folder empty and the tests FAIL (PACER_TIMESTRAL_5M is set), they do not
+      # skip.
       - name: Fetch the network weights
+        id: fetch
         if: steps.weights.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
-          mkdir -p "$PACER_TIMESTRAL_5M"
+          set -euo pipefail
+          tmp="$(mktemp -d)"
           for file in config.json model.safetensors LICENSE; do
-            curl -fsSL --retry 3 -o "$PACER_TIMESTRAL_5M/$file" \
-              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file" \
-              || { rm -rf "$PACER_TIMESTRAL_5M"; exit 1; }
+            curl -fsSL --retry 3 -o "$tmp/$file" \
+              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file"
           done
+          printf '%s  %s\n' \
+            b5f27f61513f8fd1a3aa996f3720d3679cb40bce5bcb08eb3dc320ce726e7c2f config.json \
+            7ace108c4987e7f2a99a75a445240019d1d31c2117139d1bd05ffdfd25aca738 model.safetensors \
+            648194727930df730890e9f9affdbcc5c930d406d6829559b25ca3d5a973fc8c LICENSE \
+            >"$tmp/pins"
+          (cd "$tmp" && sha256sum -c pins)
+          test -s "$tmp/model.safetensors"
+          mkdir -p "$PACER_TIMESTRAL_5M"
+          mv "$tmp/config.json" "$tmp/model.safetensors" "$tmp/LICENSE" "$PACER_TIMESTRAL_5M/"
+          echo "fetched=true" >>"$GITHUB_OUTPUT"
+
+      - name: Keep the network weights
+        if: steps.fetch.outputs.fetched == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/pacer-weights
+          key: weights-checked-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
 
       - name: Tests
         run: cargo test --workspace --all-features --locked
@@ -141,21 +163,43 @@ jobs:
 
       - name: Network weights
         id: weights
-        uses: actions/cache@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pacer-weights
-          key: weights-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
+          key: weights-checked-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
 
+      # Each file comes to a temporary name, is checked against the pins of src/pins.rs, and is
+      # only then put in place: a half-fetched or wrong file is never cached or tested. A failed
+      # fetch leaves the folder empty and the tests FAIL (PACER_TIMESTRAL_5M is set), they do not
+      # skip.
       - name: Fetch the network weights
+        id: fetch
         if: steps.weights.outputs.cache-hit != 'true'
         continue-on-error: true
         run: |
-          mkdir -p "$PACER_TIMESTRAL_5M"
+          set -euo pipefail
+          tmp="$(mktemp -d)"
           for file in config.json model.safetensors LICENSE; do
-            curl -fsSL --retry 3 -o "$PACER_TIMESTRAL_5M/$file" \
-              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file" \
-              || { rm -rf "$PACER_TIMESTRAL_5M"; exit 1; }
+            curl -fsSL --retry 3 -o "$tmp/$file" \
+              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file"
           done
+          printf '%s  %s\n' \
+            b5f27f61513f8fd1a3aa996f3720d3679cb40bce5bcb08eb3dc320ce726e7c2f config.json \
+            7ace108c4987e7f2a99a75a445240019d1d31c2117139d1bd05ffdfd25aca738 model.safetensors \
+            648194727930df730890e9f9affdbcc5c930d406d6829559b25ca3d5a973fc8c LICENSE \
+            >"$tmp/pins"
+          (cd "$tmp" && shasum -a 256 -c pins)
+          test -s "$tmp/model.safetensors"
+          mkdir -p "$PACER_TIMESTRAL_5M"
+          mv "$tmp/config.json" "$tmp/model.safetensors" "$tmp/LICENSE" "$PACER_TIMESTRAL_5M/"
+          echo "fetched=true" >>"$GITHUB_OUTPUT"
+
+      - name: Keep the network weights
+        if: steps.fetch.outputs.fetched == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/pacer-weights
+          key: weights-checked-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
 
       # As it is in the app: without the updater, which Linux tests.
       - name: Tests
