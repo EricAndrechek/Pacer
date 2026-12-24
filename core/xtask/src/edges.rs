@@ -55,6 +55,11 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-alerts", PLAIN)
     },
     krate("pacer-forecast", PLAIN),
+    // Pretrained networks, from the bytes of their weights: no file, no thread, no `unsafe`.
+    Crate {
+        outside: Some(&["serde", "serde_json", "bytemuck", "sha2"]),
+        ..krate("pacer-forecast-nets", &["pacer-domain"])
+    },
     // Every server is asked through it, so that there is one TLS stack to look at.
     krate("pacer-online", PLAIN),
     krate(
@@ -127,6 +132,11 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("ureq", "pacer-online"),
     ("rustls", "pacer-online"),
     ("rustls-native-certs", "pacer-online"),
+    // A network's numbers, read from its weights where they lie, and multiplied.
+    ("bytemuck", "pacer-forecast-nets"),
+    ("safetensors", "pacer-forecast-nets"),
+    ("matrixmultiply", "pacer-forecast-nets"),
+    ("gemm", "pacer-forecast-nets"),
 ];
 
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
@@ -229,6 +239,7 @@ mod tests {
         assert!(problems("pacer-store-sqlite", "rusqlite").is_empty());
         assert!(problems("pacer-import-mac", "rusqlite").is_empty());
         assert!(problems("pacer", "pacer-store-sqlite").is_empty());
+        assert!(problems("pacer-forecast-nets", "bytemuck").is_empty());
         for (name, dependency) in [
             ("pacer-engine", "pacer-store-sqlite"),
             ("pacer-engine", "rusqlite"),
@@ -237,6 +248,10 @@ mod tests {
             ("pacer-domain", "pacer-ports"),
             ("pacer-statusline", "serde"),
             ("pacer-something-new", "serde"),
+            ("pacer-engine", "bytemuck"),
+            ("pacer-forecast", "matrixmultiply"),
+            ("pacer-forecast-nets", "pacer-ports"),
+            ("pacer-forecast-nets", "rayon"),
         ] {
             assert_eq!(
                 problems(name, dependency).len(),
