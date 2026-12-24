@@ -393,7 +393,7 @@ pub(crate) fn grid(nth: usize) -> f64 {
 }
 
 /// Where the middle of the weight is.
-fn middle(values: &mut [(f64, f64)]) -> Option<f64> {
+pub(crate) fn middle(values: &mut [(f64, f64)]) -> Option<f64> {
     values.sort_by(|a, b| a.0.total_cmp(&b.0));
     let total: f64 = values.iter().map(|(_, weight)| weight).sum();
     if total.is_nan() || total <= 0.0 {
@@ -587,7 +587,7 @@ fn ranges(
 }
 
 /// The narrowest span of `misses` that holds `share` of their weight.
-fn narrowest(misses: &mut [(f64, f64)], share: f64) -> Option<(f64, f64)> {
+pub(crate) fn narrowest(misses: &mut [(f64, f64)], share: f64) -> Option<(f64, f64)> {
     misses.sort_by(|a, b| a.0.total_cmp(&b.0));
     let total: f64 = misses.iter().map(|(_, weight)| weight).sum();
     if total.is_nan() || total <= 0.0 {

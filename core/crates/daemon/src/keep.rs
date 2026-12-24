@@ -2,12 +2,13 @@
 //! whole history is behind some of it, and a stream is told after every few lines.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use pacer_domain::{AccountLink, Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs};
+use pacer_domain::{AccountLink, Day, LimitId, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone};
 use pacer_engine::limits::{LimitNow, limits_now_with};
 use pacer_engine::{KnownAccounts, KnownProjects, News, SessionNow, sessions_now};
-use pacer_ports::{Forecasts, Revision, Store, StoreResult, Topic};
+use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
 
@@ -77,6 +78,23 @@ const AS_THEY_WERE_MS: i64 = 1000;
 /// reading can wait for its session to say it.
 pub const LATE_MS: i64 = 60 * 60 * 1000;
 
+/// When today began, and yesterday: what is used is of one day or another by these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Midnights {
+    pub today: UtcMs,
+    pub yesterday: UtcMs,
+}
+
+impl Midnights {
+    pub fn of(zone: &Zone, now: UtcMs) -> Self {
+        let today = zone.day_of(now);
+        Self {
+            today: zone.slots_of(today).from.start(),
+            yesterday: zone.slots_of(Day(today.0 - 1)).from.start(),
+        }
+    }
+}
+
 /// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
 /// a few `most`.
 const MOST_SESSIONS_KEPT: usize = 8;
@@ -84,18 +102,41 @@ const MOST_SESSIONS_KEPT: usize = 8;
 #[derive(Default)]
 pub struct Keep {
     kept: Mutex<Kept>,
+    /// The daemon writes and has not told what yet ([`Keep::writes`]).
+    writing: AtomicBool,
     /// Keeps what its forecasts go by itself, for as long as that holds. Where nobody gave one,
     /// nothing is forecast.
     forecasts: OnceLock<Box<dyn Forecasts>>,
+    /// The same of today's spend.
+    spend: OnceLock<Box<dyn SpendForecasts>>,
+}
+
+/// Held while the daemon writes, until it has told what it wrote: from [`Keep::writes`].
+pub struct Writing<'a>(&'a AtomicBool);
+
+impl Drop for Writing<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 #[derive(Default)]
 struct Kept {
     /// The store that all of this is of.
     revision: Revision,
+    /// Where the last news ended, or the store was when nobody had heard what changed it:
+    /// where the next news begins, unless another process wrote in between.
+    heard: Revision,
     /// Where the limits, or whose they are, last changed, as far as is known: else the
     /// revision this is of.
     limits_from: Revision,
+    /// Where what was used before today, or whose it was, last changed, as far as is known:
+    /// what a forecast of today's spend has to have read. And before yesterday: what it can
+    /// keep of what it read.
+    days_from: DaysFrom,
+    /// The midnight that `days_from` is of, today's: at the next, what was before today is
+    /// before yesterday.
+    days_of: Option<UtcMs>,
     accounts: Option<Arc<KnownAccounts>>,
     projects: Option<Arc<KnownProjects>>,
     before: Option<Arc<Before>>,
@@ -121,6 +162,29 @@ struct SessionsSince {
     found: Arc<Vec<SessionNow>>,
 }
 
+impl Kept {
+    /// Of the day that began at `midnights.today`. Nothing was heard of what was used since
+    /// the last midnight but that it changed: before today it is all new. What was before
+    /// today is before yesterday now.
+    fn roll(&mut self, midnights: Midnights) {
+        // Never back: an answer whose time was just before midnight can ask after the news
+        // that rolled, and a clock can be set back a little.
+        if self.days_of.is_some_and(|of| of >= midnights.today) {
+            return;
+        }
+        let before_yesterday = match self.days_of == Some(midnights.yesterday) {
+            true => self.days_from.before_today,
+            // Days were missed, or the zone changed.
+            false => self.revision,
+        };
+        self.days_from = DaysFrom {
+            before_today: self.revision,
+            before_yesterday,
+        };
+        self.days_of = Some(midnights.today);
+    }
+}
+
 impl Keep {
     fn lock(&self) -> MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(PoisonError::into_inner)
@@ -135,6 +199,32 @@ impl Keep {
         self.forecasts.get().map(AsRef::as_ref)
     }
 
+    /// Who forecasts today's spend, from now on. Said once, before anybody asks.
+    pub fn forecast_spend_with(&self, forecasts: Box<dyn SpendForecasts>) {
+        let _ = self.spend.set(forecasts);
+    }
+
+    pub fn spend_forecasts(&self) -> Option<&dyn SpendForecasts> {
+        self.spend.get().map(AsRef::as_ref)
+    }
+
+    /// The daemon writes, until what this returns is dropped, after it told what it wrote.
+    /// Each batch is a commit of its own, so the store moves on before the news comes; asked
+    /// meanwhile, that is no other process's write. Only one thread writes.
+    pub fn writes(&self) -> Writing<'_> {
+        self.writing.store(true, Ordering::Release);
+        Writing(&self.writing)
+    }
+
+    /// The revisions at which what was used before today, and before yesterday, or whose it
+    /// was, last changed, as far as anyone can tell: what a forecast of today's spend has to
+    /// have read.
+    pub fn days_from(&self, store: &dyn Store, midnights: Midnights) -> StoreResult<DaysFrom> {
+        let mut kept = self.current(store)?;
+        kept.roll(midnights);
+        Ok(kept.days_from)
+    }
+
     /// The revision at which the limits, or whose they are, last changed, as far as anyone can
     /// tell: what a forecast has to have read.
     pub fn limits_from(&self, store: &dyn Store) -> StoreResult<Revision> {
@@ -142,14 +232,17 @@ impl Keep {
     }
 
     /// Drops what `news` makes wrong, and everything when another process wrote too.
-    /// Says whether one did. `midnight` is when today began.
-    pub fn hear(&self, news: &News, midnight: UtcMs) -> bool {
+    /// Says whether one did.
+    pub fn hear(&self, news: &News, midnights: Midnights) -> bool {
         let mut kept = self.lock();
-        let others = kept.revision != news.from;
+        let others = kept.heard != news.from;
         if others {
             *kept = Kept::default();
         }
         kept.revision = news.to;
+        kept.heard = news.to;
+        kept.roll(midnights);
+        let midnight = midnights.today;
         // A pass that took things in may have stored nothing (a statusline that only repeats a
         // level, transcript lines with no new fact), and every change to links or sessions moves
         // the revision: what was read at it holds.
@@ -172,10 +265,19 @@ impl Keep {
         if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
             kept.projects = None;
         }
+        // What came in the first hour of a day can still be a copy of a request of the day
+        // before, which is then counted in the one it came in.
         if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
+            kept.days_from.before_today = news.to;
             kept.before = None;
             kept.hours = None;
             kept.past = None;
+        }
+        if news
+            .oldest
+            .is_some_and(|at| at.0 < midnights.yesterday.0 + LATE_MS)
+        {
+            kept.days_from.before_yesterday = news.to;
         }
         // A session says now and then what it last heard of a window that is long over.
         if let Some(end) = news.ends {
@@ -184,6 +286,9 @@ impl Keep {
         // And another computer what it read hours ago.
         if let Some(read) = news.read {
             forget_since(&mut kept.watched, read);
+        }
+        if others || news.topics.contains(&Topic::Accounts) {
+            kept.days_from = DaysFrom::all(news.to);
         }
         if news.topics.contains(&Topic::Accounts) {
             kept.before = None;
@@ -221,9 +326,20 @@ impl Keep {
         let revision = store.revision()?;
         let mut kept = self.lock();
         if kept.revision != revision {
+            // Where the daemon wrote that and has not told it yet, its news follows on from
+            // what was heard and says what changed: until then what was known of the days
+            // before stays, and a forecast of the same day answers from what it has. Taken for
+            // another process's write, both revisions would move now, and again with the news.
+            let (heard, days_from, days_of) = match self.writing.load(Ordering::Acquire) {
+                true => (kept.heard, kept.days_from, kept.days_of),
+                false => (revision, DaysFrom::all(revision), None),
+            };
             *kept = Kept {
                 revision,
+                heard,
                 limits_from: revision,
+                days_from,
+                days_of,
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this

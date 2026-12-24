@@ -1,5 +1,6 @@
-//! `/v1/usage/daily` and `/v1/usage/models`: what was used, by day and by model, and
-//! `/v1/usage/compared`: how that is beside one's own days.
+//! `/v1/usage/daily` and `/v1/usage/models`: what was used, by day and by model,
+//! `/v1/usage/compared`: how that is beside one's own days, and `/v1/usage/forecast`: where
+//! today's spend will stand at midnight.
 
 use pacer_domain::{Day, Usage};
 use serde::Serialize;
@@ -134,4 +135,52 @@ pub struct YesterdayCompared {
     pub rank: usize,
     /// Of so many days: every one since the first use, with those on which nothing was used.
     pub of: usize,
+}
+
+/// Where today's spend will likely stand at midnight.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpendForecast {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    /// Whose, where one account was asked for: `unattributed` for what nobody is known for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Today, and when it ends: midnight here.
+    #[serde(serialize_with = "day")]
+    pub date: Day,
+    pub ends_at: Moment,
+    /// What today cost so far, of the requests with a price.
+    #[serde(rename = "costUSD")]
+    pub cost_usd: f64,
+    /// Requests of today with no known price, which are in no cost.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub unpriced: u64,
+    /// Where it will likely be at `endsAt`, to the cent: never under `costUSD`.
+    #[serde(rename = "atMidnightUSD", skip_serializing_if = "Option::is_none")]
+    pub at_midnight_usd: Option<f64>,
+    /// Four in five of the earlier forecasts near this hour ended within theirs. Once there
+    /// are enough of them.
+    #[serde(rename = "lowUSD", skip_serializing_if = "Option::is_none")]
+    pub low_usd: Option<f64>,
+    #[serde(rename = "highUSD", skip_serializing_if = "Option::is_none")]
+    pub high_usd: Option<f64>,
+    /// Which rule said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Why nothing is said, where nothing is: `building`, `unpriced`, `early`, `firstDays`,
+    /// `noBetterThanPace`, `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // as serde calls it
+fn is_none_of(count: &u64) -> bool {
+    *count == 0
+}
+
+/// Dollars of a forecast, to the cent: more would claim more than it knows.
+pub fn cents(usd: f64) -> f64 {
+    (usd * 100.0).round() / 100.0
 }
