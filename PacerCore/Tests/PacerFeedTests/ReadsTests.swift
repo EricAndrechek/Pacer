@@ -45,10 +45,13 @@ struct ReadsTests {
     private static let quick = { var pace = Reading<Int, Int>.Pace(); pace.least = .zero
         pace.most = .zero; pace.afterTrouble = .milliseconds(50); return pace }()
 
-    private func reading(_ rig: Rig, _ reads: Reads, pace: Reading<Int, Int>.Pace = quick) -> (Told, Task<Void, Never>) {
+    private func reading(
+        _ rig: Rig, _ reads: Reads, pace: Reading<Int, Int>.Pace = quick, on topics: Set<Topic> = [.usage],
+        soon: Set<Topic> = []
+    ) -> (Told, Task<Void, Never>) {
         let told = Told()
-        let reading = Reading(feed: rig.feed, topics: [.usage], question: 0, read: { _, _ in try await reads.read() },
-                              pace: pace)
+        let reading = Reading(feed: rig.feed, topics: topics, question: 0, read: { _, _ in try await reads.read() },
+                              pace: pace, soon: soon)
         return (told, Task { await reading.run { told.answers.append($0) } })
     }
 
@@ -153,6 +156,80 @@ struct ReadsTests {
         #expect(pace.after(.milliseconds(5)) == readsUsualPace)
         #expect(pace.after(.milliseconds(600)) == .milliseconds(5400))
         #expect(pace.after(.seconds(20)) == .seconds(30))
+    }
+
+    // MARK: - What is not to wait
+
+    /// A page of past days that asks every half minute while agents work, and at once when
+    /// somebody changed what it shows.
+    private static let patient = { var pace = Reading<Int, Int>.Pace(); pace.least = .seconds(30)
+        pace.usual = .milliseconds(20); return pace }()
+
+    @Test func aChangeThatIsNotToWaitIsAskedForBeforeThePaceIsOver() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let (told, task) = reading(rig, reads, pace: Self.patient, on: [.usage, .settings], soon: [.settings])
+        #expect(await until { told.answers == [.success(1)] })
+        // Usage waits for the half minute.
+        rig.changes.say("usage")
+        rig.changes.say("usage")
+        await aMoment()
+        #expect(reads.asked == 1)
+        // A setting does not, and one question answers for both.
+        rig.changes.say("settings")
+        #expect(await until { told.answers == [.success(1), .success(2)] })
+        // The pace holds again after it.
+        rig.changes.say("usage")
+        await aMoment()
+        #expect(reads.asked == 2)
+        rig.changes.say("settings", "projects", "accounts")
+        #expect(await until { told.answers.count == 3 })
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    /// It came while the question was with the daemon, whose answer may be from before it.
+    @Test func oneThatCameWhileAskingIsAskedForRightAfter() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads(held: true)
+        let (told, task) = reading(rig, reads, pace: Self.patient, on: [.usage, .settings], soon: [.settings])
+        #expect(await until { reads.asked == 1 })
+        rig.changes.say("settings")
+        await aMoment()
+        reads.letGo()
+        #expect(await until { told.answers == [.success(1), .success(2)] })
+        task.cancel()
+        rig.feed.stop()
+    }
+
+    /// Whatever is not to wait still leaves the daemon nine tenths of its time, and never waits
+    /// longer than the pace does.
+    @Test func whatIsNotToWaitWaitsAsLongAsAnyCallWould() {
+        var pace = Reading<Int, Int>.Pace()
+        pace.least = .seconds(30)
+        #expect(pace.after(.milliseconds(5)) == .seconds(30))
+        #expect(pace.soonAfter(.milliseconds(5)) == readsUsualPace)
+        #expect(pace.soonAfter(.milliseconds(600)) == .milliseconds(5400))
+        #expect(pace.soonAfter(.seconds(20)) == .seconds(30))
+        pace.least = .milliseconds(200)
+        #expect(pace.soonAfter(.milliseconds(5)) == .milliseconds(200))
+    }
+
+    /// A reading that is gone waits for nothing, and hears of nothing.
+    @Test func aReadingThatEndsLeavesNoListenerBehind() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let (told, task) = reading(rig, reads, pace: Self.patient, on: [.usage, .settings], soon: [.settings])
+        #expect(await until { told.answers == [.success(1)] })
+        task.cancel()
+        await task.value
+        rig.changes.say("settings")
+        await aMoment()
+        #expect(reads.asked == 1)
+        rig.feed.stop()
     }
 
     // MARK: - On a screen
