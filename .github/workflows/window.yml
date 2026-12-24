@@ -1,0 +1,84 @@
+name: Window
+
+# pacer-window (core/crates/window, core/docs/window-design.md): Pacer's tray icon and window
+# for Linux and Windows, in Slint. It is a workspace of its own, so that core.yml never builds
+# Slint; this job does, on Linux: format, lints, its tests (the tray's under a session bus, the
+# window drawn with no display), its walls and licences, and the lints for Windows, which
+# compile all of its Windows code. On drafts too, because it is Linux. The pictures that the
+# tests draw stay on the runner.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "core/crates/window/**"
+      - "core/crates/api/**"
+      - "core/crates/domain/**"
+      - "core/crates/pacer/tests/screens/**"
+      - "core/testdata/api/**"
+      - "core/xtask/**"
+      - "core/rust-toolchain.toml"
+      - "core/clippy.toml"
+      - ".github/workflows/window.yml"
+  push:
+    branches: [main]
+    paths:
+      - "core/crates/window/**"
+      - "core/crates/api/**"
+      - "core/crates/domain/**"
+      - "core/crates/pacer/tests/screens/**"
+      - "core/testdata/api/**"
+      - "core/xtask/**"
+      - "core/rust-toolchain.toml"
+      - "core/clippy.toml"
+      - ".github/workflows/window.yml"
+
+concurrency:
+  group: window-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  window:
+    name: Window (Linux, and Windows lints)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: core/crates/window
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      # What winit opens and what the tray's test needs: a session bus, and fonts to draw with.
+      - name: Libraries of a desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            libxkbcommon-dev libwayland-dev libfontconfig1-dev dbus fonts-dejavu-core
+
+      # rustup reads core/rust-toolchain.toml.
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Tests
+        run: dbus-run-session -- cargo test --locked
+
+      - name: Clippy for Windows
+        run: cargo clippy --target x86_64-pc-windows-msvc --all-targets --locked -- -D warnings
+
+      - name: Walls, network code and licences
+        working-directory: core
+        run: cargo xtask check window
