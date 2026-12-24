@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::{fs, panic};
 
 use pacer_domain::{UtcMs, WriterId, Zone};
-use pacer_ports::testing::ManualClock;
+use pacer_ports::testing::{ManualClock, MemoryVault};
 use pacer_ports::{NetworkError, Question, Reply, Web};
 use pacer_source_claude::{Around, Asking, Places, logins};
 
@@ -131,6 +131,7 @@ fn a_token_is_in_the_question_and_nowhere_else() {
         folder.login();
         let (mut asking, places) = folder.asking();
         let clock = ManualClock::at(UtcMs(NOW));
+        let vault = MemoryVault::default();
         let mut said = String::new();
         let mut asked = 0;
         for _ in 0..40 {
@@ -143,7 +144,9 @@ fn a_token_is_in_the_question_and_nowhere_else() {
                     web: Some(&count),
                     keychain: None,
                     links: &Vec::new,
-                    last_use: &|| None,
+                    vault: Some(&vault),
+                    desktop: None,
+                    programs: None,
                 })
             }));
             asked += *count.1.lock().unwrap();
@@ -160,8 +163,14 @@ fn a_token_is_in_the_question_and_nowhere_else() {
             "{:?}",
             logins(&places, false, &folder.0.join("asked.json"), UtcMs(NOW))
         );
+        // What `pacer tokens` and `/v1/tokens` are made of.
+        said += &format!("{:?}", asking.tokens(UtcMs(clock_now(&clock))));
         assert!(said.contains("Ultra"), "{said}");
         assert!(is_clean(said.as_bytes()), "{name}: {said}");
+        // The one place that has a copy: never of the token that renews the login.
+        let kept = vault.text().unwrap_or_default();
+        assert!(!kept.contains(&format!("{MARKER}-too")), "{name}: {kept}");
+        assert_eq!(kept.contains(MARKER), name != "refuses", "{name}: {kept}");
         let rest = folder.rest();
         assert!(!rest.is_empty());
         assert!(rest.iter().all(|file| is_clean(file)), "{name}");

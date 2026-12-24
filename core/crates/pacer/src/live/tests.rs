@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -64,6 +65,12 @@ struct World {
     requests: Arc<Mutex<Vec<CountedRequest>>>,
     clock: Arc<ManualClock>,
     told: Arc<AtomicUsize>,
+    /// How often the thread began to read all of it, and how many parts of time it read the
+    /// requests of.
+    alls: Arc<AtomicUsize>,
+    parts: Arc<AtomicUsize>,
+    /// While false, whoever reads requests waits.
+    open: Arc<(Mutex<bool>, Condvar)>,
     live: Live,
     /// What the limit truly is, and the last reading of it.
     level: f64,
@@ -80,6 +87,11 @@ impl World {
 
     /// The same, of a window that resets at `resets`.
     fn resetting(resets: i64) -> Self {
+        Self::made(resets, Live::restless)
+    }
+
+    /// The same, with the thread as `rests` has it.
+    fn made(resets: i64, rests: impl FnOnce(Live) -> Live) -> Self {
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let readings: Arc<Mutex<Vec<LimitReading>>> = Arc::default();
         let requests: Arc<Mutex<Vec<CountedRequest>>> = Arc::default();
@@ -97,7 +109,19 @@ impl World {
             })
         };
         let made = Arc::clone(&requests);
+        let (alls, parts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let open = Arc::new((Mutex::new(true), Condvar::new()));
+        let (began, read, held) = (Arc::clone(&alls), Arc::clone(&parts), Arc::clone(&open));
         let counted = move |time: Range<UtcMs>, _most| {
+            if time.start.0 < NOW - HORIZON_MS {
+                began.fetch_add(1, Ordering::SeqCst);
+            }
+            read.fetch_add(1, Ordering::SeqCst);
+            let mut is_open = lock(&held.0);
+            while !*is_open {
+                is_open = held.1.wait(is_open).unwrap();
+            }
+            drop(is_open);
             let mut requests: Vec<CountedRequest> = lock(&made)
                 .iter()
                 .filter(|it: &&CountedRequest| time.contains(&it.request.at))
@@ -119,14 +143,16 @@ impl World {
                 telling.fetch_add(1, Ordering::SeqCst);
             }),
             Box::new(|_| {}),
-        )
-        .restless();
+        );
         let mut world = Self {
             readings,
             requests,
             clock,
             told,
-            live,
+            alls,
+            parts,
+            open,
+            live: rests(live),
             level: 10.0,
             read: (0, 0.0),
             resets,
@@ -163,17 +189,32 @@ impl World {
     }
 
     fn ask(&self) -> Option<LiveNow> {
+        self.ask_of(&kind(), &[])
+    }
+
+    /// Asks about the limit as one of `kind`, that counts `models`.
+    fn ask_of(&self, kind: &Kind, models: &[&str]) -> Option<LiveNow> {
         let ask = LiveAsk {
             holder: 0,
             percent: self.read.1,
             read_at: UtcMs(self.read.0),
             resets: Some(UtcMs(self.resets)),
             length_ms: WEEK,
-            models: vec![],
+            models: models.iter().map(|it| (*it).to_owned()).collect(),
             plan: None,
         };
         let now = self.clock.now();
-        self.live.live(&kind(), &[ask], now).pop().flatten()
+        self.live.live(kind, &[ask], now).pop().flatten()
+    }
+
+    /// Whoever reads requests waits from now on, or goes on.
+    fn open(&self, is_open: bool) {
+        *lock(&self.open.0) = is_open;
+        self.open.1.notify_all();
+    }
+
+    fn alls(&self) -> usize {
+        self.alls.load(Ordering::SeqCst)
     }
 
     fn told(&self) -> usize {
@@ -332,4 +373,69 @@ fn an_estimate_is_of_when_what_was_spent_was_taken_in() {
     world.live.late(UtcMs(NOW + 20_000));
     let live = until(|| world.ask().filter(|it| it.fed.0 > NOW));
     assert_eq!(live.fed, UtcMs(NOW + 30_000));
+}
+
+/// The first answer asks about one kind of limit after the other, and the thread has begun to
+/// read all of it for the first when the second is asked about. It does not read all of it for
+/// the first alone and then again for both, which was seconds of a core twice: it begins again
+/// with both, and the part it read is all that was for nothing.
+#[test]
+fn asked_about_more_while_all_is_read_it_is_not_all_read_twice() {
+    let world = World::new();
+    world.open(false);
+    assert_eq!(world.ask(), None);
+    until(|| (world.parts.load(Ordering::SeqCst) > 0).then_some(()));
+    let mut other = kind();
+    other.name = "agent-a|week of some".to_owned();
+    assert_eq!(world.ask_of(&other, &["model-a"]), None);
+    world.open(true);
+    until(|| world.ask());
+    until(|| world.ask_of(&other, &["model-a"]));
+    assert_eq!(world.alls(), 2);
+    // A whole read is of 71 days and of the hour since; the one given up of one day.
+    let parts = world.parts.load(Ordering::SeqCst);
+    assert!(
+        (72..=75).contains(&parts),
+        "{parts} parts of time were read"
+    );
+}
+
+/// After all of it was read, it is not read again for some times as long as that took: what
+/// is stored late, or asked otherwise, goes on from what there is until then. Each of them had
+/// all of it read at once, which under use came to a core for most of the time.
+#[test]
+fn all_of_it_is_not_read_again_while_the_rest_after_it_lasts() {
+    let mut world = World::made(RESETS, Live::rested_for_good);
+    world.ask();
+    let before = until(|| world.ask());
+    assert_eq!(world.alls(), 1);
+
+    // Something stored of long ago.
+    world.live.late(UtcMs(i64::MIN));
+    world.clock.set(UtcMs(NOW + 30_000));
+    world.spend(NOW + 20_000, 6.0);
+    let live = until(|| world.ask().filter(|it| it.fed.0 > NOW));
+    assert!(live.percent > before.percent, "{live:?} after {before:?}");
+    assert_eq!(world.alls(), 1);
+
+    // The same limit asked about with something else: a different `LiveAsk`.
+    assert!(world.ask_of(&kind(), &["opus"]).is_some());
+    world.clock.set(UtcMs(NOW + 60_000));
+    world.spend(NOW + 50_000, 6.0);
+    world.live.late(UtcMs(NOW + 50_000));
+    let after = until(|| world.ask().filter(|it| it.fed.0 > NOW + 30_000));
+    assert!(after.percent > live.percent, "{after:?} after {live:?}");
+    assert_eq!(world.alls(), 1);
+}
+
+/// And once the rest is over, it is read again without anything more being stored or asked.
+#[test]
+fn what_came_late_is_read_once_the_rest_is_over() {
+    let world = World::new();
+    world.ask();
+    until(|| world.ask());
+    assert_eq!(world.alls(), 1);
+    world.live.late(UtcMs(i64::MIN));
+    until(|| (world.alls() == 2).then_some(()));
+    until(|| world.ask());
 }

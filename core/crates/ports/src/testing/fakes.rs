@@ -13,8 +13,8 @@ use crate::{
     Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
     Keychain, KeychainItem, Kind, LiveAsk, LiveNow, MonthOutlook, Notice, Notifier, OnChange,
     OnPressed, Outlook, Pass, Permission, PlatformError, Pressed, Revision, Secret, SourceError,
-    SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake,
-    WatchGuard, Watcher,
+    SpendAsk, SpendForecasts, SpendOutlook, SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Vault,
+    Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -259,6 +259,94 @@ impl Keychain for MemoryKeychain {
     }
 }
 
+/// Holds its text in memory, and says how often it was opened and written.
+#[derive(Default)]
+pub struct MemoryVault {
+    text: Mutex<Option<String>>,
+    refuses: Mutex<Option<PlatformError>>,
+    asked: Mutex<Vec<&'static str>>,
+    earlier: Mutex<Vec<String>>,
+    earlier_key: Mutex<Option<String>>,
+}
+
+impl MemoryVault {
+    /// What it holds, for a test to look into.
+    pub fn text(&self) -> Option<String> {
+        lock(&self.text).clone()
+    }
+
+    /// As if something else had written it.
+    pub fn put(&self, text: Option<&str>) {
+        *lock(&self.text) = text.map(str::to_owned);
+    }
+
+    /// What comes of opening or keeping from now on, if not what it holds.
+    pub fn refuses(&self, error: Option<PlatformError>) {
+        *lock(&self.refuses) = error;
+    }
+
+    /// `open`, `keep`, `forget`, `earlier` or `earlier key`, for each time since this was called last.
+    pub fn asked(&self) -> Vec<&'static str> {
+        std::mem::take(&mut lock(&self.asked))
+    }
+
+    /// What an earlier Pacer left, as it wrote it.
+    pub fn left(&self, texts: &[&str]) {
+        *lock(&self.earlier) = texts.iter().map(|it| (*it).to_owned()).collect();
+    }
+
+    /// The key to Claude Desktop's logins that an earlier Pacer left.
+    pub fn left_desktop_key(&self, key: Option<&str>) {
+        *lock(&self.earlier_key) = key.map(str::to_owned);
+    }
+}
+
+impl Vault for MemoryVault {
+    fn open(&self) -> Result<Option<Secret>, PlatformError> {
+        lock(&self.asked).push("open");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        Ok(lock(&self.text).clone().map(Secret::new))
+    }
+
+    fn keep(&self, text: &Secret) -> Result<(), PlatformError> {
+        lock(&self.asked).push("keep");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        *lock(&self.text) = Some(text.expose().to_owned());
+        Ok(())
+    }
+
+    fn place(&self) -> String {
+        "memory".to_owned()
+    }
+
+    fn forget(&self) -> Result<(), PlatformError> {
+        lock(&self.asked).push("forget");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        *lock(&self.text) = None;
+        Ok(())
+    }
+
+    fn earlier(&self) -> Vec<Secret> {
+        lock(&self.asked).push("earlier");
+        lock(&self.earlier)
+            .iter()
+            .cloned()
+            .map(Secret::new)
+            .collect()
+    }
+
+    fn earlier_desktop_key(&self) -> Option<Secret> {
+        lock(&self.asked).push("earlier key");
+        lock(&self.earlier_key).clone().map(Secret::new)
+    }
+}
+
 /// Keeps what is on screen, by id.
 #[derive(Default)]
 pub struct RecordingNotifier {
@@ -373,6 +461,7 @@ pub struct SetForecasts {
     asked_live: Mutex<Vec<(Kind, Vec<LiveAsk>)>>,
     asked: Mutex<Vec<Asked>>,
     heard: Mutex<Vec<UtcMs>>,
+    used: Mutex<Vec<UtcMs>>,
 }
 
 /// One ask of a [`SetForecasts`].
@@ -418,6 +507,11 @@ impl SetForecasts {
     pub fn heard_of(&self) -> Vec<UtcMs> {
         lock(&self.heard).clone()
     }
+
+    /// What [`Forecasts::used`] was told, in order.
+    pub fn used_of(&self) -> Vec<UtcMs> {
+        lock(&self.used).clone()
+    }
 }
 
 impl Forecasts for SetForecasts {
@@ -448,6 +542,10 @@ impl Forecasts for SetForecasts {
 
     fn heard(&self, read: UtcMs) {
         lock(&self.heard).push(read);
+    }
+
+    fn used(&self, made: UtcMs) {
+        lock(&self.used).push(made);
     }
 
     fn live(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<Option<LiveNow>> {

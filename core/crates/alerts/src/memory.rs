@@ -24,6 +24,41 @@ pub struct Memory {
     /// `None` until a day was looked at.
     #[serde(default)]
     pub(crate) day: Option<OfDay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) logins: Vec<OfLogin>,
+}
+
+/// The login of one account, by its end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct OfLogin {
+    pub account: AccountId,
+    pub ends: UtcMs,
+    /// How far it came, of what is told.
+    pub told: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub showing: Option<String>,
+}
+
+impl OfLogin {
+    /// Of which nothing was said yet.
+    pub fn new(account: &AccountId, ends: UtcMs) -> Self {
+        Self {
+            account: account.clone(),
+            ends,
+            told: Stage::Far,
+            showing: None,
+        }
+    }
+}
+
+/// Where a login stands, in the order it comes to them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Stage {
+    Far,
+    /// It ends within a day, or ended and its last token did not yet.
+    Ending,
+    SignedOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -138,10 +173,11 @@ impl Memory {
         its.map(|it| it.limit.as_str())
     }
 
-    /// Every notice of a limit that may still be there to see.
+    /// Every notice of a limit or a login that may still be there to see.
     pub fn showing(&self) -> Vec<String> {
         let showing = self.limits.iter().filter_map(|it| it.showing.as_ref());
-        showing.map(|it| it.id.clone()).collect()
+        let logins = self.logins.iter().filter_map(|it| it.showing.clone());
+        showing.map(|it| it.id.clone()).chain(logins).collect()
     }
 
     /// When the next of them is not true any more, as its limit is reset.

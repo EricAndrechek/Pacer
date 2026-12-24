@@ -7,11 +7,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use pacer_api::{
-    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, Snapshot, StoreNow,
-    Telemetry, Transcripts, WindowNames, seconds_between,
+    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, SettingsFile, Snapshot,
+    StoreNow, Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
+use pacer_domain::{Fact, LimitReading, LoginEnd, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{
     Clock, Forecasts, Revision, SpendForecasts, Store, StoreError, StoreResult, Topic, WriterRole,
@@ -22,8 +22,10 @@ use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::{Keep, Midnights, Writing};
 use crate::online::LimitsOnline;
+use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
+use crate::tokens::TokenDesk;
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -83,6 +85,9 @@ pub struct Hub {
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
+    tokens: OnceLock<Box<dyn TokenDesk>>,
+    /// What tells Pacer's makers, where there is that.
+    reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -106,6 +111,13 @@ pub(crate) struct Times {
     pub forecasts: u64,
     /// The same of today's spend.
     pub spend: u64,
+    /// When a login ends, how it is renewed, or whether an account is signed out is
+    /// different: what `/v1/accounts` says of logins, which is of no revision.
+    pub logins: u64,
+    /// Something in the settings file's folder changed, which may be the file.
+    pub touched: u64,
+    /// What the settings file has that cannot be used is different, or where it is.
+    pub file: u64,
 }
 
 #[derive(Default)]
@@ -125,6 +137,8 @@ struct State {
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
     online: Arc<LimitsOnline>,
+    /// As whoever asks for limits said them last. `None` until then, and while limits are off.
+    logins: Option<Arc<Vec<LoginEnd>>>,
     said_again: Arc<Vec<LimitReading>>,
     notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
@@ -133,6 +147,8 @@ struct State {
     port_of: Revision,
     /// As they were last told, and when they are to be looked at again by the clock.
     programs: Option<Programs>,
+    /// How it stands with the settings file, where there is one.
+    settings_file: Option<SettingsFile>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -184,6 +200,8 @@ impl Hub {
             told: Condvar::new(),
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
+            tokens: OnceLock::new(),
+            reports: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -315,6 +333,47 @@ impl Hub {
         let _ = self.on_disk.set(look);
     }
 
+    /// Who keeps the tokens that limits are asked for with, for `/v1/tokens`. Said once,
+    /// before anybody asks.
+    pub fn tokens_with(&self, desk: Box<dyn TokenDesk>) {
+        let _ = self.tokens.set(desk);
+    }
+
+    pub(crate) fn desk(&self) -> Option<&dyn TokenDesk> {
+        self.tokens.get().map(Box::as_ref)
+    }
+
+    /// What tells Pacer's makers, said once before anybody asks: without it, a switch that is
+    /// changed is heard of at the next look of the settings file.
+    pub fn reports_with(&self, reports: Box<dyn Reports>) {
+        let _ = self.reports.set(reports);
+    }
+
+    /// A switch is to be turned off, before that is stored.
+    pub(crate) fn reports_turning_off(&self, name: &SettingName) {
+        if let Some(reports) = self.reports.get() {
+            reports.turning_off(name);
+        }
+    }
+
+    /// A switch was changed in the store.
+    pub(crate) fn reports_changed(&self, name: &SettingName) {
+        if let Some(reports) = self.reports.get() {
+            reports.changed(name);
+        }
+    }
+
+    /// Whether the switches hold yet. Without code that sends nothing waits for them.
+    pub(crate) fn reports_carried(&self) -> bool {
+        self.reports
+            .get()
+            .is_none_or(|reports| reports.is_carried())
+    }
+
+    pub(crate) fn reports_carry(&self) -> std::io::Result<()> {
+        self.reports.get().map_or(Ok(()), |reports| reports.carry())
+    }
+
     /// Who says where limits will stand at their resets, made with what it calls once it has
     /// worked out something that it had to say was being worked out. Said once, before anybody
     /// asks: without it, `/v1/limits/forecast` says nothing of where they end.
@@ -428,6 +487,49 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// Something changed where the settings file is: there may be something to take in.
+    pub fn settings_file_touched(&self) {
+        self.state().times.touched += 1;
+        self.told.notify_all();
+    }
+
+    /// How it stands with the settings file now. Whoever listens at `/v1/changes` hears
+    /// `settings` when something is wrong with it, or no more: that it was read at the start
+    /// and is fine is not news, or everybody who comes would hear of it.
+    pub(crate) fn settings_file_is(&self, file: Option<SettingsFile>) {
+        let wrong = |file: &Option<SettingsFile>| {
+            let file = file.as_ref();
+            file.map(|it| (it.problems.clone(), it.trouble.clone()))
+                .unwrap_or_default()
+        };
+        let mut state = self.state();
+        if state.settings_file != file {
+            let is_news = wrong(&state.settings_file) != wrong(&file);
+            state.settings_file = file;
+            if is_news {
+                state.times.file += 1;
+                self.told.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn settings_file(&self) -> Option<SettingsFile> {
+        self.state().settings_file.clone()
+    }
+
+    /// Sets these together, or takes back what was said of each that comes with `None`. All of
+    /// it is in the store and in every answer when this returns, or none of it.
+    pub fn change_settings(&self, changes: Vec<(SettingName, Option<Value>)>) -> StoreResult<()> {
+        let done = self.want(move |engine, hub| {
+            let stopping = hub.bell.stopping();
+            let news = engine.change_all(&changes, WriterRole::Daemon, TO_SET, stopping)?;
+            hub.announce(&news);
+            Ok(())
+        });
+        done.recv()
+            .unwrap_or(Err(StoreError::Busy(WriterRole::Daemon)))
+    }
+
     /// How it stands with asking for limits, from whoever does.
     pub fn limits_online(&self, online: LimitsOnline) {
         let mut state = self.state();
@@ -441,6 +543,26 @@ impl Hub {
         // The store is the same, and this is in the snapshot. Whoever makes one now holds it
         // until it is done, and has read what was there before.
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.told.notify_all();
+    }
+
+    /// When each account's login ends and whether it is signed out, from whoever asks for
+    /// limits: `None` while nothing is said of them, as with limits off.
+    pub fn logins_now(&self, logins: Option<Vec<LoginEnd>>) {
+        let mut state = self.state();
+        if state.logins.as_deref() == logins.as_ref() {
+            return;
+        }
+        // Nothing said and no login known show the same: no field of an account changes, and
+        // nobody has to ask again, as somebody who comes back would on every new start.
+        let none: &[LoginEnd] = &[];
+        let was = state.logins.as_deref().map_or(none, Vec::as_slice);
+        let is_news = was != logins.as_deref().unwrap_or(none);
+        state.logins = logins.map(Arc::new);
+        if is_news {
+            state.times.logins += 1;
+        }
+        drop(state);
         self.told.notify_all();
     }
 
@@ -547,9 +669,14 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
-        let (online, said_again) = {
+        let (online, said_again, logins) = {
             let state = self.state();
-            (Arc::clone(&state.online), Arc::clone(&state.said_again))
+            let logins = state.logins.clone();
+            (
+                Arc::clone(&state.online),
+                Arc::clone(&state.said_again),
+                logins,
+            )
         };
         ask(&Answers {
             store: self.parts.store.as_ref(),
@@ -562,6 +689,7 @@ impl Hub {
             said_again: &said_again,
             version: &self.parts.about.version,
             switcher: &self.parts.switcher,
+            logins: logins.as_deref().map(Vec::as_slice),
         })
     }
 
@@ -576,7 +704,11 @@ impl Hub {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
             "/v1/settings" => {
                 let settings = self.in_turn(|answers| answers.settings());
-                settings.map(|all| Reply::json(&all.with_port(&self.port())))
+                let (file, is_carried) = (self.settings_file(), self.reports_carried());
+                settings.map(|all| {
+                    let all = all.with_port(&self.port()).with_file(file);
+                    Reply::json(&reports::switches_as_done(all, is_carried))
+                })
             }
             _ => self.in_turn(|answers| routes::reply(answers, target)),
         };

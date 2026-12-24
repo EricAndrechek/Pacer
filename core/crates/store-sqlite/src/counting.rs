@@ -107,6 +107,7 @@ impl Writing<'_> {
             return Ok(false);
         }
         self.done.improved += 1;
+        self.done.reach.stored(old.at);
         self.take_away(&copies)?;
         self.say(&old, -1)?;
         let mut delete = self.db.prepare_cached("DELETE FROM request WHERE n = ?1")?;
@@ -174,6 +175,14 @@ impl Writing<'_> {
             }
         }
         for (copy, before) in copies.iter().zip(before) {
+            // How far back this reaches: every copy that is counted otherwise now, as it was
+            // counted and as it is.
+            if copy.n == new || (copy.used, copy.settled) != before {
+                let times = [Some(copy.request.at.0), copy.settled, before.1];
+                for at in times.into_iter().flatten() {
+                    self.done.reach.stored(UtcMs(at));
+                }
+            }
             if copy.n == new {
                 let memory = &mut *self.memory;
                 let names = (&mut memory.texts, &mut memory.lists);
@@ -234,6 +243,7 @@ impl Writing<'_> {
             for stored in self.memory.reader.counted_in(self.db, used, 0, i64::MAX)? {
                 let owner = self.memory.owners.of_request(self.db, &stored.request)?;
                 if owner != account {
+                    self.done.reach.moved(stored.request.at);
                     self.move_request(used, &stored, owner.as_ref())?;
                 }
             }

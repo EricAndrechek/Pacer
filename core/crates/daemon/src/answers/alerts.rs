@@ -3,14 +3,15 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use pacer_alerts::{Budget, Elsewhere, Level, Limit, Memory, Spent, Sums, Wants};
+use pacer_alerts::{Budget, Elsewhere, Level, Limit, Login, Memory, Spent, Sums, Wants};
 use pacer_api::usd;
 use pacer_domain::{AccountId, Day, LimitScope, UtcMs};
 use pacer_engine::SetUp;
 use pacer_engine::limits::{LimitNow, levels_elsewhere, limits_now_with};
 use pacer_ports::{Dim, StoreResult};
 
-use super::{Answers, accounts::label};
+use super::Answers;
+use super::accounts::{label, renew_sentence};
 
 /// The basis of a live estimate whose rates are another account's: no alert goes by it.
 const BORROWED: &str = "tier";
@@ -88,6 +89,21 @@ impl Answers<'_> {
             }
         });
         Ok(to_judge.collect())
+    }
+
+    /// Of each account whose login ends, as whoever asks for limits said last. `None` while
+    /// nothing is said of them.
+    pub(crate) fn logins_to_judge(&self) -> StoreResult<Option<Vec<Login>>> {
+        let Some(logins) = self.logins else {
+            return Ok(None);
+        };
+        let known = self.keep.accounts(self.store, self.now)?;
+        let logins = logins.iter().map(|end| Login {
+            end: end.clone(),
+            label: label(Some(&end.account), &known),
+            renew: renew_sentence(end.renew),
+        });
+        Ok(Some(logins.collect()))
     }
 
     /// What the limits of the other accounts did in `time`.

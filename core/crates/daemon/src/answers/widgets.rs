@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{
-    Moment, UNATTRIBUTED, WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject,
-    WidgetSession, WidgetWindow, Widgets, percent, public_id, usd,
+    Moment, UNATTRIBUTED, WIDGET_POINTS as POINTS, WIDGETS_VERSION, WidgetAccount, WidgetDay,
+    WidgetPoint, WidgetProject, WidgetSession, WidgetWindow, Widgets, percent, public_id, usd,
 };
 use pacer_domain::{
     AccountId, Day, LimitId, NanoUsd, ProjectId, Slot, SlotSpan, UtcMs, same_cycle,
@@ -19,8 +19,6 @@ use crate::keep::LATE_MS;
 
 /// As far back as a widget can be set to show.
 const DAYS: i64 = 90;
-/// A widget is a few hundred dots wide.
-const POINTS: i64 = 120;
 /// As for the gate: what nobody read for this long can have been anything in between.
 const GAP_MS: i64 = 30 * 60 * 1000;
 /// Or nearly nothing. A limit only rises until it is reset, so with about the same share at both
@@ -55,6 +53,18 @@ pub struct Past {
     days: Days,
     /// The last session of each, as it was then. Whoever does something today has another.
     sessions: BTreeMap<Owner, SessionNow>,
+}
+
+#[cfg(test)]
+impl Past {
+    /// With nothing in it: for what keeps one.
+    pub(crate) fn of_nothing(midnight: Slot) -> Self {
+        Self {
+            midnight,
+            days: Days::new(),
+            sessions: BTreeMap::new(),
+        }
+    }
 }
 
 impl Answers<'_> {

@@ -104,6 +104,7 @@ impl Writing<'_> {
         })?;
         let topics: BTreeSet<_> = done.topics.into_iter().chain(more.topics).collect();
         more.topics = topics.into_iter().collect();
+        more.reach = done.reach.with(more.reach);
         Ok(more)
     }
 

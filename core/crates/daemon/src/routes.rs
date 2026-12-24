@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use pacer_api::{PROMETHEUS, SETTING, STORE, to_json};
+use pacer_api::{PROMETHEUS, SETTING, STORE, TOKENS, to_json};
 use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
@@ -36,7 +36,13 @@ pub const FROM_THE_STORE: [&str; 18] = [
 /// What people set up, and what became of it. It says where everything is, so whoever comes
 /// from anywhere does not hear of it.
 pub fn is_private(path: &str) -> bool {
-    let all = ["/v1/settings", "/v1/projects", "/v1/collections", STORE];
+    let all = [
+        "/v1/settings",
+        "/v1/projects",
+        "/v1/collections",
+        STORE,
+        TOKENS,
+    ];
     all.contains(&path) || path.starts_with(SETTING)
 }
 

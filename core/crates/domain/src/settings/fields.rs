@@ -66,6 +66,27 @@ impl Fields {
         }
     }
 
+    /// The same, where an empty list says something else than none at all.
+    pub fn texts_if_said(&mut self, field: &'static str) -> Result<Option<Vec<String>>, Invalid> {
+        match self.0.get(field).is_some_and(|value| !value.is_null()) {
+            true => self.texts(field).map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// A list of values that have fields of their own, each to be read as one.
+    pub fn objects(&mut self, field: &'static str) -> Result<Option<Vec<Self>>, Invalid> {
+        let Some(value) = self.take(field) else {
+            return Ok(None);
+        };
+        let all = value.as_array().and_then(|all| {
+            let all = all.iter().map(|one| one.as_object().cloned().map(Self));
+            all.collect::<Option<Vec<_>>>()
+        });
+        all.map(Some)
+            .ok_or(wrong(field, "is not a list of values with fields"))
+    }
+
     /// Whole paths: `~` means something to a shell only.
     pub fn folders(&mut self, field: &'static str) -> Result<Vec<String>, Invalid> {
         let folders = self.texts(field)?;

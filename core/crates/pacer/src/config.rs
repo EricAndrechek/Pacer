@@ -5,6 +5,7 @@ pub mod port;
 
 use std::ffi::OsString;
 use std::fmt::Write;
+use std::io::{self, Write as _};
 use std::sync::Arc;
 
 use lexopt::prelude::{Long, Short, Value as Word, ValueExt};
@@ -14,11 +15,11 @@ use pacer_domain::settings::SettingName;
 use pacer_platform_native::SystemClock;
 use serde_json::{Map, Value};
 
-use crate::Failure;
 use crate::args::misused;
-use crate::open::Pacer;
+use crate::open::{Pacer, locations};
 use crate::projects::{known, one_called, with_projects};
 use crate::usage::plain;
+use crate::{Failure, reports, settings_file};
 use port::Token;
 
 const HELP: &str = "\
@@ -29,6 +30,7 @@ pacer config [--json]: everything that is set, and what holds where nothing is.
   set NAME FIELD=VALUE ...
                        sets only these fields; `FIELD=` takes one out
   unset NAME           takes back what was set
+  path                 where the settings file is, which has all that is set
   token                whether there is a token for the API's port
   token make           makes one
   token set            sets the one that comes in, as from `< FILE`
@@ -42,11 +44,17 @@ VALUE is JSON, or on or off. These are all the names:
   collection.folders/ID        folders=[\"/work/acme\"]
   alert.limit/AGENT/LIMIT      at=[75,90], on=false
   alert.rule/ID                name=Busy metric=day_cost above=100
-  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
+  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary, alert.login
   alerts.on, online.limits, online.prices, online.keychain, update.automatic
   api.port                     on port=7223 address=127.0.0.1
   desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude
                                Desktop with a folder of its own
+  menubar                      icon=rings, what the menu bar shows
+  telemetry.crashes, telemetry.usage, as `pacer telemetry` turns them
+
+What is set is in the settings file too, which you can keep with your dotfiles:
+what you change there is taken in. A line that is missing changes nothing, and
+is written again: `pacer config unset NAME` takes a setting back.
 
 With `api.port` on, other programs can ask Pacer at that address. Without a
 token, whoever can reach it can read what you used, when, in which projects and
@@ -63,6 +71,7 @@ enum Task {
     Get(String),
     Set(String, Vec<String>),
     Unset(String),
+    Path,
     Token(Token),
 }
 
@@ -75,15 +84,29 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     let (name, change) = match &task {
         Task::Help | Task::List => {
             let pacer = Pacer::for_limits(Arc::new(SystemClock))?;
+            // First: what was changed in it is what holds.
+            let file = settings_file::follow(&pacer);
             let all = pacer.answers(|answers| answers.settings())?;
             let name = SettingName::ApiPort.word();
             let port = all.settings.iter().find(|it| it.name == name);
             let port = port::port(&pacer, port.and_then(|it| it.value.as_ref()));
-            let all = all.with_port(&port);
+            let all = all.with_port(&port).with_file(file);
+            // In a Mac app that has not carried its own switches, nothing is sent yet.
+            let all = pacer_daemon::switches_as_done(all, is_carried());
             return Ok(if json {
                 to_json(&all) + "\n"
             } else {
                 list(&all)
+            });
+        }
+        Task::Path => {
+            let (path, warning) = settings_file::path()?;
+            if let Some(warning) = warning {
+                let _ = writeln!(io::stderr(), "{}", plain(&warning));
+            }
+            return Ok(match json {
+                true => to_json(&serde_json::json!({ "path": path })) + "\n",
+                false => format!("{}\n", plain(&path)),
             });
         }
         Task::Token(task) => return port::token(*task, json),
@@ -92,6 +115,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         Task::Unset(name) => (name, Some(&vec![])),
     };
     let (pacer, word, about) = named(name)?;
+    if change.is_none() {
+        settings_file::follow(&pacer);
+    }
     let is_new = change.is_some_and(|said| !said.is_empty());
     let value = match change.filter(|_| is_new) {
         Some(said) => Some(value(
@@ -120,6 +146,12 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     })
 }
 
+/// Whether the switches of reports hold here yet: until a Mac app has carried its own,
+/// nothing is sent, and they are shown so.
+fn is_carried() -> bool {
+    locations().map_or(true, |here| reports::is_carried(&here))
+}
+
 /// A sentence of the API's, as one of a command's.
 fn wrong(why: &str) -> String {
     format!(
@@ -141,7 +173,8 @@ fn now(
             understood.map_err(|why| Failure::misused(wrong(&why)))?.0
         }
     };
-    let now = pacer.answers(|answers| answers.one_setting(&name))?;
+    let mut now = pacer.answers(|answers| answers.one_setting(&name))?;
+    pacer_daemon::switch_as_done(&mut now.setting, is_carried());
     Ok(match name {
         SettingName::ApiPort => {
             let port = port::port(pacer, now.setting.value.as_ref());
@@ -255,6 +288,16 @@ fn list(all: &Settings) -> String {
     for setting in rest {
         out += &line(setting);
     }
+    if let Some(file) = &all.file {
+        let _ = write!(
+            out,
+            "\nAll that is set is kept in {} too.\n",
+            plain(&file.path)
+        );
+        for problem in settings_file::problems(file) {
+            let _ = writeln!(out, "    {}", plain(&problem));
+        }
+    }
     out
 }
 
@@ -272,6 +315,7 @@ fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
     let words: Vec<_> = said.iter().map(String::as_str).collect();
     let task = match words[..] {
         [] | ["list"] => Task::List,
+        ["path"] => Task::Path,
         ["get", name] => Task::Get(name.to_owned()),
         ["unset", name] => Task::Unset(name.to_owned()),
         ["token"] => Task::Token(Token::Look),
@@ -288,8 +332,8 @@ fn read(words: Vec<OsString>) -> Result<(Task, bool), Failure> {
         ["set", name, _, ..] => Task::Set(name.to_owned(), said[2..].to_vec()),
         _ => {
             return Err(Failure::misused(
-                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE`, `unset NAME` or \
-                 `token`.",
+                "`pacer config` takes nothing, `get NAME`, `set NAME VALUE`, `unset NAME`, `path` \
+                 or `token`.",
             ));
         }
     };
