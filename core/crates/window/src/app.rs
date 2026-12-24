@@ -10,7 +10,7 @@ use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 
 use crate::clock;
 use crate::engine::{Engine, Trouble};
-use crate::feed::{self, Told};
+use crate::feed::{self, Told, Watched};
 use crate::screen::{self, Known, SettingKnown};
 use crate::single;
 use crate::tray::{Action, Tray};
@@ -25,6 +25,8 @@ struct App {
     known: Known,
     state: screen::Engine,
     window: Option<MainWindow>,
+    /// Tells the feed whether there is a window, which it asks more for.
+    watched: Watched,
     page: i32,
     /// What Settings says of the last change it asked for.
     note: String,
@@ -101,11 +103,13 @@ pub fn run(tray_only: bool) -> Result<(), String> {
         Ok("light") => Some(false),
         _ => None,
     };
+    let watched = Watched::default();
     let app = App {
         engine: engine.clone(),
         known: Known::default(),
         state: screen::Engine::Looking,
         window: None,
+        watched: watched.clone(),
         page: DASHBOARD,
         note: String::new(),
         switches: Vec::new(),
@@ -117,10 +121,11 @@ pub fn run(tray_only: bool) -> Result<(), String> {
     };
     let shown = app.tray.as_ref().is_some_and(Tray::is_shown);
     APP.with(|cell| *cell.borrow_mut() = Some(app));
-    feed::follow(engine, |told| send(move |app| app.told(told)));
+    // The window first, so that the feed's first questions are those of what is shown.
     if !tray_only || !shown {
         with_app(|app| app.open(DASHBOARD));
     }
+    feed::follow(engine, watched, |told| send(move |app| app.told(told)));
     with_app(App::tick_each_minute);
     let ran = slint::run_event_loop_until_quit().map_err(|error| error.to_string());
     // The window, the tray and the timer go before Slint's platform does.
@@ -227,13 +232,17 @@ impl App {
             return;
         }
         self.window = Some(window);
+        self.watched.set(true);
     }
 
     /// The window goes, and with it everything it held; the tray stays where there is one.
     fn closed(&mut self) {
         if self.tray.as_ref().is_some_and(Tray::is_shown) {
             // Not while Slint is still in its close: on the next turn of the loop.
-            later(|app| app.window = None);
+            later(|app| {
+                app.window = None;
+                app.watched.set(false);
+            });
         } else {
             let _ = slint::quit_event_loop();
         }

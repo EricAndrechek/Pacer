@@ -259,6 +259,24 @@ enum Line {
 }
 
 impl Line {
+    /// The same connection once more, for [`Hangup`].
+    fn again(&self) -> io::Result<Line> {
+        Ok(match self {
+            #[cfg(unix)]
+            Line::Unix(line) => Line::Unix(line.try_clone()?),
+            Line::Tcp(line) => Line::Tcp(line.try_clone()?),
+        })
+    }
+
+    fn hang_up(&self) {
+        let both = std::net::Shutdown::Both;
+        let _ = match self {
+            #[cfg(unix)]
+            Line::Unix(line) => line.shutdown(both),
+            Line::Tcp(line) => line.shutdown(both),
+        };
+    }
+
     fn set_timeouts(&self, time: Option<Duration>) -> io::Result<()> {
         match self {
             #[cfg(unix)]
@@ -311,6 +329,17 @@ pub struct Changing {
     data: Option<String>,
 }
 
+/// Ends a `/v1/changes` that another thread waits on, from this one: its [`Changing::next`]
+/// returns [`Next::Gone`] at once. The only way to wake a thread that is reading, without
+/// having it wake by itself every so often to look.
+pub struct Hangup(Line);
+
+impl Hangup {
+    pub fn now(&self) {
+        self.0.hang_up();
+    }
+}
+
 /// What came on `/v1/changes`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Next {
@@ -322,6 +351,12 @@ pub enum Next {
 }
 
 impl Changing {
+    /// For another thread, to end the wait of this one. `None` where the system gives no
+    /// second handle on the connection.
+    pub fn hangup(&self) -> Option<Hangup> {
+        self.reader.get_ref().again().ok().map(Hangup)
+    }
+
     /// The next event, waiting at most `wait` in all: a deadline made on entry, so keepalive
     /// lines and comments, which each end a read, do not start the waiting over.
     pub fn next(&mut self, wait: Duration) -> Next {

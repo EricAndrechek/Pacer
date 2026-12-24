@@ -217,6 +217,17 @@ pub fn line(readings: &Readings, limit: &LimitKnown) -> Vec<(UtcMs, f64)> {
         .collect()
 }
 
+/// The line that `limit` had among `before`, for while nobody asks for a newer one: what of it
+/// is in the window that the limit is in now.
+pub fn line_kept(before: &[LimitKnown], limit: &LimitKnown) -> Vec<(UtcMs, f64)> {
+    let starts = limit.starts_at();
+    let before = before.iter().find(|it| it.identity == limit.identity);
+    let line = before.into_iter().flat_map(|it| &it.line);
+    line.filter(|(at, _)| starts.is_none_or(|starts| *at >= starts))
+        .copied()
+        .collect()
+}
+
 /// Today, from `/v1/usage/daily` (which day it is), `/v1/usage` of it and `/v1/usage/compared`.
 pub fn today(daily: &Daily, usage: &Usage, compared: Option<&Compared>) -> Option<TodayKnown> {
     let date = Day::read(daily.today.as_deref()?)?;

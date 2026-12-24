@@ -78,6 +78,12 @@ colours are the Mac's system colours, the fonts the desktop's own, the controls 
 - **When.** One connection to `/v1/changes` for as long as the program runs. Each event names its
   topics, and only what they name is asked again: `limits` the limits and charts, `usage` Today,
   `accounts` both, `settings` Settings. Nothing polls.
+- **Only what is shown.** The tray shows the limits and what today cost, so without a window
+  only `/v1/limits` and today's `/v1/usage` are asked: not the charts' readings, the Now card,
+  the accounts' totals, the comparison with other days or the settings, and the end of a minute
+  asks nothing. A window that opens asks for everything at once (it ends the wait on
+  `/v1/changes` and begins as after a start), and shows what was known last until the answers
+  are there.
 - **The clock.** "Resets in", "read 3m ago" and where the even pace is move with time, and no event
   says so. They are drawn again once a minute from the answers already there, without asking. Three
   moments do change answers, and the daemon tells none: a reset, the end of the day and the end
