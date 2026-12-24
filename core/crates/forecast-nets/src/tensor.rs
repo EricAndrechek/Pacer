@@ -109,7 +109,7 @@ pub fn gemm_nt_fused(
     blocks::<4, 4, true>(m, n, k, alpha, a, lda, b, ldb, c, ldc);
 }
 
-/// [`gemm_nt_fused`], compiled for a processor with AVX2 and FMA: twice as fast on x86-64,
+/// [`gemm_nt_fused`], compiled for a processor with AVX2 and FMA: 1.7 times as fast on x86-64 (a Xeon),
 /// with the bits of a 64-bit Arm.
 ///
 /// # Safety

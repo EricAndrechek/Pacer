@@ -188,7 +188,7 @@ mod x86 {
     }
 
     /// `pacer-forecast-nets`'s fused kernel, compiled for AVX2 and FMA: the bits of a 64-bit
-    /// Arm, twice as fast as x86-64's portable kernel. Without them, the same kernel as it is
+    /// Arm, 1.7 times as fast as x86-64's portable kernel on a Xeon. Without them, the same kernel as it is
     /// compiled for any x86-64, with the same bits.
     #[allow(clippy::too_many_arguments)] // the shape of every GEMM
     pub fn gemm_nt_avx2_fma(
