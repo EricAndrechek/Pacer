@@ -299,6 +299,8 @@ async function inPlace($, pause) {
   if (!file || pause.until > ends) return undefined
   let said = await agreed($, pause, file)
   let missed = 0
+  // News that Pacer had no answer to is asked about again, at each look while it stands.
+  let isUnanswered = false
   while (said && pause.state === 'on') {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
@@ -309,13 +311,15 @@ async function inPlace($, pause) {
     // file now. A crash leaves the socket, and the reset still ends the pause.
     missed = (await $.fs.exists(socket)) ? 0 : missed + 1
     if (!said || missed >= DAEMON_AWAY) return undefined
-    if (!isDue && (said.rev === seen || !news(said, pause))) continue
+    const isNew = said.rev !== seen || isUnanswered
+    if (!isDue && !(isNew && news(said, pause))) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
     const answer = await ask($, pause.model)
     if (pause.state !== 'on') break
     if (answer === ROOM) return 'over'
     // Silent: at the reset that is room (T6), and before it says nothing.
+    isUnanswered = !answer
     if (!answer) {
       if (isDue) return 'over'
       continue
@@ -326,7 +330,7 @@ async function inPlace($, pause) {
     if (!pause.until || pause.until > ends) return undefined
     // The file holds that one too, or soon. If it does not, it and Pacer disagree, and the file
     // cannot be gone by.
-    said = holds(said, pause) ? said : await agreed($, pause, file)
+    said = await agreed($, pause, file)
   }
   return pause.state === 'on' ? undefined : pause.state
 }

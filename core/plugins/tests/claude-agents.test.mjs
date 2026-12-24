@@ -776,6 +776,21 @@ test('a pause ends only where Pacer says there is room, and `pacer wait` waits w
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
 })
 
+test('news that Pacer had no answer to is asked about again', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  it.files[ROOM] = roomOf(2, [])
+  it.gate = 1
+  await look(it)
+  const asked = it.asked
+  assert.deepEqual([it.said, it.children], [[], []])
+  // Pacer is left alone for a while after that, and then asked again.
+  it.gate = 0
+  for (let i = 0; i < 15 * 6 && it.said.length === 0; i++) await look(it)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
 test('a pause wakes at the reset, also where the file is not written again', async () => {
   const it = await waiting()
   assert.match(await it.tool(), /Stop here/)
