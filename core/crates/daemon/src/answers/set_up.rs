@@ -14,8 +14,33 @@ use serde_json::Value;
 
 use super::{Answers, Whose, subfolders};
 
-/// The one kind of setting that names an account in its value.
+/// Where a value names an account: an alert's rule, and a chip of the menu bar.
 const ACCOUNT: &str = "account";
+const CHIPS: &str = "chips";
+
+/// Each account that `value` names, as the store has them.
+fn accounts_in(value: &mut Value) -> Vec<&mut String> {
+    let Value::Object(fields) = value else {
+        return vec![];
+    };
+    let mut found = vec![];
+    for (key, field) in fields.iter_mut() {
+        match (key.as_str(), field) {
+            (ACCOUNT, Value::String(account)) => found.push(account),
+            (CHIPS, Value::Array(chips)) => {
+                let named = chips
+                    .iter_mut()
+                    .filter_map(|chip| match chip.get_mut(ACCOUNT) {
+                        Some(Value::String(account)) => Some(account),
+                        _ => None,
+                    });
+                found.extend(named);
+            }
+            _ => {}
+        }
+    }
+    found
+}
 
 impl Answers<'_> {
     /// `/v1/settings`: all that was said, and where nothing was, the rule of those of which
@@ -38,6 +63,7 @@ impl Answers<'_> {
             generated_at: Moment(self.now),
             revision,
             settings,
+            file: None, // the store does not know
         })
     }
 
@@ -63,7 +89,7 @@ impl Answers<'_> {
             about[nth] = self.told(account)?;
         }
         let mut holds = name.holding(value);
-        if let Some(Value::String(account)) = holds.as_mut().and_then(|it| it.get_mut(ACCOUNT)) {
+        for account in holds.as_mut().map(accounts_in).unwrap_or_default() {
             *account = self.told(&AccountId::new(account.as_str()))?;
         }
         Ok(Setting {
@@ -120,9 +146,9 @@ impl Answers<'_> {
             }
             None => name,
         };
-        if let SettingName::AlertRule(_) = name
-            && let Some(Value::String(account)) = value.as_mut().and_then(|it| it.get_mut(ACCOUNT))
-        {
+        let names_accounts = matches!(name, SettingName::AlertRule(_) | SettingName::MenuBar);
+        let accounts = value.as_mut().filter(|_| names_accounts).map(accounts_in);
+        for account in accounts.unwrap_or_default() {
             *account = match self.meant(account)? {
                 Ok(account) => account.to_string(),
                 Err(why) => return Ok(Err(why)),

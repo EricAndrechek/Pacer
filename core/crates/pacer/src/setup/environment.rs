@@ -14,8 +14,10 @@ use super::service::{END, escaped, plain, start};
 /// off instead, which hold for the service and for every shell. Then how a server is
 /// reached, or behind a company's proxy the service would get no limits, prices or updates
 /// while every command typed in this shell does.
-const PASSED_ON: [&[&str]; 11] = [
+const PASSED_ON: [&[&str]; 12] = [
     &["PACER_DATA_DIR"],
+    // Where the settings file is, or the service would keep another one.
+    &["PACER_CONFIG_DIR"],
     &["XDG_DATA_HOME"],
     &["XDG_CONFIG_HOME"],
     &["CLAUDE_CONFIG_DIR"],

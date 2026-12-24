@@ -120,6 +120,18 @@ fn each_read(answer: &Value) -> Vec<LastRead> {
 /// Has the daemon write down a setting, or take back with `None` what was said of it, so that
 /// whoever shows it hears of that at once. The status and the text of its answer. Without one
 /// nobody knows whether it was done.
+/// The settings file as the daemon that answers in `folder` keeps it, where it says (`GET
+/// /v1/settings`): in a Mac app the daemon is started with other variables than a shell has,
+/// and it is the one that keeps it.
+pub fn settings_file(folder: &Path) -> Option<pacer_api::SettingsFile> {
+    let asked = request("GET", "/v1/settings", "");
+    let (status, answer) = exchange(&folder.join(SOCKET), asked, PATIENCE)?;
+    let mut answer: Value = serde_json::from_str(&answer)
+        .ok()
+        .filter(|_| status == 200)?;
+    serde_json::from_value(answer.get_mut("file")?.take()).ok()
+}
+
 pub fn change(
     folder: &Path,
     name: &str,
