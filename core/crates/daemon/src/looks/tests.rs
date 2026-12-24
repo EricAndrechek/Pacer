@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_methods)] // how long threads wait for each other
+
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
