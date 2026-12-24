@@ -293,13 +293,18 @@ for every source, holds 2 from 20 to 40%/h (question 10).
 - **Each hour** of each account and limit folds into the weighted sums and the three rules are
   fitted again: least squares of at most six columns, microseconds.
 - **Each answer** is a sum of at most six products per window: `/v1/limits` costs what it did.
-- **Memory:** some 10 kB for each account and limit (the sums, 200 misses for each of four ages of
+- **Memory:** some 16 kB for each account and limit (the sums, 200 misses for each of four ages of
   a reading for the range), and the ring; and its fitted hours, at most 1,680 of them in 70 days,
   some 170 bytes each, which every copy of the meters shares. The thread keeps up to five copies
-  beside the one that answers (below): each is the 10 kB and a pointer for every hour. With ten
-  limits that is under 3 MB, and the daemon holds what it did before there were copies to go on
-  from (a footprint of 52 MB against 53 MB five minutes into ten under some thirty sessions, and
-  44 MB against 42 MB at their end), as the copy that answers no longer has hours of its own.
+  beside the one that answers (below): each is the 16 kB and a pointer for every hour, 30 kB at
+  most. With ten limits that is under 5 MB, under 3 MB of it the hours, and the daemon holds
+  what it did before there were copies to go on from (a footprint of 52 MB against 53 MB five
+  minutes into ten under some thirty sessions, and 44 MB against 42 MB at their end), as the copy
+  that answers no longer has hours of its own. Until the review of 2026-12-24 the five could
+  become more: where nothing changed for over an hour, the newest copy became the hour's and the
+  hour's before it was kept as one further back, and only a copy made the oldest go. Bursts of
+  work 70 minutes apart left 65 copies after three days, 2 hours apart 39, 3 hours apart 27, with
+  only the 9 days to bound them.
 - **Years of history are never walked.** At start, the last 70 days are read once on a thread of
   their own, like the forecasts' history; until then there is no estimate. On the replayed store
   that is 335,819 readings and 1,082,363 requests of all accounts; a Python prototype replayed all

@@ -442,6 +442,10 @@ impl Settled {
     /// [`MOST_FAR`], the one goes that is least missed: whose neighbours are nearest each
     /// other for their age. So they are further apart the older they are. Where the hour's
     /// rung is then.
+    ///
+    /// They can be more without a copy: where nothing changed for over an hour, the newest
+    /// rung is the hour's next, and the hour's before it stays where it was. Culled only after
+    /// a copy, bursts of work 70 minutes apart left one more each time, 60 after three days.
     fn keep(&mut self, at: usize, now: UtcMs) -> usize {
         let age = |rung: &Rung| now.0.saturating_sub(rung.until.0).max(1);
         let is_old = |rung: &&Rung| age(rung) > FAR_MOST_MS;
@@ -451,15 +455,15 @@ impl Settled {
         let rung = &self.rungs[at];
         let before = at.checked_sub(1).map(|before| &self.rungs[before]);
         let is_near = before.is_some_and(|before| age(before) < age(rung).saturating_mul(FAR));
-        if is_near || is_old(&rung) {
-            return at;
+        // Those before the hour's.
+        let mut far = at;
+        if !is_near && !is_old(&rung) {
+            self.rungs.insert(at, rung.clone());
+            far += 1;
         }
-        self.rungs.insert(at, rung.clone());
-        // Those before the hour's are now one more.
-        let mut far = at + 1;
         while far > MOST_FAR {
             // How many times as old the one before a rung is as the one after it. Never the
-            // newest, which was just made.
+            // oldest, nor the newest, which can have been just made.
             let apart = |middle: &usize| {
                 let (older, newer) = (&self.rungs[middle - 1], &self.rungs[middle + 1]);
                 age(older) as f64 / age(newer) as f64
@@ -469,6 +473,36 @@ impl Settled {
             far -= 1;
         }
         far
+    }
+
+    /// The hour's rung, the newest that is of an hour before `now` or before, taken on to it
+    /// by `feed` a day at a time, the last part of an hour ago at most; and a copy of it as the
+    /// newest where there is none after it. False where `feed` gave up.
+    fn take_hour_on(
+        &mut self,
+        now: UtcMs,
+        mut feed: impl FnMut(&mut Rung, UtcMs) -> StoreResult<bool>,
+    ) -> StoreResult<bool> {
+        let hour = UtcMs(now.0 - LATE_MS);
+        let of_hour = |rung: &Rung| rung.until <= hour;
+        let mut at = self.rungs.iter().rposition(of_hour).unwrap_or(0);
+        while hour.0 - self.rungs[at].until.0 >= STEP_MS {
+            at = self.keep(at, now);
+            // The newest rung is made of the hour's again each time that is taken on: what it
+            // was fed that no store has, or missed of what one has, is gone within this step.
+            self.rungs.truncate(at + 1);
+            let rung = &mut self.rungs[at];
+            let to = UtcMs((rung.until.0 + DAY_MS).min(hour.0));
+            if !feed(rung, to)? {
+                return Ok(false);
+            }
+            rung.until = to;
+        }
+        if at + 1 == self.rungs.len() {
+            let copy = self.rungs[at].clone();
+            self.rungs.push(copy);
+        }
+        Ok(true)
     }
 }
 
@@ -675,32 +709,19 @@ fn catch_up(
             asked: asked.clone(),
         }
     });
-    let hour = UtcMs(now.0 - LATE_MS);
-    // The hour's rung: the newest that is of an hour ago or before, taken on a day at a time,
-    // the last part of an hour ago at most.
-    let of_hour = |rung: &Rung| rung.until <= hour;
-    let mut at = settled.rungs.iter().rposition(of_hour).unwrap_or(0);
-    while hour.0 - settled.rungs[at].until.0 >= STEP_MS {
+    let hour_on = settled.take_hour_on(now, |rung, to| {
         if anew && lock(&shared.state).asked != *asked {
-            return Ok(Caught::Nothing);
+            return Ok(false);
         }
-        at = settled.keep(at, now);
-        // The newest rung is made of the hour's again each time that is taken on: what it
-        // was fed that no store has, or missed of what one has, is gone within this step.
-        settled.rungs.truncate(at + 1);
-        let rung = &mut settled.rungs[at];
-        let to = UtcMs((rung.until.0 + DAY_MS).min(hour.0));
         let taken = (&mut rung.meters, &mut rung.beliefs);
         feed(shared, taken, asked, rung.until..to, &[])?;
         rung.meters.advance(to);
-        rung.until = to;
+        Ok(true)
+    })?;
+    if !hour_on {
+        return Ok(Caught::Nothing);
     }
-    // The newest rung: a copy of the hour's where there is none after it, taken on to five
-    // minutes ago, from the store alone as the hour's is.
-    if at + 1 == settled.rungs.len() {
-        let copy = settled.rungs[at].clone();
-        settled.rungs.push(copy);
-    }
+    // The newest rung, taken on to five minutes ago, from the store alone as the hour's is.
     let newest = settled.rungs.len() - 1;
     let rung = &mut settled.rungs[newest];
     let near = UtcMs(now.0 - NEAR_MS);

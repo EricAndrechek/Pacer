@@ -637,4 +637,32 @@ fn few_meters_are_kept_from_further_back() {
             assert!(from(6 * HOUR) <= 2 * 24 * HOUR, "{ages:?}");
         }
     }
+
+    // And where nothing changes for over an hour between bursts of work, through the thread:
+    // then the newest rung becomes the hour's, and the hour's before it stays behind it.
+    for apart in [70 * MINUTE, 2 * HOUR, 3 * HOUR] {
+        let mut world = World::new();
+        world.ask();
+        until(|| lock(&world.live.shared.state).fresh.clone());
+        let mut at = NOW;
+        while at < NOW + 3 * 24 * HOUR {
+            at += apart;
+            world.spend(at - MINUTE, 0.5);
+            world.reads(at - 30_000);
+            world.clock.set(UtcMs(at));
+            world.live.late(UtcMs(at - MINUTE));
+            until(|| {
+                let fresh = lock(&world.live.shared.state).fresh.clone();
+                fresh.filter(|fresh| fresh.at == UtcMs(at))
+            });
+            let rungs = lock(&world.live.shared.state).rungs;
+            assert!(
+                rungs <= MOST_FAR + 2,
+                "{rungs} kept, bursts {apart} ms apart"
+            );
+            // What `core/docs/live-estimate.md` says they hold at most with ten limits, of one.
+            let bytes = world.live.bytes();
+            assert!(bytes < 5_000_000 / 10, "{bytes} B, bursts {apart} ms apart");
+        }
+    }
 }
