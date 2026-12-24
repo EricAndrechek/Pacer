@@ -419,6 +419,17 @@ pub const EVEN: &str = "M 0 1000 L 1000 0";
 pub const LEVELS: &str = "M 0 0 L 1000 0 M 0 500 L 1000 500 M 0 1000 L 1000 1000";
 
 pub fn limit_view(limit: &LimitKnown, time: &Time) -> LimitView {
+    limit_view_after(limit, time, None)
+}
+
+/// As [`limit_view`], with what the same column drew last and of what. A limit that is as it was
+/// then has its line as it was, and the line is the long work of a view: every reading of a week
+/// is written out for it, at every answer and every minute, of every limit.
+pub fn limit_view_after(
+    limit: &LimitKnown,
+    time: &Time,
+    before: Option<(&LimitKnown, &LimitView)>,
+) -> LimitView {
     let now = time.now;
     let over = limit.resets_at.is_some_and(|resets| now.0 >= resets.0);
     let used = if over { None } else { limit.used };
@@ -499,12 +510,30 @@ pub fn limit_view(limit: &LimitKnown, time: &Time) -> LimitView {
         tip,
         chips,
         active: limit.active,
-        chart: if waiting.is_some() {
-            Chart::default()
-        } else {
-            chart(limit, time)
+        chart: match before {
+            _ if waiting.is_some() => Chart::default(),
+            Some((known, view)) if known == limit && view.waiting.is_none() => {
+                chart_again(limit, time, &view.chart)
+            }
+            _ => chart(limit, time),
         },
         waiting,
+    }
+}
+
+/// The chart of a limit that is as it was when `before` was drawn of it: the line is of the
+/// limit alone, and the axis is in the clock times of here, which is asked each time.
+fn chart_again(limit: &LimitKnown, time: &Time, before: &Chart) -> Chart {
+    match (limit.starts_at(), limit.length_ms) {
+        (Some(starts), Some(length)) if length > 0 => {
+            let (grid, labels) = axis(starts, length, time);
+            Chart {
+                grid,
+                labels,
+                ..before.clone()
+            }
+        }
+        _ => Chart::default(),
     }
 }
 

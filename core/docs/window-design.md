@@ -85,7 +85,9 @@ colours are the Mac's system colours, the fonts the desktop's own, the controls 
   `/v1/changes` and begins as after a start), and shows what was known last until the answers
   are there.
 - **The clock.** "Resets in", "read 3m ago" and where the even pace is move with time, and no event
-  says so. They are drawn again once a minute from the answers already there, without asking. Three
+  says so. They are drawn again once a minute from the answers already there, without asking, and
+  only what then reads differently is given to the tray and to the window: an answer or a minute
+  that changes nothing that is shown draws nothing. Three
   moments do change answers, and the daemon tells none: a reset, the end of the day and the end
   of each minute (the Now card). At those the window asks again, once, for each that has passed
   (after a suspend, more than one; at midnight, two at the same instant).
