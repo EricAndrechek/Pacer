@@ -12,7 +12,6 @@ use pacer_domain::{UtcMs, Zone};
 
 use crate::claims::Tally;
 use crate::diurnal::Cells;
-use crate::fits::Seen;
 use crate::rules::{self, Answer, Now, Rule};
 use crate::spend::{Activity, Grid};
 use crate::windows::{Series, Window};
@@ -535,9 +534,7 @@ impl Walk {
             };
             moments.extend(waits.iter().map(moment));
             probed.extend(asked.iter().map(moment));
-            if let Some(seen) = Seen::of(window, window.end - 1) {
-                self.table.cells[place].learn(&seen, zone);
-            }
+            self.table.cells[place].learn(window, zone);
             let done = Done {
                 nth: self.table.count(place),
                 series: place,

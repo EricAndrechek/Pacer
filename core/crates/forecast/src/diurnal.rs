@@ -12,10 +12,12 @@
 
 use pacer_domain::{UtcMs, Zone};
 
-use crate::fits::Seen;
+use crate::fits::{self, POLL_MS, Seen};
 use crate::spend::{Grid, weekday};
+use crate::windows::Window;
 
-/// How many rises a cell needs before it counts as much as the prior.
+/// How many of 0.9's polls a cell needs before it counts as much as the prior: six minutes
+/// read.
 const PSEUDOCOUNT: f64 = 6.0;
 /// What the shape says of the time so far must be at least this share of what it says of the
 /// whole window, or the level is no estimate: a couple of percents in a window's first minutes
@@ -23,6 +25,19 @@ const PSEUDOCOUNT: f64 = 6.0;
 const OBSERVED: f64 = 0.05;
 /// It is added up in steps this long, each at the hour of its middle.
 const STEP_MS: i64 = 10 * 60_000;
+/// How often 0.9 polled a limit while it was read, and what it learnt from: each rise from one
+/// poll to the next, as taking that minute, and each poll one more of its cell's count. The
+/// readings kept here are those that changed the level, with a poll put back every [`POLL_MS`]
+/// between them; one put back can fall a millisecond before the next change, and a rise taken
+/// as happening in that millisecond was ten or a thousand times 0.9's. So each stretch between
+/// two of them counts as the minutes of polls 0.9 had in it, the rise in the last minute. On
+/// a probe of 0.9's polls a minute apart (`learnt_from_a_window_as_0_9_learnt_from_its_polls`)
+/// that is as close to what 0.9 learnt as putting a poll back every minute, at a fifth of the
+/// points, and closer than a rise counted as taking at least five minutes, which holds any
+/// pace to a point every five minutes, or than polls put back that end five minutes before a
+/// change, which leave a cell a fifth of 0.9's count, and so lean it five times as hard on the
+/// prior ([`PSEUDOCOUNT`] is counted in 0.9's polls).
+const POLLED_MS: i64 = 60_000;
 
 /// The rises of the limit's windows that are over, by weekday and hour: added up, and how many.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -32,20 +47,39 @@ pub(crate) struct Cells {
 }
 
 impl Cells {
-    /// Takes in a window that is over, as a fit sees it at its end: each rise from one reading
-    /// to the next, per second, at the hour of their middle.
-    pub fn learn(&mut self, seen: &Seen, zone: &Zone) {
-        let at = |hours: f64| seen.start_ms + (hours * 3_600_000.0) as i64;
-        for pair in seen.points.windows(2) {
-            let ((from, was), (to, is)) = (pair[0], pair[1]);
-            let seconds = (to - from) * 3_600.0;
-            if seconds <= 0.0 {
-                continue;
+    /// Takes in a window that is over: every rise in it, as 0.9's `rateTable` took in every
+    /// rise of a cycle, a fall as a rise of nothing, and not only what came after its last fall
+    /// as a fit sees it. Per second, at the hour it was in ([`POLLED_MS`]).
+    pub fn learn(&mut self, window: &Window, zone: &Zone) {
+        let at = window.end - 1;
+        let changes = window.changes();
+        let known = &changes[..changes.partition_point(|(when, _)| *when <= at)];
+        let mut last: Option<(i64, f64)> = None;
+        fits::polled(window, known, at, POLL_MS, |to, is| {
+            if let Some((from, was)) = last.replace((to, is)) {
+                self.add(zone, from, to, (is - was).max(0.0));
             }
-            let rate = (is - was).max(0.0) / seconds;
-            let (day, hour) = cell(zone, at(from + (to - from) / 2.0));
-            self.sum[day][hour] += rate;
+        });
+    }
+
+    /// One rise, from `from` to `to`.
+    fn add(&mut self, zone: &Zone, from: i64, to: i64, rise: f64) {
+        let span = to - from;
+        if span <= 0 {
+            return;
+        }
+        let (day, hour) = cell(zone, from + span / 2);
+        // Across a stretch nobody read, which no poll was put back in: one rise from the last
+        // reading before it to the first after, as 0.9 had it.
+        if span > POLL_MS {
+            self.sum[day][hour] += rise / (span as f64 / 1000.0);
             self.count[day][hour] += 1.0;
+            return;
+        }
+        self.count[day][hour] += span as f64 / POLLED_MS as f64;
+        if rise > 0.0 {
+            let (day, hour) = cell(zone, to - (POLLED_MS / 2).min(span / 2));
+            self.sum[day][hour] += rise / (POLLED_MS as f64 / 1000.0);
         }
     }
 

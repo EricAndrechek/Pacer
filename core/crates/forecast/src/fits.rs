@@ -68,35 +68,9 @@ impl Seen {
         if fell.is_none() && first > start_ms + 1_000 {
             points.push((0.0, 0.0));
         }
-        // Of the stretches nobody read, those over by then: one still going on at `at` is
-        // where reading stopped, and is known only as that.
-        let until = window.read_until(at);
-        let unread = window.unread();
-        let unread = &unread[..unread.partition_point(|(_, to)| *to <= at)];
-        for (nth, (when, level)) in known.iter().enumerate() {
-            let next = known
-                .get(nth + 1)
-                .map_or(until.saturating_add(1), |(next, _)| *next);
-            let mut poll = *when;
-            let gaps = &unread[unread.partition_point(|(from, _)| *from < *when)..];
-            for (from, to) in gaps.iter().take_while(|(from, _)| *from < next) {
-                while poll < *from {
-                    points.push((hours(poll), *level));
-                    poll += POLL_MS;
-                }
-                // The last reading before it, and the first after, if it did not change.
-                points.push((hours(*from), *level));
-                poll = *to;
-            }
-            while poll < next {
-                points.push((hours(poll), *level));
-                poll += POLL_MS;
-            }
-        }
-        if until < at && points.last().is_some_and(|(last, _)| *last < hours(until)) {
-            let level = known.last().map_or(0.0, |(_, level)| *level);
-            points.push((hours(until), level));
-        }
+        polled(window, known, at, POLL_MS, |ms, level| {
+            points.push((hours(ms), level));
+        });
         let used = known.last().map(|(_, level)| *level)?;
         Some(Self {
             start_ms,
@@ -145,6 +119,51 @@ impl Seen {
     /// How long the window is, in hours: from when it began, or last fell, to its reset.
     fn duration(&self) -> f64 {
         self.resets
+    }
+}
+
+/// `known`, readings of `window` that changed its level up to `at`, each with a poll put back
+/// every `step` after it, at its level, up to the next or to where it was read until by `at`
+/// ([`Window::read_until`]), but none in a stretch nobody read, as 0.9 had none there: each
+/// given to `put` in order, when in milliseconds and the level then.
+pub(crate) fn polled(
+    window: &Window,
+    known: &[(i64, f64)],
+    at: i64,
+    step: i64,
+    mut put: impl FnMut(i64, f64),
+) {
+    // Of the stretches nobody read, those over by then: one still going on at `at` is where
+    // reading stopped, and is known only as that.
+    let until = window.read_until(at);
+    let unread = window.unread();
+    let unread = &unread[..unread.partition_point(|(_, to)| *to <= at)];
+    let mut last = None;
+    for (nth, (when, level)) in known.iter().enumerate() {
+        let next = known
+            .get(nth + 1)
+            .map_or(until.saturating_add(1), |(next, _)| *next);
+        let mut poll = *when;
+        let gaps = &unread[unread.partition_point(|(from, _)| *from < *when)..];
+        for (from, to) in gaps.iter().take_while(|(from, _)| *from < next) {
+            while poll < *from {
+                put(poll, *level);
+                poll += step;
+            }
+            // The last reading before it, and the first after, if it did not change.
+            put(*from, *level);
+            last = Some(*from);
+            poll = *to;
+        }
+        while poll < next {
+            put(poll, *level);
+            last = Some(poll);
+            poll += step;
+        }
+    }
+    if until < at && last.is_some_and(|last| last < until) {
+        let level = known.last().map_or(0.0, |(_, level)| *level);
+        put(until, level);
     }
 }
 
