@@ -12,7 +12,8 @@ at a rate limit.** It is not a budget to plan with.
 - **Usage never picks the model, the fan-out width, the scope, or what to
   defer.** Decide those on the task's merits, and never cite usage as a reason.
 - **A message that begins with `Pacer:`** comes from its plugin: do what it says.
-  In a session that gets them, the next three points are done for you.
+  With the plugin (the skill `pacer-agents:pacer`), the next three points are
+  done for you: run no `pacer wait`. Checkpoint and end the turn; it wakes you.
 - **Before each long step or wave of subagents:**
   `~/.claude/skills/pacer/pacer gate --model <model>` (0 go, 10 pause), and give
   every subagent the `pacer status` clause from the **`pacer`** skill.
