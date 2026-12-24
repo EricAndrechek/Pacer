@@ -145,6 +145,9 @@ on = true
 [alert.early_reset]
 on = false
 
+[alert.estimates]
+on = true
+
 [alert.limit.claude-code.week]
 on = true
 at = [75, 90]

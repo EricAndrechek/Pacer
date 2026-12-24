@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use pacer_domain::gate::{Counts, Unread, Window};
+use pacer_domain::gate::{Counts, Live, Unread, Window};
 use pacer_domain::{UtcMs, Zone};
 use serde_json::{Map, Value, json};
 
@@ -399,7 +399,7 @@ impl World {
                     .find(|name| !name.is_empty())
                     .unwrap_or(label);
                 let whole = |seconds: f64| seconds.trunc().max(0.0) as i64;
-                Window {
+                let mut window = Window {
                     account: reading["account"].as_str().unwrap().to_owned(),
                     id: id.to_owned(),
                     label: label.to_owned(),
@@ -419,7 +419,24 @@ impl World {
                     // The Mac app asks the server for them this often at worst.
                     read_every: 300,
                     read_for: number("read_for").map(whole),
+                    live: None,
+                };
+                // As the Mac app served it: its whole points, else the value cut to them.
+                let live = &reading["live"];
+                if let Some(used) = live["used"].as_f64() {
+                    let points = live["whole"].as_f64().unwrap_or((used + 1e-6).floor());
+                    let estimate = live["estimate"].as_bool() == Some(true);
+                    let live = Live {
+                        reading: window.percent,
+                        estimate: estimate.then_some(used),
+                        basis: live["basis"].as_str().map(str::to_owned),
+                        age: live["age"]
+                            .as_f64()
+                            .map_or(0, |seconds| whole(seconds + age)),
+                    };
+                    window.judge_live(live, points);
                 }
+                window
             })
             .collect()
     }

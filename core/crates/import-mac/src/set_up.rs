@@ -100,8 +100,6 @@ pub enum Left {
     OfDesktops,
     /// That a limit will be full before it resets: nothing here says it yet.
     Pace,
-    /// Alerts by what the app guessed between two readings.
-    Estimates,
     /// Alerts that somebody wanted to hear of after the next reset.
     Muted,
 }

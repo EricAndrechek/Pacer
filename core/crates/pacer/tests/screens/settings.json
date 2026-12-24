@@ -36,6 +36,13 @@
       }
     },
     {
+      "here": false,
+      "name": "alert.estimates",
+      "value": {
+        "on": false
+      }
+    },
+    {
       "here": true,
       "name": "alerts.on",
       "saidAt": "2026-10-15T19:59:59Z",
