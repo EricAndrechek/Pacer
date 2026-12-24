@@ -52,6 +52,9 @@ fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three(
             KEPT => missed,
             _ => 0.0,
         }),
+        // Every rule answered at every moment.
+        answered: [moments; Rule::ALL.len()],
+        pace_where: [pace_missed; Rule::ALL.len()],
         claims,
         right,
         timed: 0.0,
@@ -84,6 +87,8 @@ fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three(
             Rule::Last => 64.0,
             _ => 70.0,
         }),
+        answered: [12.0; Rule::ALL.len()],
+        pace_where: [72.0; Rule::ALL.len()],
         ..Score::default()
     };
     assert_eq!(rules.typical_miss(Rule::Pace), Some(6.0));
@@ -91,6 +96,16 @@ fn the_pace_beaten_by_a_tenth_with_enough_moments_and_claims_right_two_in_three(
     assert!(!rules.rule_beats_pace(Rule::Stays));
     assert!(!rules.rule_beats_pace(Rule::Pace));
     assert_eq!(Score::default().typical_miss(Rule::Pace), None);
+    // A rule that had an answer at only half of them is weighed by those: 30 points over 6
+    // moments is 5 a moment, against the 40 that the pace missed by at them, and too few.
+    let mut half = rules;
+    half.missed[Rule::Saturating.index()] = 30.0;
+    half.answered[Rule::Saturating.index()] = 6.0;
+    half.pace_where[Rule::Saturating.index()] = 40.0;
+    assert_eq!(half.typical_miss(Rule::Saturating), Some(5.0));
+    assert!(!half.rule_beats_pace(Rule::Saturating));
+    half.answered[Rule::Saturating.index()] = 12.0;
+    assert!(half.rule_beats_pace(Rule::Saturating));
 }
 
 #[test]
