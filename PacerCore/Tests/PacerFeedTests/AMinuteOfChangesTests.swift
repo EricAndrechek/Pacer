@@ -91,7 +91,7 @@ import Testing
             },
             Seat("past cycles", [.limits, .accounts], .seconds(300)) { _ = try await PastCycles($0, account: nil) },
             Seat("accounts used", [.usage, .accounts], .seconds(60)) { _ = try await AccountsUsed($0) },
-            Seat("today's parts", [.usage], .seconds(5)) { _ = try await TodaysParts($0, account: nil, now: now) },
+            Seat("today's parts", [.usage], .seconds(15)) { _ = try await TodaysParts($0, account: nil, now: now) },
             Seat("last days", [.usage], .seconds(30)) { _ = try await LastDays($0, account: nil, now: now) },
             // The menu bar, a chip pinned, and what drops down from it while it is closed.
             Seat("label", [.limits, .accounts], nil) {

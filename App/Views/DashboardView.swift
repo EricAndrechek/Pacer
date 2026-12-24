@@ -119,8 +119,10 @@ struct TodayCards: View {
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
+        // The day so far in three cards, 13 to 15 kB of it, drawn again twelve times a minute at
+        // every 5 s: the sum above them and the Now tile say what happens right now.
         .reads($today, on: [.usage], for: Question(account: account, colors: PacerModelPaletteSignal.shared.generation),
-               atMostEvery: .seconds(5)) {
+               atMostEvery: .seconds(15)) {
             try await TodaysParts($0, account: $1.account)
         }
     }
