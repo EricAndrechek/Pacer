@@ -580,7 +580,7 @@ Engine/                     how macOS starts the daemon (the login item's plist)
 core/                       the engine
 Widgets/                    the extension: drawn from one file that the daemon writes (`WidgetFile`),
                             and nothing else is opened there. An entry is for a moment, so its views
-                            ask no clock
+                            ask no clock. Drawn again when it would look different (below)
 ```
 
 The preferences that are only this Mac's look (menu bar, ranges, sorting) are in `PacerPreferences`.
@@ -909,6 +909,29 @@ that stretch (`MainThreadTrail`): mark a new entry point that can start some, wi
 `displays awake` on a hang line does not mean someone was looking (#598): read `nap`, the priority,
 `visible` and `screen` on it before deciding that a hang was seen. `docs/perf-tuning.md`, "Starved
 while the screen is locked", says how.
+
+### A widget is drawn again when it would look different
+
+Each drawing starts the widgets' program, and macOS grants a widget only so many. So nothing asks
+by the clock, and not every change of the daemon's file does:
+
+- **The app asks for a kind when one of its placed widgets would show something else**
+  (`WidgetRefreshCoordinator`): its words as they are written ("42%", "$3.8k") and what it draws, to
+  the pixel (`WidgetLook`), for its size and what somebody set in it (`PlacedWidget`), against the
+  timeline it was last handed (`WidgetsHanded`). **A widget view that shows something new gets it in
+  its `look` in `PacerUI/WidgetLooks.swift` too**, with the same formatter, or it is drawn late.
+- **What changes by the clock alone is in the timeline** (`PlacedWidget.moments`): the day that ends,
+  the session that goes idle, the limit that resets, the even pace a percent further. What counts by
+  itself is `Text(_, style: .relative)` and needs nothing. A view never asks the clock; a new thing
+  that moves with it gets its moments there.
+- **A timeline asks again by itself only when nobody says** (`WidgetNews`). While the app runs it
+  promises to say, for some hours at a time, and a timeline then waits for that promise to end, or
+  for its moments to be used up (the app hands the next ones then, when somebody can see). With
+  Pacer closed the daemon goes on counting, so a timeline then asks every few minutes, as before.
+
+On a Mac in heavy use the numbers do change every minute, and a widget is drawn about as often as
+before (`WidgetReloads` paces a kind to once a minute). With nothing new it was drawn 12 times an hour
+and is not drawn at all (a pace chart about once an hour, for its next moments).
 
 ### The app's defaults
 

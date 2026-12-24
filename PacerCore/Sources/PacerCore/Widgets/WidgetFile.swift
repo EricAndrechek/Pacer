@@ -89,6 +89,9 @@ extension WidgetFile {
         self = file
     }
 
+    /// With nothing in it, as the daemon's first one is: no widget has to be drawn for that.
+    public var isEmpty: Bool { accounts.isEmpty && projects.isEmpty }
+
     /// The daemon's, as it is now. A new one takes the place of the old one in one step, so it is
     /// always whole.
     public static func read() -> WidgetFile? {

@@ -1,4 +1,5 @@
 import PacerCore
+import PacerUI
 import SwiftUI
 import WidgetKit
 
@@ -24,16 +25,19 @@ struct WidgetDrawing {
 
     func usage(at moment: Date) -> WidgetUsage { WidgetUsage(file, account: account, at: moment) }
 
-    /// As it is now, and as it will be at each of `changes` if nobody asks again by then. After
-    /// `interval` macOS is to ask again, as the daemon goes on when the app is closed and then
-    /// nobody says that there is news.
+    /// As it is now, and as it will be at each moment at which it changes by the clock alone
+    /// (`PlacedWidget.moments`), so that macOS shows those without asking. It asks again when
+    /// those are used up and when the app's promise to say what is new is over (`WidgetNews`);
+    /// with the app closed nobody says, and the daemon goes on, so then after `interval`.
     func timeline<Entry: TimelineEntry>(
-        of kind: String, _ context: TimelineProviderContext, again interval: TimeInterval,
-        changes: [Date], _ entry: (Date) -> Entry
+        of widget: PlacedWidget, _ context: TimelineProviderContext, again interval: TimeInterval,
+        _ entry: (Date) -> Entry
     ) -> Timeline<Entry> {
-        let next = now.addingTimeInterval(interval)
-        let entries = [entry(now)] + Set(changes).filter { $0 > now }.sorted().map(entry)
-        record(.timeline, kind, context, next: next)
+        let moments = widget.moments(file, account: account, after: now)
+        let next = WidgetNews.next(
+            at: now, more: moments.more, promisedUntil: WidgetNews.appTells(at: now), interval: interval)
+        let entries = ([now] + moments.all.filter { $0 < next }).map(entry)
+        record(.timeline, widget.kind, context, next: next)
         return Timeline(entries: entries, policy: .after(next))
     }
 
@@ -53,5 +57,15 @@ struct WidgetDrawing {
         guard PacerClock.pinned == nil else { return }
         let took = began.duration(to: .now) / .milliseconds(1)
         WidgetRefreshLog.record(event, kind: kind, family: "\(context.family)", next: next, ms: Int(took))
+    }
+}
+
+extension WidgetSize {
+    init(_ family: WidgetFamily) {
+        switch family {
+        case .systemSmall: self = .small
+        case .systemLarge, .systemExtraLarge: self = .large
+        default: self = .medium
+        }
     }
 }

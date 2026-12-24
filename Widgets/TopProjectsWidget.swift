@@ -73,8 +73,10 @@ struct TopProjectsProvider: AppIntentTimelineProvider {
 
     func timeline(for configuration: TopProjectsConfigurationIntent, in context: Context) async -> Timeline<TopProjectsEntry> {
         let drawing = WidgetDrawing()
-        let changes = drawing.usage(at: drawing.now).dayChanges
-        return drawing.timeline(of: WidgetKinds.topProjects, context, again: 1800, changes: changes) {
+        let widget = PlacedWidget(
+            kind: WidgetKinds.topProjects, size: WidgetSize(context.family), days: configuration.range.days,
+            project: configuration.pinnedProject?.id)
+        return drawing.timeline(of: widget, context, again: 1800) {
             TopProjectsEntry(drawing, range: configuration.range, project: configuration.pinnedProject?.id, at: $0)
         }
     }
