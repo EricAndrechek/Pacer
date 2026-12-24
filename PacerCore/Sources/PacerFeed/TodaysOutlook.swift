@@ -33,10 +33,75 @@ public enum PaceLadder {
         now.formatted(Date.FormatStyle(timeZone: calendar.timeZone).weekday(.wide))
     }
 
-    /// "Today's spend so far sits at the 92nd percentile of your Thursdays by this hour."
-    static func help(_ percentile: Double, day: String) -> String {
+    /// The days the engine compares today with: weekend days beside a weekend day, otherwise the
+    /// days from Monday to Friday (`beside_usual` in the daemon). It is not the same weekday: the
+    /// Today tile used to say "Thursday" for it.
+    public struct DaySet: Equatable, Sendable {
+        /// "weekday", "weekend day".
+        public let singular: String
+        /// "weekdays", "weekend days".
+        public let plural: String
+
+        static let weekdays = DaySet(singular: "weekday", plural: "weekdays")
+        static let weekend = DaySet(singular: "weekend day", plural: "weekend days")
+    }
+
+    /// Of the calendar that the day is counted in, as the engine counts it (Saturday and Sunday).
+    static func set(_ now: Date, _ calendar: Calendar) -> DaySet {
+        let weekday = calendar.component(.weekday, from: now)
+        return weekday == 1 || weekday == 7 ? .weekend : .weekdays
+    }
+
+    /// "Today's spend so far sits at the 92nd percentile of your weekdays by this hour."
+    static func help(_ percentile: Double, set: DaySet) -> String {
         let place = SafeInt.value(percentile * 100, rounding: .toNearestOrAwayFromZero)
-        return "Today's spend so far sits at the \(DashboardRemarks.ordinal(place)) percentile of your \(day)s by this hour."
+        return "Today's spend so far sits at the \(DashboardRemarks.ordinal(place)) percentile of your \(set.plural) by this hour."
+    }
+
+    /// Where today stands among the days it is compared with, in counts that can be checked. Only
+    /// of ten days or more: of fewer, a share says more than they hold, and the ladder's words stay.
+    public enum Place: Equatable, Sendable {
+        case busiest(days: Int, set: DaySet)
+        case quietest(days: Int, set: DaySet)
+        /// 50 to 99: the share of days it is busier than.
+        case busier(percent: Int, set: DaySet)
+        /// 1 to 50: the share of days it is quieter than.
+        case quieter(percent: Int, set: DaySet)
+
+        static let fewestDays = 10
+
+        init?(_ today: UsageCompared.Today?, set: DaySet) {
+            guard let today, let percentile = today.percentile, percentile.isFinite,
+                  (0...1).contains(percentile), today.days >= Self.fewestDays else { return nil }
+            // The engine's four places, as whole ten-thousandths: 0.29 is not 28.999… percent.
+            let units = SafeInt.value(percentile * 10_000, rounding: .toNearestOrAwayFromZero)
+            switch units {
+            case 10_000: self = .busiest(days: today.days, set: set)
+            case 0: self = .quietest(days: today.days, set: set)
+            case 5_000...: self = .busier(percent: units / 100, set: set)
+            default: self = .quieter(percent: 100 - (units + 99) / 100, set: set)
+            }
+        }
+
+        /// "busier than 90% of weekdays", for a row.
+        public var words: String {
+            switch self {
+            case let .busiest(days, set): "the busiest of your last \(days) \(set.plural)"
+            case let .quietest(days, set): "the quietest of your last \(days) \(set.plural)"
+            case let .busier(percent, set): "busier than \(percent)% of \(set.plural)"
+            case let .quieter(percent, set): "quieter than \(percent)% of \(set.plural)"
+            }
+        }
+
+        /// "Busier than 90% of your weekdays by this hour.", for a spoken answer.
+        var sentence: String {
+            switch self {
+            case let .busiest(days, set): "The busiest of your last \(days) \(set.plural) by this hour."
+            case let .quietest(days, set): "The quietest of your last \(days) \(set.plural) by this hour."
+            case let .busier(percent, set): "Busier than \(percent)% of your \(set.plural) by this hour."
+            case let .quieter(percent, set): "Quieter than \(percent)% of your \(set.plural) by this hour."
+            }
+        }
     }
 }
 
@@ -147,14 +212,15 @@ public struct TodaysOutlook: Equatable, Sendable {
             return
         }
         let today = try await daemon.compared(account: question.account)?.today
-        self = Self.said(today, day: PaceLadder.day(now, calendar))
+        self = Self.said(today, day: PaceLadder.day(now, calendar), set: PaceLadder.set(now, calendar))
     }
 
     /// Where today stands, where there is no forecast.
-    static func said(_ today: UsageCompared.Today?, day: String) -> TodaysOutlook {
+    static func said(_ today: UsageCompared.Today?, day: String, set: PaceLadder.DaySet) -> TodaysOutlook {
         guard let percentile = today?.percentile, percentile.isFinite else { return .unknown }
-        return TodaysOutlook(value: PaceLadder.words(step: PaceLadder.step(percentile), day: day),
-                             help: PaceLadder.help(percentile, day: day))
+        let help = PaceLadder.help(percentile, set: set)
+        if let place = PaceLadder.Place(today, set: set) { return TodaysOutlook(value: place.words, help: help) }
+        return TodaysOutlook(value: PaceLadder.words(step: PaceLadder.step(percentile), day: day), help: help)
     }
 }
 
