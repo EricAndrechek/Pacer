@@ -22,11 +22,19 @@ struct ViewRefreshGateTests {
         var delivered: [String] = []
         private(set) var gate: ViewRefreshGate!
 
-        init() {
+        /// `gap`: how often at most the refreshes behind a lock ask the window server.
+        init(gap: TimeInterval = ViewRefreshGate.lockLookGap) {
             gate = ViewRefreshGate(allDisplaysAsleep: { [unowned self] in allAsleep },
                                    screenLocked: { [unowned self] in lockReads += 1; return locked },
                                    now: { [unowned self] in clock },
-                                   log: { [unowned self] in lines.append($0) })
+                                   log: { [unowned self] in lines.append($0) },
+                                   lockLookGap: gap)
+        }
+
+        /// Until `what` is so, for a few seconds at most.
+        func until(_ what: () -> Bool) async -> Bool {
+            for _ in 0..<600 where !what() { try? await Task.sleep(for: .milliseconds(10)) }
+            return what()
         }
 
         func offer(_ signal: ViewRefreshSignal, _ name: String) {
@@ -164,13 +172,102 @@ struct ViewRefreshGateTests {
         let rig = Rig()
         rig.lock()
         let reads = rig.lockReads
+        rig.clock += ViewRefreshGate.lockLookGap
         rig.offer(.day, "day")
         #expect(rig.lockReads == reads + 1)
         #expect(rig.delivered.isEmpty)
         rig.locked = false
+        rig.clock += ViewRefreshGate.lockLookGap
         rig.offer(.changes, "changes")
         #expect(rig.delivered == ["day", "changes"])
         #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, at a refresh) — delivered day") == true)
+    }
+
+    /// The ask is a round trip to the window server on a napped main thread, and an engine at
+    /// work offers a refresh every few seconds all night: the locked hangs were in that call.
+    @Test func refreshesBehindALockAskTheWindowServerOnceInAGap() {
+        let rig = Rig()
+        rig.lock()
+        let reads = rig.lockReads
+        // The lock itself was the window server's word.
+        for second in 0..<5 {
+            rig.clock = Date(timeIntervalSince1970: 1_000_000 + Double(second))
+            rig.offer(.changes, "a")
+            rig.offer(.day, "day")
+        }
+        #expect(rig.lockReads == reads)
+        rig.clock = Date(timeIntervalSince1970: 1_000_005)
+        rig.offer(.changes, "b")
+        #expect(rig.lockReads == reads + 1)
+        rig.clock += 4.9
+        rig.offer(.changes, "c")
+        #expect(rig.lockReads == reads + 1)
+        // A minute of an offer a second: twelve asks, where there were sixty.
+        for second in 0..<60 {
+            rig.clock = Date(timeIntervalSince1970: 1_000_010 + Double(second))
+            rig.offer(.changes, "d")
+        }
+        #expect(rig.lockReads == reads + 1 + 12)
+        #expect(rig.delivered.isEmpty)
+        rig.unlock()
+        #expect(rig.delivered == ["d", "day"])
+    }
+
+    /// A refresh that was held without asking is not left to the next one, which may never come:
+    /// the window server is asked once when the gap is over, and an unlock nobody told of
+    /// delivers then.
+    @Test func aRefreshHeldWithoutAskingIsLookedAtWhenTheGapIsOver() async {
+        let rig = Rig(gap: 0.05)
+        rig.lock()
+        let reads = rig.lockReads
+        rig.offer(.changes, "a")
+        rig.offer(.day, "day")
+        #expect(rig.lockReads == reads)
+        #expect(rig.delivered.isEmpty)
+        rig.locked = false
+        #expect(await rig.until { rig.delivered == ["a", "day"] })
+        #expect(rig.lockReads == reads + 1)
+        #expect(!rig.gate.isHolding)
+        #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, after a refresh) — delivered changes, day") == true)
+    }
+
+    /// Still locked when the gap is over: nothing is delivered, and the next refresh waits a gap
+    /// from that look.
+    @Test func theLookAfterAGapFindsARealLock() async {
+        let rig = Rig(gap: 0.05)
+        rig.lock()
+        let reads = rig.lockReads
+        rig.offer(.changes, "a")
+        #expect(await rig.until { rig.lockReads == reads + 1 })
+        #expect(rig.gate.isHolding)
+        #expect(rig.delivered.isEmpty)
+        rig.unlock()
+        #expect(rig.delivered == ["a"])
+    }
+
+    /// The unlock came by itself: the look that waited has nothing left to ask.
+    @Test func anUnlockEndsTheLookThatWaited() async {
+        let rig = Rig(gap: 0.05)
+        rig.lock()
+        rig.offer(.changes, "a")
+        rig.unlock()
+        let reads = rig.lockReads
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(rig.lockReads == reads)
+        #expect(rig.delivered == ["a"])
+    }
+
+    /// Someone may be back: that asks at once, however lately a refresh did.
+    @Test func activityAsksAtOnceInsideAGap() {
+        let rig = Rig()
+        rig.lock()
+        let reads = rig.lockReads
+        rig.offer(.changes, "a")
+        #expect(rig.lockReads == reads)
+        rig.locked = false
+        rig.gate.screenMayBeUnlocked("app visible")
+        #expect(rig.lockReads == reads + 1)
+        #expect(rig.delivered == ["a"])
     }
 
     /// Pacer turning visible, active or key: someone may be back at the screen.
@@ -256,8 +353,19 @@ struct ViewRefreshGateTests {
         let rig = Rig()
         rig.lock()
         rig.locked = false
+        rig.clock += ViewRefreshGate.lockLookGap
         await rig.gate.untilAwake()
         #expect(!rig.gate.isHolding)
+    }
+
+    /// Inside a gap it waits for the look that ends it.
+    @Test func aClockInsideAGapGoesOnWithTheLookAfterIt() async {
+        let rig = Rig(gap: 0.05)
+        rig.lock()
+        rig.locked = false
+        await rig.gate.untilAwake()
+        #expect(!rig.gate.isHolding)
+        #expect(rig.lines.last?.contains("minute tick ×1") == true)
     }
 
     @Test func durationsReadShort() {

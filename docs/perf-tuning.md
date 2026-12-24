@@ -66,9 +66,12 @@ it was ready to run. This is how Apple documents it ("the screen saver is on (th
 apps' windows)").
 
 **So nothing is drawn behind a locked screen.** `ViewRefreshGate` holds what is drawn, on
-loginwindow's notice confirmed by the window server's session, and asks again at every refresh it
-would hold and whenever Pacer turns visible, active or key. Opening the menu delivers at once. In the
-log:
+loginwindow's notice confirmed by the window server's session, and asks again at a refresh it would
+hold and whenever Pacer turns visible, active or key. The refreshes ask at most once in 5 s
+(`ViewRefreshGate.lockLookGap`): the ask is a round trip to the window server on the napped main
+thread, the locked hangs were in it, and an engine at work offers a refresh every few seconds. One
+that comes sooner is held, and the window server is asked once when the 5 s are over. Opening the
+menu delivers at once. In the log:
 
 ```
 [ViewWork] screen locked — holding view refreshes
