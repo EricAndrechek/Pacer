@@ -36,6 +36,7 @@ mod settings_file;
 mod setup;
 mod span;
 mod spend_forecast;
+mod turns;
 mod update;
 mod usage;
 

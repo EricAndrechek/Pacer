@@ -80,6 +80,7 @@ pub fn check(open: Open) {
         writing::two_commands_do_no_work_twice,
         writing::a_change_needs_only_its_own_checkpoints,
         writing::changes_are_reported_and_can_be_followed,
+        writing::a_change_says_how_far_back_it_reaches,
         writing::only_a_changed_price_is_worked_out_again,
         writing::what_is_in_no_total_is_kept_by_what_it_is_in,
         histories::any_order_and_any_repetition_give_one_answer,

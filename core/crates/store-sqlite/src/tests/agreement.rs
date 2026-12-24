@@ -60,7 +60,7 @@ impl Pair {
             }
             told
         });
-        assert_eq!(mine, right);
+        super::told_alike(&mine, &right);
     }
 
     fn both<T>(&self, mut work: impl FnMut(&mut dyn Ledger) -> T) -> (T, T) {
@@ -77,7 +77,7 @@ impl Pair {
             let apply = |batch: &Batch| ledger.apply(batch.clone(), rules);
             batches.iter().map(apply).collect::<Vec<_>>()
         });
-        assert_eq!(mine, right);
+        super::told_alike(&mine, &right);
     }
 
     /// New rules in small steps, with batches between them that follow the old ones.
@@ -91,7 +91,8 @@ impl Pair {
             assert_eq!(self.store.usage(&all), self.memory.usage(&all));
             if let Some(batch) = between.next() {
                 let mine = ledger.apply(batch.clone(), &self.rules);
-                assert_eq!(mine, memory.apply(batch.clone(), &self.rules));
+                let right = memory.apply(batch.clone(), &self.rules);
+                super::told_alike(&[mine], &[right]);
             }
         }
         while memory.rederive(&rules, 1_000).unwrap() == Rederive::More {}

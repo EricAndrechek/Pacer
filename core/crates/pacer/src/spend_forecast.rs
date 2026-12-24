@@ -47,6 +47,7 @@ use pacer_ports::{
 };
 
 use crate::foresight::{Catching, FORECASTS, caught};
+use crate::turns;
 
 /// Reads what was used, as [`pacer_ports::Views::usage`] has it.
 pub type Read<'a> = &'a dyn Fn(&UsageQuery) -> StoreResult<Vec<UsageRow>>;
@@ -651,9 +652,11 @@ fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
         let Some(job) = waiting.remove(&whose) else {
             continue;
         };
-        let took = Stopwatch::start();
-        let done = work_on(shared, &job);
-        let rest = took.time() * shared.resting;
+        // In its turn with the live estimates and the forecasts of the limits, as they are.
+        let before = turns::worked();
+        let rests = if shared.resting == 0 { 0 } else { turns::RESTS };
+        let done = turns::working(rests, || work_on(shared, &job));
+        let rest = turns::worked().saturating_sub(before) * shared.resting;
         let rest = match done {
             Done::Nothing => continue,
             Done::Worked => rest,

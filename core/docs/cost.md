@@ -65,6 +65,7 @@ a workstream is a test that is ignored, with the number of today in its reason.
 | A request of a session the store knows | statements; steps; pages written | 51; 301,497; 9–12 | 102; 603,000; 24 |
 | A first request of a session | statements; steps; pages written | 52; 664; 16 | 104; 1,400; 32 |
 | A message of the plugin (a link and 3 readings) | statements; steps; pages written | 59; 807–1,377; 18 | 118; 2,800; 36 |
+| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 1,576; 42,024 | 3,200; 90,000 |
 | Every statement of the fill and of those | reads a table that grows with the history from one end | 86 statements, one does | none but the one known |
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
@@ -100,9 +101,47 @@ changed).
 
 | | Statements | Steps | Budget |
 | --- | --- | --- | --- |
-| With a daemon: its own | 547–551 | 245,600–246,284 | 1,110 / 500,000 |
-| With a daemon: the daemon's for it | 418–470 | 246,268–246,673 | 940 / 500,000 |
-| Without a daemon | 603–607 | 246,008–246,692 | 1,220 / 500,000 |
+| With a daemon: its own | 586–589 | 245,145–245,198 | 1,180 / 500,000 |
+| With a daemon: the daemon's for it | 460 | 14,371–14,449 | 940 / 500,000 |
+| Without a daemon | 642–655 | 245,553 | 1,310 / 500,000 |
+| `pacer status` with a verdict on file | 23 | 233,365 | 46 / 470,000 |
+| `pacer wait` at rest, 6 s while requests are stored | 12 | 219 | 24 |
+
+The steps are the links of this store (33,336, about 233,000 steps), read once for a gate and once
+for a status, however long either takes: they are kept for as long as the store's revision stays,
+which one small read tells before each later question (they were kept for a second, and on a loaded
+machine a gate read them three times, 711,966 steps). With a daemon, the daemon reads them too
+(about 233,000 steps more of its own) when something was stored since it last did. A status reads
+nothing of the limits. Which windows are open is found from one window to the next in the index (40 more
+statements here, and on a store with 22,353 readings of 26 open windows 313,302 steps fewer for
+each gate, status and look of a wait): `the_open_limits_are_found_however_many_readings_tell_of_them`
+in the store's tests holds that. A wait at rest asks the store two small questions every 2 s, and
+looks again only for news of the limits or the logins, not for requests.
+
+A wait at rest keeps 2,300 kB of memory of its own on Linux over this test's store (three runs;
+the budget is 4,600). On a Mac under real use on 2026-12-24, release builds, 30 waits beside one
+daemon over a copy of a real store, 30 minutes side by side with `main`:
+
+| 30 waits | `main` | Now |
+| --- | --- | --- |
+| Of a core, together | 16.2% | 6.2% |
+| Footprint, each | 18.0 MB | 15.3 MB |
+| Wake-ups an hour, each (the look at the store every 2 s) | 1,806 | 1,849 |
+| The worst 2 s of all together | 51% of a core | 53% |
+| The middle 2 s | 17.8% | 2.6% |
+
+When a reading is stored, about 200 times an hour there, all thirty look within the same 2 s:
+0.35 s of a core then, and 0.94 s at the most. That is what is left of the worst 2 s, and a reset
+that many wait for is the same once. `pacer wait --until-pause` is the same loop and costs the
+same; a session that arms both pays twice.
+
+The daemon beside them was at 26 to 31% of a core, against under 1% with nobody asking: an answer
+that fell between one of its own commits and the news of it told the forecasts that anything might
+have changed, and the live estimate read its 70 days again, about 5 s of a core, 14 times in three
+and a half minutes. Its own writes no longer do that
+(`an_ask_between_the_daemons_writes_and_its_news_tells_the_forecasts_nothing` in the daemon's
+tests): 7.7% against 15.1% in ten minutes side by side. What is left of it is the same read after
+every link to an account that is stored, one or two a minute there.
 
 **Waits for workstream 4** (a gate reads its own links): what it costs does not grow with the
 links. Today it reads every link of the store, and with a daemon so does the daemon for it:
@@ -148,6 +187,36 @@ that to a fixed crew, and adds that line.
 
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
 time, 5 statements every 5 s.
+
+### The live estimates
+
+What the thread `live` does (`what_the_live_estimates_cost`), on the heavy store:
+
+| What | Today | Budget |
+| --- | --- | --- |
+| The first answers that ask for them (`/v1/limits`, `/v1/snapshot`): 71 days read once | 28,102 statements, 3.89 million steps | 34,000, 4.7 million |
+| The same answers asked again | 0 statements | 0 |
+| A session's first answer taken in (the plugin's message: whose it is, and its limits) | 200 statements, 5,600 steps | 400, 12,000 |
+
+The first budget is not twice what was measured: it is there to catch all of it being read a
+second time, which is what twice costs. Until 2026-12-24 the first answer alone had it read
+twice (40,442 statements, 6.7 million steps: it asks about one kind of limit after the other, and
+the thread had begun with the first), and every session that said whose it was had it read again,
+as did an answer that came between a write of the daemon and its news. Now the store says how far
+back each change reaches (`Reached`), a read that is asked otherwise while it runs is given up at
+the next day, and all of it is not read again for nine times as long as reading it took.
+
+How much of a core that is, is not counted here but held by how the thread works
+(`crates/pacer/src/turns.rs`): 50 ms of its own time a piece, in turns with the forecasts'
+threads, and twice as long a rest for all of them after each.
+
+### The widgets' file
+
+What the thread `widgets` does to work out all that the widgets draw, once the days before today
+are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on the heavy store,
+budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
+does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
+only when a widget would show something else ([widget-file.md](widget-file.md), "When").
 
 ### A cold read (Linux, with `strace`)
 
