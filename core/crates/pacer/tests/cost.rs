@@ -1134,9 +1134,11 @@ fn a_gate_reads_as_much_of_many_links_as_of_few() {
 /// judged (A4), which the links to accounts say. On 2026-12-24 it read the limits for that
 /// as a gate does, every reading of every open window: 1,178 statements and 369,311 steps on
 /// the owner's store, for an answer that was on file.
-/// Now 11 statements, and 233,365 steps for the 33,336 links of this store, read once.
+/// Now 23 statements, and 233,365 steps for the 33,336 links of this store, read once: each
+/// question after the first asks only whether the store is as it was (four small statements),
+/// however long the machine takes between two of them.
 const STATUS: Budget = Budget {
-    statements: 22,
+    statements: 46,
     steps: 470_000,
 };
 
