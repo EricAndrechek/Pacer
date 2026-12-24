@@ -1,5 +1,5 @@
 import Foundation
-import PacerClient
+@testable import PacerClient
 import PacerCore
 import PacerTestSandbox
 import Synchronization
@@ -45,8 +45,10 @@ final class Rig {
 
     static let engine = CoreFeed.Engine.answering(EngineBuild(version: "1.2.3", build: 7))
 
-    /// `answer` is to everything that is not the stream or the version.
-    init(patience: Duration = .seconds(60), _ answer: @escaping @Sendable (FakeDaemon.Request) -> Void = { _ in }) {
+    /// `answer` is to everything that is not the stream or the version. `keepsAnswers` false asks
+    /// the daemon each time, as the app did before `AnswerMemo`.
+    init(patience: Duration = .seconds(60), keepsAnswers: Bool = true,
+         _ answer: @escaping @Sendable (FakeDaemon.Request) -> Void = { _ in }) {
         let changes = Changes()
         let displays = Displays()
         daemon = FakeDaemon { request in
@@ -57,7 +59,8 @@ final class Rig {
             }
         }
         gate = ViewRefreshGate(allDisplaysAsleep: { displays.asleep }, screenLocked: { false }, log: { _ in })
-        feed = CoreFeed(client: PacerClient(socket: daemon.socket), gate: gate, patience: patience)
+        let client = keepsAnswers ? PacerClient(socket: daemon.socket) : PacerClient(socket: daemon.socket, memo: nil)
+        feed = CoreFeed(client: client, gate: gate, patience: patience)
         self.changes = changes
         self.displays = displays
     }

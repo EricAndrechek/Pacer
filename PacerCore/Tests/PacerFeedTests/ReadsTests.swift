@@ -150,7 +150,7 @@ struct ReadsTests {
     /// longer than half a minute for what is new.
     @Test func aQuestionWaitsLongerTheLongerItTook() {
         let pace = Reading<Int, Int>.Pace()
-        #expect(pace.after(.milliseconds(5)) == .seconds(1))
+        #expect(pace.after(.milliseconds(5)) == readsUsualPace)
         #expect(pace.after(.milliseconds(600)) == .milliseconds(5400))
         #expect(pace.after(.seconds(20)) == .seconds(30))
     }

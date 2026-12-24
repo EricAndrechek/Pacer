@@ -162,4 +162,27 @@ struct ModelIdentityTests {
         let opus = ["claude-opus-4-6", "claude-opus-4-7", "claude-opus-4-8"]
         #expect(Set(opus.compactMap { hex($0) }).count == opus.count)
     }
+
+    // MARK: Naming a name again
+
+    @Test func theOnesNameSurvivesBeingNamedAgain() {
+        #expect(pacerModelDisplayName("claude-opus-5-5[1m]") == "Opus 5.5 1M")
+        #expect(pacerModelDisplayName("Opus 5.5 1M") == "Opus 5.5 1M")
+        #expect(pacerModelDisplayName("Opus 5.5") == "Opus 5.5")
+    }
+
+    /// The engine labels a limit with the display name, and the app names it once more.
+    @Test func everyNameOfTheEnginesListIsStableUnderNaming() throws {
+        let file = URL(filePath: #filePath).appending(path: "../../../../core/testdata/prices/names.json")
+            .standardizedFileURL
+        let rows = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+        #expect(rows.count > 10)
+        for row in rows {
+            for key in ["model", "name"] {
+                guard let id = row[key] as? String else { continue }
+                let once = pacerModelDisplayName(id)
+                #expect(pacerModelDisplayName(once) == once, "\(id) -> \(once)")
+            }
+        }
+    }
 }

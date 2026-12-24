@@ -52,17 +52,24 @@ extension PacerClient {
         -> (revision: UInt64?, reason: PacerClientError) {
         let path = Self.address("/v1/changes", [("since", since.map { String($0) })])
         do {
-            return try await onALine(to: socket, patience: Self.silence) { line in
+            return try await onALine(to: socket, patience: Self.silence) { [memo] line in
                 var answer = try HTTPAnswer(to: HTTPRequest(path: path), on: line)
                 guard answer.status == 200 else {
                     return (nil, answer.status == 503 ? .busy : .unexpected(status: answer.status, ""))
                 }
+                // Answers are kept while this tells of every change, and not a moment longer: once
+                // it ends, nobody would hear of one.
+                memo?.connected()
+                defer { memo?.disconnected() }
                 say(.connected)
                 var last: UInt64?
                 var events = ServerSentEvents()
                 do {
                     while let piece = try answer.next() {
                         for event in events.take(piece) where event.name == "changes" {
+                            // Before anybody is told, so that whoever asks again because of it is
+                            // answered anew. Of any topic, also one this app does not know.
+                            memo?.empty()
                             guard let told = try? JSONDecoder().decode(Told.self, from: event.data) else { continue }
                             last = told.revision
                             // A newer daemon's topics are for a newer app's answers.

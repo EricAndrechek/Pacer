@@ -56,7 +56,7 @@ extension View {
     /// AGENTS.md, "How a view gets its numbers", has a whole card.
     public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
         _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
-        atMostEvery least: Duration = .seconds(1), feed: CoreFeed = .shared,
+        atMostEvery least: Duration = readsUsualPace, feed: CoreFeed = .shared,
         file: StaticString = #fileID, line: UInt = #line,
         _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
     ) -> some View {
@@ -64,6 +64,9 @@ extension View {
                        place: .init(file: "\(file)", line: line), read: read))
     }
 }
+
+/// How often a `.reads` whose call names no pace asks again at most.
+@usableFromInline let readsUsualPace: Duration = .seconds(1)
 
 /// The last answer to each question, while the app runs.
 ///
@@ -178,7 +181,7 @@ struct Reading<Question: Sendable, Value: Sendable> {
 
     /// How long a question waits before it is asked again.
     struct Pace: Sendable {
-        var least: Duration = .seconds(1)
+        var least: Duration = readsUsualPace
         var most: Duration = .seconds(30)
         var afterTrouble: Duration = .seconds(5)
 

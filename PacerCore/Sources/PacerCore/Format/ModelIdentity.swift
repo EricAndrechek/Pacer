@@ -62,15 +62,16 @@ public struct PacerModelIdentity: Equatable, Sendable {
         // 1. Pull the 1M-context marker out before tokenizing (its brackets
         //    would otherwise just be dropped as separators, losing the flag).
         var working = raw.lowercased()
-        let has1M = working.contains("[1m]") || working.contains("(1m)")
+        var has1M = working.contains("[1m]") || working.contains("(1m)")
         working = working.replacingOccurrences(of: "[1m]", with: " ")
                          .replacingOccurrences(of: "(1m)", with: " ")
-        self.context1M = has1M
-
         // 2. Tokenize on every non-alphanumeric, so provider prefixes,
         //    slashes, dots, `@`, `:`, and the "." in a display name like
         //    "Opus 4.7" all split cleanly into tokens.
         let tokens = working.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        // Its own display form ends in a `1m` token ("Opus 5.5 1M"): naming a name again keeps it.
+        if tokens.last == "1m" { has1M = true }
+        self.context1M = has1M
 
         // 3. Locate the family token.
         let familyByToken: [String: Family] = Dictionary(
@@ -162,7 +163,7 @@ public struct PacerModelIdentity: Equatable, Sendable {
 /// The pretty display name for a raw model id — `"Opus 4.7"`, `"Sonnet 5"`.
 /// Thin wrapper over `PacerModelIdentity.displayName` for call sites that
 /// just want the string. Idempotent: passing an already-pretty name returns
-/// it unchanged.
+/// it unchanged, "Opus 5.5 1M" too.
 public func pacerModelDisplayName(_ model: String) -> String {
     PacerModelIdentity(model).displayName
 }
