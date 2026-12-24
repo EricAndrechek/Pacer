@@ -46,6 +46,36 @@ impl Owners {
         Self::new(views, &newest, &links, waiting, agent, now)
     }
 
+    /// The same, with what [`Views::account_links`] says: for who read that for this moment
+    /// already.
+    pub fn read_with(
+        views: &dyn Views,
+        links: &[AccountLink],
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> StoreResult<Self> {
+        let newest = views.latest_limits(None, now)?.value;
+        Self::new(views, &newest, links, waiting, agent, now)
+    }
+
+    /// Only who is signed in where, from what [`Views::account_links`] says and nothing of
+    /// the limits: for whoever asks which login the machine or a folder is on, and nothing
+    /// else, as `pacer status` does for each of many readers. The limits are thousands of
+    /// readings, and none of them says that. [`Self::default_login`] and [`Self::of_folder`]
+    /// answer as from [`Self::read`]; nothing else here is to be asked of it.
+    pub fn of_logins(
+        links: &[AccountLink],
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> Self {
+        Self {
+            links: links_of(links, waiting, agent, now),
+            told: vec![],
+        }
+    }
+
     /// From [`Views::latest_limits`] and [`Views::account_links`].
     pub(super) fn new(
         views: &dyn Views,
@@ -55,16 +85,12 @@ impl Owners {
         agent: &ProviderId,
         now: UtcMs,
     ) -> StoreResult<Self> {
-        let (mut readings, mut links) = (vec![], links.to_vec());
-        for fact in waiting {
-            match fact {
-                Fact::Limit(reading) => readings.push(reading.clone()),
-                Fact::Account(link) => links.push(link.clone()),
-                _ => {}
-            }
-        }
-        links.retain(|link| link.provider == *agent && link.at <= now);
-        links.sort_by_key(|link| link.at);
+        let links = links_of(links, waiting, agent, now);
+        let waiting = waiting.iter().filter_map(|fact| match fact {
+            Fact::Limit(reading) => Some(reading.clone()),
+            _ => None,
+        });
+        let mut readings: Vec<_> = waiting.collect();
         readings.retain(|reading| reading.provider == *agent && reading.at <= now);
         let newest = newest.iter().filter(|reading| reading.provider == *agent);
         let newest: Vec<_> = newest.cloned().collect();
@@ -212,7 +238,7 @@ impl Owners {
         its.next().map(|(reading, _)| reading.at)
     }
 
-    pub(super) fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
+    pub fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
         let links: Vec<_> = self.default_links(here).collect();
         let last = links.last()?;
         let account = last.account.as_ref()?; // see [`Self::nobody_since`]
@@ -247,7 +273,7 @@ impl Owners {
     }
 
     /// The account of the login that is in a folder of its own.
-    pub(super) fn of_folder(&self, here: &WriterId, folder: &str) -> Option<String> {
+    pub fn of_folder(&self, here: &WriterId, folder: &str) -> Option<String> {
         let is_it = |link: &&AccountLink| {
             let login = link.login.as_ref().map(LoginId::as_str);
             link.session.is_none() && link.writer == *here && login == Some(folder)
@@ -273,6 +299,26 @@ impl Owners {
         let links = self.links.iter();
         links.filter(move |link| is_of_machine(link, here))
     }
+}
+
+/// The links of one agent up to `now`, with those that wait, oldest first.
+fn links_of(
+    stored: &[AccountLink],
+    waiting: &[Fact],
+    agent: &ProviderId,
+    now: UtcMs,
+) -> Vec<AccountLink> {
+    let waiting = waiting.iter().filter_map(|fact| match fact {
+        Fact::Account(link) => Some(link),
+        _ => None,
+    });
+    let all = stored.iter().chain(waiting);
+    let mut links: Vec<_> = all
+        .filter(|link| link.provider == *agent && link.at <= now)
+        .cloned()
+        .collect();
+    links.sort_by_key(|link| link.at);
+    links
 }
 
 fn link_name(link: &AccountLink) -> Option<String> {

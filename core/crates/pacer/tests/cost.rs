@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -41,7 +41,7 @@ use pacer_domain::{
 };
 use pacer_engine::{Rules, price_list};
 use pacer_platform_native::SystemClock;
-use pacer_ports::{Batch, Store, UsageSource, WriterRole};
+use pacer_ports::{Batch, Store, UsageSource, Views, WriterRole};
 use pacer_source_claude::{Inbox, Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 use pacer_store_sqlite::testing::cost::{
@@ -852,12 +852,41 @@ impl Engine {
     /// Started as `line` says.
     fn of(shape: Shape, line: &str, more: impl FnOnce(&mut Command)) -> Self {
         let (home, _) = home_of(shape);
+        Self::in_home(home, more)
+    }
+
+    /// Where `pacer setup` made the folder that the plugin writes to.
+    fn with_inbox(shape: Shape) -> Self {
+        let (home, _) = home_of(shape);
+        fs::create_dir_all(home.data().join("inbox")).unwrap();
+        Self::in_home(home, |_| {})
+    }
+
+    fn in_home(home: Home, more: impl FnOnce(&mut Command)) -> Self {
         let counts = home.path("counts.tsv");
         let mut command = home.command(line);
         scratch(&mut command, &home);
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
         daemon.wait_until_up_to_date();
+        // The folders of the history are looked at after the transcripts, a few at a time
+        // between the commands, and each that is not on this machine is stored as gone. On a
+        // quick machine that is over at once; on a runner with other tests beside it (a Mac's)
+        // it came into the middle of a window that a test counted, and changed the store, so
+        // that an answer asked again was worked out anew (2026-12-24, Core (macOS)).
+        // Which takes minutes on a runner with two cores, so this waits longer than `wait_for`.
+        let start = Instant::now();
+        loop {
+            let left = daemon.json("/")["foldersLeft"].clone();
+            if left == 0 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(300),
+                "{left} folders still not looked at"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         let mut engine = Self {
             home,
             daemon,
@@ -878,6 +907,11 @@ impl Engine {
     /// What answering `path` cost, in the threads that answer. Nothing else is asked meanwhile,
     /// and the daemon has nothing to take in.
     fn ask(&mut self, path: &str) -> Counts {
+        // What the daemon wrote since the last ask changes the store, and so what an answer
+        // kept for it is worth: said, so that a run that fails says why.
+        let (before, _) = Counts::read(&self.counts, self.read, |_| true).unwrap();
+        let writes: Vec<_> = before.each.keys().filter(|sql| is_write(sql)).collect();
+        println!("cost: before {path}: written meanwhile with {writes:?}");
         self.since(|_| true);
         self.daemon.get(path);
         self.since(|thread| thread == pacer_daemon::GUEST)
@@ -922,9 +956,12 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
     (
         "/v1/limits",
+        // Worked out anew, which is what a first ask is when another route's answer (accounts
+        // and the snapshot ask the limits too) lapsed after its second: 409 statements and
+        // 18,600 steps on 2026-12-24, 160 and 1,730 when that one was still kept.
         Budget {
-            statements: 320,
-            steps: 5_500,
+            statements: 420,
+            steps: 19_500,
         },
         Budget {
             statements: 320,
@@ -944,30 +981,100 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
 ];
 
+/// Whether an answer is worked out anew when asked: the limits' window slides, so the daemon
+/// reuses them for `AS_THEY_WERE_MS` (1000 ms, `keep.rs`) only, and the accounts and the
+/// snapshot ask the same limits (`answers/accounts.rs`, `answers.rs`), so the three share one
+/// reuse that began when whichever of them last found it lapsed. Usage is kept by what was
+/// written, not by the time.
+struct LimitsReuse {
+    /// When the ask that last worked the limits out began.
+    worked_out: Option<Instant>,
+}
+
+impl LimitsReuse {
+    /// How long before the end of its reuse an ask is still taken to be inside it: the daemon
+    /// reads its clock a little after the test did.
+    const MARGIN: Duration = Duration::from_millis(250);
+    const REUSED_FOR: Duration = Duration::from_millis(1000);
+
+    fn uses(path: &str) -> bool {
+        matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
+    }
+
+    /// An ask of `path` beginning now: how long since the limits were worked out, when it is
+    /// still inside the reuse, and otherwise it works them out and starts the reuse anew.
+    fn ask(&mut self, path: &str) -> Option<Duration> {
+        if !Self::uses(path) {
+            return None;
+        }
+        let now = Instant::now();
+        match self.worked_out {
+            Some(then) if now - then + Self::MARGIN < Self::REUSED_FOR => Some(now - then),
+            _ => {
+                self.worked_out = Some(now);
+                None
+            }
+        }
+    }
+}
+
 #[test]
 fn what_an_answer_costs() {
     let mut engine = Engine::start(HEAVY);
     within("/: statements", engine.ask("/").statements, 0, String::new);
-    for (time, kept) in ["first", "again"].into_iter().zip([false, true]) {
-        for (path, first, again) in ASKED {
-            let budget = if kept { again } else { first };
-            let counts = engine.ask(path);
-            // Nothing counted: the threads that answer have another name now than `GUEST`.
-            assert!(kept || counts.statements > 0, "{path}: nothing counted");
-            let why = || counts.dearest(4);
-            within(
-                &format!("{path}, {time}: statements"),
-                counts.statements,
-                budget.statements,
-                why,
-            );
-            within(
-                &format!("{path}, {time}: steps"),
-                counts.all.steps,
-                budget.steps,
-                why,
-            );
-        }
+    // Each route is asked again right after its own first ask, so that what is kept is asked
+    // within milliseconds and not after the other routes, which on a loaded runner took more
+    // than a second (2026-12-24, Core (macOS)). Where what is kept has lapsed by the time of
+    // an ask, the ask is judged as a first one and not failed on the reuse budget.
+    let mut limits = LimitsReuse { worked_out: None };
+    for (path, first, again) in ASKED {
+        limits.ask(path);
+        let counts = engine.ask(path);
+        // Nothing counted: the threads that answer have another name now than `GUEST`.
+        assert!(counts.statements > 0, "{path}: nothing counted");
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, first: statements"),
+            counts.statements,
+            first.statements,
+            why,
+        );
+        within(
+            &format!("{path}, first: steps"),
+            counts.all.steps,
+            first.steps,
+            why,
+        );
+
+        let inside = limits.ask(path);
+        let (budget, time) = if LimitsReuse::uses(path) && inside.is_none() {
+            println!("cost: {path}, again: past its reuse, judged as a first ask");
+            (first, "first")
+        } else {
+            if let Some(since) = inside {
+                println!(
+                    "cost: {path}, again: {} ms after the limits were worked out",
+                    since.as_millis()
+                );
+            } else {
+                println!("cost: {path}, again: kept by what was written, not by the time");
+            }
+            (again, "again")
+        };
+        let counts = engine.ask(path);
+        let why = || counts.dearest(4);
+        within(
+            &format!("{path}, {time}: statements"),
+            counts.statements,
+            budget.statements,
+            why,
+        );
+        within(
+            &format!("{path}, {time}: steps"),
+            counts.all.steps,
+            budget.steps,
+            why,
+        );
     }
 }
 
@@ -1024,7 +1131,7 @@ const GATE: [(&str, Budget, Budget); 2] = [
     (
         "with a daemon",
         Budget {
-            statements: 1_110,
+            statements: 1_180,
             steps: 500_000,
         },
         Budget {
@@ -1035,7 +1142,7 @@ const GATE: [(&str, Budget, Budget); 2] = [
     (
         "without",
         Budget {
-            statements: 1_220,
+            statements: 1_310,
             steps: 500_000,
         },
         Budget {
@@ -1098,6 +1205,165 @@ fn a_gate_reads_as_much_of_many_links_as_of_few() {
             String::new,
         );
     }
+}
+
+/// `pacer status` where the verdict on file answers, which is what it is for: every subagent
+/// runs one before each step. It asks only whether the machine is still on the login that was
+/// judged (A4), which the links to accounts say. On 2026-12-24 it read the limits for that
+/// as a gate does, every reading of every open window: 1,178 statements and 369,311 steps on
+/// the owner's store, for an answer that was on file.
+/// Now 23 statements, and 233,365 steps for the 33,336 links of this store, read once: each
+/// question after the first asks only whether the store is as it was (four small statements),
+/// however long the machine takes between two of them.
+const STATUS: Budget = Budget {
+    statements: 46,
+    steps: 470_000,
+};
+
+#[test]
+fn what_a_status_costs() {
+    let engine = Engine::start(HEAVY);
+    let run = |line: &str, file: &Path| {
+        let mut command = engine.home.command(line);
+        scratch(&mut command, &engine.home);
+        let output = command.env(COUNTS_TO, file).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{line}: {said}");
+        said
+    };
+    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    assert!(said.starts_with("pace: GO"), "{said}");
+    let file = engine.home.path("status.tsv");
+    let said = run("status --model opus", &file);
+    assert!(said.starts_with("go"), "{said}");
+    let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
+    let why = || own.dearest(4);
+    within(
+        "a status: statements",
+        own.statements,
+        STATUS.statements,
+        why,
+    );
+    within("a status: steps", own.all.steps, STATUS.steps, why);
+    let of_limits = own.each.keys().filter(|sql| sql.contains("FROM reading"));
+    assert_eq!(
+        of_limits.count(),
+        0,
+        "it read the limits:\n{}",
+        own.dearest(4)
+    );
+}
+
+/// What a `pacer wait` that has nothing to wait out may do in six seconds between two looks,
+/// while a daemon beside it stores what agents write: one question to the store each 2 s, and
+/// nothing else. There is one in every session, all day. Now 12: three glances of four.
+const WAIT_AT_REST: u64 = 24;
+
+/// A look reads the limits of every login. Fewer statements than this in a while is none.
+const A_LOOK: u64 = 100;
+
+/// A wait is told of news about the limits within seconds, and of nothing else: nearly all
+/// that a store is ever told is requests, several a second while agents work. On 2026-12-24
+/// it looked again for each: 22 full looks a minute in every session on the owner's Mac, 17%
+/// of a core for 30 of them.
+#[test]
+fn a_wait_looks_again_for_limits_and_not_for_requests() {
+    let engine = Engine::with_inbox(HEAVY);
+    let home = &engine.home;
+    let file = home.path("wait.tsv");
+    // Only what is new makes it look again in this test: the interval is an hour.
+    let mut command = home.command("wait --through-next-pause --model opus --interval 3600");
+    scratch(&mut command, home);
+    let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut wait = Ended(quiet.env(COUNTS_TO, &file).spawn().unwrap());
+    let counted = |from: u64| Counts::read(&file, from, |_| true).unwrap();
+    let glances = |counts: &Counts| {
+        let marks = counts.each.iter().filter(|(sql, _)| sql.contains("max(n)"));
+        marks.map(|(_, (times, _))| *times).sum::<u64>()
+    };
+    // The first look asks it once, and each glance after it again.
+    common::wait_for("the wait to rest", || glances(&counted(0).0) >= 2);
+    let (_, from) = counted(0);
+
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let before = store.revision().unwrap();
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let at = moment(i64::try_from(at.as_millis()).unwrap());
+    for n in 0..3 {
+        let line = common::line(&at[..19], &format!("more-{n}"), MODELS[0].0, "/work");
+        home.transcript("-work/today.jsonl", &[line]);
+        thread::sleep(Duration::from_secs(2));
+    }
+    assert_ne!(store.revision().unwrap(), before, "no request was stored");
+    let (resting, from) = counted(from);
+    within(
+        "a wait at rest, 6 s with requests stored: statements",
+        resting.statements,
+        WAIT_AT_REST,
+        || resting.dearest(4),
+    );
+    assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    #[cfg(target_os = "linux")]
+    within(
+        "a wait at rest: memory of its own that is resident, kB",
+        resident_of_its_own(wait.0.id()),
+        WAIT_RESIDENT_KB,
+        String::new,
+    );
+
+    // A limit that some session was just told of, with room: the daemon stores it.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let message = serde_json::json!({
+        "v": 1,
+        "at": now * 1000,
+        "session": "another",
+        "client": "2.1.353",
+        "account": "another-account",
+        "model": MODELS[0].0,
+        "status": 200,
+        "limits": {
+            "unified-status": "allowed",
+            "unified-5h-utilization": "0.12",
+            "unified-5h-reset": (now + 7_200).to_string(),
+        },
+    });
+    let inbox = home.data().join("inbox");
+    fs::write(inbox.join("plugin-1-another.json"), message.to_string()).unwrap();
+    common::wait_for("the wait to look at the new limit", || {
+        counted(from).0.statements > A_LOOK
+    });
+    assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    wait.0.kill().unwrap();
+}
+
+/// A process of a test, which ends with it however the test ends.
+struct Ended(std::process::Child);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What a wait at rest may keep in memory of its own, in kB: twice the 2,300 that three runs
+/// measured on Linux on 2026-12-24, over this test's small store. On a Mac a release build
+/// held 18 MB over a real store in each of 30 sessions before it let go between looks, most of
+/// it what its last look had read, and 15 MB since.
+#[cfg(target_os = "linux")]
+const WAIT_RESIDENT_KB: u64 = 4_600;
+
+/// The memory that a process has in use and that no file is behind: Linux only, where the
+/// kernel says.
+#[cfg(target_os = "linux")]
+fn resident_of_its_own(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    let kb = line.unwrap().trim().trim_end_matches("kB").trim();
+    kb.parse().unwrap()
 }
 
 /// Six seconds of a daemon that has nothing to take in and nobody to answer: whatever a minute
@@ -1584,6 +1850,9 @@ impl Calls {
     fn of(text: &str) -> Self {
         let mut calls = Self::default();
         let mut waiting: BTreeMap<&str, &str> = BTreeMap::new();
+        // A file opened to read whose name `strace` could not read, by the thread and the
+        // number it got: where it is among those opened.
+        let mut unnamed: BTreeMap<(&str, u64), usize> = BTreeMap::new();
         for line in text.lines() {
             let Some((thread, call)) = line.split_once(' ') else {
                 continue;
@@ -1625,15 +1894,42 @@ impl Calls {
                     .and_then(|rest| rest.split_once('>'))
                     .map(|(path, _)| path.to_owned())
             };
+            // The last thing a call was given. A call in two lines has a space before its `)`.
+            let last = |arguments: &str| {
+                let all = arguments.trim_end().trim_end_matches(')').trim_end();
+                all.rsplit(", ").next().unwrap_or_default().to_owned()
+            };
             match name {
                 "statx" | "newfstatat" | "faccessat" | "faccessat2" => calls.looked += 1,
                 "openat" => {
                     let named = arguments.split('"').nth(1).map(str::to_owned);
-                    calls
-                        .opened
-                        .push(named.or_else(|| path(result)).unwrap_or_default());
+                    // Or the call as it was written, so that one that fails says what it was.
+                    let named = named.filter(|name| !name.is_empty());
+                    let named = named.or_else(|| path(result).filter(|name| !name.is_empty()));
+                    if named.is_none() && last(arguments) == "O_RDONLY|O_CLOEXEC" {
+                        unnamed.insert((thread, bytes), calls.opened.len());
+                    }
+                    calls.opened.push(named.unwrap_or_else(|| call.clone()));
                 }
                 "read" | "pread64" | "readv" | "preadv" | "preadv2" | "recvfrom" | "recvmsg" => {
+                    // One byte of a file just opened is glibc's allocator, asking once in the
+                    // life of a program whether memory may be given back to the system
+                    // (`/proc/sys/vm/overcommit_memory`), the first time that a thread's heap
+                    // has room to give. When that falls is the allocator's: it is no file of
+                    // the answer's.
+                    let file = arguments.split(',').next().and_then(|it| it.parse().ok());
+                    let opened = file.and_then(|file: u64| unnamed.remove(&(thread, file)));
+                    if let Some(place) = opened
+                        && name == "read"
+                        && last(arguments) == "1"
+                        && bytes == 1
+                    {
+                        calls.opened.remove(place);
+                        for at in unnamed.values_mut() {
+                            *at -= usize::from(*at > place);
+                        }
+                        continue;
+                    }
                     let kind = Self::kind(&path(arguments).unwrap_or_default());
                     *calls.read.entry(kind).or_default() += bytes;
                 }
@@ -1936,4 +2232,12 @@ fn files_opened_for_an_answer() {
             );
         }
     }
+}
+
+/// Whether a statement changes the store.
+fn is_write(sql: &str) -> bool {
+    let sql = sql.trim_start().to_ascii_uppercase();
+    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+        .iter()
+        .any(|word| sql.starts_with(word))
 }

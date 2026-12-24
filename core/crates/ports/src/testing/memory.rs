@@ -754,7 +754,9 @@ impl Views for MemoryStore {
             let end = readings
                 .iter()
                 .position(|it| full.is_some_and(|full| minute(it) > full));
-            let more_from = end.map(|end| readings[end].at);
+            // Where its minute begins, and not when it was said: a reading that copies make
+            // has the time of one of them, and the others of its minute can be earlier.
+            let more_from = end.map(|end| UtcMs(minute(&readings[end]) * LIMIT_BUCKET_MS));
             readings.truncate(end.unwrap_or(usize::MAX));
             Readings {
                 readings,
