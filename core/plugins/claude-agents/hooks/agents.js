@@ -57,7 +57,9 @@ const AGREE_TRIES = 3
 const AFTER_RESET_MS = 30_000
 // Every response says a reset a little differently.
 const SAME_RESET_MS = MINUTE_MS
-// So many looks at the file without the daemon's socket, and the file is not kept any more.
+// The daemon's socket is looked for this often, and missing at two looks in a row, it is gone:
+// longer than a new one takes to start.
+const DAEMON_LOOK_MS = 30_000
 const DAEMON_AWAY = 2
 
 const MAIN = 'main'
@@ -219,6 +221,19 @@ async function placeOfRoom($) {
   return data && { file: `${data}/room.json`, socket: `${data}/pacer.sock` }
 }
 
+/**
+ * What tells that the file was written again, which is renamed into place, or nothing where
+ * it is not there: a look at it reads nothing as long as this stays.
+ */
+async function markOf($, file) {
+  try {
+    const { size, mtimeMs } = await $.fs.stat(file)
+    return `${size}@${mtimeMs}`
+  } catch {
+    return undefined
+  }
+}
+
 /** What the file says, if there is one that can be read. */
 async function readRoom($, file) {
   try {
@@ -298,19 +313,31 @@ async function inPlace($, pause) {
   // Too far off to wait for, and what may hold it until then: `pacer wait` says.
   if (!file || pause.until > ends) return undefined
   let said = await agreed($, pause, file)
+  // Read before it was, so that a write in between is not missed.
+  let mark
   let missed = 0
+  let daemonSeen = -Infinity
   // News that Pacer had no answer to is asked about again, at each look while it stands.
   let isUnanswered = false
   while (said && pause.state === 'on') {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
     if (pause.state !== 'on') break
-    const isDue = (await $.clock.now()) >= pause.until + AFTER_RESET_MS
-    said = await readRoom($, file)
+    const now = await $.clock.now()
+    const isDue = now >= pause.until + AFTER_RESET_MS
     // The daemon stopped, and stays away longer than a new one takes to start: nobody keeps the
     // file now. A crash leaves the socket, and the reset still ends the pause.
-    missed = (await $.fs.exists(socket)) ? 0 : missed + 1
-    if (!said || missed >= DAEMON_AWAY) return undefined
+    if (Math.abs(now - daemonSeen) >= DAEMON_LOOK_MS) {
+      daemonSeen = now
+      missed = (await $.fs.exists(socket)) ? 0 : missed + 1
+      if (missed >= DAEMON_AWAY) return undefined
+    }
+    // Most looks: one `stat`, and nothing read.
+    const was = mark
+    mark = await markOf($, file)
+    if (mark === undefined) return undefined
+    if (mark !== was || isDue || isUnanswered) said = await readRoom($, file)
+    if (!said) return undefined
     const isNew = said.rev !== seen || isUnanswered
     if (!isDue && !(isNew && news(said, pause))) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
@@ -331,6 +358,7 @@ async function inPlace($, pause) {
     // The file holds that one too, or soon. If it does not, it and Pacer disagree, and the file
     // cannot be gone by.
     said = await agreed($, pause, file)
+    mark = undefined
   }
   return pause.state === 'on' ? undefined : pause.state
 }

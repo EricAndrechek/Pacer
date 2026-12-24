@@ -28,7 +28,7 @@ const settled = async () => {
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
-  const it = { holds: [], now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+  const it = { holds: [], now: NOW, gate, files: {}, asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, beside the folder that it put the plugin in, and the socket
   // of the daemon that keeps it.
   if (room) it.files[ROOM] = room
@@ -62,7 +62,17 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     env: { get: async name => env[name], set: async (name, value) => void (env[name] = value) },
     fs: {
       exists: async path => (!it.isAbsent && path === program) || (it.socket && path === SOCKET),
-      read: async path => it.files[path],
+      read: async path => {
+        if (path === ROOM) it.roomReads++
+        return it.files[path]
+      },
+      // As the file is renamed into place: another time with each text.
+      stat: async path => {
+        const text = it.files[path]
+        if (text === undefined) throw new Error(`stat ${path} failed: ENOENT`)
+        it.stats++
+        return { kind: 'file', size: text.length, mtimeMs: [...text].reduce((at, c) => (at * 31 + c.charCodeAt(0)) % 1e12, 0), isLink: false }
+      },
     },
     process: {
       run: async (argv, { env }) => {
@@ -739,10 +749,10 @@ test('a pause waits with no process of its own, and wakes when Pacer frees it', 
   const it = await waiting()
   assert.match(await it.tool(), /Stop here/)
   assert.deepEqual(it.children, [])
-  // Nothing new: nobody asks.
-  const asked = it.asked
+  // Nothing new: nobody asks, and nothing is read but the file's size and time.
+  const [asked, reads, stats] = [it.asked, it.roomReads, it.stats]
   for (let i = 0; i < 10; i++) await look(it)
-  assert.equal(it.asked, asked)
+  assert.deepEqual([it.asked, it.roomReads, it.stats], [asked, reads + 1, stats + 10])
   assert.deepEqual([it.children, it.said], [[], []])
   // Some of the limit was given back.
   it.files[ROOM] = roomOf(2, [])
@@ -906,16 +916,16 @@ test('a file that is written a moment after the pause is waited on', async () =>
 test('a daemon that stops leaves the wait to `pacer wait`, and one that starts again does not', async () => {
   const it = await waiting()
   assert.match(await it.tool(), /Stop here/)
-  // An update: one look finds no daemon, the next one the new one.
+  // An update: one look for it finds no daemon, the next one the new one.
   it.socket = false
   await look(it)
   it.socket = true
-  await look(it)
+  for (let i = 0; i < 4; i++) await look(it)
   assert.deepEqual(it.children, [])
   it.socket = false
-  await look(it)
+  for (let i = 0; i < 4 && !it.child('wait'); i++) await look(it)
   assert.deepEqual(it.children, [])
-  await look(it)
+  for (let i = 0; i < 4 && !it.child('wait'); i++) await look(it)
   assert.match(it.child('wait').name, /pacer wait/)
   // Nor is a file that is not there any more waited on.
   const again = await waiting()
