@@ -157,6 +157,56 @@ fn a_reading_that_agrees_with_the_estimate_does_not_replace_it() {
     assert!(again.said < between.said, "{again:?} after {between:?}");
 }
 
+/// A reading of another window, as when the limit started again before its reset, does not
+/// carry the old window's estimate on, even where it says the same point: it is the reading.
+#[test]
+fn a_reading_of_another_window_is_the_reading_even_where_it_agrees() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    let before = estimated(&mut meters, last);
+    let at = last + 10 * MIN;
+    assert!(before.agrees(before.whole, 1.0) && !before.restarted);
+    // Started again early: its reset is a week from now, not RESETS.
+    meters.read(&0, &reading(at, before.whole, at + WEEK));
+    let after = meters.estimate(&0, UtcMs(at)).unwrap();
+    assert!(!after.is_estimate, "{after:?}");
+    assert_eq!((after.shown, after.whole), (before.whole, before.whole));
+}
+
+/// After the window was reset, the estimate of the new one goes on across the first reading of
+/// it, which no reading before was of.
+#[test]
+fn an_estimate_of_a_window_that_started_again_goes_on_across_its_first_reading() {
+    let mut meters = Meters::default();
+    let length = 5 * HOUR_MS;
+    meters.add(0u8, "short", None, length);
+    let resets = 30 * HOUR_MS;
+    let (mut level, mut end): (f64, i64) = (0.0, length);
+    for minute in 0..30 * 60 {
+        let at = minute * MIN;
+        if at >= end {
+            end += length;
+            level = 0.0;
+        }
+        let spent = per_minute(at / HOUR_MS) * 4.0;
+        meters.spend(&0, UtcMs(at), "claude-opus", &opus(spent));
+        level += RATE * spent;
+        if minute % 5 == 4 {
+            meters.read(&0, &reading(at + 1, level.floor(), end));
+        }
+    }
+    meters.spend(&0, UtcMs(resets + MIN), "claude-opus", &opus(4.0));
+    let before = meters.estimate(&0, UtcMs(resets + 2 * MIN)).unwrap();
+    assert!(before.restarted && before.is_estimate, "{before:?}");
+    let at = resets + 3 * MIN;
+    meters.read(&0, &reading(at, before.whole, resets + length));
+    let after = meters.estimate(&0, UtcMs(at)).unwrap();
+    assert!(after.is_estimate && !after.restarted, "{after:?}");
+    assert_eq!((after.reading, after.whole), (before.whole, before.whole));
+    assert_eq!(after.said, before.exact.max(after.exact));
+}
+
 /// One that the estimate rounds up to: it goes on from that reading, never under it.
 #[test]
 fn a_reading_that_the_estimate_rounds_to_does_not_replace_it() {
