@@ -80,8 +80,10 @@ struct LiveReadoutTests {
         #expect(Self.readout(42, live, at: Self.now.addingTimeInterval(599)).isEstimate)
         #expect(!Self.readout(42, live, at: Self.now.addingTimeInterval(600)).isEstimate)
         #expect(Self.readout(42, live, at: Self.now.addingTimeInterval(600)).text == "42%")
-        // An end that nobody said is no end.
-        #expect(Self.readout(42, Self.live(42.6, until: nil), at: Self.now.addingTimeInterval(86_400)).isEstimate)
+        // An end that nobody said is no end, within the window that was read (past its reset,
+        // `anEstimateMadeBeforeTheResetIsNotShownAfterIt`).
+        let unended = Self.live(42.6, until: nil)
+        #expect(Self.readout(42, unended, resetsIn: 7 * 86_400, at: Self.now.addingTimeInterval(86_400)).isEstimate)
     }
 
     @Test func atTheLimitTheReadingIsShown() {
