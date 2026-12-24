@@ -34,6 +34,7 @@ mod sessions;
 mod setup;
 mod span;
 mod spend_forecast;
+mod tokens;
 mod update;
 mod usage;
 
@@ -121,6 +122,7 @@ fn run(command: Command) -> Result<u8, Failure> {
         Command::Daemon(asked) => daemon::run(&asked),
         Command::Update(words) => print(&update::run(words)?),
         Command::Online(words) => print(&online::run(words)?),
+        Command::Tokens(words) => print(&tokens::run(words)?),
         Command::Projects(words) => print(&projects::run(words)?),
         Command::Config(words) => print(&config::run(words)?),
         Command::Telemetry(words) => print(&reports::run(words)?),

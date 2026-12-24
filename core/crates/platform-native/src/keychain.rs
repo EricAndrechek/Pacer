@@ -74,9 +74,15 @@ impl LoginKeychain {
         Self::with(program, "sam".to_owned(), home)
     }
 
-    /// For whoever cannot wait as long as a daemon can.
+    /// For whoever cannot wait as long as a daemon can, or for an item that brings up a
+    /// dialog, which takes a person longer to answer.
     pub fn within(self, limit: Duration) -> Self {
         Self { limit, ..self }
+    }
+
+    /// What the system calls whoever it belongs to.
+    pub fn account(&self) -> &str {
+        &self.account
     }
 
     fn with(program: &Path, account: String, home: &Path) -> Self {

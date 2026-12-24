@@ -1,0 +1,227 @@
+//! Where Pacer keeps the tokens that it holds itself (`core/docs/online.md`, "The tokens Pacer
+//! keeps"). On a Mac in an item of its own in the login keychain, elsewhere in a file of the
+//! data folder that only its owner may read. Never in the folder of settings: people keep that
+//! in a repository.
+//!
+//! Only the daemon opens it. A command that did would be another program to the keychain, and
+//! the keychain asks the person about another program.
+
+use std::fs::{self, File};
+use std::io::{ErrorKind, Read};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+
+use pacer_ports::{PlatformError, Secret, Vault};
+
+use crate::Locations;
+use crate::files;
+
+/// In the data folder, where there is no keychain to keep them in.
+pub const FILE: &str = "tokens.json";
+/// Far more than a hundred tokens.
+const LONGEST: u64 = 1 << 20;
+
+const READING: &str = "reading the tokens Pacer keeps";
+const WRITING: &str = "writing the tokens Pacer keeps";
+
+/// The one for the daemon that keeps its data in `here`. The keychain only where that is the
+/// usual folder of whoever runs it: a test, or a second daemon beside the first, has a data
+/// folder of its own and must not take the first one's tokens, nor write into the keychain of
+/// whoever runs the test.
+pub fn of(here: &Locations) -> Box<dyn Vault> {
+    #[cfg(target_os = "macos")]
+    if here.data == here.usual_data
+        && let Ok(keychain) = crate::keychain::LoginKeychain::of(&here.home)
+    {
+        return Box::new(mac::InKeychain::new(keychain.account().to_owned()));
+    }
+    Box::new(InFile::new(here.data.join(FILE)))
+}
+
+/// A file for its owner alone, written whole or not at all.
+pub struct InFile {
+    path: PathBuf,
+}
+
+impl InFile {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl Vault for InFile {
+    fn open(&self) -> Result<Option<Secret>, PlatformError> {
+        let failed = |error: std::io::Error| PlatformError::Failed {
+            what: READING,
+            code: error.raw_os_error(),
+        };
+        let about = match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            about => about.map_err(failed)?,
+        };
+        // A link could lead to somebody else's file, and a pipe would wait for ever.
+        if !about.is_file() || about.len() > LONGEST {
+            return Err(PlatformError::Failed {
+                what: READING,
+                code: None,
+            });
+        }
+        let mut text = String::new();
+        let file = File::open(&self.path).map_err(failed)?;
+        file.take(LONGEST)
+            .read_to_string(&mut text)
+            .map_err(failed)?;
+        // One that others could read is theirs no more after the next write.
+        if about.permissions().mode() & 0o077 != 0 {
+            let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(Some(Secret::new(text)))
+    }
+
+    fn keep(&self, text: &Secret) -> Result<(), PlatformError> {
+        let failed = |error: std::io::Error| PlatformError::Failed {
+            what: WRITING,
+            code: error.raw_os_error(),
+        };
+        if let Some(folder) = self.path.parent() {
+            files::make_folder(folder).map_err(failed)?;
+        }
+        files::put(&self.path, text.expose().as_bytes(), 0o600).map_err(failed)
+    }
+
+    fn place(&self) -> String {
+        self.path.display().to_string()
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use pacer_ports::{PlatformError, Secret, Vault};
+    use security_framework::base::Error;
+    use security_framework::os::macos::keychain::SecKeychain;
+    use security_framework::passwords::{
+        PasswordOptions, generic_password, set_generic_password_options,
+    };
+
+    /// What the item is called. Its account is that of whoever runs the daemon.
+    pub const SERVICE: &str = "Pacer tokens";
+
+    const NOT_FOUND: i32 = -25300;
+    /// errSecInteractionNotAllowed: the system would have to ask somebody, as for an item that
+    /// a build signed by another certificate wrote, or a keychain that is locked.
+    const WOULD_ASK: i32 = -25308;
+    /// errSecAuthFailed, and errSecUserCanceled.
+    const NO: [i32; 2] = [-25293, -128];
+
+    pub struct InKeychain {
+        account: String,
+    }
+
+    impl InKeychain {
+        pub fn new(account: String) -> Self {
+            Self { account }
+        }
+
+        fn options(&self) -> PasswordOptions {
+            PasswordOptions::new_generic_password(SERVICE, &self.account)
+        }
+    }
+
+    /// The system's interface would bring up a dialog where the item is not this program's:
+    /// whoever asks in the meantime gets a no instead, and nothing is shown. The item is
+    /// this program's when this program made it: the system trusts whoever made an item,
+    /// by the signature, so the next version of the same program reads it without a word.
+    fn quietly<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, PlatformError> {
+        let quiet = SecKeychain::disable_user_interaction().map_err(|error| failed(&error));
+        let done = work();
+        drop(quiet);
+        done.map_err(|error| failed(&error))
+    }
+
+    fn failed(error: &Error) -> PlatformError {
+        match error.code() {
+            WOULD_ASK => PlatformError::Unavailable("the keychain would have to ask for it"),
+            code if NO.contains(&code) => PlatformError::Denied,
+            code => PlatformError::Failed {
+                what: "using Pacer's item in the keychain",
+                code: Some(code),
+            },
+        }
+    }
+
+    impl Vault for InKeychain {
+        fn open(&self) -> Result<Option<Secret>, PlatformError> {
+            let found = quietly(|| match generic_password(self.options()) {
+                Err(error) if error.code() == NOT_FOUND => Ok(None),
+                found => found.map(Some),
+            })?;
+            let Some(bytes) = found else {
+                return Ok(None);
+            };
+            let text = String::from_utf8(bytes).map_err(|_| PlatformError::Failed {
+                what: super::READING,
+                code: None,
+            })?;
+            Ok(Some(Secret::new(text)))
+        }
+
+        fn keep(&self, text: &Secret) -> Result<(), PlatformError> {
+            quietly(|| set_generic_password_options(text.expose().as_bytes(), self.options()))
+        }
+
+        fn place(&self) -> String {
+            format!("the keychain (“{SERVICE}”)")
+        }
+
+        /// The Mac app's before 0.10, in items of its own. The system trusts the program that
+        /// made an item, so these are read here only where the daemon counts as that program
+        /// to it; else the system would ask somebody, and they are left where they are.
+        fn earlier(&self) -> Vec<Secret> {
+            let found = EARLIER.iter().filter_map(|service| {
+                let options = PasswordOptions::new_generic_password(service, EARLIER_ACCOUNT);
+                let found = quietly(|| generic_password(options)).ok()?;
+                String::from_utf8(found).ok().map(Secret::new)
+            });
+            found.collect()
+        }
+    }
+
+    /// Where the Mac app kept tokens until 0.10: all of them, and the one it asked with.
+    const EARLIER: [&str; 2] = [
+        "com.ericandrechek.pacer.oauth.pool",
+        "com.ericandrechek.pacer.oauth.held",
+    ];
+    const EARLIER_ACCOUNT: &str = "primary";
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    #[test]
+    fn a_file_is_for_its_owner_alone_and_nothing_where_there_is_none() {
+        let folder = std::env::temp_dir().join(format!("pacer-vault-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let vault = InFile::new(folder.join("data").join(FILE));
+        assert!(vault.open().unwrap().is_none());
+        vault
+            .keep(&Secret::new("{\"tokens\":[]}".to_owned()))
+            .unwrap();
+        let mode = fs::metadata(folder.join("data").join(FILE)).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        assert_eq!(vault.open().unwrap().unwrap().expose(), "{\"tokens\":[]}");
+        // One that somebody opened to others is closed to them again.
+        let path = folder.join("data").join(FILE);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(vault.open().unwrap().is_some());
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // A link is no place for them.
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(folder.join("elsewhere"), &path).unwrap();
+        assert!(vault.open().is_err());
+        let _ = fs::remove_dir_all(&folder);
+    }
+}

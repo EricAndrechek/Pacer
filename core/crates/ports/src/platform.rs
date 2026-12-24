@@ -129,6 +129,27 @@ pub trait Keychain: Send + Sync {
     fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError>;
 }
 
+/// Where Pacer keeps the tokens that it holds itself, all of them in one text: in a Mac's
+/// keychain, under an item of its own, else in a file that is for its owner alone. Never where
+/// settings are: a person may keep those in a repository.
+pub trait Vault: Send + Sync {
+    /// What it holds, or `None` where it holds nothing yet. Never asks anybody: where the
+    /// system would have to, this is [`PlatformError::Denied`].
+    fn open(&self) -> Result<Option<Secret>, PlatformError>;
+
+    /// Puts `text` in the place of what it holds.
+    fn keep(&self, text: &Secret) -> Result<(), PlatformError>;
+
+    /// Where that is, as a person reads it: `the keychain`, or a file.
+    fn place(&self) -> String;
+
+    /// What an earlier Pacer kept, each in the form it wrote, where that can be read without
+    /// asking anybody. Only asked for while this holds nothing.
+    fn earlier(&self) -> Vec<Secret> {
+        vec![]
+    }
+}
+
 /// Whether the system shows what Pacer has to tell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {

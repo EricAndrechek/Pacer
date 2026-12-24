@@ -1,0 +1,434 @@
+//! The tokens that Pacer keeps (`held`): a copy of each that is found, Claude Desktop's when
+//! they may be read, and those that somebody adds or takes away. And what a person sees of
+//! all of them (`pacer tokens`, `/v1/tokens`).
+
+use pacer_ports::{PlatformError, Secret};
+
+use super::*;
+use crate::logins::desktop;
+use crate::logins::file::{self, Login};
+use crate::logins::held::{self, Source};
+use crate::logins::plan::Plan;
+
+/// After a keychain that was locked, Desktop's key is asked for again no sooner than this.
+/// Nobody was asked.
+const LOCKED_AGAIN: i64 = 10 * 60 * 1000;
+/// Of Claude Code's logins, and what the server says the other tokens are.
+const LOGIN_PREFIX: &str = "sk-ant-oat01-";
+/// What a token for requests only says when it is refused.
+const REQUESTS_ONLY: &str = "user:profile";
+
+/// Whoever may read Claude Desktop's key, and since when somebody allowed that.
+pub struct DesktopKey<'a> {
+    pub keychain: &'a dyn Keychain,
+    /// When `online.desktop` was last turned on. A no in the keychain stands until then.
+    pub since: Option<UtcMs>,
+}
+
+/// What a person sees of a token. None of it is secret: the token is named by a piece of
+/// its hash, as in `limits-asked.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenRow {
+    pub id: String,
+    /// Where it is, or where it was found.
+    pub source: Source,
+    /// Pacer keeps a copy.
+    pub is_kept: bool,
+    /// Whether `pacer tokens remove` can take it away: one that Pacer keeps and nobody else
+    /// has. Claude Code's own goes when Claude Code has it no more.
+    pub is_removable: bool,
+    pub account: Option<AccountId>,
+    pub plan: Option<String>,
+    pub until: Option<UtcMs>,
+    pub may_ask: bool,
+    pub last: Option<Last>,
+    /// When it is asked with next. `None` when not again: it is for requests only, ended, or
+    /// not accepted.
+    pub next: Option<UtcMs>,
+}
+
+/// A token that somebody added, which the server answered for.
+pub struct Added {
+    login: Login,
+    pub account: Option<AccountId>,
+    pub readings: Vec<LimitReading>,
+    pub at: UtcMs,
+}
+
+impl Added {
+    pub fn id(&self) -> &str {
+        &self.login.mark.id
+    }
+}
+
+/// What came of asking with a token that somebody wants to add.
+pub enum Checked {
+    Answered(Added),
+    /// It is no login's: `why` says what it is.
+    NoToken(&'static str),
+    /// For requests only, as `claude setup-token` makes them.
+    RequestsOnly,
+    /// Not accepted: it ended or was signed out.
+    NotAccepted,
+    TooOften,
+    /// Any other status.
+    Refused(u16),
+    NoNetwork,
+    NotUnderstood,
+}
+
+/// Whether `text` looks like the token of a Claude login, before anybody is asked with it,
+/// and its id if so.
+pub fn id_of_token(text: &str) -> Result<String, &'static str> {
+    let text = text.trim();
+    if text.starts_with("sk-ant-api") {
+        return Err("an API key, which has no limits of a plan to tell of");
+    }
+    if text.starts_with("sk-ant-sid") {
+        return Err("a session cookie of claude.ai, which Pacer does not take");
+    }
+    let body = text.strip_prefix(LOGIN_PREFIX).unwrap_or_default();
+    let is_one = body.len() >= 40
+        && text.len() <= 4096
+        && body
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte));
+    match is_one {
+        true => Ok(file::hash_of(text)),
+        false => Err("no token of a Claude login, which begins with sk-ant-oat01-"),
+    }
+}
+
+/// Asks the server once with `token`, as the daemon would. Only for one that somebody wants
+/// to add, and only where limits may be asked for: the same rules hold for it as for every
+/// other, so whoever calls this has made sure that it was not asked with in five minutes.
+pub fn check(web: &dyn Web, token: &Secret, writer: &WriterId, now: UtcMs) -> Checked {
+    let id = match id_of_token(token.expose()) {
+        Ok(id) => id,
+        Err(why) => return Checked::NoToken(why),
+    };
+    let token = Secret::new(token.expose().trim().to_owned());
+    let reply = web.ask(&Question {
+        url: URL,
+        token: Some(&token),
+        headers: &[BETA, ("accept", "application/json"), ("user-agent", AGENT)],
+        longest: LONGEST,
+        patience: PATIENCE,
+    });
+    let Ok(reply) = reply else {
+        return Checked::NoNetwork;
+    };
+    match reply.status {
+        200 => {}
+        401 => return Checked::NotAccepted,
+        // Never what it said: only whether it names the scope.
+        403 if String::from_utf8_lossy(&reply.body).contains(REQUESTS_ONLY) => {
+            return Checked::RequestsOnly;
+        }
+        429 => return Checked::TooOften,
+        status => return Checked::Refused(status),
+    }
+    let account = reply.header(ORGANIZATION).and_then(switcher::account);
+    let heard = Heard {
+        writer,
+        account: account.as_ref(),
+        at: now,
+    };
+    let Some(readings) = answer::read(&reply.body, &heard) else {
+        return Checked::NotUnderstood;
+    };
+    Checked::Answered(Added {
+        login: Login {
+            mark: file::Mark {
+                id,
+                ends: None,
+                kind: String::new(),
+            },
+            token,
+            until: None,
+            may_ask: true,
+            plan: Plan::default(),
+            since: now,
+        },
+        account,
+        readings,
+        at: now,
+    })
+}
+
+/// What came of taking one away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removed {
+    Removed(String),
+    /// Nothing that Pacer knows has an id that begins so.
+    Unknown,
+    /// More than one does.
+    Unclear,
+    /// It is also where it was found, and goes when it is gone from there.
+    Elsewhere(Source),
+}
+
+impl Asking {
+    /// Keeps a copy of each that can ask, Desktop's too where they may be read, and lets
+    /// those go that cannot any more.
+    pub(super) fn keep_tokens(
+        &mut self,
+        around: &Around,
+        now: UtcMs,
+        is_new: bool,
+        round: &mut Round,
+    ) {
+        let Some(vault) = around.vault else {
+            return;
+        };
+        if let Some(said) = self.holding.open(vault, now) {
+            self.say(said, round);
+        }
+        if is_new {
+            self.hold_what_is_found(now);
+        }
+        if let Some(key) = &around.desktop {
+            self.look_at_desktop(key, now, round);
+        }
+        self.holding.prune(&self.kept, now);
+        if let Some(said) = self.holding.save(vault) {
+            self.say(said, round);
+        }
+    }
+
+    fn hold_what_is_found(&mut self, now: UtcMs) {
+        let found = self.files.found(&self.kept);
+        let mut copies = vec![];
+        for it in &found {
+            let is_left = self
+                .kept
+                .tokens
+                .get(it.id)
+                .is_some_and(|token| token.is_over || token.is_left);
+            let is_good = it.login.may_ask && it.login.until.is_none_or(|until| until > now);
+            if is_good && !is_left {
+                copies.push((held::copy(it.login), self.source_of(&it.names)));
+            }
+        }
+        for (login, source) in copies {
+            self.holding.hold(&login, source, None, now);
+        }
+    }
+
+    fn source_of(&self, names: &[Name]) -> Source {
+        match names.first() {
+            Some(Name::Ordinary) => match self.files.own.first().map(|own| &own.place) {
+                Some(Place::Keychain) => Source::Keychain,
+                _ => Source::ClaudeCode,
+            },
+            Some(Name::Parked(_)) => Source::ClaudeSwap,
+            Some(Name::Held(source)) => *source,
+            Some(Name::Folder(_)) | None => Source::ClaudeCode,
+        }
+    }
+
+    /// Reads Claude Desktop's key, when one of its installs has other logins than when it was
+    /// read last, and none that Pacer kept from there works. At most one dialog for all of
+    /// them, and then not again until they change.
+    fn look_at_desktop(&mut self, key: &DesktopKey, now: UtcMs, round: &mut Round) {
+        self.desktop.look(&self.files.places);
+        let due: Vec<usize> = (0..self.desktop.installs.len())
+            .filter(|nth| {
+                let install = &self.desktop.installs[*nth];
+                let read = self.kept.desktop.get(&install.name);
+                let is_other = read.is_none_or(|read| read.fingerprint != install.fingerprint);
+                is_other && !self.holding.has_usable_from(&install.name, &self.kept, now)
+            })
+            .collect();
+        if due.is_empty() || self.desktop_again.is_some_and(|again| again > now) {
+            return;
+        }
+        // Somebody said no: not again until somebody turns it on again.
+        if let Some(no) = self.kept.desktop_no {
+            if key.since.is_none_or(|since| since <= no) {
+                return;
+            }
+            self.kept.desktop_no = None;
+        }
+        let found = key.keychain.find(desktop::SERVICE);
+        let read = found.and_then(|item| match item {
+            Some(item) => key.keychain.read(&item),
+            None => Ok(None),
+        });
+        let sentence = match read {
+            Err(PlatformError::Unavailable(_)) => {
+                // Nobody was asked: the keychain is locked.
+                self.desktop_again = Some(UtcMs(now.0 + LOCKED_AGAIN));
+                self.say(
+                    "Claude Desktop's key cannot be read while the keychain is locked. Pacer \
+                     tries again in ten minutes."
+                        .to_owned(),
+                    round,
+                );
+                return;
+            }
+            Err(PlatformError::Denied) => {
+                self.kept.desktop_no = Some(now);
+                Some(
+                    "The keychain did not give Claude Desktop's key, so its logins are not read. \
+                     `pacer online desktop on` asks again."
+                        .to_owned(),
+                )
+            }
+            Err(PlatformError::TooSlow) => Some(
+                "Claude Desktop's key in the keychain took too long to read, as when a dialog \
+                 is not answered. Pacer asks again when Claude Desktop's logins change, or after \
+                 `pacer online desktop on`."
+                    .to_owned(),
+            ),
+            Err(why) => Some(format!(
+                "Claude Desktop's key in the keychain cannot be read ({why})."
+            )),
+            Ok(None) => Some("Claude Desktop has no key in the keychain.".to_owned()),
+            Ok(Some(password)) => self.open_desktop(&due, &password, now),
+        };
+        for nth in due {
+            let install = &self.desktop.installs[nth];
+            let read = kept::DesktopRead {
+                fingerprint: install.fingerprint.clone(),
+                at: now,
+            };
+            self.kept.desktop.insert(install.name.clone(), read);
+        }
+        self.save(now, round);
+        if let Some(sentence) = sentence {
+            self.say(sentence, round);
+        }
+    }
+
+    /// What there is to say of it, if anything.
+    fn open_desktop(&mut self, due: &[usize], password: &Secret, now: UtcMs) -> Option<String> {
+        let mut is_any = false;
+        for nth in due {
+            let install = &self.desktop.installs[*nth];
+            let logins = desktop::open(install, password, now);
+            is_any |= !logins.is_empty();
+            for login in logins {
+                let token = self.kept.tokens.get(&login.mark.id);
+                if token.is_some_and(|token| token.is_left || token.is_over) {
+                    continue;
+                }
+                self.holding
+                    .hold(&login, Source::Desktop, Some(&install.name), now);
+            }
+        }
+        (!is_any).then(|| {
+            "Claude Desktop has no login here that can ask for limits, or one that its key \
+             does not open."
+                .to_owned()
+        })
+    }
+
+    /// Keeps one that somebody added, with what the server said of it.
+    pub fn add(&mut self, added: Added, round: &mut Round) {
+        let id = added.id().to_owned();
+        let token = self.kept.tokens.entry(id.clone()).or_default();
+        token.asked = Some(added.at);
+        (token.times, token.cooling) = (0, None);
+        (token.is_over, token.is_left) = (false, false);
+        token.last = Some(Last {
+            outcome: Outcome::Answered,
+            at: added.at,
+        });
+        token.account.clone_from(&added.account);
+        self.holding.forget(&id);
+        self.holding
+            .hold(&added.login, Source::Added, None, added.at);
+        self.save(added.at, round);
+        keep(added.readings, round);
+    }
+
+    /// Takes away one that Pacer keeps, by the start of its id.
+    pub fn remove(&mut self, start: &str, now: UtcMs, round: &mut Round) -> Removed {
+        let rows = self.tokens(now);
+        let mut its = rows
+            .iter()
+            .filter(|row| row.id.starts_with(start) && !start.is_empty());
+        let Some(row) = its.next() else {
+            return Removed::Unknown;
+        };
+        if its.next().is_some() {
+            return Removed::Unclear;
+        }
+        if !row.is_removable {
+            return Removed::Elsewhere(row.source);
+        }
+        self.holding.forget(&row.id);
+        self.kept.tokens.entry(row.id.clone()).or_default().is_left = true;
+        self.save(now, round);
+        Removed::Removed(row.id.clone())
+    }
+
+    /// Every token there is, those of one account together, in the order they are asked with.
+    pub fn tokens(&self, now: UtcMs) -> Vec<TokenRow> {
+        let found = self.found();
+        let mut next: BTreeMap<&str, UtcMs> = BTreeMap::new();
+        for group in groups(&found, &self.kept, now).values() {
+            let lanes: Vec<_> = group.iter().map(|it| it.lane).collect();
+            for (it, at) in group.iter().zip(schedule::upcoming(&lanes, now)) {
+                if let Some(at) = at {
+                    next.insert(it.id, at);
+                }
+            }
+        }
+        let mut rows: Vec<_> = found
+            .iter()
+            .filter(|it| {
+                !self
+                    .kept
+                    .tokens
+                    .get(it.id)
+                    .is_some_and(|token| token.is_left)
+            })
+            .map(|it| {
+                let token = self.kept.tokens.get(it.id);
+                let is_live = it.names.iter().any(|name| !matches!(name, Name::Held(_)));
+                TokenRow {
+                    id: it.id.to_owned(),
+                    source: self.source_of(&it.names),
+                    is_kept: self.holding.get(it.id).is_some(),
+                    is_removable: !is_live,
+                    account: it.account.clone(),
+                    plan: it.login.plan.name(),
+                    until: it.login.until,
+                    may_ask: it.login.may_ask,
+                    last: token.and_then(|token| token.last),
+                    next: next.get(it.id).copied(),
+                }
+            })
+            .collect();
+        rows.sort_by(|a, b| (&a.account, a.next, &a.id).cmp(&(&b.account, b.next, &b.id)));
+        rows
+    }
+}
+
+/// Those that can be asked with, by account: they take turns. One whose account is not known
+/// has its own.
+pub(super) fn groups<'a, 'b>(
+    found: &'b [Found<'a>],
+    kept: &Kept,
+    now: UtcMs,
+) -> BTreeMap<(Option<&'b AccountId>, &'a str), Vec<&'b Found<'a>>> {
+    let is_over = |id: &str| {
+        let token = kept.tokens.get(id);
+        token.is_some_and(|token| token.is_over || token.is_left)
+    };
+    let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for it in found {
+        let until = it.login.until.is_none_or(|until| until > now);
+        if !it.login.may_ask || !until || is_over(it.id) {
+            continue;
+        }
+        let alone = if it.account.is_none() { it.id } else { "" };
+        groups
+            .entry((it.account.as_ref(), alone))
+            .or_default()
+            .push(it);
+    }
+    groups
+}

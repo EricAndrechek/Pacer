@@ -24,6 +24,7 @@ use crate::keep::{Keep, Midnights, Writing};
 use crate::online::LimitsOnline;
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
+use crate::tokens::TokenDesk;
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -83,6 +84,7 @@ pub struct Hub {
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
+    tokens: OnceLock<Box<dyn TokenDesk>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -182,6 +184,7 @@ impl Hub {
             told: Condvar::new(),
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
+            tokens: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -311,6 +314,16 @@ impl Hub {
     /// Who knows what the store takes on the disk. Said once, before anybody asks.
     pub fn on_disk(&self, look: LookOnDisk) {
         let _ = self.on_disk.set(look);
+    }
+
+    /// Who keeps the tokens that limits are asked for with, for `/v1/tokens`. Said once,
+    /// before anybody asks.
+    pub fn tokens_with(&self, desk: Box<dyn TokenDesk>) {
+        let _ = self.tokens.set(desk);
+    }
+
+    pub(crate) fn desk(&self) -> Option<&dyn TokenDesk> {
+        self.tokens.get().map(Box::as_ref)
     }
 
     /// Who says where limits will stand at their resets, made with what it calls once it has

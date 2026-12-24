@@ -149,6 +149,7 @@ fn called(kind: Kind) -> &'static str {
         Kind::Port => "port of the local API",
         Kind::Token => "token of the local API",
         Kind::Desktops => "list of Claude Desktop's folders",
+        Kind::Logins => "switch that Claude Desktop's logins are read",
     }
 }
 

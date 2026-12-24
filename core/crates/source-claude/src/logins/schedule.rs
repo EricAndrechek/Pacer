@@ -162,6 +162,28 @@ pub fn decide(lanes: &[Lane], apart: i64, now: UtcMs) -> Decision {
     })
 }
 
+/// When each of the tokens of one account is asked with next, if nothing changes: as if
+/// every question from now on were answered.
+pub fn upcoming(lanes: &[Lane], now: UtcMs) -> Vec<Option<UtcMs>> {
+    let mut lanes = lanes.to_vec();
+    let mut next = vec![None; lanes.len()];
+    let mut at = now;
+    for _ in 0..lanes.len() * 4 {
+        if next.iter().all(Option::is_some) {
+            break;
+        }
+        match decide(&lanes, turns(&lanes, at), at) {
+            Decision::Ask(nth) => {
+                next[nth].get_or_insert(at);
+                lanes[nth].asked = Some(at);
+                lanes[nth].cooling = None;
+            }
+            Decision::Wait(until) => at = until.max(UtcMs(at.0 + 1)),
+        }
+    }
+    next
+}
+
 /// Until when to leave a token alone after it was refused for the `times`th time running.
 /// `asked_to` is what the server asked for, which so far was always nothing.
 pub fn cooldown(now: UtcMs, times: u32, forbidden: bool, asked_to: Option<i64>) -> UtcMs {
