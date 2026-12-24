@@ -144,7 +144,7 @@ jobs:
   # crates/platform-native/src/copies.rs). So built: the lints, the tests of the copies and of
   # the daemon, and the three of tests/cost.rs that hold the two in place (what a daemon holds
   # after many answers, and that the program has both). A job of its own beside the one above,
-  # which takes a quarter of an hour without it; this one takes 6 minutes.
+  # which takes a quarter of an hour without it; this one takes 5 minutes.
   released:
     name: Core (Linux, as released)
     runs-on: ubuntu-24.04

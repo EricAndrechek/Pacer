@@ -1598,12 +1598,13 @@ fn files_opened_for_an_answer() {
 /// kB of memory of its own (no file's) that a daemon holds once the heavy store is read and
 /// every route was asked once, and once many answers at once are given and what they freed is
 /// given back. Not twice what was measured, as the other budgets: 33,400–34,100 and
-/// 39,600–39,900 on a Linux box of 16 cores, two runs, where musl's own allocator holds
+/// 39,600–39,900 on a Linux box of 16 cores, two runs, and 33,900 and 42,700 on CI's runner
+/// of 4, where the eight wait for one another longer. There musl's own allocator holds
 /// 31,800–32,000 and 33,500–34,000, and mimalloc as it comes (a wait before a free page goes
 /// back, and then only as a part of some later allocation) 42,900–45,900 and 49,800–66,100.
-/// That is what these are to catch, so they are a tenth over.
+/// That is what these are to catch, so they are a tenth over the most that was measured.
 #[cfg(all(target_os = "linux", target_env = "musl"))]
-const HELD: (u64, u64) = (38_000, 44_500);
+const HELD: (u64, u64) = (38_000, 47_000);
 
 /// What the allocator keeps of a burst of answers.
 #[cfg(all(target_os = "linux", target_env = "musl"))]
