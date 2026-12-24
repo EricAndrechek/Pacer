@@ -864,7 +864,8 @@ fn the_live_estimate_is_said_beside_the_reading() {
     // It is as old as what it counts: requests read 20 s late make it 20 s older.
     let late = json(&answers(Some(20)).all_limits().unwrap());
     assert!(
-        late.to_string().contains("\"liveAsOf\":\"2026-03-07T11:59:10Z\""),
+        late.to_string()
+            .contains("\"liveAsOf\":\"2026-03-07T11:59:10Z\""),
         "{late}"
     );
     // Spend still waiting to be read would leave it low.
@@ -877,7 +878,7 @@ fn the_live_estimate_is_said_beside_the_reading() {
 #[test]
 fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
     use pacer_alerts::{Memory, Wants};
-    use pacer_domain::SettingName;
+    use pacer_domain::settings::SettingName;
     use pacer_ports::LiveNow;
     use pacer_ports::testing::SetForecasts;
 

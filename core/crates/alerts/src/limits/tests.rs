@@ -514,7 +514,10 @@ fn an_estimate_that_the_next_reading_puts_lower_is_no_fall() {
     );
     // The reading says a little less: nothing was reset, and nothing is said again.
     assert!(told.hears(&in_window(5, 89.0)).is_empty());
-    assert!(later(&mut told, &in_window(5, 89.0)).is_empty(), "none yet is no stand-down");
+    assert!(
+        later(&mut told, &in_window(5, 89.0)).is_empty(),
+        "none yet is no stand-down"
+    );
     assert!(told.hears(&in_window(10, 91.0)).is_empty());
     // The next window is told of again.
     assert!(told.hears(&week(level(20, 2.0, Some(NEXT)))).is_empty());
@@ -550,7 +553,10 @@ fn a_line_that_an_estimate_got_wrong_is_told_when_a_reading_comes_to_it() {
     // Three readings well under it, and the estimate stands down.
     for minute in [5, 10, 15] {
         assert!(told.hears(&in_window(minute, 85.0)).is_empty(), "{minute}");
-        assert!(later(&mut told, &estimated(minute, 85.0, 90.0)).is_empty(), "{minute}");
+        assert!(
+            later(&mut told, &estimated(minute, 85.0, 90.0)).is_empty(),
+            "{minute}"
+        );
     }
     let down = Limit {
         estimate_down: true,
