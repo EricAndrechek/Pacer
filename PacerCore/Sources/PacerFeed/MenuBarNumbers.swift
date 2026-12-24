@@ -207,6 +207,6 @@ extension LiveEstimate {
     /// engine from before the estimates does.
     init?(_ window: Snapshot.Window) {
         self.init(percent: window.livePercentage, isEstimate: window.liveIsEstimate, until: window.liveUntil,
-                  low: window.liveLowPercent, high: window.liveHighPercent)
+                  low: window.liveLowPercent, high: window.liveHighPercent, asOf: window.liveAsOf)
     }
 }

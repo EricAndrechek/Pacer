@@ -48,15 +48,20 @@ public struct LiveEstimate: Equatable, Sendable {
     /// Where the next reading will likely be, in whole points. Nil until there is a record.
     public let low: Double?
     public let high: Double?
+    /// How far what was spent is in it (`liveAsOf`). Nil where the source does not say: the
+    /// widgets' file, an engine from before it.
+    public let asOf: Date?
 
     /// Nil where nothing usable was said.
-    public init?(percent: Double?, isEstimate: Bool?, until: Date?, low: Double? = nil, high: Double? = nil) {
+    public init?(percent: Double?, isEstimate: Bool?, until: Date?, low: Double? = nil, high: Double? = nil,
+                 asOf: Date? = nil) {
         guard let percent, percent.isFinite else { return nil }
         self.percent = percent
         self.isEstimate = isEstimate ?? false
         self.until = until
         self.low = low
         self.high = high
+        self.asOf = asOf
     }
 
     /// Whether it is still to be shown at `now`.
@@ -93,8 +98,18 @@ public struct LiveReadout: Equatable, Sendable {
             (estimate, restarted, likely) = (nil, false, nil)
             return
         }
-        // Never under the reading it is built on, but from 0 after a reset.
-        let restarted = live.percent < reading || resetsAt.map { $0 <= now } == true
+        // Never under the reading it is built on, but from 0 after a reset. Past the reset of the
+        // window that was read, an estimate is of the new window only where it was made after
+        // that reset (or is under the reading, which only the new window's can be): one made
+        // before it is the old window's number, and is not shown as the new one's.
+        let hasReset = resetsAt.map { $0 <= now } == true
+        let isOfNewWindow: Bool
+        if let asOf = live.asOf, let resetsAt { isOfNewWindow = asOf >= resetsAt } else { isOfNewWindow = false }
+        let restarted = live.percent < reading || hasReset && isOfNewWindow
+        guard restarted || !hasReset else {
+            (estimate, self.restarted, likely) = (nil, false, nil)
+            return
+        }
         // At the limit nothing spent since adds anything: "100.0%" under "estimate · Anthropic
         // read 100%" was an estimate of a number that cannot move (0.9, owner's report).
         guard restarted || reading < 100 else {
