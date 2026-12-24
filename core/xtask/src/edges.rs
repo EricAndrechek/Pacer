@@ -177,6 +177,9 @@ const ONLY_IN: &[(&str, &str)] = &[
     // A network's numbers, read from its weights where they lie, and multiplied.
     ("bytemuck", "pacer-forecast-nets"),
     ("safetensors", "pacer-forecast-nets"),
+    // Which allocator a program has is said once, in the program (`pacer/src/main.rs`).
+    ("mimalloc", "pacer"),
+    ("libmimalloc-sys", "pacer"),
 ];
 
 /// The walls of the engine's workspace, and that its lock file has no toolkit in it.
