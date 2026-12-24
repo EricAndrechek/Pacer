@@ -19,6 +19,27 @@ pub fn give_back() {
     }
 }
 
+/// So many arenas at the most, with glibc.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const ARENAS: libc::c_int = 2;
+
+/// Has the allocator keep what was freed in few places, for a program that stays. glibc
+/// makes an arena for every thread that allocates while another does, up to eight for each
+/// core, and what was freed in one is kept there for that thread alone: a daemon whose eight
+/// readers and four answerers had each had their turn held 155 MB on a 14-core machine where
+/// 38 MB were in use, and 78 MB with two arenas. Two, not one: with one, every thread waits
+/// for every other.
+///
+/// To be called before other threads begin: an arena that is there stays. Where
+/// `MALLOC_ARENA_MAX` says how many, that holds. With other allocators there is nothing to do.
+pub fn keep_in_few_places() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    if std::env::var_os("MALLOC_ARENA_MAX").is_none() {
+        // SAFETY: it takes two numbers and sets one of the allocator's own, under its lock.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENAS) };
+    }
+}
+
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     /// libmalloc's, in every process. What it gave back, in bytes.
