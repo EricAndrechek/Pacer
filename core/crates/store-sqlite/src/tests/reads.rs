@@ -20,6 +20,7 @@ use super::dice::{self, Dice, START};
 use crate::SqliteStore;
 use crate::file;
 use crate::ledger::SqliteLedger;
+use crate::limits::{self, Readings};
 use crate::lock::WriterLock;
 use crate::testing::Folder;
 
@@ -71,6 +72,20 @@ impl Heard {
     }
 }
 
+/// Has a connection tell what it runs.
+fn listen(db: &mut Connection) -> Arc<Mutex<Heard>> {
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let into = Arc::clone(&heard);
+    let events = TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE;
+    let hear = move |event: TraceEvent<'_>| {
+        into.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hear(&event);
+    };
+    db.trace_v2(events, Some(hear)).unwrap();
+    heard
+}
+
 /// A writer of the store in `folder` that tells what it ran, with nothing in its memory yet.
 struct Writer {
     ledger: SqliteLedger,
@@ -82,15 +97,7 @@ impl Writer {
     fn of(folder: &Path) -> Self {
         let lock = WriterLock::take(folder, WriterRole::Daemon).unwrap();
         let mut db = file::write(&file::path(folder)).unwrap();
-        let heard = Arc::new(Mutex::new(Heard::default()));
-        let into = Arc::clone(&heard);
-        let events = TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE;
-        let hear = move |event: TraceEvent<'_>| {
-            into.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .hear(&event);
-        };
-        db.trace_v2(events, Some(hear)).unwrap();
+        let heard = listen(&mut db);
         Self {
             ledger: SqliteLedger::new(db, lock),
             heard,
@@ -273,6 +280,52 @@ fn a_take_in_reads_as_much_however_many_readings_there_are() {
         assert_eq!(runs(again, looked_up), 0, "{looked_up}: {again:#?}");
     }
     assert_eq!(runs(request, "open = 2"), 1, "{request:#?}");
+}
+
+/// Which windows are open is asked for every gate, every `pacer status` and every look of a
+/// `pacer wait`, in every session. It was answered by going past every reading that tells of
+/// one: 313,302 steps on the owner's store on 2026-12-24, where 22,353 readings told of 26
+/// windows. Now it goes from one window to the next in the index.
+#[test]
+fn the_open_limits_are_found_however_many_readings_tell_of_them() {
+    const HOUR: i64 = 60 * MINUTE;
+    let asked = |readings: i64| {
+        let folder = Folder::new();
+        drop(SqliteStore::open(folder.path()).unwrap());
+        let last = LimitReading {
+            resets: Some(UtcMs(START + 5 * HOUR)),
+            ..limit_reading("s1", START, Some("acme"))
+        };
+        Writer::of(folder.path()).apply(vec![last.clone().into()]);
+        {
+            // The same window read every second before that, put in as SQL as in `fill`.
+            let db = Connection::open(file::path(folder.path())).unwrap();
+            db.execute_batch("CREATE TEMP TABLE one AS SELECT * FROM reading")
+                .unwrap();
+            let copies = "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?1) \
+                          INSERT INTO reading SELECT n + i, -i, series, said, session, \
+                          at - 1000 * i, fraction, resets, rest, open, dated FROM k JOIN temp.one";
+            db.execute(copies, [readings - 1]).unwrap();
+            db.execute("UPDATE meta SET changes = (SELECT max(n) FROM reading)", [])
+                .unwrap();
+        }
+        let mut reader = file::read(&file::path(folder.path())).unwrap();
+        let heard = listen(&mut reader.db);
+        heard.lock().unwrap().listening = true;
+        // Before any of them, at the last one, and when the window is over.
+        let nows = [START - readings * 1000, START, START + 5 * HOUR];
+        let open =
+            nows.map(|now| limits::open(&reader.db, &mut Readings::default(), UtcMs(now)).unwrap());
+        assert_eq!(open, [vec![], vec![last], vec![]]);
+        let ran = std::mem::take(&mut heard.lock().unwrap().ran);
+        steps(&ran)
+    };
+    let (few, many) = (asked(10), asked(20_000));
+    assert_eq!(
+        few, many,
+        "steps with 10 readings of a window and with 20,000"
+    );
+    assert!(few < 600, "{few} steps");
 }
 
 /// A plugin says whose a session is with nearly every answer. Where that is what was known, it

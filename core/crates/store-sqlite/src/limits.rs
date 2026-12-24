@@ -414,17 +414,39 @@ fn copies(
 
 /// See [`pacer_ports::Views::open_limits`].
 pub fn open(db: &Connection, readings: &mut Readings, now: UtcMs) -> Result<Vec<LimitReading>> {
-    // By the index alone, in its order: a week can have a lot of them.
-    let sql = "SELECT resets, series, max(at) FROM reading WHERE resets > ?1 AND at <= ?1 \
-               GROUP BY resets, series";
-    let mut select = db.prepare_cached(sql)?;
-    let mut rows = select.query([now.0])?;
+    // From one window of a series to the next in the index, and one step more for the last
+    // reading of each: a week can have tens of thousands of readings, and a `GROUP BY` went
+    // past every one of them for each gate, each status and each look of a wait. Two
+    // statements, as SQLite finds `(resets, series) > (?1, ?2)` by the first of the two only,
+    // and goes past every reading of that window again.
+    let same_end = "SELECT resets, series FROM reading WHERE resets = ?1 AND series > ?2 \
+                    ORDER BY series LIMIT 1";
+    let mut same_end = db.prepare_cached(same_end)?;
+    let later_end = "SELECT resets, series FROM reading WHERE resets > ?1 \
+                     ORDER BY resets, series LIMIT 1";
+    let mut later_end = db.prepare_cached(later_end)?;
+    let newest = "SELECT max(at) FROM reading WHERE resets = ?1 AND series = ?2 AND at <= ?3";
+    let mut newest = db.prepare_cached(newest)?;
+    let window = |row: &Row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?));
     let mut last: BTreeMap<(i64, UtcMs), i64> = BTreeMap::new();
-    while let Some(row) = rows.next()? {
-        let window = (row.get(1)?, UtcMs(row.get(0)?).nearest_minute());
-        let at = row.get(2)?;
-        let last = last.entry(window).or_insert(at);
-        *last = at.max(*last);
+    // Every end after `now`, of whatever series.
+    let mut after = (now.0, i64::MAX);
+    loop {
+        let mut next = same_end.query_row([after.0, after.1], window).optional()?;
+        if next.is_none() {
+            next = later_end.query_row([after.0], window).optional()?;
+        }
+        let Some((resets, series)) = next else {
+            break;
+        };
+        after = (resets, series);
+        // None of it when all were said by a clock that is ahead.
+        let at: Option<i64> = newest.query_row([resets, series, now.0], |row| row.get(0))?;
+        if let Some(at) = at {
+            let window = (series, UtcMs(resets).nearest_minute());
+            let last = last.entry(window).or_insert(at);
+            *last = at.max(*last);
+        }
     }
     let mut account = db.prepare_cached("SELECT account FROM series WHERE id = ?1")?;
     let before = "SELECT max(at) FROM reading \
