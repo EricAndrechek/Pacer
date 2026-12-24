@@ -27,6 +27,7 @@ use crate::keep::Keep;
 use crate::online::LimitsOnline;
 pub use accounts::Programs;
 pub use early::{Watched, forget_since};
+pub use forecast::Compare;
 pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.

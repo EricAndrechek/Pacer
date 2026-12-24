@@ -103,9 +103,16 @@ pub struct ForecastOfOne {
     /// Which rule said it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
-    /// Why nothing is said, where nothing is: `building`, `notRead`, `early`, `firstWindow`.
+    /// Why nothing is said, where nothing is: `building`, `notRead`, `early`, `firstWindow`,
+    /// `noBetterThanPace`, `unsure`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
+    /// It may reach the limit before `resetsAt`: said only where such a claim was right at
+    /// least two times in three so far. False says nothing either way.
+    pub may_hit: bool,
+    /// In how long, where such times were near enough so far.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub may_hit_in_seconds: Option<i64>,
 }
 
 impl LimitForecasts {
@@ -115,6 +122,76 @@ impl LimitForecasts {
             generated_at: now,
             revision,
             forecasts,
+        }
+    }
+}
+
+/// `/v1/limits/forecast/compare`: of one limit that is open now, what every rule of the
+/// forecast says of where it ends, and how each did so far.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LimitForecastCompared {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    pub window: String,
+    pub used_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Moment>,
+    /// As in `/v1/limits/forecast`: why it gives no point.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+    /// What `chosen-by-record` took now: the `rule` of `/v1/limits/forecast`, where it gives one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<String>,
+    /// How many windows of this limit were over, and of the same limit of other accounts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_windows: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_windows: Option<u32>,
+    /// Those with a record first, the least missed first. None where nothing is worked out.
+    pub rules: Vec<RuleCompared>,
+}
+
+/// What one rule says of where a limit ends, and how it did so far.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleCompared {
+    pub rule: String,
+    /// As `atResetPercent`, `lowPercent` and `highPercent` of `/v1/limits/forecast`.
+    pub at_reset_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub high_percent: Option<f64>,
+    /// How far, on average, it was from where windows of this limit ended, at this share of a
+    /// window, in points of the limit, to a tenth. Absent until a window is over.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typical_miss_percent: Option<f64>,
+    /// It missed less than the average pace by a tenth of what that missed.
+    pub beats_pace: bool,
+    /// It is what `/v1/limits/forecast` gives of this limit.
+    pub shown: bool,
+}
+
+impl LimitForecastCompared {
+    /// Of the limit `of` is, with no rule yet.
+    pub fn new(now: Moment, revision: u64, of: &ForecastOfOne) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            generated_at: now,
+            revision,
+            account: of.account.clone(),
+            window: of.window.clone(),
+            used_percent: of.used_percent,
+            resets_at: of.resets_at,
+            why: of.why,
+            chosen: None,
+            own_windows: None,
+            other_windows: None,
+            rules: vec![],
         }
     }
 }

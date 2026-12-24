@@ -2,10 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_api::{ForecastOfOne, LimitForecasts, Moment, public_id, tenth};
-use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId};
+use pacer_api::{
+    ForecastOfOne, LimitForecastCompared, LimitForecasts, Moment, RuleCompared, public_id, tenth,
+};
+use pacer_domain::{AccountId, LimitId, LimitScope, ProviderId, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_ports::{Ask, Holder, Kind, Outlook, StoreResult};
+use pacer_ports::{Ask, Holder, Kind, Outlook, RuleSaid, StoreResult, Unsaid};
 
 use super::accounts::in_order;
 use super::cycles::shown_as;
@@ -16,6 +18,55 @@ impl Answers<'_> {
     /// `/v1/limits`, from the windows of the same limit of every account there ever was.
     pub fn limit_forecasts(&self, whose: Option<&Whose>) -> StoreResult<LimitForecasts> {
         let revision = self.store.revision()?.0;
+        let (mut forecasts, outlooks) = self.outlooks(whose, None)?;
+        for (row, outlook) in forecasts.iter_mut().zip(outlooks) {
+            if let Some(outlook) = outlook {
+                say(row, outlook, self.now);
+            }
+        }
+        Ok(LimitForecasts::new(Moment(self.now), revision, forecasts))
+    }
+
+    /// `/v1/limits/forecast/compare`: of the limit `window` of `/v1/limits` of whoever is
+    /// asked for, what every rule says, and which of them `/v1/limits/forecast` gives.
+    pub fn limit_forecast_compared(
+        &self,
+        whose: Option<&Whose>,
+        window: &str,
+    ) -> StoreResult<Compare> {
+        let revision = self.store.revision()?.0;
+        let (rows, outlooks) = self.outlooks(whose, Some(window))?;
+        let mut asked = rows.into_iter().zip(outlooks);
+        let Some((mut row, outlook)) = asked.next() else {
+            return Ok(Compare::NoSuchLimit);
+        };
+        if asked.next().is_some() {
+            return Ok(Compare::OfSeveral);
+        }
+        let compared = match &outlook {
+            Some(Outlook::Said(said)) => Some((said.rule.clone(), said.compared.clone())),
+            _ => None,
+        };
+        if let Some(outlook) = outlook {
+            say(&mut row, outlook, self.now);
+        }
+        let mut answer = LimitForecastCompared::new(Moment(self.now), revision, &row);
+        if let Some((chosen, compared)) = compared {
+            answer.chosen = Some(chosen);
+            answer.own_windows = Some(compared.own_windows);
+            answer.other_windows = Some(compared.other_windows);
+            answer.rules = rules(&row, &compared.rules);
+        }
+        Ok(Compare::One(Box::new(answer)))
+    }
+
+    /// The rows of `/v1/limits/forecast`, of `window` alone where it is given, and what the
+    /// forecaster says of each: nothing where there is none, or nothing to ask.
+    fn outlooks(
+        &self,
+        whose: Option<&Whose>,
+        window: Option<&str>,
+    ) -> StoreResult<(Vec<ForecastOfOne>, Vec<Option<Outlook>>)> {
         let limits = self.keep.limits(self.store, self.now)?;
         let known = self.keep.accounts(self.store, self.now)?;
         let listed = in_order(&known, &(self.switcher)());
@@ -28,9 +79,16 @@ impl Answers<'_> {
             Some(Whose::Account(whose)) => limit.reading.account.as_ref() == Some(whose),
             Some(Whose::Nobody) => limit.reading.account.is_none(),
         };
-        let mut shown: Vec<&LimitNow> = limits.iter().filter(is_asked_for).collect();
+        let is_of_window =
+            |limit: &&LimitNow| window.is_none_or(|it| limit.reading.identity() == it);
+        let mut shown: Vec<&LimitNow> = limits
+            .iter()
+            .filter(is_asked_for)
+            .filter(is_of_window)
+            .collect();
         shown.sort_by_cached_key(|it| (place(it.reading.account.as_ref()), it.reading.identity()));
-        let mut forecasts: Vec<ForecastOfOne> = shown.iter().map(|it| row(it)).collect();
+        let forecasts: Vec<ForecastOfOne> = shown.iter().map(|it| row(it)).collect();
+        let mut outlooks: Vec<Option<Outlook>> = vec![None; forecasts.len()];
         if let Some(forecaster) = self.keep.forecasts()
             && !shown.is_empty()
         {
@@ -63,13 +121,13 @@ impl Answers<'_> {
             }
             for (key, rows) in asked {
                 let (rows, asks): (Vec<usize>, Vec<Ask>) = rows.into_iter().unzip();
-                let outlooks = forecaster.at_reset(&kinds[key], &asks, from, self.zone, self.now);
-                for (row, outlook) in rows.into_iter().zip(outlooks) {
-                    say(&mut forecasts[row], outlook);
+                let said = forecaster.at_reset(&kinds[key], &asks, from, self.zone, self.now);
+                for (row, outlook) in rows.into_iter().zip(said) {
+                    outlooks[row] = Some(outlook);
                 }
             }
         }
-        Ok(LimitForecasts::new(Moment(self.now), revision, forecasts))
+        Ok((forecasts, outlooks))
     }
 
     /// Every limit there ever was, by its provider and the identity that `/v1/limits` has for
@@ -108,6 +166,56 @@ impl Answers<'_> {
     }
 }
 
+/// What `/v1/limits/forecast/compare` finds of what it is asked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Compare {
+    One(Box<LimitForecastCompared>),
+    /// No limit of `/v1/limits` is that one.
+    NoSuchLimit,
+    /// More than one account has it: which is to be asked.
+    OfSeveral,
+}
+
+/// Each rule as [`say`] has the forecast: rounded, never under what is used, its range taking
+/// in its point. Those with a record first, the least missed first, and the others in the
+/// forecaster's order. Shown is the one `row` gives, if it gives one.
+fn rules(row: &ForecastOfOne, rules: &[RuleSaid]) -> Vec<RuleCompared> {
+    let shown = rounded_for(row.used_percent);
+    let mut ranked: Vec<&RuleSaid> = rules.iter().collect();
+    ranked.sort_by(|a, b| match (a.typical_miss, b.typical_miss) {
+        (Some(a), Some(b)) => a.total_cmp(&b),
+        (a, b) => b.is_some().cmp(&a.is_some()),
+    });
+    let given = row.at_reset_percent.is_some();
+    ranked
+        .into_iter()
+        .map(|said| {
+            let range = said
+                .range
+                .map(|(low, high)| (low.min(said.percent), high.max(said.percent)));
+            RuleCompared {
+                rule: said.rule.clone(),
+                at_reset_percent: shown(said.percent),
+                low_percent: range.map(|(low, _)| shown(low)),
+                high_percent: range.map(|(_, high)| shown(high)),
+                typical_miss_percent: said.typical_miss.map(tenth),
+                beats_pace: said.beats_pace,
+                shown: said.kept && given,
+            }
+        })
+        .collect()
+}
+
+/// A percent as it is shown of a limit `used` so full: to a tenth, and never under it, also
+/// once it is rounded. What is used can be said to a hundredth, and the nearest tenth of what
+/// is a little over it is under it.
+fn rounded_for(used: f64) -> impl Fn(f64) -> f64 {
+    let near = tenth(used);
+    let least = if near < used { tenth(near + 0.1) } else { near };
+    // Rounded and then raised, both in order: a point stays within its range.
+    move |percent: f64| tenth(percent).max(least)
+}
+
 /// What `/v1/limits` says of it now, and nothing of where it ends.
 fn row(limit: &LimitNow) -> ForecastOfOne {
     ForecastOfOne {
@@ -124,19 +232,28 @@ fn row(limit: &LimitNow) -> ForecastOfOne {
 }
 
 /// As the forecaster says it: of the window open now, and never under what is used, also once
-/// it is rounded, nor are the ends of its range. What is used can be said to a hundredth, and
-/// the nearest tenth of what is a little over it is under it.
-fn say(row: &mut ForecastOfOne, outlook: Outlook) {
-    // The least tenth that is not under what is used.
-    let least = {
-        let used = row.used_percent;
-        let near = tenth(used);
-        if near < used { tenth(near + 0.1) } else { near }
-    };
-    // Rounded and then raised, both in order: the point stays within its range.
-    let shown = |percent: f64| tenth(percent).max(least);
+/// it is rounded, nor are the ends of its range ([`rounded_for`]).
+///
+/// A point shown as 100 of a limit not reached yet is itself a warning that it may be: where
+/// the forecaster did not back that claim, the point is not given, whatever it was raised to
+/// here. Nor is "may hit" said of a limit that is reached already.
+fn say(row: &mut ForecastOfOne, outlook: Outlook, now: UtcMs) {
+    let shown = rounded_for(row.used_percent);
     match outlook {
         Outlook::Said(said) => {
+            let reached = row.used_percent >= 100.0;
+            row.may_hit = said.may_hit && !reached;
+            row.may_hit_in_seconds = said
+                .hits_at
+                .filter(|_| row.may_hit)
+                .map(|at| (at.0 - now.0).div_euclid(1000))
+                .filter(|seconds| *seconds > 0);
+            let warns = shown(said.percent) >= 100.0 && !reached;
+            let unsure = (warns && !row.may_hit).then_some(Unsaid::Unsure);
+            if let Some(why) = said.withheld.or(unsure) {
+                row.why = Some(why.word());
+                return;
+            }
             // The engine's range is the narrowest span of past misses, which skewed misses
             // leave without a miss of nothing: the point is then outside it. The API says
             // the point is between the two, so the range grows to take it in.
@@ -155,7 +272,7 @@ fn say(row: &mut ForecastOfOne, outlook: Outlook) {
 #[cfg(test)]
 mod tests {
     use pacer_domain::UtcMs;
-    use pacer_ports::AtReset;
+    use pacer_ports::{AtReset, Compared};
 
     use super::*;
 
@@ -181,8 +298,12 @@ mod tests {
                 resets: UtcMs(0),
                 range: Some(range),
                 rule: "average-pace".into(),
+                withheld: None,
+                may_hit: false,
+                hits_at: None,
+                compared: Compared::default(),
             });
-            say(&mut row, outlook);
+            say(&mut row, outlook, UtcMs(0));
             let shown = (row.at_reset_percent, row.low_percent, row.high_percent);
             assert_eq!(shown, (Some(at_reset), Some(low), Some(high)), "of {used}");
             let at = row.at_reset_percent.unwrap();
@@ -209,13 +330,78 @@ mod tests {
                 resets: UtcMs(0),
                 range: Some(range),
                 rule: "average-pace".into(),
+                withheld: None,
+                may_hit: false,
+                hits_at: None,
+                compared: Compared::default(),
             });
-            say(&mut row, outlook);
+            say(&mut row, outlook, UtcMs(0));
             let (low, at, high) = (row.low_percent, row.at_reset_percent, row.high_percent);
             assert!(
                 low <= at && at <= high,
                 "{said} in {range:?}: {low:?} {at:?} {high:?}"
             );
         }
+    }
+
+    /// What its record says not to show is not shown, and a point shown as 100 of a limit not
+    /// reached yet is a warning: given only where "may hit" is backed.
+    #[test]
+    fn what_is_withheld_is_not_shown_and_a_full_point_only_with_may_hit() {
+        const NOW: i64 = 1_000_000_000;
+        let ask = |used: f64, percent: f64, withheld, may_hit: bool, hits_at: Option<i64>| {
+            let mut row = ForecastOfOne {
+                used_percent: used,
+                ..ForecastOfOne::default()
+            };
+            let outlook = Outlook::Said(AtReset {
+                percent,
+                resets: UtcMs(NOW + 3_600_000),
+                range: Some((percent - 5.0, percent)),
+                rule: "past-recent-pace".into(),
+                withheld,
+                may_hit,
+                hits_at: hits_at.map(UtcMs),
+                compared: Compared::default(),
+            });
+            say(&mut row, outlook, UtcMs(NOW));
+            row
+        };
+        let nothing_shown = |row: &ForecastOfOne| {
+            row.at_reset_percent.is_none()
+                && row.low_percent.is_none()
+                && row.high_percent.is_none()
+                && row.rule.is_none()
+        };
+        // No better than the pace: nothing but why. "May hit" is its own, and can be said.
+        let paced = ask(50.0, 70.0, Some(Unsaid::NoBetterThanPace), false, None);
+        assert!(nothing_shown(&paced) && !paced.may_hit);
+        assert_eq!(paced.why, Some("noBetterThanPace"));
+        let paced = ask(50.0, 100.0, Some(Unsaid::NoBetterThanPace), true, None);
+        assert!(nothing_shown(&paced) && paced.may_hit);
+        // Backed: shown, with the time to it, in whole seconds.
+        let backed = ask(50.0, 100.0, None, true, Some(NOW + 5_400_500));
+        assert_eq!(backed.at_reset_percent, Some(100.0));
+        assert!(backed.may_hit && backed.why.is_none());
+        assert_eq!(backed.may_hit_in_seconds, Some(5_400));
+        // 99.96 is 100.0 at a tenth, and 99.0 of what is used now at 99.97 is raised to it:
+        // neither is backed.
+        for (used, percent) in [(50.0, 99.96), (99.97, 99.0)] {
+            let unsure = ask(used, percent, None, false, None);
+            assert!(nothing_shown(&unsure), "{used} {percent}");
+            assert_eq!(unsure.why, Some("unsure"));
+        }
+        // 99.94 is 99.9.
+        assert_eq!(
+            ask(50.0, 99.94, None, false, None).at_reset_percent,
+            Some(99.9)
+        );
+        // Reached already: no warning, and its level is what it is.
+        let reached = ask(100.0, 100.0, None, true, Some(NOW + 60_000));
+        assert_eq!(reached.at_reset_percent, Some(100.0));
+        assert!(!reached.may_hit && reached.may_hit_in_seconds.is_none());
+        // A time that has gone by is said no more.
+        let gone = ask(50.0, 100.0, None, true, Some(NOW - 1));
+        assert!(gone.may_hit && gone.may_hit_in_seconds.is_none());
     }
 }

@@ -5,6 +5,9 @@ use pacer_domain::{
 
 use crate::{CHOSEN_FROM, FIRST, Forecast, History, KEPT, Rule, Series, forecast, replay};
 
+/// What is shown of a forecast, by its record.
+mod shown;
+
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;

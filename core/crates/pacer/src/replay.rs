@@ -28,6 +28,8 @@ use pacer_store_sqlite::SqliteStore;
 use crate::args::misused;
 use crate::{Failure, open, usage};
 
+mod shown;
+
 const HELP: &str = "\
 pacer forecast-replay [options]: for those who work on the forecasts. Asks each
 rule at past moments of every window that is over, with only what was known
@@ -45,7 +47,9 @@ the store; it is only read.
                     its misses as a share of what the day cost, by the hour
 
 Moments before a limit was given back early, and those of windows nobody read
-in their last tenth, are counted apart and not scored.
+in their last tenth, are counted apart and not scored. What would be shown, and
+the claims that a limit may be reached, are told of all of them and, apart, of
+those from the split on.
 ";
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -448,6 +452,14 @@ fn write_kind(
     write_ranges(out, &fresh);
     write_history(out, &fresh);
     write_chosen(out, &fresh);
+    let apart: Vec<&Moment> = fresh
+        .iter()
+        .copied()
+        .filter(|it| it.resets >= starts(asked.split))
+        .collect();
+    for (title, moments) in [("all", &fresh), ("apart", &apart)] {
+        shown::write(out, title, length_ms, moments);
+    }
     for (title, from) in [("apart", starts(asked.split)), ("after the freeze", FROZEN)] {
         let late: Vec<&Moment> = moments
             .iter()
