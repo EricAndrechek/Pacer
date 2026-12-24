@@ -56,7 +56,7 @@ pub enum SettingName {
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 12] = [
+pub const ONE_OF_EACH: [SettingName; 13] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
