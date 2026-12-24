@@ -68,10 +68,12 @@ apps' windows)").
 **So nothing is drawn behind a locked screen.** `ViewRefreshGate` holds what is drawn, on
 loginwindow's notice confirmed by the window server's session, and asks again at a refresh it would
 hold and whenever Pacer turns visible, active or key. The refreshes ask at most once in 5 s
-(`ViewRefreshGate.lockLookGap`): the ask is a round trip to the window server on the napped main
-thread, the locked hangs were in it, and an engine at work offers a refresh every few seconds. One
-that comes sooner is held, and the window server is asked once when the 5 s are over. Opening the
-menu delivers at once. In the log:
+(`ViewRefreshGate.lockLookGap`): an engine at work offers a refresh every few seconds. One that
+comes sooner is held, and the window server is asked once when the 5 s are over. The ask itself is a
+round trip to the window server, and on the napped main thread it was what the locked hangs were in:
+it is made on a thread of its own (`ViewRefreshGate.askingOffMain`), one at a time, and the answer
+comes back to the main thread, which holds or delivers then. Opening the menu and the unlock notice
+deliver at once, without asking. In the log:
 
 ```
 [ViewWork] screen locked — holding view refreshes

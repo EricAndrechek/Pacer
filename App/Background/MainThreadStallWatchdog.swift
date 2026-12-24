@@ -96,8 +96,9 @@ final class MainThreadStallWatchdog {
         // window while the displays stay lit, and drawing for nobody is what
         // the napped main thread spent its turns on. Seeded from the window
         // server, since a launch behind a locked screen (an install or a crash
-        // relaunch) gets no notice of its own; nil there is unlocked.
-        ViewRefreshGate.shared.screenLockReported(locked: ScreenLock.isLocked())
+        // relaunch) gets no notice of its own; nil there is unlocked. Asked
+        // away from the main thread, as every look of the gate's is.
+        ViewRefreshGate.shared.seedScreenLock()
         lockNotices.start()
         // Someone may be back: the app's windows, status item included,
         // turning visible, the app becoming active, a window becoming key.

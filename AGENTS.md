@@ -897,8 +897,12 @@ screen macOS naps the app (every thread at priority 4), so a main thread laying 
 hung for seconds. Anything unclear counts as unlocked, and opening the menu or a window of Pacer
 coming forward (`someoneIsLooking()`) delivers outright, so that a lost notice never leaves a view
 stale in front of someone. A refresh offered behind a lock asks the window server whether it still
-holds, on the main thread, so at most once in 5 s (`lockLookGap`); one held without asking is looked
-at when the 5 s are over.
+holds, at most once in 5 s (`lockLookGap`); one held without asking is looked at when the 5 s are
+over. The window server is asked away from the main thread (`ViewRefreshGate.askingOffMain`), one
+question at a time, and the answer comes back to it: a lock notice holds once it says locked too,
+and what is held behind a lock is delivered by an answer that does not. An unlock notice and the
+menu opening deliver in their own turn, without asking. Never ask `ScreenLock.isLocked()` on the
+main thread for the gate: napped behind a lock, the round trip was what the locked hangs were in.
 
 A `[MainThread] stalled` line ends ` · ran: …` with what Pacer marked starting main-thread work in
 that stretch (`MainThreadTrail`): mark a new entry point that can start some, with a `StaticString`.
