@@ -222,8 +222,9 @@ fn today_and_yesterday_are_beside_ones_own_days() {
         (answer["today"].take(), answer["yesterday"].take())
     };
     // Five days with 2 and five with 4, of which 3 is the middle.
+    // Above all of them.
     let today = json!({ "date": "2026-03-07", "costUsd": 6.0, "usualByNowUsd": 3.0,
-        "ratio": 2.0, "days": 10 });
+        "ratio": 2.0, "percentile": 1.0, "days": 10 });
     // Five Saturdays cost 32, and everything else less, since the one 35 days ago.
     let yesterday = |cost: f64, rank: u64| json!({ "date": "2026-03-06", "costUsd": cost, "rank": rank, "of": 35 });
     assert_eq!(of(Some("maker/acme")), (today.clone(), yesterday(5.0, 6)));
@@ -752,4 +753,229 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
     );
     assert_eq!(status("/v1/limits/forecast/compare?account=acme"), 400);
     assert_eq!(status("/v1/limits/forecast/compare?window=week"), 400);
+}
+
+/// The live estimate beside the reading, where the forecaster has one, in every answer that
+/// says it (`core/docs/api.md`, `core/docs/widget-file.md`): `/v1/limits`, `/metrics` and the
+/// widgets' file. None while the requests are read more than a minute late.
+#[test]
+fn the_live_estimate_is_said_beside_the_reading() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        link("s2", "globex", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+        reading("globex", read, 12, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 42.6,
+        is_estimate: true,
+        whole: 42.0,
+        added: 1.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: Some((42.0, 44.0)),
+        // What was spent was taken in half a minute ago.
+        fed: UtcMs(NOW - 30_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = |lag| Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let now = answers(None);
+    let all = json(&now.all_limits().unwrap());
+    let accounts = all["accounts"].as_array().unwrap();
+    let week = |name: &str| {
+        let one = accounts.iter().find(|it| it["account"] == name).unwrap();
+        one["limits"]["week"].clone()
+    };
+    let acme = week("acme");
+    assert_eq!(acme["usedPercent"], 41.0);
+    let said: BTreeMap<&str, Value> = [
+        ("livePercentage", json!(42.6)),
+        ("liveIsEstimate", json!(true)),
+        ("liveWholePercentage", json!(42.0)),
+        ("liveAsOf", json!("2026-03-07T11:59:30Z")),
+        ("liveAddedPoints", json!(1.0)),
+        ("liveBasis", json!("own")),
+        ("liveUntil", json!("2026-03-07T12:50:00Z")),
+        ("liveRule", json!("per-kind")),
+        ("liveLowPercent", json!(42.0)),
+        ("liveHighPercent", json!(44.0)),
+    ]
+    .into();
+    for (field, value) in &said {
+        assert_eq!(&acme[*field], value, "{field}: {acme}");
+    }
+    // Nothing of an estimate where the forecaster has none.
+    let globex = week("globex");
+    let fields = globex.as_object().unwrap().keys();
+    assert!(
+        fields.clone().all(|field| !field.starts_with("live")),
+        "{globex}"
+    );
+
+    // What it was asked: the reading and when it was read.
+    let asked: Vec<_> = set
+        .asked_live()
+        .into_iter()
+        .flat_map(|(_, it)| it)
+        .collect();
+    assert!(
+        asked.iter().all(|it| it.read_at == UtcMs(read)),
+        "{asked:?}"
+    );
+    assert!(asked.iter().any(|it| it.percent == 41.0), "{asked:?}");
+
+    let metrics = now.metrics(None).unwrap().text();
+    let acme_metric = |name: &str| {
+        let line = metrics
+            .lines()
+            .find(|line| line.starts_with(name) && line.contains("account=\"acme\""));
+        line.unwrap_or_else(|| panic!("{name}: {metrics}"))
+            .to_owned()
+    };
+    assert!(acme_metric("pacer_rate_limit_live_used_ratio{").ends_with(" 0.426"));
+    assert!(acme_metric("pacer_rate_limit_live_whole_ratio{").ends_with(" 0.42"));
+    assert!(acme_metric("pacer_rate_limit_live_estimate{").ends_with(" 1"));
+    assert!(acme_metric("pacer_rate_limit_live_age_seconds{").ends_with(" 30"));
+    assert!(acme_metric("pacer_rate_limit_live_basis_info{").contains("basis=\"own\""));
+    assert!(!metrics.contains("pacer_rate_limit_live_used_ratio{account=\"globex\""));
+
+    let widgets = json(&now.widgets().unwrap());
+    let windows = widgets["accounts"].as_array().unwrap().iter();
+    let windows: Vec<&Value> = windows
+        .flat_map(|it| it["windows"].as_array().unwrap())
+        .collect();
+    let acme = windows.iter().find(|it| it["usedPercent"] == 41.0).unwrap();
+    assert_eq!(acme["livePercentage"], 42.6);
+    assert_eq!(acme["liveIsEstimate"], true);
+    assert_eq!(acme["liveUntil"], "2026-03-07T12:50:00Z");
+    let globex = windows.iter().find(|it| it["usedPercent"] == 12.0).unwrap();
+    assert!(globex.get("livePercentage").is_none(), "{globex}");
+
+    // It is as old as what it counts: requests read 20 s late make it 20 s older.
+    let late = json(&answers(Some(20)).all_limits().unwrap());
+    assert!(
+        late.to_string()
+            .contains("\"liveAsOf\":\"2026-03-07T11:59:10Z\""),
+        "{late}"
+    );
+    // Spend still waiting to be read would leave it low.
+    let late = json(&answers(Some(61)).all_limits().unwrap());
+    assert!(!late.to_string().contains("livePercentage"), "{late}");
+}
+
+/// What the alerts judge by: an estimate where one stands, and where one stood down for a reason
+/// of its own, that it did, so that a line only it told of can be told by the readings.
+#[test]
+fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
+    use pacer_alerts::{Memory, Wants};
+    use pacer_domain::settings::SettingName;
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        link("s2", "globex", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+        reading("globex", read, 12, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 42.6,
+        is_estimate: true,
+        whole: 42.0,
+        added: 1.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    set.set_live_down("agent-a|week", Some("maker/globex"));
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+    };
+    let wants = |estimates: bool| {
+        let settings = [
+            (SettingName::AlertsOn, json!(true)),
+            (SettingName::AlertEstimates, json!({ "on": estimates })),
+        ];
+        Wants::read(settings.into_iter().map(|(name, value)| {
+            let change = name.change(Some(value), UtcMs(0), WriterId::new("w1"));
+            (name, change)
+        }))
+    };
+    let judged = |estimates: bool| {
+        let limits = answers.limits_to_judge(&wants(estimates), &Memory::default());
+        let limits = limits.unwrap().into_iter();
+        let of = |it: &pacer_alerts::Limit| it.account.as_ref().map(ToString::to_string);
+        let limits = limits.map(|it| (of(&it), (it.estimate, it.estimate_down)));
+        limits.collect::<BTreeMap<_, _>>()
+    };
+    let by_estimates = judged(true);
+    assert_eq!(
+        by_estimates.get(&Some("maker/acme".to_owned())),
+        Some(&(Some(42.0), false)),
+        "{by_estimates:?}"
+    );
+    assert_eq!(
+        by_estimates.get(&Some("maker/globex".to_owned())),
+        Some(&(None, true)),
+        "{by_estimates:?}"
+    );
+    // Not asked where nobody wants alerts by estimates.
+    let by_readings = judged(false);
+    assert!(
+        by_readings.values().all(|it| *it == (None, false)),
+        "{by_readings:?}"
+    );
 }

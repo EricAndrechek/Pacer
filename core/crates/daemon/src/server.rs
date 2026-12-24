@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame, public_id,
-    short_frame,
+    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame,
+    public_id, short_frame,
 };
 use pacer_ports::Revision;
 
@@ -19,9 +19,11 @@ use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::{Hub, Times};
 use crate::long;
+use crate::reports;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
 use crate::token;
+use crate::{counted, crew};
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
@@ -30,6 +32,7 @@ const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at t
     pacer.sock, or at a port that asks for a token (pacer config token)\n";
 
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
+const ONLY_THE_APP: &str = "That is for the app on this computer, at the socket pacer.sock\n";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -42,7 +45,7 @@ const MOST: usize = 64;
 /// What only takes a moment, when a door is closed.
 const CLOSING: Duration = Duration::from_secs(1);
 
-/// The name of a thread that looks after one connection.
+/// The name of a thread that answers ([`crew`]).
 pub const GUEST: &str = "guest";
 
 /// Every path there is, for whoever asks at `/`.
@@ -50,7 +53,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, STORE, TOKEN]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN, CARRIED]);
     all
 }
 
@@ -111,7 +114,8 @@ impl Standing {
     }
 }
 
-/// Lets in whoever comes through `door`, each on a thread of its own, until it is closed.
+/// Lets in whoever comes through `door`, until it is closed. Each is answered by the [`crew`],
+/// on a thread that nobody else has meanwhile.
 pub fn stand_at<S>(door: Door, name: &str, hub: &Arc<Hub>, house: House<S>) -> io::Result<Standing>
 where
     S: Fn(&mut dyn Line, &Rules, &Hub) -> io::Result<()> + Send + Sync + 'static,
@@ -160,13 +164,12 @@ where
         let mut guest = hall.receive(line, hush);
         // Not the door: its port is to be free while somebody is still inside.
         let (rules, hub, house) = (Arc::clone(door.rules()), Arc::clone(hub), Arc::clone(house));
-        let thread = thread::Builder::new().name(GUEST.to_owned());
         // Without a thread the connection is closed, which says as much.
-        let _ = thread.spawn(move || {
+        let _ = crew::shared().run(Box::new(move || {
             let _share = share;
             // Whoever went away meanwhile needs no answer, and nobody else is concerned.
             let _ = (house.serve)(&mut guest, &rules, &hub);
-        });
+        }));
     }
 }
 
@@ -196,7 +199,7 @@ impl Drop for Share {
 
 fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     let mut request = match http::read_within(line, hub.clock(), rules.wait()) {
-        Ok(request) => request,
+        Ok(request) => counted::request(rules, request),
         Err(refused) => {
             return refused
                 .reply()
@@ -207,7 +210,7 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     line.settle();
     let target = request.target.clone();
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let can_change = path.starts_with(SETTING) || path == TOKEN;
+    let can_change = path.starts_with(SETTING) || path == TOKEN || path == CARRIED;
     let is_change = can_change && matches!(request.method.as_str(), "PUT" | "DELETE");
     let reply = if request.method != "GET" && !is_change {
         Reply {
@@ -220,19 +223,30 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     } else if path == "/healthz" {
         Reply::text(200, format!("ok {}\n", hub.about().version))
     } else if path == "/" {
-        Reply::json(&match query == FRESH {
+        let mut about = match query == FRESH {
             true => hub.about_now(),
             false => hub.about(),
-        })
+        };
+        // Who asks what is for whoever may ask the rest: at a port with a token, who has it.
+        about.requests = rules.receive(&request).is_ok().then(counted::so_far);
+        Reply::json(&about)
     } else {
         match rules.receive(&request) {
             Err(refused) => refused,
             Ok(guest) if path == TOKEN && guest != Guest::Owner => Reply::text(403, ONLY_OWNER),
+            Ok(guest) if path == CARRIED && guest != Guest::Owner => Reply::text(403, ONLY_THE_APP),
             Ok(Guest::Anybody) if is_private(path) => Reply::text(403, ONLY_PRIVATE),
             Ok(_) if path == TOKEN => token::answer(line, hub, &mut request),
+            Ok(_) if path == CARRIED && request.method == "DELETE" => Reply {
+                headers: &[("Allow", reports::METHODS)],
+                ..Reply::text(405, "Method Not Allowed\n")
+            },
+            Ok(_) if path == CARRIED => reports::answer(hub, &request),
             Ok(_) if path == STORE => Reply::json(&hub.store_now()),
             Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
             Ok(_) if path == STREAM || path == CHANGES => {
+                // For as long as somebody listens, on a thread that is no longer the crew's.
+                crew::on_its_own();
                 // The door can be closed, or have another token, while somebody listens.
                 let may_stay = || !rules.is_closed() && rules.receive(&request).is_ok();
                 return match path == STREAM {
@@ -317,7 +331,8 @@ fn changes(
         if times.widgets != told.widgets {
             changes.topics.push(Changed::Widgets);
         }
-        if times.port != told.port && !changes.topics.contains(&Changed::Settings) {
+        let is_set_up = times.port != told.port || times.file != told.file;
+        if is_set_up && !changes.topics.contains(&Changed::Settings) {
             changes.topics.push(Changed::Settings);
         }
         let foreseen = times.forecasts != told.forecasts;

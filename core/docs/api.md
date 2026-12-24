@@ -39,7 +39,7 @@ FILTER=APIVectorTests`.
 ## How
 
 - `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  and nothing else, and `PUT` for [the app's switches](#v1reportscarried). One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -80,6 +80,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `notices` | New: where [alerts](settings.md#alerts) are on, whether the system shows them, as the daemon last found it: `shown`, `refused`, `not_asked` (only `pacer setup --alerts` and the app ask) or `nowhere`. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
+| `requests` | New: how many requests were read whole since the daemon started, by door (`socket`, `port`, `telemetry`) and then by route: a path of `endpoints`, `/`, `/v1/settings/` for every setting, `/v1/logs` at the door for telemetry, and `other` for any other path, whatever its question. A connection that said no whole request, or was turned away as every place was taken, is not one. Doors and routes that nobody came to are left out. At a port with a token, only for whoever has it. |
 
 ### `/v1/snapshot?account=`
 
@@ -129,7 +130,9 @@ Each window in `limits`:
 | `projectedEndPercent`, `…Low…`, `…High…`, `limitEtaAt`, `limitEtaInSeconds` | Later: `forecastFresh` is false. |
 | `recentBurnPercentPerHour`, `shortBurnPercentPerHour`, `readingCoverageSeconds` | Served: B1 to B4 of [the gate](gate.md). Absent when there are too few readings, as in the app. A rate is rounded to six places, the app's is not. |
 | `burnPercentPerHour` | Later: `forecastFresh` is false. It is the slope of the app's forecast, not a measured rate. |
-| `livePercentage` and the other five `live…` | The app's: its estimate between two readings. |
+| `livePercentage`, `liveIsEstimate`, `liveWholePercentage`, `liveAsOf`, `liveAddedPoints`, `liveBasis` | Served: the estimate between two readings ([live-estimate](live-estimate.md)), with the app's meanings. `livePercentage` is the number to show: with `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, at most 100 and never under `usedPercent`; without, the reading, whole, as nothing counted was spent since. `liveWholePercentage` is the whole points it reached, what the gate and the alerts judge; `liveAddedPoints` that less the reading, or less 0 after a reset. `liveAsOf` is how far what was spent is in it: when the requests were taken in last, less how late they were read, as the app had it. `liveBasis` is `own` (this account's rates, on 24 fitted hours or more), `young` (on fewer) or `tier` (borrowed from another account on the same plan); there can be new ones, and the gate takes any other word as not `own`. All six are absent where there is no estimate: the reading is more than an hour old, nothing spent here explains half of how the limit rose, three readings came 2 points or more under it, the requests are read more than a minute late, or the window reset more than one window ago. |
+| `liveUntil`, `liveRule` | New: when the estimate stops with nothing new, an hour after its reading or at the reset; and the rule its rates go by, `per-model`, `per-kind` or `pooled`, which can have new ones. With the six. |
+| `liveLowPercent`, `liveHighPercent` | New: where the next reading will likely be, four times in five, by this limit's own last 200 misses at this age of a reading. To a tenth, and `liveWholePercentage`'s point is in it. Absent until 40 are known, and absent with the six. For a detail; a glance shows `livePercentage` alone. |
 | `isActive`, `severity` | Served, as the usage endpoint last said it of this window since its last reset: whether it is the one of all of them that binds, and the server's own word for how full it is. Absent where only the plugin or a statusline told of the window, as they are told neither. The app has them of the windows in `scoped` alone. |
 | `resetEarlyAt` | New: the window was reset before its time, and this is when it was first read low. It fell to almost nothing in the middle of the window and stayed there for some minutes, while `resetsAt` stayed where it was. The rule is the one of the `early_reset` alert (`pacer_domain::early`), of the levels that `usedPercent` goes by. There until `resetsAt`, and absent for every other window. |
 
@@ -228,7 +231,7 @@ that one's, for a client that knows its own; everything else is of all.
 | `pacer_rate_limit_used_ratio`, `…_reset_seconds`, `…_sample_age_seconds` by `account` and `window` | Served, for every account. `window` is the `identity` above. No `account` where none is known. |
 | `pacer_rate_limit_recent_burn_percent_per_hour`, `…_short_burn_percent_per_hour`, `…_coverage_seconds` | Served, where `/v1/snapshot` has them. |
 | `pacer_rate_limit_projected_end_ratio`, `…_will_hit`, `…_hit_eta_seconds`, `…_burn_percent_per_hour`, `pacer_cost_projected_usd`, `pacer_pace_ratio` | Later. `pacer_forecast_fresh` is 0 until then. |
-| `pacer_rate_limit_live_…` (six) | The app's. |
+| `pacer_rate_limit_live_used_ratio`, `…_live_whole_ratio`, `…_live_estimate`, `…_live_age_seconds`, `…_live_basis_info` with `basis` | Served, with the app's meanings, of the live fields of `/v1/limits`: `…_live_estimate` is 1 or 0, `…_live_age_seconds` how long ago `liveAsOf` was. Absent where those are. |
 | `pacer_cost_usd` by `period` (`today`, `week`, `month`, `all_time`), `pacer_tokens` by `kind` (`input`, `output`, `cache_read`) | Served: `cost` and `tokens` of `/v1/snapshot`. |
 | `pacer_model_cost_usd`, `pacer_model_tokens` by `model` | Served, of today. |
 | `pacer_account_cost_usd`, `pacer_account_tokens`, `pacer_account_active_sessions` by `account` | Served, of today, where there are several. |
@@ -421,7 +424,8 @@ to say it.
 
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,
-  "today": { "date": "2026-12-20", "costUsd": 489.1, "usualByNowUsd": 305.2, "ratio": 1.6, "days": 12 },
+  "today": { "date": "2026-12-20", "costUsd": 489.1, "usualByNowUsd": 305.2, "ratio": 1.6,
+    "percentile": 0.9167, "days": 12 },
   "yesterday": { "date": "2026-12-19", "costUsd": 2701.3, "rank": 16, "of": 265 } }
 ```
 
@@ -429,6 +433,7 @@ to say it.
 | --- | --- |
 | `today.usualByNowUsd` | The median of what other days had cost by the end of this hour. These are days like today, on weekends or from Monday to Friday, of the last 60 on which anything was used; and all of those 60 as long as fewer than five are like it. |
 | `today.ratio`, `days` | `costUsd`, which is what today has cost so far, by that; and how many days it is the median of. |
+| `today.percentile` | Where today stands among those same days so far: the share of them that had cost less by the end of this hour, from 0 to 1, to four places. A day that had cost as much is not less, so today is at 0 while nothing is spent. The Mac app's pace chips go by it, as Pacer 0.9's did: "Heavier day than usual" from 0.85 on, "Heaviest pace in weeks" from 0.95. |
 | `today` | Absent with fewer than seven such days, and where `usualByNowUsd` is below a dollar or a fiftieth of the median of whole days: in the early morning anything at all would be many times the usual. |
 | `yesterday.rank`, `of` | Its place among all days since the first on which anything was used, with those on which nothing was: 1 for the one that cost most. Two that cost the same have the same. |
 | `yesterday` | Absent in the first week. |
@@ -443,7 +448,8 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 ```json
 { "schemaVersion": 1, "generatedAt": "2026-12-20T15:04:05Z", "revision": 48213,
   "date": "2026-12-20", "endsAt": "2026-12-21T00:00:00Z", "costUSD": 489.1,
-  "atMidnightUSD": 702.4, "lowUSD": 610, "highUSD": 905.25, "rule": "past-same-kind-of-day" }
+  "atMidnightUSD": 702.4, "lowUSD": 610, "highUSD": 905.25, "rule": "past-same-kind-of-day",
+  "typicalMissPercent": 12.3, "days": 84 }
 ```
 
 | Field | |
@@ -455,6 +461,8 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 | `atMidnightUSD` | Where today will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
 | `lowUSD`, `highUSD` | Four in five of the rule's earlier forecasts near this hour ended within theirs: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMidnightUSD` is between them. For a detail view: a glance shows `atMidnightUSD`. |
 | `rule` | Which way of saying it was chosen, by how well each did near this hour on earlier days, as `past-same-kind-of-day` or `shaped-by-the-hour`. There can be new ones. |
+| `typicalMissPercent` | Its record: how far what was chosen said near this hour on earlier days was from where those days ended, as a share of what they cost, on average, each day counting half as much for every 30 days of spend after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMidnightUSD`, and absent until one of them was scored. For a detail view, beside the range. |
+| `days` | How many earlier days it goes by. With `atMidnightUSD`. |
 | `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 1.8 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
 
 It goes by the days on which anything was spent, of whose it is: an earlier day of which a request
@@ -531,10 +539,10 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 | --- | --- |
 | `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend that was `building` is there, which is in no store |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
-| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it |
+| `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
 | `projects` | What has names of projects in it: they can be called something else, or be one. `/v1/projects`, `/v1/collections` |
-| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections` |
+| `settings` | `/v1/settings`, `/v1/projects`, `/v1/collections`. Also when something is wrong with [the settings file](settings.md#the-file), or no more, which is in no store: whoever comes while something is hears it once |
 | `gaps` | `allUnderstood` and `notUnderstood`, wherever they are |
 | `widgets` | No answer, but [the file that the widgets are drawn from](widget-file.md): it was written again. Only where the daemon keeps one, and then always in the first event |
 
@@ -557,8 +565,10 @@ they say where things are on this computer, and change what Pacer does.
 `GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
 `DELETE` it to take back what was said. A change is one request and one setting. **200 means that
 it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
-anything else nothing was changed. While a long history is read for the first time, the daemon
-lets go of that for a change.
+anything else nothing was changed, but for one thing: a `PUT` of `false` to `telemetry.crashes` or
+`telemetry.usage` holds at once, also when the store cannot take it and the answer is 503. Nothing
+more is sent under it from then on, and its next start stores it ([reports.md](reports.md)). While
+a long history is read for the first time, the daemon lets go of that for a change.
 
 Each part of what a setting is about is one part of the path, with what is special in a URL
 written as `%2F`:
@@ -587,10 +597,26 @@ curl --unix-socket … -X PUT -d '{"day_usd": 20}' \
 (`alert.day_cost`, `online.limits` and so on) also where nothing was. What holds of a limit that
 nobody said anything of, one has to ask for: `/v1/settings/alert.limit/claude-code/<identity>`.
 
+The first also has `file`, [the settings file](settings.md#the-file) as the daemon last read it,
+once it has:
+
+```json
+"file": { "path": "/home/acme/.config/pacer/settings.toml",
+  "problems": [ { "line": 12, "name": "alert.day_cost", "problem": "usd is not a number" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `path` | Where it is. |
+| `problems` | Each line that is not taken in, and why: `line` counts from 1, and `name` is the setting's where the line is one. Absent where there is none. What the store had of that setting holds. |
+| `trouble` | Why the file could not be read or written at all, in a sentence, as when it is read-only. Absent where nothing is wrong. |
+
+Whoever listens at `/v1/changes` is told `settings` when `problems` or `trouble` changes.
+
 - **A value is replaced whole.** To change one field, send back the value as it came with that one
   changed. So a field that you do not know stays.
-- **Accounts** are called here as everywhere in this API, in `account` of a rule and in the second
-  part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
+- **Accounts** are called here as everywhere in this API, in `account` of a rule and of a chip of
+  `menubar`, and in the second part of `alerts.muted_until`. One that this computer does not know is written as it is stored,
   `anthropic/…`, and that is understood as well.
 - A name that a newer Pacer has and this one does not is left out.
 
@@ -607,6 +633,20 @@ takes it away. Each answers with how it is then:
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
 
+### `/v1/reports/carried`
+
+For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
+switches of what Pacer tells its makers into the settings. Until it has, the program in the app
+sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off, here and at
+`/v1/settings`, also where somebody turned one on: a no that only the app knows may be the later
+word. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
+that it has: once each switch that was off in the app is stored, or there was none. Outside an
+app it is always so.
+
+```json
+{ "schemaVersion": 1, "carried": true }
+```
+
 ### `/v1/store`
 
 How large what Pacer keeps is, and how far it is with reading: what a window shows while a long
@@ -615,12 +655,14 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 `isRead`. It can name folders, so a port without a token does not tell it.
 
 ```json
-{ "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z", "bytes": 191322832,
+{ "schemaVersion": 1, "generatedAt": "2026-12-19T15:04:05Z",
+  "folder": "/Users/someone/Library/Application Support/pacer-core", "bytes": 191322832,
   "isRead": false, "reading": { "files": 35, "of": 980 } }
 ```
 
 | Field | |
 | --- | --- |
+| `folder` | Pacer's data folder, where the store is, as a whole path: what "Show Database in Finder" shows. Absent where its name is no text. |
 | `bytes` | What the store takes on the disk, with the files that belong to it. |
 | `transcripts` with `files`, `bytes` | What agents wrote themselves, and Pacer reads and never changes. Once `isRead`: every one is looked at for it, which takes some milliseconds for a thousand. |
 | `isRead` | Everything that was there when the daemon began was looked at. Until then numbers are still growing. |
@@ -639,7 +681,7 @@ ask, and nobody is told of it at `/v1/changes`; whoever shows it asks again afte
 | --- | --- |
 | `account_alert` | An alert for a limit of one account. Here a limit has one for every account. |
 | `pace_alerts` | Alerts that a limit will be full before it resets, if somebody had them on. Nothing here says that yet. |
-| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on. |
+| `estimate_alerts` | Alerts by estimates between two readings, if somebody had them on: only from an import before they came back. Now they are `alert.estimates` ([settings](settings.md)). |
 | `muted_alerts` | Alerts that were muted until a reset that was still to come. They are said again. |
 | `kept_apart` | A folder that somebody kept apart from another one of the same repository. They are one project here. |
 | `in_another_project` | A project of which a part is in another one of the app's, where it stays. |

@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -449,6 +450,103 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     let mut answer = String::new();
     let _ = silent[0].read_to_string(&mut answer);
     assert_eq!(status(&answer).unwrap(), "408");
+}
+
+/// What a daemon that answered them may have in memory on Linux, where the system says it of
+/// another process: a test build, with its allocator's arenas (glibc's) given back. The same
+/// requests left 35.7 MB (main, three runs: 35.7, 36.3, 36.3) and 35.1 MB (this, 35.3, 35.1,
+/// 35.4) on a 16-core Linux box: a limit of twice that is not a measure of the saving, only of
+/// what an allocator left to itself would hold (the soak of an app's load kept 207 MB without
+/// the give-back, 88 MB with it).
+///
+/// Each thread that allocates has an arena of glibc's to itself, and one at rest holds about 2 MB
+/// of it (an 8-core arm64 box: an idle daemon of 8 threads besides the first had 8 such regions,
+/// 16 MB of its 18 MB, and 1.9 MB with one arena only). The settings file brings two that stay,
+/// its keeper and its watch. On that box main left 62 to 65 MB after the burst (five runs), this
+/// 68 to 70 MB, and this without the keeper 63 to 66 MB: the limit is 5 MB above main's 70 MB, so
+/// that it has the room that main had.
+const RESIDENT_KB: u64 = 75_000;
+
+/// What the daemon holds in memory, as the system says on Linux.
+fn resident_kb(daemon: &Daemon) -> u64 {
+    let process = daemon.process.id();
+    let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    line.unwrap()
+        .trim()
+        .strip_suffix(" kB")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+/// How many threads the daemon has, as the system says.
+fn threads(daemon: &Daemon) -> usize {
+    let process = daemon.process.id().to_string();
+    if cfg!(target_os = "linux") {
+        let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Threads:"));
+        return line.unwrap().trim().parse().unwrap();
+    }
+    // A line for each thread, under one line of headings.
+    let listed = Command::new("ps").args(["-M", "-p", &process]).output();
+    String::from_utf8(listed.unwrap().stdout)
+        .unwrap()
+        .lines()
+        .count()
+        - 1
+}
+
+/// Eight at a time: each is answered on one of a few threads, those made for the burst end once
+/// they have had nothing to do for a while, and what they took is given back.
+#[test]
+fn ten_thousand_requests_leave_neither_threads_nor_memory_behind() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..2_000));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let before = threads(&daemon);
+    let paths = [
+        "/",
+        "/healthz",
+        "/v1/snapshot",
+        "/v1/limits",
+        "/v1/sessions",
+        "/v1/usage?grain=day&by=model",
+        "/v1/usage/daily",
+        "/metrics",
+    ];
+    thread::scope(|scope| {
+        for client in 0..8 {
+            let daemon = &daemon;
+            scope.spawn(move || {
+                for n in 0..1_250 {
+                    daemon.get(paths[(n + client) % paths.len()]);
+                }
+            });
+        }
+    });
+    let socket = daemon.json("/")["requests"]["socket"].clone();
+    let asked: u64 = socket
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(Value::as_u64)
+        .sum();
+    assert!(asked > 10_000, "{socket}");
+    // Four stay.
+    wait_for("the threads of the burst to end", || {
+        threads(&daemon) <= before + 4
+    });
+    if cfg!(target_os = "linux") {
+        // Given back once it has been quiet for a moment, and not within ten seconds of the
+        // last time.
+        wait_for("memory to be given back", || {
+            resident_kb(&daemon) < RESIDENT_KB
+        });
+    }
 }
 
 /// The app's script compiles one in: two engines of one version are told apart by it.

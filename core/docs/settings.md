@@ -160,6 +160,21 @@ It is said when `above` is reached. With `account` it is about that one, else ab
 The `<id>` is made as a collection's is. A metric of a newer Pacer's is kept and says nothing here.
 How full a limit is has one place, `alert.limit`, so that no two can disagree.
 
+### `alert.estimates`: how full a limit likely is, between readings
+
+```json
+{"name":"alert.estimates","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
+```
+
+On, the percentages of `alert.limit` are also judged on the live estimate of a limit
+([live-estimate](live-estimate.md)), in whole points: "7-day usage is estimated at 76% (threshold
+75%)." A line that an estimate crossed and then a reading, or the other way round, is said once.
+Only those percentages, never a reset or anything else, which wait for readings; only of the window
+that was read last; not while the estimate stands down, and not where its rates are another
+account's (basis `tier`). What estimates reached is kept apart from what readings reached, so an
+estimate that the next reading puts lower is no fall. **Where nothing was said** it is off. The
+import takes it from the Mac app's "Alert from: Readings and live estimates".
+
 ### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`
 
 ```json
@@ -248,7 +263,221 @@ read as the others are, on any system. **Where nothing was said** there is none.
 - One that is not there, as on a disk that is not connected, stays in the setting and is read when
   it comes back, half an hour later at most. `pacer doctor` names it.
 
+## The menu bar
+
+### `menubar`: what it shows
+
+```json
+{"name":"menubar","scope":"everywhere","value":{"chips":[{"show":"icon"},{"limit":"week","show":"used"},{"account":"anthropic/acme","limit":"week|Large|","show":"used"},{"show":"cost_today"}],"icon":"rings","icon_limit":"week","rings":["week","week|Large|"]},"at":1766000000000,"writer":"w1"}
+```
+
+Everywhere: what somebody chose to see at a glance they want on the next computer too. It is the
+menu bar of the Mac app, and a tray of another system reads what it can draw of it. **Where nothing
+was said**, and of each field that is not there, each has its own.
+
+| Field | |
+| --- | --- |
+| `icon` | How the icon shows a limit: `gauge`, `ring`, `dot` or `rings`. |
+| `icon_limit` | Whose use the icon shows, of those but `rings`: a limit by the `identity` that [the API](api.md) gives it. |
+| `rings` | The limits that `rings` draws, from the outside in. The Mac app draws the first three. |
+| `chips` | What stands there, in this order. An empty list is nothing, and no item in the menu bar. |
+
+A chip has `show`, and for `used` the `limit` too:
+
+| `show` | |
+| --- | --- |
+| `icon` | The icon. |
+| `used` | How full `limit` is. With `account`, of that one, whichever is in use; else of the one in use. |
+| `cost_today`, `tokens_today` | What today cost, and its tokens. |
+| `model` | The model used last. |
+
+A word of a newer Pacer's is kept, and shows nothing here. `account` is written as it is stored,
+`anthropic/…`, and [the API](api.md#v1settings-and-v1settingsnameabout) calls it as it calls
+accounts everywhere.
+
+## What Pacer tells its makers
+
+### `telemetry.crashes` and `telemetry.usage`
+
+```json
+{"name":"telemetry.crashes","scope":"everywhere","value":true,"at":1766000000000,"writer":"w1"}
+{"name":"telemetry.usage","scope":"everywhere","value":false,"at":1766000000000,"writer":"w1"}
+```
+
+The two switches of [reports](reports.md): crash reports and performance, and usage data. `true`
+or `false`, and one with any other value is off. **Where nothing was said** both are on, as decided,
+in the Mac app too, and nobody who did not turn one finds it written as said. But the program in
+the app sends nothing until the app has carried each switch that was off in it before, and says
+both are off until then ([reports.md](reports.md#in-the-mac-app)).
+
+Everywhere, as it is the person's choice whom they tell what: a no said on one computer holds on
+the next one, and on the one that is set up anew. A process started with `PACER_TELEMETRY=off` or
+`DO_NOT_TRACK=1` sends nothing whatever they say. `pacer telemetry` changes them too, and
+[reports.md](reports.md) has why a copy of them is kept in a file beside the store.
+
+**Where nobody can say which came first, a no wins.** A switch is turned on only by somebody who
+does that: the app's switch, `pacer telemetry on` (or `crashes on`, `usage on`), a `PUT` of `true`,
+or a `true` typed into the settings file where Pacer saw it say otherwise, if no file that Pacer
+wrote there said yes to that switch. So:
+
+- **A `true` in a file that Pacer has no record of** (below), as in dotfiles from another computer
+  or in a file that a tool put in its place, is not taken in. It stays in the file as it is, and
+  what holds is what the store has. A `false` there is taken in, also over a yes in the store.
+- **A `true` that Pacer wrote in the file before, put back** after that switch was turned off, as by
+  `chezmoi apply` of an older copy, a `git checkout` or a backup, is not taken in either: nobody can
+  tell it from one that somebody typed. It stays off, `pacer config` says at its line how to turn it
+  on (`pacer telemetry usage on` or `crashes on`, or the app's switch) until the file is changed
+  again, and Pacer
+  writes the store's `false` there again. A `true` typed where no file that Pacer wrote said yes to
+  that switch is taken in, and a `false` is taken in wherever it is new, from an older copy too.
+- **A no in the copy beside the store that is later than the store's yes** is stored at the first
+  look of the next daemon or command: one that an older Pacer was told, which knew only the copy,
+  as after a downgrade, or one that the store could not take then.
+- **An "off" holds at once,** also when the store cannot take it then ([reports.md](reports.md)).
+
 ## Reading and changing them
 
-`pacer projects` and `pacer config` in a terminal, and the routes under
-[What people set up](api.md#what-people-set-up) for programs.
+`pacer projects` and `pacer config` in a terminal, the routes under
+[What people set up](api.md#what-people-set-up) for programs, the Mac app's Settings, and the file.
+
+## The file
+
+Every setting that somebody said is also in one file, which can go in somebody's dotfiles and come
+with them to the next computer. What is changed in it holds, and what is changed anywhere else is
+written there.
+
+**Where it is:** `settings.toml` in `$XDG_CONFIG_HOME/pacer`, or in `~/.config/pacer` where that is
+not set, on every system with a home, macOS too, as that is where the tools for dotfiles look. On
+Windows it is `%APPDATA%\pacer\settings.toml`. `PACER_CONFIG_DIR`, a whole path, puts it in that
+folder instead; `PACER_DATA_DIR` alone puts it in that folder too, so that a Pacer told to keep
+everything in one place does. `pacer config path` says where it is.
+
+**What is in it:** each setting that was said, and nothing that holds only because nobody said
+anything. Not `alerts.muted_until`: a button sets it for an hour or a day and it ends by itself,
+which in somebody's dotfiles would be a change every time. **No setting holds a password, a token or
+a login,** so the file never has one: the API's token is a file of its own. It does name projects,
+folders and accounts, so look at it before you put it anywhere public.
+
+### How a setting is written there
+
+A setting's name is its place in the file. The parts of its word are tables, and so is each part of
+what it is about, quoted: `project.color/git:github.com/acme/app` is
+`[project.color."git:github.com/acme/app"]`. A value with fields is that table, and a value that is
+only yes or no is the last key, as `crashes = false` under `[telemetry]`. Those of this computer
+alone are under `[computer."<its name>"]`, with the name Pacer gives it (on a Mac its Computer Name,
+elsewhere its host name), and its `id`, which Pacer writes: that of the computer's store and of the
+file the store is in, as the `store` of its `machine` record has it
+([record-format.md](record-format.md)). That id, and not the name, makes the table that
+computer's. A store that was copied to another computer keeps its own id, as its records do, but
+is in another file there, so each of the two has a table of its own.
+
+```toml
+# Pacer's settings. What is set anywhere, as in the app or with `pacer config`, is written
+# here, and what is changed here is taken in. Each one, and what this file is:
+# https://github.com/EricAndrechek/Pacer/blob/main/core/docs/settings.md
+
+[project.color."git:github.com/acme/app"]
+hex = "#2f80ed"
+
+[alert.limit.claude-code.week]
+on = true
+at = [75, 90]
+
+[menubar]
+icon = "rings"
+chips = [
+  { show = "icon" },
+  { limit = "week", show = "used" },
+]
+
+[telemetry]
+usage = false
+
+[computer."Acme laptop"]
+id = "w1"
+
+[computer."Acme laptop".api.port]
+address = "127.0.0.1"
+on = true
+port = 7223
+
+[computer."Globex desk"]
+id = "w2"
+
+[computer."Globex desk".desktop.folders]
+folders = ["/w/Claude-Globex"]
+```
+
+A pair of projects is `[project.pair."<one>"."<other>"]`, the one that sorts first first. Numbers
+are TOML's, whole or not, as the setting takes them, and every example on this page goes into the
+file and comes back out as it was (a test does that).
+
+### How it is kept
+
+- **Pacer writes it after every change,** from wherever it came: the app, `pacer config`, the API.
+  The daemon does that, and where none runs, each command that reads or changes a setting. Only
+  what changed is written: comments, order and empty lines stay where they are.
+- **What is changed in it is taken in.** The daemon watches it, and a second after the last change
+  reads it: each setting there that is not what the store has, and that somebody changed since
+  Pacer last saw the file, is stored, as said then, so the latest change wins wherever it was made.
+  Without a daemon, the next command that reads a setting does it. What Pacer wrote itself is not
+  taken in again.
+- **Only what stays as it is is taken in.** Before a look takes in anything, it reads the file a
+  second time, a second later, and takes in nothing unless the two are the same: a tool that writes
+  it bit by bit leaves for a moment a file that can be read and says what nobody meant, `usd = 2`
+  of `usd = 250.0`. What it then says is taken in at the next look.
+- **Pacer keeps a record of each file it saw:** the text as it last read or wrote it, and which of
+  the two switches of reports a file it wrote there ever said yes to, in `settings-file.json` in
+  its data folder, by where the file is after every link and by the disk it
+  is on, for the last 16 places. It reads that again at every look, as a command keeps the file
+  too where no daemon of its version runs, and a shell with other variables can name another file.
+  Only against a record can Pacer tell what somebody changed.
+- **Without a record, the store holds.** Of a file that Pacer has no record of, as one that a link
+  leads to now and did not before, one on another disk, or somebody's dotfiles from another
+  computer, nobody can say whether it is older or newer than the store. It fills only what the
+  store has no word of at all, and a setting that was taken back is a word too. The rest is written
+  as the store has it. But a no to telling Pacer's makers wins ([above](#telemetrycrashes-and-telemetryusage)).
+- **A line that is missing changes nothing,** whether somebody took it out, a tool put another file
+  in its place, or it is not written yet: what the store has is written there again. A table that
+  is missing, as this computer's in a file from another one, is written again too. To take a
+  setting back to what holds where nobody said anything, use `pacer config unset <name>`, the app,
+  or `DELETE` at the API, and Pacer takes the line out.
+- **Each computer reads and writes its own table** under `[computer]`, the one with its id, and
+  leaves the others as they are, whatever they are called. A table of the computer's name without an
+  id, as one you wrote, it takes as its own once and writes its id into. One of its name with another
+  id it takes as its own, and writes its id over that one, where its store has nothing of this
+  computer yet: as a store made anew after its data folder was deleted. Where its store has, or
+  another computer's table has the name, as two laptops both called "MacBook Pro" can, its own is
+  called `"<its name> (<id>)"`, and `pacer config` says so at the other one's line: move what you
+  want from that one into yours. When a computer is renamed, as macOS does with "… (2)", its table
+  goes with it if there is none of the new name yet; if there is one, its own keeps the old name.
+
+### What can never take your settings
+
+No state that the file can be in takes back a setting or turns one on that nobody turned:
+
+- **A file that is not there,** or is empty, or has only comments, is written anew from the store.
+- **A file that lacks lines,** as one that `chezmoi apply --force`, a `git checkout` or a `cp` of
+  another computer's file put in its place, changes nothing that it lacks, and what it lacks is
+  written there again. What it says otherwise than the store is taken in only where it is said
+  above.
+- **One that cannot be read as TOML,** as one that is half written or half typed, changes nothing,
+  and is left as it is until it can be read. `pacer config` and `/v1/settings` say on which line.
+  One that can be read but is being written is taken in once it stays as it is.
+- **A line that cannot be used,** as a value that breaks a rule above, a name this Pacer does not
+  know, or one of this computer at the top of the file, is said by its line and left as it is. The
+  rest of the file holds, and so does what the store had of that setting, also when it was in its
+  own place before and was moved: it is not written there again while it is in the wrong one.
+- **One that Pacer cannot write,** as a read-only one that a tool such as Nix makes, is still read.
+  What is changed elsewhere then holds but is not in the file, and `pacer config` says so.
+
+### With the tools for dotfiles
+
+The file is written whole beside itself and moved over it, so nothing ever reads half of it.
+Through a link, as GNU Stow and yadm make, Pacer writes the file the link leads to, and the link
+stays. A link that leads nowhere is left as it is, and said. chezmoi keeps a real file: Pacer
+writes it, `chezmoi re-add` takes in what it changed, and `chezmoi apply` brings yours from another
+computer, which Pacer then takes in. An older copy that `chezmoi apply` or a `git checkout` puts
+back is taken in as any change is, but for a yes to telling Pacer's makers that Pacer wrote there
+before: that stays off ([above](#telemetrycrashes-and-telemetryusage)). With Stow, link the file before Pacer has written one, or Stow
+finds it there and stops.

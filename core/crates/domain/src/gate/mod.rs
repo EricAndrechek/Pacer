@@ -30,7 +30,7 @@ pub use wait::{
     End, Look, Note, Patience, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar, Unread,
     Wait, WaitRules, outlook,
 };
-pub use window::{Bar, Counts, Model, Window, names_match, watches};
+pub use window::{Bar, Counts, LIVE_MOST_READ_AGO, Live, Model, Window, names_match, watches};
 
 const SECOND_MS: i64 = 1_000;
 const MINUTE_MS: i64 = 60 * SECOND_MS;

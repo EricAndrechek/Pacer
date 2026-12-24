@@ -1280,7 +1280,8 @@ fn a_daemon_has_as_many_threads_after_many_asks_as_before() {
     for ask in asks {
         ask.join().unwrap();
     }
-    wait_for("the threads to end", || threads(pid) <= rest);
+    // Four of the crew that answers stay (`STAYING`), made for the asks; the others end.
+    wait_for("the threads to end", || threads(pid) <= rest + 4);
     println!("cost: threads during 100 asks at once: {most}");
 }
 

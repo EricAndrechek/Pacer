@@ -348,6 +348,10 @@ fn a_token_is_asked_for_from_the_moment_there_is_one() {
         assert_eq!(status("/healthz", ""), 200);
         let about: Value = serde_json::from_str(&get(port, "/", "").1).unwrap();
         assert_eq!(about["port"]["asksForToken"], true);
+        // Who asks what is for who has it.
+        assert!(about.get("requests").is_none(), "{about}");
+        let about: Value = serde_json::from_str(&get(port, "/", &with(right)).1).unwrap();
+        assert!(about["requests"]["port"]["/v1/snapshot"].as_u64() > Some(0));
     };
     is_open(TOKEN);
     let file = home.data().join("api-token");
@@ -366,10 +370,13 @@ fn a_token_is_asked_for_from_the_moment_there_is_one() {
     assert!(why.contains("Nothing was changed") && !why.contains("two"));
     is_open(OTHER);
 
-    // It is changed at the socket alone: who has it at the port could keep others out.
-    for method in ["GET", "PUT", "DELETE"] {
-        let request = request(method, "/v1/api-token", &with(OTHER), &sent);
-        assert_eq!(parts(&ask(port, &request)).0, 403, "{method}");
+    // It is changed at the socket alone: who has it at the port could keep others out. Nor
+    // does anybody there say for the app that it has carried its switches of reports.
+    for path in ["/v1/api-token", "/v1/reports/carried"] {
+        for method in ["GET", "PUT", "DELETE"] {
+            let request = request(method, path, &with(OTHER), &sent);
+            assert_eq!(parts(&ask(port, &request)).0, 403, "{path} {method}");
+        }
     }
     // But the port itself, which the answer still comes through.
     let off = request(

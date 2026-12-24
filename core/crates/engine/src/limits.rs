@@ -14,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Window, same_login};
 use pacer_domain::{
-    AccountId, AccountLink, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs,
-    WriterId,
+    AccountId, AccountLink, LimitReading, ProjectId, ProviderId, SLOT_MS, SessionId, Slot,
+    SlotSpan, UtcMs, WriterId,
 };
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
@@ -111,10 +111,21 @@ pub fn limits_now_with(
     now: UtcMs,
 ) -> StoreResult<Vec<LimitNow>> {
     let newest = views.latest_limits(None, now)?.value;
+    limits_now_of(views, &newest, links, now)
+}
+
+/// The same, from `newest`: what [`Views::latest_limits`] says of everybody at `now`, which
+/// whoever keeps the limits keeps too.
+pub fn limits_now_of(
+    views: &dyn Views,
+    newest: &[LimitReading],
+    links: &[AccountLink],
+    now: UtcMs,
+) -> StoreResult<Vec<LimitNow>> {
     let agents: BTreeSet<_> = newest.iter().map(|reading| &reading.provider).collect();
     let mut all = vec![];
     for agent in agents {
-        let owners = Owners::new(views, &newest, links, &[], agent, now)?;
+        let owners = Owners::new(views, newest, links, &[], agent, now)?;
         let found = windows::read(views, agent, now, &owners)?;
         let no_name = name_of(&Whose::Unnamed(0));
         let is_shown =

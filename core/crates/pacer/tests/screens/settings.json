@@ -36,6 +36,13 @@
       }
     },
     {
+      "here": false,
+      "name": "alert.estimates",
+      "value": {
+        "on": false
+      }
+    },
+    {
       "here": true,
       "name": "alerts.on",
       "saidAt": "2026-10-15T19:59:59Z",
@@ -78,6 +85,20 @@
       "value": {
         "folders": []
       }
+    },
+    {
+      "here": false,
+      "name": "menubar"
+    },
+    {
+      "here": false,
+      "name": "telemetry.crashes",
+      "value": true
+    },
+    {
+      "here": false,
+      "name": "telemetry.usage",
+      "value": true
     },
     {
       "about": [
