@@ -3,10 +3,10 @@ name = "pacer-window"
 description = "Pacer's tray icon and window on Linux and Windows, drawn with Slint from what the daemon answers."
 version = "0.1.0"
 edition = "2024"
-# Pacer's own sources here are MIT, as the rest of Pacer's are. The program as it is built links
-# Slint under the GPLv3, so as it is given out it is GPL-3.0 as a whole (COPYING), and nothing
-# else of Pacer links it (core/docs/window-design.md, "The licence split").
-license = "MIT"
+# Pacer's own files here are MIT, as the rest of Pacer's are; the program as it is built links
+# Slint under the GPLv3, so as it is given out it is GPL-3.0 as a whole (COPYING): both, as
+# SPDX says it. Nothing else of Pacer links it (core/docs/window-design.md, "The licence split").
+license = "MIT AND GPL-3.0-only"
 repository = "https://github.com/EricAndrechek/Pacer"
 publish = false
 

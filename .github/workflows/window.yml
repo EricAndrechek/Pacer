@@ -17,6 +17,8 @@ on:
       - "core/testdata/api/**"
       - "core/xtask/**"
       - "core/rust-toolchain.toml"
+      - "core/Cargo.toml"
+      - "LICENSE"
       - "core/clippy.toml"
       - ".github/workflows/window.yml"
   push:
@@ -29,6 +31,8 @@ on:
       - "core/testdata/api/**"
       - "core/xtask/**"
       - "core/rust-toolchain.toml"
+      - "core/Cargo.toml"
+      - "LICENSE"
       - "core/clippy.toml"
       - ".github/workflows/window.yml"
 

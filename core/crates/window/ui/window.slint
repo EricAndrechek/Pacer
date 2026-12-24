@@ -19,6 +19,12 @@ export struct RunData {
     band: int,
 }
 
+export struct LoneData {
+    x: float,
+    y: float,
+    band: int,
+}
+
 export struct LabelData {
     at: float,
     text: string,
@@ -35,6 +41,7 @@ export struct LimitData {
     chips: [ChipData],
     active: bool,
     runs: [RunData],
+    lones: [LoneData],
     grid: string,
     labels: [LabelData],
     has-dot: bool,
@@ -261,6 +268,14 @@ component Chart inherits Rectangle {
             commands: run.commands;
             stroke: Theme.pace(run.band);
             stroke-width: 2px;
+        }
+        for lone in limit.lones: Rectangle {
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            x: parent.width * lone.x - self.width / 2;
+            y: parent.height * lone.y - self.height / 2;
+            background: Theme.pace(lone.band);
         }
         if limit.has-dot: Rectangle {
             width: 7px;

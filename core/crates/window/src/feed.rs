@@ -43,6 +43,8 @@ struct Feed<F> {
     state: State,
     /// The daemon's revision that everything known is as of.
     revision: Option<u64>,
+    /// `/v1/accounts` as last heard: the names and who is signed in.
+    names: Option<Accounts>,
 }
 
 impl<F: FnMut(Told)> Feed<F> {
@@ -53,6 +55,7 @@ impl<F: FnMut(Told)> Feed<F> {
             known: Known::default(),
             state: State::Looking,
             revision: None,
+            names: None,
         }
     }
 
@@ -63,8 +66,18 @@ impl<F: FnMut(Told)> Feed<F> {
                 Ok(()) => {
                     self.state = State::Answering;
                     self.say();
-                    wait = Duration::from_secs(1);
+                    let began = clock::instant();
                     self.listen();
+                    // A stream that held is a daemon that was there: ask again at once. One that
+                    // ended within a second (a daemon that answers the questions and not
+                    // `/v1/changes`, or that closes it at once) is waited for, or this would
+                    // ask without end.
+                    if began.elapsed() < Duration::from_secs(1) {
+                        clock::sleep(wait);
+                        wait = (wait * 2).min(Duration::from_secs(5));
+                    } else {
+                        wait = Duration::from_secs(1);
+                    }
                 }
                 Err(trouble) => {
                     self.lost(&trouble);
@@ -148,48 +161,45 @@ impl<F: FnMut(Told)> Feed<F> {
         }
         let (accounts, limits) = (has(Changed::Accounts), has(Changed::Limits));
         let (usage, settings) = (has(Changed::Usage), has(Changed::Settings));
+        let sessions = has(Changed::Sessions);
         if accounts || limits {
             self.limits(accounts)?;
         }
         if usage {
             self.today()?;
         }
-        if usage || has(Changed::Sessions) {
+        if usage || sessions {
             self.happening()?;
         }
         if settings {
             self.settings()?;
         }
-        Ok(accounts || limits || usage || settings)
+        Ok(accounts || limits || usage || sessions || settings)
     }
 
-    /// A reset or the end of the day between `from` and `to`: what it changes is asked again.
+    /// A reset, the end of the day or of the minute between `from` (not included) and `to`:
+    /// what each changes is asked again. After a suspend more than one has passed, and at
+    /// midnight two fall on the same instant, so each is looked at.
     fn clock_moved(&mut self, from: UtcMs, to: UtcMs) -> Result<bool, Trouble> {
-        let Some(moment) = screen::next_moment(&self.known, from).filter(|at| at.0 <= to.0) else {
-            return Ok(false);
-        };
-        let hour_ended = self
+        let passed = |at: Option<UtcMs>| at.is_some_and(|at| at.0 > from.0 && at.0 <= to.0);
+        let minute = passed(self.known.now.as_ref().and_then(|now| now.ends_at));
+        let day = passed(self.known.today.as_ref().and_then(|today| today.ends_at));
+        let reset = self
             .known
-            .now
-            .as_ref()
-            .and_then(|now| now.ends_at)
-            .is_some_and(|ends| ends.0 == moment.0);
-        if hour_ended {
+            .accounts
+            .iter()
+            .flat_map(|account| &account.limits)
+            .any(|limit| passed(limit.resets_at));
+        if minute {
             self.happening()?;
-            return Ok(true);
         }
-        let day_ended = self
-            .known
-            .today
-            .as_ref()
-            .and_then(|today| today.ends_at)
-            .is_some_and(|ends| ends.0 == moment.0);
-        if day_ended {
+        if day {
             self.today()?;
-        } else {
+        }
+        if reset {
             self.limits(false)?;
         }
-        Ok(true)
+        Ok(minute || day || reset)
     }
 
     fn get<T: for<'a> serde::Deserialize<'a>>(&self, path: &str) -> Result<T, Trouble> {
@@ -198,20 +208,30 @@ impl<F: FnMut(Told)> Feed<F> {
     }
 
     fn limits(&mut self, with_accounts: bool) -> Result<(), Trouble> {
-        let accounts: Accounts = if with_accounts || self.known.accounts.is_empty() {
-            self.get("/v1/accounts")?
-        } else {
-            self.accounts_as_known()
-        };
         let limits: AllLimits = self.get("/v1/limits")?;
-        let mut found = screen::accounts(&accounts, &limits);
+        // The names are those last heard, kept even for an account that had no limits then and
+        // has its first now; one that is not among them is asked for.
+        let unknown = |names: &Accounts| {
+            limits.accounts.iter().any(|of| {
+                of.account
+                    .as_deref()
+                    .is_some_and(|id| !names.accounts.iter().any(|one| one.id == id))
+            })
+        };
+        let heard = match self.names.take() {
+            Some(names) if !with_accounts && !unknown(&names) => names,
+            _ => self.get("/v1/accounts")?,
+        };
+        let mut found = screen::accounts(&heard, &limits);
+        self.names = Some(heard);
         for account in &mut found {
             let Some(id) = account.id.clone() else {
                 continue;
             };
-            for limit in &mut account.limits {
-                if let Some(path) = screen::readings_path(&id, limit) {
-                    let readings: Readings = self.get(&path)?;
+            // One question for all of an account's windows, as the Mac asks.
+            if let Some(path) = screen::readings_path(&id, &account.limits) {
+                let readings: Readings = self.get(&path)?;
+                for limit in &mut account.limits {
                     limit.line = screen::line(&readings, limit);
                 }
             }
@@ -219,23 +239,6 @@ impl<F: FnMut(Told)> Feed<F> {
         self.known.accounts = found;
         self.seen(limits.revision);
         Ok(())
-    }
-
-    /// The names and who is signed in, as last heard, for a change of limits alone.
-    fn accounts_as_known(&self) -> Accounts {
-        let accounts = self.known.accounts.iter().filter_map(|known| {
-            Some(answers::Account {
-                id: known.id.clone()?,
-                label: Some(known.name.clone()),
-                display_name: None,
-                is_active: known.signed_in,
-                unattributed: false,
-            })
-        });
-        Accounts {
-            active_account_id: None,
-            accounts: accounts.collect(),
-        }
     }
 
     fn today(&mut self) -> Result<(), Trouble> {
@@ -293,7 +296,95 @@ impl<F: FnMut(Told)> Feed<F> {
 
     fn seen(&mut self, revision: Option<u64>) {
         if let Some(revision) = revision {
-            self.revision = Some(self.revision.map_or(revision, |known| known.max(revision)));
+            // The smallest of a load's answers: a change between two of them is then asked
+            // again by `/v1/changes?since=`, not skipped.
+            self.revision = Some(self.revision.map_or(revision, |known| known.min(revision)));
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+    use crate::engine::Door;
+    use crate::screen::{NowKnown, TodayKnown};
+
+    /// A daemon that answers every question with `{}` and has no `/v1/changes`; it keeps the
+    /// paths it was asked.
+    fn stub(name: &str) -> (Engine, Arc<Mutex<Vec<String>>>, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("pacer-window-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let socket = folder.join("pacer.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let kept = asked.clone();
+        std::thread::spawn(move || {
+            for mut line in listener.incoming().flatten() {
+                let mut buffer = [0u8; 4096];
+                let Ok(length) = line.read(&mut buffer) else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                let path = text.split(' ').nth(1).unwrap_or_default().to_owned();
+                let answer = if path.starts_with("/v1/changes") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"
+                };
+                if let Ok(mut kept) = kept.lock() {
+                    kept.push(path);
+                }
+                let _ = line.write_all(answer.as_bytes());
+            }
+        });
+        let engine = Engine {
+            door: Door::Socket(socket),
+            data: folder.clone(),
+        };
+        (engine, asked, folder)
+    }
+
+    #[test]
+    fn a_daemon_without_changes_is_not_asked_without_end() {
+        let (engine, asked, folder) = stub("nochanges");
+        follow(engine, |_| {});
+        std::thread::sleep(Duration::from_millis(2500));
+        let count = asked.lock().map(|asked| asked.len()).unwrap_or(0);
+        // A load is about ten questions, and one more for `/v1/changes`; with the waits of 1 and
+        // 2 seconds that is two loads at most in this time.
+        assert!(count > 0 && count < 100, "{count} requests");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn at_midnight_both_the_hour_and_the_day_are_asked_again() {
+        let (engine, asked, folder) = stub("midnight");
+        let mut feed = Feed::new(engine, |_| {});
+        let at = UtcMs(1_000_000);
+        feed.known.now = Some(NowKnown {
+            ends_at: Some(at),
+            ..NowKnown::default()
+        });
+        feed.known.today = Some(TodayKnown {
+            date: pacer_domain::Day(1),
+            cost: None,
+            requests: 0,
+            unpriced: 0,
+            tokens: 0,
+            ends_at: Some(at),
+            ratio: None,
+        });
+        assert_eq!(feed.clock_moved(UtcMs(0), UtcMs(2_000_000)).ok(), Some(true));
+        let asked = asked.lock().map(|asked| asked.clone()).unwrap_or_default();
+        assert!(asked.iter().any(|path| path.starts_with("/v1/sessions")), "{asked:?}");
+        assert!(asked.iter().any(|path| path.starts_with("/v1/usage/daily")), "{asked:?}");
+        // Nothing has passed after it.
+        assert_eq!(feed.clock_moved(UtcMs(2_000_000), UtcMs(3_000_000)).ok(), Some(false));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -14,8 +14,12 @@ use crate::band::{Band, PaceBand};
 use crate::words::{self, Time};
 
 const SECOND: i64 = 1000;
+const MINUTE: i64 = 60 * SECOND;
 const HOUR: i64 = 3600 * SECOND;
 const DAY: i64 = 24 * HOUR;
+
+/// Readings further apart than this leave a gap in the chart (the Mac's `ReadingCoverage.maxGap`).
+const MAX_GAP: i64 = 30 * 60 * SECOND;
 
 /// What the daemon said, as the window keeps it between answers.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -40,12 +44,12 @@ pub struct TotalsKnown {
 /// The last hour or two, and the session used last.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NowKnown {
-    /// The Mac's: this hour so far and the hour before, for the rate of the last hour.
+    /// The last 60 minutes, for the rate of the last hour.
     pub hour_cost: f64,
     pub hour_tokens: u64,
     pub hour_requests: u64,
     pub session: Option<SessionKnown>,
-    /// When the hour turns here, which nothing at `/v1/changes` tells.
+    /// When the next minute begins, which nothing at `/v1/changes` tells.
     pub ends_at: Option<UtcMs>,
 }
 
@@ -184,16 +188,17 @@ pub fn accounts(accounts: &Accounts, limits: &AllLimits) -> Vec<AccountKnown> {
     found
 }
 
-/// The question for a chart's readings: since the window began, about one dot for each pixel.
-pub fn readings_path(account: &str, limit: &LimitKnown) -> Option<String> {
-    let starts = limit.starts_at()?;
-    let length_seconds = limit.length_ms? / SECOND;
-    let stretch = (length_seconds / 300).max(1);
+/// The question for the charts of one account: all its windows at once, from where the longest
+/// began, thinned to about a dot for each pixel of the shortest, and to under the half hour that
+/// is a gap (`stretch=1500`, as `docs/api.md` has it).
+pub fn readings_path(account: &str, limits: &[LimitKnown]) -> Option<String> {
+    let starts = limits.iter().filter_map(LimitKnown::starts_at).min()?;
+    let shortest = limits.iter().filter_map(|limit| limit.length_ms).min()?;
+    let stretch = (shortest / SECOND / 300).clamp(1, 25 * 60);
     Some(format!(
-        "/v1/limits/readings?from={}&account={}&window={}&stretch={stretch}",
+        "/v1/limits/readings?from={}&account={}&stretch={stretch}",
         pacer_api::Moment(starts),
         escape(account),
-        escape(&limit.identity)
     ))
 }
 
@@ -264,16 +269,12 @@ pub fn totals(usage: &Usage) -> Vec<(String, TotalsKnown)> {
         .collect()
 }
 
-/// The question for the last hour and the one before it, which is how the Mac rates "$/hr":
-/// from the start of the previous hour here to a moment past now.
+/// The question for the last hour, which is how the Mac rates "$/hr": from the start of the
+/// current minute less 60 minutes (`HappeningNow` asks `from: minute - 3600`), asked again at
+/// each minute.
 pub fn hours_path(time: &Time) -> String {
-    let offset = time.zone.minutes_east(time.now) * 60 * SECOND;
-    let this_hour = (time.now.0 + offset).div_euclid(HOUR) * HOUR - offset;
-    format!(
-        "/v1/usage?from={}&to={}",
-        pacer_api::Moment(UtcMs(this_hour - HOUR)),
-        pacer_api::Moment(UtcMs(time.now.0 + 60 * SECOND))
-    )
+    let minute = time.now.0.div_euclid(MINUTE) * MINUTE;
+    format!("/v1/usage?from={}", pacer_api::Moment(UtcMs(minute - HOUR)))
 }
 
 /// The Now card from the last two hours of use, the session used last and what it cost.
@@ -284,7 +285,7 @@ pub fn now(
     time: &Time,
 ) -> NowKnown {
     let mut now = NowKnown {
-        ends_at: Some(next_hour(time)),
+        ends_at: Some(next_minute(time)),
         ..NowKnown::default()
     };
     for row in &hours.rows {
@@ -318,10 +319,9 @@ pub fn now(
     now
 }
 
-/// Nothing at `/v1/changes` tells when the hour turns, which changes what the last hour is.
-pub fn next_hour(time: &Time) -> UtcMs {
-    let offset = time.zone.minutes_east(time.now) * 60 * SECOND;
-    UtcMs((time.now.0 + offset).div_euclid(HOUR) * HOUR - offset + HOUR)
+/// Nothing at `/v1/changes` tells that a minute has gone, which moves what the last hour is.
+pub fn next_minute(time: &Time) -> UtcMs {
+    UtcMs(time.now.0.div_euclid(MINUTE) * MINUTE + MINUTE)
 }
 
 pub fn settings(answer: &Settings) -> Vec<SettingKnown> {
@@ -392,6 +392,8 @@ pub struct LimitView {
 pub struct Chart {
     /// The used line, in runs of one colour: SVG path commands in a box of 1000 × 1000, y down.
     pub runs: Vec<(String, PaceBand)>,
+    /// Readings alone between two gaps, which no line joins: drawn as points.
+    pub lone: Vec<(f32, f32, PaceBand)>,
     /// Where the latest reading is, as shares of the width and the height from the top.
     pub dot: Option<(f32, f32, PaceBand)>,
     /// The axis's gridlines, as shares of the width, and its labels.
@@ -513,45 +515,74 @@ pub fn chart(limit: &LimitKnown, time: &Time) -> Chart {
     {
         points.push((at, used));
     }
-    let gap = length / 8;
-    let mut runs: Vec<(String, PaceBand)> = Vec::new();
-    let mut open: Option<(String, PaceBand)> = None;
-    // Where the even pace is at a moment, as the Mac's `PaceBand` compares a reading with it.
-    let pace_band = |at: UtcMs, used: f64| PaceBand::of(used, x(at) * 100.0);
-    for pair in points.windows(2) {
-        let ((from_at, from), (to_at, to)) = (pair[0], pair[1]);
-        // The colour of where the stretch starts, as the Mac's chart has it: a stretch is
-        // coloured by its earlier reading against the even pace at that moment.
-        let band = pace_band(from_at, from);
-        if to_at.0 - from_at.0 > gap {
-            runs.extend(open.take());
-            continue;
-        }
-        let point = |at: UtcMs, used: f64| format!("{:.1} {:.1}", x(at) * 1000.0, y(used) * 1000.0);
-        match &mut open {
-            Some((commands, open_band)) if *open_band == band => {
-                commands.push_str(&format!(" L {}", point(to_at, to)));
-            }
-            _ => {
-                runs.extend(open.take());
-                open = Some((
-                    format!("M {} L {}", point(from_at, from), point(to_at, to)),
-                    band,
-                ));
-            }
+    // Cut where Pacer was not reading and the limit moved meanwhile, as the Mac does
+    // (`ReadingCoverage.hidesChange`, #421, #423): more than half an hour between two readings
+    // that are two points or more apart. A week that only sessions tell of stays one line.
+    let mut pieces: Vec<Vec<(UtcMs, f64)>> = Vec::new();
+    for (index, point) in points.iter().enumerate() {
+        let hides = index > 0 && {
+            let (earlier_at, earlier) = points[index - 1];
+            point.0.0 - earlier_at.0 > MAX_GAP && (point.1 - earlier).abs() >= 2.0
+        };
+        match pieces.last_mut() {
+            Some(piece) if !hides => piece.push(*point),
+            _ => pieces.push(vec![*point]),
         }
     }
-    runs.extend(open);
+    let mut runs: Vec<(String, PaceBand)> = Vec::new();
+    let mut lone: Vec<(f32, f32, PaceBand)> = Vec::new();
+    // Where the even pace is at a moment, as the Mac's `PaceBand` compares a reading with it.
+    let pace_band = |at: UtcMs, used: f64| PaceBand::of(used, x(at) * 100.0);
+    let point = |at: UtcMs, used: f64| format!("{:.1} {:.1}", x(at) * 1000.0, y(used) * 1000.0);
+    for piece in &pieces {
+        // A lone reading between two gaps is a point, not a line of nothing.
+        if let [(at, used)] = piece.as_slice() {
+            // The latest reading has its dot already.
+            if points.last().is_none_or(|last| last.0 != *at) {
+                lone.push((x(*at) as f32, y(*used) as f32, pace_band(*at, *used)));
+            }
+            continue;
+        }
+        let mut open: Option<(String, PaceBand)> = None;
+        for pair in piece.windows(2) {
+            let ((from_at, from), (to_at, to)) = (pair[0], pair[1]);
+            // The colour of where the stretch starts, as the Mac's chart has it: a stretch is
+            // coloured by its earlier reading against the even pace at that moment.
+            let band = pace_band(from_at, from);
+            match &mut open {
+                Some((commands, open_band)) if *open_band == band => {
+                    commands.push_str(&format!(" L {}", point(to_at, to)));
+                }
+                _ => {
+                    runs.extend(open.take());
+                    open = Some((
+                        format!("M {} L {}", point(from_at, from), point(to_at, to)),
+                        band,
+                    ));
+                }
+            }
+        }
+        runs.extend(open);
+    }
     let dot = points
         .last()
         .map(|(at, used)| (x(*at) as f32, y(*used) as f32, pace_band(*at, *used)));
     let (grid, labels) = axis(starts, length, time);
     Chart {
         runs,
+        lone,
         dot,
         grid,
         labels,
     }
+}
+
+/// The first moment of `day` here, at the offset in force at that moment: the offset is asked at
+/// the day's start in UTC, and again at what that gave, which is right unless a change falls
+/// within a day of it.
+fn day_start(time: &Time, day: Day) -> UtcMs {
+    let guess = time.start_of(day, UtcMs(day.0 * DAY));
+    time.start_of(day, guess)
 }
 
 /// Hours for a window of six hours or less, else the days: a line at each midnight and the
@@ -570,22 +601,25 @@ fn axis(starts: UtcMs, length: i64, time: &Time) -> (Vec<f32>, Vec<(f32, String)
             at += HOUR;
         }
     } else {
+        // Each day's own start, at the offset of that day: after a clock change in the week the
+        // later days are an hour off the first one's.
+        let start_of = |day: Day| day_start(time, day);
         let mut day = time.day_of(starts);
         loop {
             day = Day(day.0 + 1);
-            let midnight = time.start_of(day, UtcMs(starts.0)).0;
+            let midnight = start_of(day).0;
             if midnight >= room {
                 break;
             }
             grid.push(share(midnight));
-            let middle = midnight + DAY / 2;
+            let middle = (midnight + start_of(Day(day.0 + 1)).0) / 2;
             if middle < room {
                 labels.push((share(middle), words::weekday_short(day).to_owned()));
             }
         }
         // The day the window began, where enough of it is left to have a name.
         let first = time.day_of(starts);
-        let middle = time.start_of(first, starts).0 + DAY / 2;
+        let middle = (start_of(first).0 + start_of(Day(first.0 + 1)).0) / 2;
         if middle > starts.0 + length * 4 / 100 && middle < room {
             labels.insert(0, (share(middle), words::weekday_short(first).to_owned()));
         }

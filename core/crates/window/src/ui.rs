@@ -87,6 +87,17 @@ fn limit(view: &LimitView) -> LimitData {
                 })
                 .collect(),
         ),
+        lones: model(
+            view.chart
+                .lone
+                .iter()
+                .map(|(x, y, band)| LoneData {
+                    x: *x,
+                    y: *y,
+                    band: pace_index(*band),
+                })
+                .collect(),
+        ),
         // An empty path is not drawn; a Path with none would be an error.
         grid: if grid.is_empty() {
             "M 0 0".into()

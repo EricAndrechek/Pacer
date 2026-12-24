@@ -208,7 +208,8 @@ pub fn check(root: &Path, release: &Release) -> Result<Vec<String>, String> {
 }
 
 fn make(root: &Path, release: &Release) -> Result<String, String> {
-    let crates = gather::linked(&root.join(release.folder), release.builds, release.programs)?;
+    let (crates, own) =
+        gather::linked(&root.join(release.folder), release.builds, release.programs)?;
     let accepted: Vec<&str> = spdx::ACCEPTED.iter().chain(release.also).copied().collect();
     // Printed text -> who has it.
     let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -241,7 +242,10 @@ fn make(root: &Path, release: &Release) -> Result<String, String> {
         groups
             .entry(text::tidy(&ours))
             .or_default()
-            .insert("Pacer's own code: pacer-window, pacer-api, pacer-domain".to_owned());
+            .insert(format!(
+                "Pacer's own code: {}",
+                own.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
     }
     Ok(render(release.head, &groups))
 }

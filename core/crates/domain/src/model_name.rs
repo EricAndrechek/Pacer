@@ -17,7 +17,7 @@ const FAMILIES: [(&str, &str); 5] = [
 /// "Opus 4.7", "Sonnet 5", "Haiku 4.5", "Fable 5 1M" for the long-context variant.
 pub fn model_display_name(raw: &str) -> String {
     let lowered = raw.to_lowercase();
-    let context_1m = lowered.contains("[1m]") || lowered.contains("(1m)");
+    let mut context_1m = lowered.contains("[1m]") || lowered.contains("(1m)");
     let working = lowered.replace("[1m]", " ").replace("(1m)", " ");
     let tokens: Vec<&str> = working
         .split(|c: char| !c.is_alphanumeric())
@@ -50,6 +50,10 @@ pub fn model_display_name(raw: &str) -> String {
             break;
         }
     }
+    // "Opus 5.5 1M", the name's own way of saying `[1m]`: a name maps to itself.
+    if tokens.get(at + 1 + run.len()) == Some(&"1m") {
+        context_1m = true;
+    }
     if run.is_empty() {
         for token in tokens[..at].iter().rev() {
             if !is_version(token) {
@@ -61,8 +65,13 @@ pub fn model_display_name(raw: &str) -> String {
             }
         }
     }
+    // As the Mac's reads the numbers: as integers, so `4-07` is 4.7 and `05` is 5.
+    let whole = |digits: &str| {
+        let digits = digits.trim_start_matches('0');
+        if digits.is_empty() { "0" } else { digits }.to_owned()
+    };
     let version = match run.as_slice() {
-        [major, minor, ..] => Some(format!("{major}.{minor}")),
+        [major, minor, ..] => Some(format!("{}.{}", whole(major), whole(minor))),
         [one] => {
             let digits: Vec<char> = one.chars().collect();
             // `opus-41`, a provider's compressed form of 4.1. A leading digit under 3 is a real
@@ -71,7 +80,7 @@ pub fn model_display_name(raw: &str) -> String {
                 [first, second] if first.to_digit(10).is_some_and(|d| d >= 3) => {
                     Some(format!("{first}.{second}"))
                 }
-                _ => Some((*one).to_owned()),
+                _ => Some(whole(one)),
             }
         }
         [] => None,
@@ -109,6 +118,9 @@ mod tests {
             ("claude-opus-41", "Opus 4.1"),
             ("opus", "Opus"),
             ("claude-mythos-1", "Mythos 1"),
+            ("claude-opus-5-5[1m]", "Opus 5.5 1M"),
+            ("claude-opus-4-07", "Opus 4.7"),
+            ("claude-opus-05", "Opus 5"),
         ] {
             assert_eq!(model_display_name(raw), name, "{raw}");
         }
@@ -122,5 +134,22 @@ mod tests {
         assert_eq!(model_display_name("Large"), "Large");
         // A region's number is not beside the family, so it is no version.
         assert_eq!(model_display_name("us-gov-east-1-claude-opus"), "Opus");
+    }
+
+    #[test]
+    fn every_name_maps_to_itself() {
+        let text = include_str!("../../../testdata/prices/names.json");
+        let names: serde_json::Value = serde_json::from_str(text).expect("names.json");
+        let mut seen = 0;
+        for case in names.as_array().expect("a list") {
+            for field in ["name", "model"] {
+                let name = case[field].as_str().expect("a name");
+                let once = model_display_name(name);
+                assert_eq!(model_display_name(&once), once, "{name:?} gave {once:?}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 10);
+        assert_eq!(model_display_name("Opus 5.5 1M"), "Opus 5.5 1M");
     }
 }

@@ -23,10 +23,10 @@ One window, two pages: the dashboard and Settings.
   Thursday spend", orange from 1.3×, red from 3×), where the daemon says it
   (`/v1/usage/compared`), and today's tokens, "799K tokens", every kind of them counted as the Mac
   counts them.
-- **Now**, beside Today: what the last hour cost as a rate ("$34.8/hr", this hour and the one
-  before it, as the Mac rates it), a "live" chip while a session was used in the last ten
+- **Now**, beside Today: what the last hour cost as a rate ("$34.8/hr", the last 60 minutes, asked
+  again each minute, as the Mac's `HappeningNow` does), a "live" chip while a session was used in the last ten
   minutes, and under it the session used last ("storefront · 1.9 hr session · $39.0") or, with
-  none running, the tokens of the hour. From `/v1/usage` of those two hours and
+  none running, the tokens of the hour. From `/v1/usage` of that hour and
   `/v1/sessions`; where nothing was spent, "Nothing running." and when it last was.
 - **Rate-limit pace.** For each account that has limits, in the order the daemon gives them, its
   limits side by side, the shortest first and each model's own after the others of its length.
@@ -79,9 +79,10 @@ colours are the Mac's system colours, the fonts the desktop's own, the controls 
   topics, and only what they name is asked again: `limits` the limits and charts, `usage` Today,
   `accounts` both, `settings` Settings. Nothing polls.
 - **The clock.** "Resets in", "read 3m ago" and where the even pace is move with time, and no event
-  says so. They are drawn again once a minute from the answers already there, without asking. Two
-  moments do change answers, and the daemon tells neither: a reset, and the end of the day. At
-  those the window asks again, once.
+  says so. They are drawn again once a minute from the answers already there, without asking. Three
+  moments do change answers, and the daemon tells none: a reset, the end of the day and the end
+  of each minute (the Now card). At those the window asks again, once, for each that has passed
+  (after a suspend, more than one; at midnight, two at the same instant).
 - **No engine.** While nothing answers at the socket, the window says "Pacer's engine is not
   running." with the command that starts it, and the tray says the same. The numbers it had stay,
   with their ages, under "Pacer's engine is not answering". It tries again every few seconds,
@@ -165,7 +166,11 @@ nor downloads any of it.
 Not built now. One binary per platform, beside the daemon rather than in it:
 
 - **Linux:** the binary, a `.desktop` file and an icon, and an autostart entry (`--tray`) that
-  `pacer setup` can offer; in the release tarball beside `pacer`, and later a Flatpak, whose
+  `pacer setup` can offer. At login the session's StatusNotifierWatcher may not be on the bus yet
+  when `--tray` starts: the tray is then not shown, and a program that was asked to stay in the
+  tray has no window to fall back on. The entry has to start it after the panel (a delay, or
+  `X-GNOME-Autostart-Delay`, or a retry of the watcher in the program) until the program waits
+  for a watcher itself; in the release tarball beside `pacer`, and later a Flatpak, whose
   sandbox would need the socket's folder. The software renderer needs no GPU and only fontconfig,
   FreeType, xkbcommon and X or Wayland from the system.
 - **Windows:** the binary, signed, with an installer that adds a Start menu entry and a login

@@ -16,6 +16,11 @@ pub fn now() -> UtcMs {
     UtcMs(since.map_or(0, |since| since.as_millis() as i64))
 }
 
+/// A monotonic moment, for deadlines.
+pub fn instant() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 pub fn sleep(time: Duration) {
     std::thread::sleep(time);
 }

@@ -4,13 +4,14 @@
 //! does not answer within its time is one that is not answering.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::answers::{self, Changes};
+use crate::clock;
 
 /// The longest answer read; a week of readings at full detail is about 3 MB.
 const LONGEST: u64 = 64 * 1024 * 1024;
@@ -154,12 +155,17 @@ impl Engine {
     }
 
     fn request(&self, method: &str, path: &str, body: &str) -> String {
+        // Read again at each request: a token made, or replaced, after the window began (the
+        // daemon's port is turned on while it runs) is the one that works, where a refused
+        // (401, 403) one read at the start never would.
         let token = match &self.door {
-            Door::Port {
-                token: Some(token), ..
-            } => format!("Authorization: Bearer {token}\r\n"),
-            _ => String::new(),
+            Door::Port { token, .. } => read_token(&self.data).or_else(|| token.clone()),
+            #[cfg(unix)]
+            Door::Socket(_) => None,
         };
+        let token = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
         let length = match method {
             "GET" => String::new(),
             _ => format!("Content-Length: {}\r\n", body.len()),
@@ -176,10 +182,27 @@ impl Engine {
             #[cfg(unix)]
             Door::Socket(socket) => Line::Unix(UnixStream::connect(socket).map_err(gone)?),
             Door::Port { address, .. } => {
-                let address = address.parse().map_err(|_| Trouble::NotRunning)?;
-                Line::Tcp(
-                    TcpStream::connect_timeout(&address, Duration::from_secs(2)).map_err(gone)?,
-                )
+                // `localhost:7223` is a name, not a `SocketAddr`: resolve it and take the first
+                // address that answers.
+                let addresses = address
+                    .to_socket_addrs()
+                    .map_err(|_| Trouble::NotRunning)?;
+                let mut last = None;
+                let mut found = None;
+                for address in addresses {
+                    match TcpStream::connect_timeout(&address, Duration::from_secs(2)) {
+                        Ok(stream) => {
+                            found = Some(stream);
+                            break;
+                        }
+                        Err(error) => last = Some(error),
+                    }
+                }
+                match (found, last) {
+                    (Some(stream), _) => Line::Tcp(stream),
+                    (None, Some(error)) => return Err(gone(error)),
+                    (None, None) => return Err(Trouble::NotRunning),
+                }
             }
         };
         line.set_timeouts(Some(patience))
@@ -301,13 +324,24 @@ pub enum Next {
 }
 
 impl Changing {
-    /// The next event, waiting at most `wait`.
+    /// The next event, waiting at most `wait` in all: a deadline made on entry, so keepalive
+    /// lines and comments, which each end a read, do not start the waiting over.
     pub fn next(&mut self, wait: Duration) -> Next {
         let wait = wait.max(Duration::from_millis(50));
-        if self.reader.get_ref().set_timeouts(Some(wait)).is_err() {
-            return Next::Gone;
-        }
+        let deadline = clock::instant() + wait;
         loop {
+            let left = deadline.saturating_duration_since(clock::instant());
+            if left.is_zero() {
+                return Next::Quiet;
+            }
+            if self
+                .reader
+                .get_ref()
+                .set_timeouts(Some(left.max(Duration::from_millis(1))))
+                .is_err()
+            {
+                return Next::Gone;
+            }
             match self.reader.read_until(b'\n', &mut self.pending) {
                 Ok(0) => return Next::Gone,
                 Ok(_) if !self.pending.ends_with(b"\n") => return Next::Gone,
@@ -368,6 +402,34 @@ mod tests {
         assert_eq!(split(refused), Some((403, "no\n".to_owned())));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn keepalives_do_not_start_the_waiting_over() {
+        let (mine, mut theirs) = UnixStream::pair().expect("pair");
+        let mut changing = Changing {
+            reader: BufReader::new(Line::Unix(mine)),
+            pending: Vec::new(),
+            data: None,
+        };
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stopping = stop.clone();
+        let keeper = std::thread::spawn(move || {
+            while !stopping.load(std::sync::atomic::Ordering::Relaxed) {
+                if theirs.write_all(b": keepalive\n\n").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let began = clock::instant();
+        let next = changing.next(Duration::from_millis(300));
+        let took = began.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = keeper.join();
+        assert_eq!(next, Next::Quiet);
+        assert!(took < Duration::from_secs(2), "took {took:?}");
+    }
+
     #[test]
     fn an_address_may_be_written_as_a_url() {
         assert_eq!(plain_address("http://127.0.0.1:7223/"), "127.0.0.1:7223");
@@ -387,6 +449,35 @@ mod tests {
         assert!(asked.starts_with("PUT /v1/settings/alerts.on HTTP/1.1\r\n"));
         assert!(asked.contains("Authorization: Bearer secret\r\n"));
         assert!(asked.ends_with("Content-Length: 4\r\n\r\ntrue"));
+    }
+
+    #[test]
+    fn a_name_for_the_port_is_resolved() {
+        let engine = Engine {
+            door: Door::Port {
+                address: "localhost:1".to_owned(),
+                token: None,
+            },
+            data: PathBuf::new(),
+        };
+        assert_eq!(engine.get("/"), Err(Trouble::NotRunning));
+    }
+
+    #[test]
+    fn the_token_is_read_again_for_each_request() {
+        let folder = std::env::temp_dir().join(format!("pacer-window-token-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let engine = Engine {
+            door: Door::Port {
+                address: "127.0.0.1:1".to_owned(),
+                token: Some("old".to_owned()),
+            },
+            data: folder.clone(),
+        };
+        assert!(engine.request("GET", "/", "").contains("Bearer old"));
+        std::fs::write(folder.join("api-token"), "new\n").expect("token");
+        assert!(engine.request("GET", "/", "").contains("Bearer new"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

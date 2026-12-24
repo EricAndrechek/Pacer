@@ -179,22 +179,25 @@ fn the_chart_draws_the_readings_and_the_even_pace_between_the_window_s_ends() {
     let limit = &mut known.accounts[1].limits[1];
     limit.line = screen::line(&readings, limit);
     assert_eq!(limit.line.len(), 4);
-    let path = screen::readings_path("bbbbbbbb-2222-4222-8222-0000000000b2", limit)
+    let path = screen::readings_path("bbbbbbbb-2222-4222-8222-0000000000b2", std::slice::from_ref(limit))
         .expect("a window with a reset");
     assert!(path.starts_with("/v1/limits/readings?from=2026-10-13T10:00:00Z&account=bbbbbbbb-"));
-    assert!(path.ends_with("&stretch=2016"), "{path}");
+    assert!(path.ends_with("&stretch=1500"), "{path}");
+    assert!(!path.contains("window="), "{path}");
     let chart = screen::chart(limit, &at(then()));
     // The window began Oct 13 10:00Z and lasts 168 hours. The even pace at the readings is 33.3%
     // (18:00 Oct 15, 56 hours in) and 33.9% and 34.1% (57 and 57.3 hours in). The first is read
     // at 30%, within 5 points of it: on pace. The next two, 2% and 1%, are far below: green.
-    // A stretch has the colour of its earlier reading, so the first stretch is on pace and the
-    // other two, of one colour, are one piece. No reading is far from the one before.
-    assert_eq!(chart.runs.len(), 2);
-    assert_eq!(chart.runs[0].1, PaceBand::OnPace);
-    assert_eq!(chart.runs[1].1, PaceBand::Green);
+    // The hour between the first and the second is more than the half hour of a gap, and the
+    // level fell 28 points across it (the meter was reset, or not read): the Mac breaks the line
+    // there, and the first reading stands alone, a point. The other two, 10 minutes apart, are
+    // one line, green.
+    assert_eq!(chart.runs.len(), 1);
+    assert_eq!(chart.runs[0].1, PaceBand::Green);
     assert!(chart.runs[0].0.starts_with("M "));
-    assert_eq!(chart.runs[0].0.matches(" L ").count(), 1);
-    assert_eq!(chart.runs[1].0.matches(" L ").count(), 2);
+    assert_eq!(chart.runs[0].0.matches(" L ").count(), 2);
+    assert_eq!(chart.lone.len(), 1);
+    assert_eq!(chart.lone[0].2, PaceBand::OnPace);
     let (x, y, band) = chart.dot.expect("a dot at the latest");
     assert!(
         (0.0..1.0).contains(&x) && (0.9..1.0).contains(&y),
@@ -467,4 +470,88 @@ fn the_header_says_the_turns_and_the_dates_and_now_says_the_rate() {
             "Last activity 22m ago — Fable 5.".to_owned()
         ))
     );
+}
+
+#[test]
+fn a_silence_that_hid_nothing_is_no_break_and_a_lone_reading_is_a_point() {
+    let mut known = known();
+    let limit = &mut known.accounts[0].limits[1];
+    let start = limit.starts_at().expect("a start").0;
+    let hour = 3600 * 1000;
+    limit.read_at = None;
+    // Two hours of silence with the level where it was (under 2 points): one line.
+    limit.line = vec![
+        (UtcMs(start + hour), 10.0),
+        (UtcMs(start + 3 * hour), 11.0),
+        (UtcMs(start + 3 * hour + 60_000), 11.5),
+    ];
+    let chart = screen::chart(limit, &at(then()));
+    assert_eq!(chart.runs.len(), 1);
+    assert!(chart.lone.is_empty());
+    // A reading between two gaps, each across which the level moved.
+    limit.line = vec![
+        (UtcMs(start + hour), 10.0),
+        (UtcMs(start + hour + 60_000), 10.5),
+        (UtcMs(start + 5 * hour), 30.0),
+        (UtcMs(start + 9 * hour), 50.0),
+        (UtcMs(start + 9 * hour + 60_000), 51.0),
+    ];
+    let chart = screen::chart(limit, &at(then()));
+    assert_eq!(chart.runs.len(), 2);
+    assert_eq!(chart.lone.len(), 1);
+}
+
+#[test]
+fn the_rate_asks_for_the_last_sixty_minutes() {
+    let time = at(UtcMs(1_000_000 * 60_000 + 25_000));
+    assert_eq!(
+        screen::hours_path(&time),
+        format!(
+            "/v1/usage?from={}",
+            pacer_api::Moment(UtcMs((1_000_000 - 60) * 60_000))
+        )
+    );
+    assert_eq!(screen::next_minute(&time).0, 1_000_001 * 60_000);
+}
+
+/// A zone that is an hour further east from `from` on.
+struct Changes {
+    from: i64,
+}
+
+impl pacer_window::words::Local for Changes {
+    fn minutes_east(&self, at: UtcMs) -> i64 {
+        if at.0 >= self.from { 60 } else { 0 }
+    }
+}
+
+#[test]
+fn the_days_of_a_week_with_a_clock_change_have_their_own_midnights() {
+    let mut known = known();
+    let limit = &mut known.accounts[0].limits[1];
+    limit.line = Vec::new();
+    let starts = limit.starts_at().expect("a start").0;
+    let day = 24 * 3_600_000;
+    // The clock goes forward two days and a bit into the week.
+    let zone = Changes {
+        from: starts + 2 * day + 3_600_000,
+    };
+    let time = Time {
+        now: UtcMs(starts + day),
+        zone: &zone,
+        hour12: true,
+    };
+    let chart = screen::chart(limit, &time);
+    let length = limit.length_ms.expect("a length") as f64;
+    // Every line is at a local midnight: before the change at a UTC midnight, after it an hour
+    // earlier than that.
+    for share in &chart.grid {
+        let at = starts + (f64::from(*share) * length).round() as i64;
+        let local = at + if at >= zone.from { 3_600_000 } else { 0 };
+        assert!(
+            (local.rem_euclid(day)).abs() < 2000 || (day - local.rem_euclid(day)) < 2000,
+            "{share} is at {local} local"
+        );
+    }
+    assert!(chart.grid.len() >= 5);
 }

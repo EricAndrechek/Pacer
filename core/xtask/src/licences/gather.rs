@@ -49,12 +49,20 @@ pub struct Linked {
 }
 
 /// What `programs` link, of the workspace at `root`, in each of `builds`.
-pub fn linked(root: &Path, builds: &[Build], programs: &[&str]) -> Result<Vec<Linked>, String> {
+///
+/// And the names of the crates of the workspace itself that they link, which are not notices.
+pub fn linked(
+    root: &Path,
+    builds: &[Build],
+    programs: &[&str],
+) -> Result<(Vec<Linked>, BTreeSet<String>), String> {
+    let mut own = BTreeSet::new();
     let mut wanted: BTreeSet<(String, String)> = BTreeSet::new();
     let mut sources: BTreeMap<(String, String), Linked> = BTreeMap::new();
     for (target, features) in builds {
         let tree = cargo(root, tree_args(target, features, programs))?;
         wanted.extend(linked_in(&tree));
+        own.extend(own_in(&tree));
         let meta = cargo(
             root,
             [
@@ -68,14 +76,32 @@ pub fn linked(root: &Path, builds: &[Build], programs: &[&str]) -> Result<Vec<Li
         )?;
         sources.extend(packages(&meta)?);
     }
-    wanted
+    let crates = wanted
         .into_iter()
         .map(|key| {
             sources
                 .remove(&key)
                 .ok_or_else(|| format!("cargo metadata does not know {} {}", key.0, key.1))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((crates, own))
+}
+
+/// The names of the crates of this workspace in one `cargo tree`: the ones with a path after
+/// their version.
+pub fn own_in(tree: &str) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    for line in tree.lines() {
+        let rest = line.trim_start_matches(|c: char| c.is_ascii_digit());
+        let mut words = rest.split(' ');
+        if let (Some(name), Some(_), Some(path)) = (words.next(), words.next(), words.next())
+            && path.starts_with("(/")
+            && !rest.contains("(proc-macro)")
+        {
+            found.insert(name.to_owned());
+        }
+    }
+    found
 }
 
 fn tree_args<'a>(target: &'a str, features: &[&'a str], programs: &[&'a str]) -> Vec<&'a str> {
