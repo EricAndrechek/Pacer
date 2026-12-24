@@ -148,6 +148,31 @@ links. Today it reads every link of the store, and with a daemon so does the dae
 492,957 steps in all against 59,388 with a tenth of the links; without a daemon 246,692 against
 30,505.
 
+### Waits with no process
+
+Where the daemon keeps `room.json`, the agents' plugin waits inside Claude Code ([gate](gate.md),
+"A wait with no process"). On a Mac on 2026-12-24, release builds, one daemon over a fresh copy of
+a real store with every online part off: 30 sessions paused on a login at its limit, in one Node
+that runs the plugin's hooks as Claude Code does (its clock, files and processes real), 10 minutes
+each, then one reading that freed the login, an early reset:
+
+| 30 paused sessions | A `pacer wait` each | Now |
+| --- | --- | --- |
+| Processes | 30 | none |
+| Of a core: the waits, together | 2.29% | 0.10% (the plugin) |
+| Memory | 9.9 MB footprint each, 16.7 MB resident | none of its own |
+| Wake-ups an hour, each | 1,963 | 1,432 |
+| The daemon, of a core (2.5–2.7% with nobody waiting) | 3.8% | 2.4% |
+| The daemon's wake-ups an hour (7,500–7,900 with nobody waiting) | 11,754 | 8,724 |
+| Woken after the reading that freed them | 3.5 to 61.7 s, median 37.1 | 2.0 to 10.4 s, median 6.5 |
+
+The wake-ups left are the look every 6 to 8 s: Node alone, with 30 timers that do nothing that
+often, wakes 1,010 times an hour for each. A look that read the file, not only its size and time,
+was 2,170. The waits woke as late as 62 s because, after a wait ended, the plugin slept 0 to 60 s
+more before it asked, so that thirty did not ask at once. Now the looks are spread instead, and
+each session asks within 2 s of the look that saw the news. With no wait asking, the daemon is
+where it is with nobody waiting.
+
 ### Reading the history
 
 What the daemon reads all of when it starts, and again when a fact comes late: every reading of

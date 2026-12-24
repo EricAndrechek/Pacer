@@ -322,15 +322,19 @@ suite fails on any difference.
   uses it for a pause only where it holds that pause as its wait would (the window of the gate's
   `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the gate's
   `tripLimit`), within six seconds of the pause, and only for a reset within the longest wait.
-  Then it rests on Claude Code's clock and reads the file every 6 to 8 seconds, by a number of its
-  own. At a new `rev` that may mean room (the window is not in `full` any more, `percent` is under
-  `tripLimit` and the server does not refuse, `until` is another cycle's, the line is gone, or the
-  computer moved from its login to another and the session goes along) it waits up to 2 s more, then asks
-  `pacer gate` once. Only that ends the pause: room ends it, another pause is waited for in turn.
-  At its reset it asks after 30 s whatever the file says, and silence then ends it (T6). Where
-  there is no file, it cannot be read, it does not hold the pause, it goes away, the daemon's
-  socket is gone at two looks in a row, or the gate disagrees with it, the plugin runs
-  `pacer wait` as before, which judges by the gate's file.
+  Then it rests on Claude Code's clock and looks at the file every 6 to 8 seconds, by a number of
+  its own: its size and time, and only when they changed what it says. At a new `rev` that may
+  mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the server
+  does not refuse, `until` is another cycle's, the line is gone, or the computer moved from its
+  login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate`
+  once, and again at each look while Pacer has no answer. Only the gate ends the pause: room ends
+  it, another pause is waited for in turn. At its reset it asks after 30 s whatever the file
+  says, and silence then ends it (T6). Where there is no file, it cannot be read, it does not hold
+  the pause, it goes away, the daemon's socket is gone at two looks for it 30 s apart, or the gate
+  disagrees with it, the plugin runs `pacer wait` as before, which judges by the gate's file.
+  Thirty sessions paused, on a copy of a real store: no process, a twentieth of the CPU, and
+  woken 2 to 10 s after the reading that freed them, against 4 to 62 s
+  ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
