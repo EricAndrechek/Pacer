@@ -585,6 +585,59 @@ import Testing
         #expect(named == PaceCard.Column(limit: acme.limits[0], owner: more, past: nil, opensForecast: false))
     }
 
+    /// The chart under the number is compared by itself (`PaceChartView`, `.equatable()`), by its
+    /// line and where that goes on to. The estimate between two readings is in neither, so a
+    /// number that moves builds the column again and leaves the chart as it was. A new reading, a
+    /// minute more and another forecast are another chart.
+    @Test @MainActor func theChartIsAnotherOnlyWhenWhatItDrawsIs() async throws {
+        func live(_ percent: Double) -> String {
+            """
+            ,"livePercentage":\(percent),"liveIsEstimate":true,"liveUntil":"\(Say.iso("15 20:10"))",
+            "liveAsOf":"\(Say.iso("15 20:00"))","liveLowPercent":40,"liveHighPercent":43
+            """
+        }
+        let readings = [
+            Self.reading("seven_day", "15 10:00", 20, resets: "19 15:00"),
+            Self.reading("seven_day", "15 19:55", 40, resets: "19 15:00"),
+        ]
+        func limit(_ window: Window, forecasts: [String] = []) async throws -> PaceCard.Limit {
+            let card = try await card([("Acme", [window])], readings: readings, forecasts: forecasts).value
+            return try #require(card.accounts.first?.limits.first)
+        }
+        func chart(_ limit: PaceCard.Limit, at now: Date = Self.now) throws -> PaceChartView {
+            PaceChartView(data: try #require(limit.chart(at: now)), style: .detailed)
+        }
+        func column(_ limit: PaceCard.Limit) -> PaceCard.Column {
+            PaceCard.Column(limit: limit, owner: nil, past: nil, opensForecast: false)
+        }
+        let read = try await limit(Window.week.with { $0.more = live(40.6) })
+        let one = try chart(read)
+        #expect(one.data.points.count > 1)
+
+        // Only the estimate: another column, the same chart.
+        let moved = try await limit(Window.week.with { $0.more = live(40.7) })
+        #expect(column(read) != column(moved))
+        #expect(try one == chart(moved))
+        // None any more, or none yet.
+        let plain = try await limit(.week)
+        #expect(column(read) != column(plain))
+        #expect(try one == chart(plain))
+
+        // A new reading: the line ends in it.
+        #expect(try one != chart(try await limit(Window.week.with { $0.used = 41; $0.readAt = "15 19:58" })))
+        #expect(try one != chart(try await limit(Window.week.with { $0.readAt = "15 19:58" })))
+        // A minute more: the line reaches up to now.
+        #expect(try one != chart(read, at: Self.now.addingTimeInterval(60)))
+        // Where it will likely be at the reset is drawn on, so another forecast is another chart.
+        let ahead = Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":67.2,"rule":"average-pace""#)
+        let further = Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":71,"rule":"average-pace""#)
+        let withForecast = try chart(try await limit(.week, forecasts: [ahead]))
+        #expect(one != withForecast)
+        #expect(try withForecast != chart(try await limit(.week, forecasts: [further])))
+        // And how it is drawn.
+        #expect(one != PaceChartView(data: one.data, style: .compact))
+    }
+
     // MARK: - Where it will be at the reset
 
     /// Of its own cycle, though the reset is said some seconds differently; of another cycle, and

@@ -4,6 +4,7 @@ import PacerCore
 import PacerFeed
 import PacerUI
 import SwiftUI
+import Synchronization
 
 /// `make render-live`: the app's own views with a daemon's real numbers, as pictures.
 ///
@@ -118,6 +119,7 @@ enum LiveRenderMode {
             let before = ProcessUsage.now()
             let askedBefore = PacerClientLoad.ofThisProcess.now
             _ = ReadsDrawn.shared.take()
+            let chartsBefore = PaceChartView.bodies.load(ordering: .relaxed)
             let routesBefore = PacerClientLoad.ofThisProcess.byRoute
             await hold()
             let after = ProcessUsage.now()
@@ -148,6 +150,9 @@ enum LiveRenderMode {
                     String(format: "%@ %.1f", $0.place, aMinute($0.times))
                 }.joined(separator: ", "))
             }
+            // A card drawn again is to leave its chart alone, unless what the chart draws is other.
+            let charts = PaceChartView.bodies.load(ordering: .relaxed) - chartsBefore
+            if charts > 0 { log(String(format: "  pace charts laid out a minute: %.1f", aMinute(charts))) }
         }
         // What the process costs without any view is the same each second.
         let idle = min(seconds, 20)
