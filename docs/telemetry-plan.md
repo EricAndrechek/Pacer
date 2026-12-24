@@ -94,7 +94,8 @@ switch that nobody turned is never written into the settings as said, so nobody'
 carries a "yes" they did not give. The first start of 1.0 carries to the engine each toggle that
 somebody turned in the app before it (`telemetryBefore`: explicit values only, an absent key sends
 nothing), where the engine has nothing said yet, and then says it is done (`PUT
-/v1/reports/carried`); after that the old keys are not read. **Until the engine has heard that, it
+/v1/reports/carried`, again at each read, for an engine whose data folder is new); after that the
+old keys are not read. **Until the engine has heard that, it
 sends and notes nothing, and says both switches are off where nobody turned them,** so the copy is
 off too: nothing leaves for somebody whose old choice was off, not for a moment. That covers the
 first launch, an update from 0.9 with a toggle off, and an engine that macOS starts before the app
