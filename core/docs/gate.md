@@ -92,7 +92,7 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 | L2 | The burn is the faster of B1/B2 and B3: a surge lowers the limit at once, a lull does not raise it. | now |
 | L3 | The limit is 100 less what the burn can add before the next reading: burn × (age of this one + 300 s), rounded up, at least 1, and the limit is never under 50. An unknown age is 300 s. | now |
 | L4 | `--margin N` takes N off. `--cap N` replaces the limit; it is `safe` or a number, with or without a `%` at its end, and over 100 is 100. A word, a negative number or nothing is exit 1. With both, the lower counts. Percentages are the ratio × 100 rounded to six places, so 57% is not under `--cap 57`. | now |
-| L5 | A live estimate, on a reading at most 900 s old, is judged instead, in whole points. It keeps its own error: 1 point under 20%/h, 2 under 40, 3 under 60 (2 until the [live estimate's replay](live-estimate.md#the-replay) found it a point short there), then 4 minutes of burn; 1 more when the rates are not the login's own (and from 60%/h at least L3's margin); and the climb since, past 60 s of age. | now, on the daemon's estimate |
+| L5 | A live estimate, on a reading at most 900 s old, is judged instead, in whole points. It keeps its own error: 1 point under 20%/h, 3 under 60 (2 from 20 to 60 until the [live estimate's replays](live-estimate.md#the-replay) found it a point short from 40%/h, and the build's estimate a point short from 20%/h), then 4 minutes of burn; 1 more when the rates are not the login's own (and from 60%/h at least L3's margin); and the climb since, past 60 s of age. | now, on the daemon's estimate |
 | L6 | With no B1/B2, the forecast's slope stands in. | stage 4 |
 
 ### The verdict

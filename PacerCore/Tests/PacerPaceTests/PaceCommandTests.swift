@@ -362,8 +362,8 @@ struct PaceCommandTests {
         }
         #expect(PaceRules.safeLimit(row(burn: 0)) == 99)
         #expect(PaceRules.safeLimit(row(burn: 19.9)) == 99)
-        #expect(PaceRules.safeLimit(row(burn: 20)) == 98)
-        #expect(PaceRules.safeLimit(row(burn: 39.9)) == 98)
+        #expect(PaceRules.safeLimit(row(burn: 20)) == 97)
+        #expect(PaceRules.safeLimit(row(burn: 39.9)) == 97)
         #expect(PaceRules.safeLimit(row(burn: 40)) == 97)
         #expect(PaceRules.safeLimit(row(burn: 59)) == 97)
         #expect(PaceRules.safeLimit(row(burn: 60)) == 96)
@@ -378,7 +378,7 @@ struct PaceCommandTests {
 
         // #631: from 60/h the padding is max(3, ⌈burn × 4 min / 60⌉), plus
         // one point for any basis but own; below 60 the bands stand, 3 from
-        // 40/h since the core's replay (2026-12-23). Each band edge, by hand:
+        // 20/h since the core's replays (2026-12-23). Each band edge, by hand:
         //
         // Own (no basis point, no hold):
         //   59/h   band 3                                 → 97
@@ -418,7 +418,9 @@ struct PaceCommandTests {
             #expect(PaceRules.safeLimit(row(burn: edge.burn, basis: "tier", sampleAge: "0")) == edge.notOwn,
                     "tier at \(edge.burn)/h, fresh")
         }
-        #expect(PaceRules.livePadding(burn: 39.9) == 2)
+        #expect(PaceRules.livePadding(burn: 19.9) == 1)
+        #expect(PaceRules.livePadding(burn: 20) == 3)
+        #expect(PaceRules.livePadding(burn: 39.9) == 3)
         #expect(PaceRules.livePadding(burn: 40) == 3)
         #expect(PaceRules.livePadding(burn: 59.9) == 3)
         #expect(PaceRules.livePadding(burn: 60) == 4)

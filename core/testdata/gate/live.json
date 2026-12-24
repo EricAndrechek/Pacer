@@ -67,8 +67,8 @@
       ]
     },
     {
-      "name": "live-from-20-an-hour-pads-two",
-      "proves": "From 20%/h, two points.",
+      "name": "live-from-20-an-hour-pads-three",
+      "proves": "From 20%/h three points: two until the replay of core/docs/live-estimate.md found the estimate that ships a point short there.",
       "rule": "L5",
       "needs": ["live"],
       "world": {
@@ -80,7 +80,7 @@
             "resets_in": 6000,
             "read_ago": 120,
             "half_hour_burn": 20,
-            "live": {"used": 97.9, "estimate": true, "basis": "own", "age": 5}
+            "live": {"used": 96.9, "estimate": true, "basis": "own", "age": 5}
           }
         ]
       },
@@ -96,19 +96,19 @@
                 "resets_in": 6000,
                 "read_ago": 120,
                 "half_hour_burn": 20,
-                "live": {"used": 98.2, "estimate": true, "basis": "own", "age": 5}
+                "live": {"used": 97.2, "estimate": true, "basis": "own", "age": 5}
               }
             ]
           }
         }
       ],
       "steps": [
-        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         98"]}},
+        {"args": ["safecap"], "expect": {"exit": 0, "out": ["5h         97"]}},
         {
           "args": ["gate"],
           "expect": {
             "exit": 0,
-            "out": ["pace: GO — 5h 97% (safe limit 5h 98%). Good until 09:03Z: 5h reaches its 98% limit in ~3m at 20%/h."],
+            "out": ["pace: GO — 5h 96% (safe limit 5h 97%). Good until 09:03Z: 5h reaches its 97% limit in ~3m at 20%/h."],
             "verdict": {"status": "go", "go_until": "2026-01-14T09:03:00Z"}
           }
         },
@@ -117,13 +117,13 @@
           "args": ["gate"],
           "expect": {
             "exit": 10,
-            "out": ["pace: PAUSE — 5h at 98% >= safe limit 98%, resets in 1h 40m (Wed 10:41 AM)."],
+            "out": ["pace: PAUSE — 5h at 97% >= safe limit 97%, resets in 1h 40m (Wed 10:41 AM)."],
             "verdict": {
               "status": "paused",
               "account": "acme0001-main",
               "window": "five_hour",
-              "used": "98",
-              "limit": "98",
+              "used": "97",
+              "limit": "97",
               "resets_in": "6000",
               "switch": "none"
             }

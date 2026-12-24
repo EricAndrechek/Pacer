@@ -89,16 +89,14 @@ impl Counts {
 }
 
 /// How far a live estimate can be under the truth, in points, by the burn (L5): the
-/// ninety-fifth of how far the next reading was over it in the replays, 3 from 40%/h (2 before
-/// the replay of `core/docs/live-estimate.md` found it a point short there), and from 60%/h four
-/// minutes of the burn.
+/// ninety-fifth of how far the next reading was over it in the replays, 3 from 20%/h (2 before
+/// the replays of `core/docs/live-estimate.md` found it a point short from 40%/h, and the
+/// build's estimate a point short from 20%/h too), and from 60%/h four minutes of the burn.
 fn live_padding(burn: f64) -> f64 {
     if burn >= UNPROVEN_BURN {
         (burn * SURGE_MINUTES / 60.0).ceil().max(3.0)
-    } else if burn >= 40.0 {
-        3.0
     } else if burn >= 20.0 {
-        2.0
+        3.0
     } else {
         1.0
     }

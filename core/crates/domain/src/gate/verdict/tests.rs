@@ -91,7 +91,7 @@ fn a_live_estimate_is_padded_by_its_own_error() {
         window.safe_limit()
     };
     let own = Some("own");
-    let edges = [(19.9, 99), (20.0, 98), (39.9, 98), (40.0, 97), (59.9, 97)];
+    let edges = [(19.9, 99), (20.0, 97), (39.9, 97), (40.0, 97), (59.9, 97)];
     for (burn, safe) in edges {
         assert_eq!(limit(burn, own, 5), safe, "{burn}%/h");
         // Taken at its word.
