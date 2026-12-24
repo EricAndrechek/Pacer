@@ -9,6 +9,7 @@ mod feedback;
 mod file;
 mod help;
 mod known;
+mod look;
 mod mode;
 mod options;
 mod others;
@@ -39,6 +40,7 @@ use sight::Sight;
 use words::{Clock, human, number};
 
 pub use feedback::Passed;
+pub use look::Answerer;
 pub use options::Task;
 pub use terminal::{feedback, mode, run};
 pub use words::short;

@@ -95,7 +95,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         return Ok(0);
     };
     telling.knows(&pacer);
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn Clock> = crate::clock::of_daemon();
     let only =
         only_one(&pacer.data).map_err(|error| cannot("The data folder cannot be used", &error))?;
     let Some(only) = only.map(Arc::new) else {
@@ -157,6 +157,13 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         let read = move |query: &_| Ok(used.usage(query)?.value);
         Box::new(SpendSight::new(Box::new(read), told, Box::new(say)))
     });
+
+    // Before the API answers too: a command's look at the limits, in one question.
+    let (looked_at, told_at) = (Arc::clone(&pacer.store), Arc::clone(&pacer.inbox));
+    let agent = pacer.agents[0].id.clone();
+    if let Some(looks) = crate::gate::Answerer::new(&pacer.data, looked_at, told_at, agent) {
+        hub.look_with(Box::new(looks));
+    }
 
     // Before the API answers: a switch turned off there is followed before that is said.
     let told = reports::Told::default();

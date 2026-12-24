@@ -42,6 +42,49 @@ fn recorded_cases_come_out_the_same_from_a_store() {
     assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
 }
 
+/// Beside a daemon each look is one question to it, and the command opens no store. Every
+/// case comes out as it was recorded, and all that came of each step is the same as from the
+/// store, to the byte: what was printed, the exit code, how long it took, and the files.
+#[test]
+fn recorded_cases_come_out_the_same_from_a_daemon_as_from_a_store() {
+    let cases = Mutex::new(VecDeque::from(cases()));
+    let found = Mutex::new((0, 0, vec![]));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                loop {
+                    let next = cases.lock().unwrap().pop_front();
+                    let Some(case) = next else { return };
+                    let name = case["name"].as_str().unwrap();
+                    let (_, from_store, _) = world::World::new(&case).run_and_tell(&case);
+                    let (mut wrong, from_daemon, looks) =
+                        world::World::beside_a_daemon(&case).run_and_tell(&case);
+                    for (nth, (store, daemon)) in from_store.iter().zip(&from_daemon).enumerate() {
+                        if store != daemon {
+                            let (store, daemon) = (Value::from(store.clone()), Value::from(daemon.clone()));
+                            wrong.push(format!(
+                                "{name}, step {nth}: from the store {store}\n  from the daemon {daemon}"
+                            ));
+                        }
+                    }
+                    let mut found = found.lock().unwrap();
+                    found.0 += 1;
+                    found.1 += looks;
+                    found.2.extend(wrong);
+                }
+            });
+        }
+    });
+    let (ran, looks, mut wrong) = found.into_inner().unwrap();
+    wrong.sort();
+    println!("{ran} cases, {looks} looks answered by a daemon");
+    assert!(ran > 150 || std::env::var_os("PACER_GATE_CASE").is_some());
+    // The daemon was the one that answered.
+    assert!(looks >= ran, "{looks} looks in {ran} cases");
+    let number = wrong.len();
+    assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
+}
+
 /// `PACER_GATE_CASES` names another folder with some, and
 /// `PACER_GATE_CASE` a part of the names of the ones to run.
 fn cases() -> Vec<Value> {

@@ -1094,6 +1094,15 @@ fn an_answer_asked_again_runs_no_statement() {
     }
 }
 
+/// What a command did to a store of its own, as it wrote it to `file`. One that opened none
+/// wrote no file.
+fn of_its_own(file: &Path) -> Counts {
+    match file.exists() {
+        true => Counts::read(file, 0, |_| true).unwrap().0,
+        false => Counts::default(),
+    }
+}
+
 /// `pacer gate`, with a daemon and without: the statements of its own process, and of the
 /// daemon's threads that answer it.
 fn gate(shape: Shape) -> [(Counts, Counts); 2] {
@@ -1109,29 +1118,35 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
             output.status.code() == Some(0) && said.starts_with("pace: GO"),
             "{said}"
         );
-        let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
-        // Nothing counted: the program was built without the store's feature `testing`.
-        assert!(own.statements > 0, "the gate counted nothing");
-        (own, engine.since(|thread| thread == pacer_daemon::GUEST))
+        (
+            of_its_own(&file),
+            engine.since(|thread| thread == pacer_daemon::GUEST),
+        )
     };
     let with = gate(&mut engine, "gate-with.tsv");
     engine.daemon.signal("-TERM");
     let _ = engine.daemon.process.wait();
     let without = gate(&mut engine, "gate-without.tsv");
     assert_eq!(without.1.statements, 0, "the daemon is gone");
+    // Nothing counted: the program was built without the store's feature `testing`.
+    assert!(without.0.statements > 0, "the gate counted nothing");
+    assert!(with.1.statements > 0, "the daemon counted nothing");
     [with, without]
 }
 
+/// With a daemon the gate asks it one question (`/v1/look`) and opens no store: on
+/// 2026-12-24 it read 1,180 statements of its own beside the daemon's 940 for `/v1/limits`,
+/// with megabytes of the store open in every session that waits.
 const GATE: [(&str, Budget, Budget); 2] = [
     (
         "with a daemon",
         Budget {
-            statements: 1_180,
-            steps: 500_000,
+            statements: 0,
+            steps: 0,
         },
         Budget {
-            statements: 940,
-            steps: 500_000,
+            statements: 2_200,
+            steps: 1_000_000,
         },
     ),
     (
@@ -1217,7 +1232,59 @@ const STATUS: Budget = Budget {
 
 #[test]
 fn what_a_status_costs() {
-    let engine = Engine::start(HEAVY);
+    let mut engine = Engine::start(HEAVY);
+    let home = engine.home.path("");
+    let data = engine.home.data();
+    let run = |line: &str, file: &Path| {
+        let mut command = Command::new(common::PACER);
+        command
+            .args(line.split_whitespace())
+            .env_clear()
+            .env("HOME", &home)
+            .env("PACER_DATA_DIR", &data)
+            .env("PACER_CONFIG_DIR", home.join(".config/pacer"))
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("TZ", "UTC")
+            .env("ALL_PROXY", "http://127.0.0.1:1")
+            .stdin(Stdio::null());
+        let output = command.env(COUNTS_TO, file).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{line}: {said}");
+        said
+    };
+    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    assert!(said.starts_with("pace: GO"), "{said}");
+    // Beside a daemon it asks that which login the machine is on, and opens no store. The
+    // daemon reads as little for it as the command did: the links, and nothing of the limits.
+    engine.since(|_| true);
+    let file = engine.home.path("status-beside.tsv");
+    let said = run("status --model opus", &file);
+    assert!(said.starts_with("go"), "{said}");
+    let own = of_its_own(&file);
+    assert_eq!(own.statements, 0, "it read a store:\n{}", own.dearest(4));
+    let daemon = engine.since(|thread| thread == pacer_daemon::GUEST);
+    let why = || daemon.dearest(4);
+    within(
+        "a status beside a daemon: the daemon's statements",
+        daemon.statements,
+        STATUS.statements,
+        why,
+    );
+    within(
+        "a status beside a daemon: the daemon's steps",
+        daemon.all.steps,
+        STATUS.steps,
+        why,
+    );
+    let of_limits = daemon
+        .each
+        .keys()
+        .filter(|sql| sql.contains("FROM reading"));
+    assert_eq!(of_limits.count(), 0, "it read the limits:\n{}", why());
+
+    // And without one, from the store.
+    engine.daemon.signal("-TERM");
+    let _ = engine.daemon.process.wait();
     let run = |line: &str, file: &Path| {
         let mut command = engine.home.command(line);
         scratch(&mut command, &engine.home);

@@ -9,7 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame,
+    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, LOOK, Moment, SETTING, STORE, TOKEN, frame,
     public_id, short_frame,
 };
 use pacer_ports::Revision;
@@ -19,6 +19,7 @@ use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::{Hub, Times};
 use crate::long;
+use crate::looks;
 use crate::reports;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
@@ -31,6 +32,7 @@ const CHANGES: &str = "/v1/changes";
 const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at the socket \
     pacer.sock, or at a port that asks for a token (pacer config token)\n";
 
+const ONLY_SOCKET: &str = "A look is for the commands of this computer, at the socket pacer.sock\n";
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 const ONLY_THE_APP: &str = "That is for the app on this computer, at the socket pacer.sock\n";
 
@@ -53,7 +55,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, STORE, TOKEN, CARRIED]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN, CARRIED, LOOK]);
     all
 }
 
@@ -254,6 +256,9 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
                     false => changes(line, hub, query, &may_stay),
                 };
             }
+            // Of this computer's own commands: it tells whose each session is.
+            Ok(guest) if path == LOOK && guest != Guest::Owner => Reply::text(403, ONLY_SOCKET),
+            Ok(_) if path == LOOK => return looks::answer(line, hub, query),
             Ok(guest) if long::PATHS.contains(&path) => {
                 return long::answer(line, hub, guest, path, query);
             }

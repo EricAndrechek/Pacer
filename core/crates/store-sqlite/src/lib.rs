@@ -71,6 +71,15 @@ const ANOTHER_STORE: StoreError = StoreError::Failed {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsMark(i64, i64, Option<i64>);
 
+/// As one word, for who tells another program what it saw.
+impl std::fmt::Display for LimitsMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(readings, records, later) = self;
+        write!(f, "{readings}.{records}")?;
+        later.map_or(Ok(()), |later| write!(f, ".{later}"))
+    }
+}
+
 pub struct SqliteStore {
     folder: PathBuf,
     id: WriterId,

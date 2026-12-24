@@ -617,3 +617,9 @@ fn verdicts_of_the_mac_app_0_9_22_are_read() {
     assert_eq!(status("sonnet").0, Some(0));
     assert_eq!(status("haiku").0, Some(3));
 }
+
+/// All of the above beside a daemon, both ways: it answers each look, or the store is read.
+#[test]
+fn everything_here_comes_out_the_same_beside_a_daemon() {
+    common::limits::beside_a_daemon(&[]);
+}

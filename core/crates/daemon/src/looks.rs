@@ -1,0 +1,209 @@
+//! Looks: all that a command of this computer needs to judge the limits, in one answer
+//! (`/v1/look`, `core/docs/api.md`). Every session has such a command waiting, and each of
+//! them read the store itself for every look: megabytes of it open in each, all at once
+//! whenever a limit was read.
+//!
+//! One that says what it saw last (`since`) and how long it has (`for`) is answered when
+//! there is news of the limits, or when its time is up. Until then nothing holds its
+//! connection but a list: one thread has all of them, and no thread waits for each.
+
+use std::io;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use pacer_domain::UtcMs;
+use pacer_ports::StoreResult;
+
+use crate::answers::Answers;
+use crate::http::{self, Line};
+use crate::hub::{Hub, Times};
+use crate::routes::{JSON, Reply, pairs};
+
+/// Who answers a look: the program that chose the store and what tells of the limits.
+pub trait Looks: Send + Sync {
+    /// What moves whenever something is stored that the limits or the logins are read from.
+    /// `None` when nobody can tell now.
+    fn mark(&self, now: UtcMs) -> Option<String>;
+
+    /// The answer to a look that was asked with `asked`, as JSON.
+    fn answer(&self, answers: &Answers<'_>, asked: &[(String, String)]) -> StoreResult<String>;
+}
+
+/// The moment that who asks means, in milliseconds: its own clock's, which is this
+/// computer's. Taken when it is as near to the time here as two readings of one clock are.
+const NOW: &str = "now";
+/// The mark that who asks saw last, and for how many milliseconds it waits for another.
+const SINCE: &str = "since";
+const FOR: &str = "for";
+
+/// As far apart as the moment that somebody asks about and the time here can be.
+const NEAR_MS: i64 = 2_000;
+
+/// So many wait at once at the most. One more is answered at once, as if its time were up.
+const MOST_WAITING: usize = 512;
+
+/// The longest that one waits, whatever it asks for: it comes again.
+const LONGEST_MS: i64 = 5 * 60 * 1000;
+
+/// How often the one thread looks whether somebody else stored something, and whether a clock
+/// that stood still, as while the computer slept, is past the time of some of them.
+const GLANCE: Duration = Duration::from_secs(2);
+
+/// For an answer to be taken. It is a few thousand bytes, which the system takes at once
+/// unless whoever asked has stopped.
+const TO_WRITE: Duration = Duration::from_secs(1);
+
+/// Those that wait for news, and whether their thread runs.
+#[derive(Default)]
+pub(crate) struct Room(Mutex<Waiting>);
+
+#[derive(Default)]
+struct Waiting {
+    all: Vec<One>,
+    is_kept: bool,
+}
+
+struct One {
+    line: Box<dyn Line>,
+    asked: Vec<(String, String)>,
+    /// The mark that it saw.
+    since: String,
+    until: UtcMs,
+}
+
+impl Room {
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn given<'a>(asked: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let found = asked.iter().rev().find(|(known, _)| known == name);
+    found.map(|(_, value)| value.as_str())
+}
+
+/// Answers `/v1/look`, now or once there is news.
+pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<()> {
+    let Some(looks) = hub.looks() else {
+        return http::write(line, &Reply::text(404, "Not Found\n"));
+    };
+    let asked = pairs(query);
+    let time = given(&asked, FOR).and_then(|time| time.parse::<i64>().ok());
+    let wait = given(&asked, SINCE).zip(time.filter(|time| *time > 0));
+    if let Some((since, time)) = wait {
+        let now = hub.clock().now();
+        // Looked at before it is kept, so that what comes from now on is news to it.
+        let is_same = hub.in_its_turn(|| looks.mark(now)).as_deref() == Some(since);
+        if let Some(kept) = is_same.then(|| line.keep()).flatten() {
+            let one = One {
+                line: kept,
+                since: since.to_owned(),
+                until: UtcMs(now.0.saturating_add(time.min(LONGEST_MS))),
+                asked,
+            };
+            return match keep(hub, one) {
+                Ok(()) => Ok(()),
+                Err(one) => http::write(line, &hub.look(looks, &one.asked, false)),
+            };
+        }
+        return http::write(line, &hub.look(looks, &asked, false));
+    }
+    http::write(line, &hub.look(looks, &asked, true))
+}
+
+/// Has `one` wait, unless too many do or nothing can keep them.
+fn keep(hub: &Hub, one: One) -> Result<(), One> {
+    let mut waiting = hub.room().waiting();
+    if waiting.all.len() >= MOST_WAITING || hub.bell.is_stopping() {
+        return Err(one);
+    }
+    if !waiting.is_kept {
+        let Some(hub) = hub.shared() else {
+            return Err(one);
+        };
+        let thread = thread::Builder::new().name("looks".to_owned());
+        if thread.spawn(move || keep_room(&hub)).is_err() {
+            return Err(one);
+        }
+        waiting.is_kept = true;
+    }
+    waiting.all.push(one);
+    drop(waiting);
+    // Its time may be the first that is up.
+    hub.wake_room();
+    Ok(())
+}
+
+/// Answers those whose time is up or who have not seen what there is now, until nobody waits.
+fn keep_room(hub: &Hub) {
+    loop {
+        // Before looking: what comes while it looks wakes it at once.
+        let woken = hub.times();
+        let now = hub.clock().now();
+        let is_over = hub.bell.is_stopping();
+        let mark = hub
+            .looks()
+            .and_then(|looks| hub.in_its_turn(|| looks.mark(now)));
+        let (due, next) = {
+            let mut waiting = hub.room().waiting();
+            let is_due = |one: &One| {
+                is_over || one.until <= now || mark.as_deref() != Some(one.since.as_str())
+            };
+            let (due, stay): (Vec<_>, Vec<_>) = waiting.all.drain(..).partition(is_due);
+            waiting.all = stay;
+            let next = waiting.all.iter().map(|one| one.until).min();
+            // Under the lock: whoever comes now starts another thread.
+            if waiting.all.is_empty() && due.is_empty() {
+                waiting.is_kept = false;
+                return;
+            }
+            (due, next)
+        };
+        for mut one in due {
+            // At the end nobody gets an answer: they see that the connection is closed, and
+            // look for themselves. Who went away meanwhile needs none.
+            let looks = hub.looks().filter(|_| !is_over);
+            let Some(looks) = looks else { continue };
+            let reply = hub.look(looks, &one.asked, false);
+            let _ = one.line.patience(TO_WRITE);
+            let _ = http::write(one.line.as_mut(), &reply);
+        }
+        if is_over {
+            continue;
+        }
+        let left = next.map_or(GLANCE, |next| {
+            let left = next.0.saturating_sub(hub.clock().now().0).max(0);
+            Duration::from_millis(left.unsigned_abs()).min(GLANCE)
+        });
+        let is_same = |times: Times| times.news == woken.news && times.looks == woken.looks;
+        hub.wait_while(left, is_same);
+    }
+}
+
+impl Hub {
+    /// One look, as [`Looks::answer`] says it. About the moment that was asked about
+    /// (`its_time`), or about now for one that waited since.
+    pub(crate) fn look(
+        &self,
+        looks: &dyn Looks,
+        asked: &[(String, String)],
+        its_time: bool,
+    ) -> Reply {
+        let here = self.clock().now();
+        let theirs = given(asked, NOW).filter(|_| its_time);
+        let theirs = theirs.and_then(|now| now.parse::<i64>().ok());
+        let theirs = theirs.filter(|now| (now - here.0).abs() <= NEAR_MS);
+        let now = theirs.map_or(here, UtcMs);
+        match self.in_turn_at(now, |answers| looks.answer(answers, asked)) {
+            Ok(body) => Reply {
+                status: 200,
+                kind: JSON,
+                headers: &[],
+                body,
+            },
+            // Who asked reads the store itself then, and says what is wrong with it.
+            Err(error) => self.not_answered(&error),
+        }
+    }
+}

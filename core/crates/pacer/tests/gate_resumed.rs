@@ -231,3 +231,9 @@ fn a_wait_goes_on_once_the_login_is_known() {
     let (exit, out) = said(wait);
     assert_eq!(exit, Some(0), "{out}");
 }
+
+/// All of the above beside a daemon, both ways: it answers each look, or the store is read.
+#[test]
+fn everything_here_comes_out_the_same_beside_a_daemon() {
+    common::limits::beside_a_daemon(&[]);
+}

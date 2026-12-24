@@ -19,12 +19,22 @@ pub trait Line: Read + Write + Send {
 
     /// Whoever is there may be there, and keeps the place (`hall.rs`).
     fn settle(&mut self) {}
+
+    /// The same connection once more, to be answered on later by another thread: it stays
+    /// open when this one is dropped. `None` where it can only be answered now.
+    fn keep(&mut self) -> Option<Box<dyn Line>> {
+        None
+    }
 }
 
 impl Line for std::net::TcpStream {
     fn patience(&self, time: Duration) -> io::Result<()> {
         self.set_read_timeout(Some(time))?;
         self.set_write_timeout(Some(time))
+    }
+
+    fn keep(&mut self) -> Option<Box<dyn Line>> {
+        Some(Box::new(self.try_clone().ok()?))
     }
 }
 
@@ -33,6 +43,10 @@ impl Line for std::os::unix::net::UnixStream {
     fn patience(&self, time: Duration) -> io::Result<()> {
         self.set_read_timeout(Some(time))?;
         self.set_write_timeout(Some(time))
+    }
+
+    fn keep(&mut self) -> Option<Box<dyn Line>> {
+        Some(Box::new(self.try_clone().ok()?))
     }
 }
 

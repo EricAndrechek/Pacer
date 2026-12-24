@@ -13,11 +13,11 @@ use pacer_domain::{
     WriterId,
 };
 use pacer_engine::{Rules, price_list};
-use pacer_ports::{Batch, Rederive, Store, WriterRole};
+use pacer_ports::{Batch, Rederive, Store, StoreError, WriterRole};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Map, Value, json};
 
-use super::common::Home;
+use super::common::{Daemon, Home};
 use super::compare::differences;
 use super::{list, object, texts};
 
@@ -25,6 +25,9 @@ use super::{list, object, texts};
 const START: i64 = 1_768_381_200_000;
 
 pub struct World {
+    /// Answers each look of the commands, where the case is run beside one. Before the home,
+    /// which it is ended before.
+    daemon: Option<Daemon>,
     home: Home,
     store: SqliteStore,
     rules: Rules,
@@ -43,12 +46,38 @@ fn at(seconds: f64) -> UtcMs {
 
 impl World {
     pub fn new(case: &Value) -> Self {
+        Self::with(case, false)
+    }
+
+    /// The same beside a daemon that goes by the same clock, and answers what the commands
+    /// would read from the store.
+    pub fn beside_a_daemon(case: &Value) -> Self {
+        Self::with(case, true)
+    }
+
+    /// How often the daemon was asked for a look.
+    pub fn looks(&self) -> u64 {
+        let daemon = self.daemon.as_ref().unwrap();
+        daemon.json("/")["requests"]["socket"]["/v1/look"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    fn with(case: &Value, beside_a_daemon: bool) -> Self {
         let home = Home::new();
         fs::create_dir_all(home.path(".claude/pace")).unwrap();
         // A store that was used before. What is written into a new one, about the machine,
         // would be news to the first wait, which then looks again sooner.
         home.run("json");
+        let daemon = beside_a_daemon.then(|| {
+            let clock = home.path("clock");
+            fs::write(&clock, START.to_string()).unwrap();
+            let mut command = home.command("daemon");
+            command.env("PACER_TEST_DAEMON_CLOCK", &clock);
+            Daemon::started(command, &home)
+        });
         let mut world = Self {
+            daemon,
             store: SqliteStore::open(&home.data()).unwrap(),
             home,
             rules: Rules::new(&price_list(None).0),
@@ -67,8 +96,15 @@ impl World {
         world
     }
 
-    pub fn run(mut self, case: &Value) -> Vec<String> {
+    pub fn run(self, case: &Value) -> Vec<String> {
+        self.run_and_tell(case).0
+    }
+
+    /// What is different from the record, and all that came of each step, and how often a
+    /// daemon was asked for a look.
+    pub fn run_and_tell(mut self, case: &Value) -> (Vec<String>, Vec<Map<String, Value>>, u64) {
         let mut wrong = vec![];
+        let mut all = vec![];
         let steps = list(&case["steps"]);
         for (nth, step) in steps.iter().enumerate() {
             let mut env = object(&case["env"]);
@@ -82,8 +118,10 @@ impl World {
             let found = differences(step, &object(&step["expect"]), &came).into_iter();
             wrong
                 .extend(found.map(|found| format!("{name}, step {nth} {}, {found}", step["args"])));
+            all.push(came);
         }
-        wrong
+        let looks = self.daemon.as_ref().map_or(0, |_| self.looks());
+        (wrong, all, looks)
     }
 
     fn take(&mut self, step: &Value, env: &Value, is_last: bool) -> Map<String, Value> {
@@ -336,7 +374,13 @@ impl World {
             facts,
             ..Batch::default()
         };
-        let mut ledger = self.store.writer(WriterRole::Command).unwrap();
+        let mut ledger = loop {
+            match self.store.writer(WriterRole::Command) {
+                // A daemon is writing, for a moment.
+                Err(StoreError::Busy(_)) => std::thread::sleep(Duration::from_millis(2)),
+                ledger => break ledger.unwrap(),
+            }
+        };
         while ledger.rederive(&self.rules, 1000).unwrap() != Rederive::Done {}
         ledger.apply(batch, &self.rules).unwrap();
     }

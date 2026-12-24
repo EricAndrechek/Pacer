@@ -17,6 +17,10 @@ pub const SOCKET: &str = "pacer.sock";
 /// moment for more to come.
 pub const FRESH: &str = "fresh";
 
+/// Where a command of this computer asks all that one look at the limits needs, in one
+/// question (`core/docs/api.md`). At the socket only.
+pub const LOOK: &str = "/v1/look";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct About {

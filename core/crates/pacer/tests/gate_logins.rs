@@ -185,3 +185,9 @@ fn a_reset_is_shown_at_its_own_minute() {
     assert_eq!(exit, Some(10), "{out}");
     assert!(out.contains("(Wed 5:00 PM)"), "{out}");
 }
+
+/// All of the above beside a daemon, both ways: it answers each look, or the store is read.
+#[test]
+fn everything_here_comes_out_the_same_beside_a_daemon() {
+    common::limits::beside_a_daemon(&[]);
+}

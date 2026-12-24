@@ -187,7 +187,7 @@ impl Gate<'_> {
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
         let known = &mut *self.known;
         known.let_go();
-        self.io.rest(seconds, or_at, &mut || known.has_news());
+        self.io.rest(seconds, or_at, known);
     }
 
     fn give_up(&mut self, last: Option<&Sight>, trouble: &Trouble) -> Exit {
