@@ -88,12 +88,15 @@ struct WidgetReloadTests {
         #expect(sent == ["a", "slow", "a"])
     }
 
-    @Test func nothingIsAskedForUntilMacOSHasSaidWhatIsPlaced() {
+    /// Until macOS has said which kinds are placed, every kind is asked for, as before: an ask that
+    /// fails must not leave a placed widget without its reloads. Once it has said none, nothing is.
+    @Test func everyKindIsAskedForUntilMacOSHasSaidWhatIsPlaced() {
         var sent: [String] = []
         let reloads = WidgetReloads { sent.append($0) }
-        reloads.request(WidgetKinds.paceGauges)
-        #expect(sent.isEmpty)
         #expect(reloads.shouldAsk(at: now))
+        for kind in WidgetKinds.all { reloads.request(kind) }
+        #expect(Set(sent) == Set(WidgetKinds.all))
+        sent.removeAll()
         reloads.setPlaced([], at: now)
         for kind in WidgetKinds.all { reloads.request(kind) }
         #expect(sent.isEmpty)

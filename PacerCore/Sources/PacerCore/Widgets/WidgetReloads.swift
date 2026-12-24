@@ -6,8 +6,9 @@ import Foundation
 /// Only for kinds that are placed. macOS grants a few dozen reloads an hour, all of them to kinds
 /// somebody put on a screen, so a request for any other is an IPC and nothing more (it was 420 or
 /// more an hour for six kinds, one of them placed). Which kinds are placed is asked of macOS by the
-/// caller (`WidgetCenter.getCurrentConfigurations`) and told here with `setPlaced`; until it is
-/// known, nothing is passed on. A kind placed later draws itself once when macOS puts it up, and the
+/// caller (`WidgetCenter.getCurrentConfigurations`) and told here with `setPlaced`. Until macOS has
+/// answered, every kind is passed on, as before: an ask that fails must never leave a placed widget
+/// without its reloads. A kind placed later draws itself once when macOS puts it up, and the
 /// next ask finds it.
 @MainActor
 public final class WidgetReloads {
@@ -15,7 +16,7 @@ public final class WidgetReloads {
     private let send: (String) -> Void
     private var sent: [String: ContinuousClock.Instant] = [:]
     private var waiting: [String: Task<Void, Never>] = [:]
-    /// nil until macOS has been asked once.
+    /// nil until macOS has answered once; while nil, every kind is passed on.
     public private(set) var placed: Set<String>?
     private var askedAt: Date?
 
@@ -52,8 +53,11 @@ public final class WidgetReloads {
         }
     }
 
+    /// Placed, or not known: a kind is dropped only once macOS has said it is not on a screen.
+    private func isPlaced(_ kind: String) -> Bool { placed?.contains(kind) ?? true }
+
     public func request(_ kind: String) {
-        guard placed?.contains(kind) == true else { return }
+        guard isPlaced(kind) else { return }
         guard waiting[kind] == nil else { return }
         let left = sent[kind].map { interval(kind) - $0.duration(to: .now) } ?? .zero
         guard left > .zero else { return pass(kind) }
@@ -61,7 +65,7 @@ public final class WidgetReloads {
             try? await Task.sleep(for: left)
             guard !Task.isCancelled, let self else { return }
             waiting[kind] = nil
-            if placed?.contains(kind) == true { pass(kind) }
+            if isPlaced(kind) { pass(kind) }
         }
     }
 

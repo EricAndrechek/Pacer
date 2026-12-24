@@ -29,6 +29,8 @@ final class WidgetRefreshCoordinator {
     private var shown: WidgetContents?
     /// When each reload in the last hour was sent, for the hourly summary.
     private var recentRequests: [Date] = []
+    /// Whether a failed ask of which kinds are placed was logged this run.
+    private var askFailureLogged = false
 
     /// Until the app ends.
     func start() {
@@ -91,7 +93,7 @@ final class WidgetRefreshCoordinator {
     }
 
     /// Asks macOS which kinds are placed, when `WidgetReloads` says it is time. A failed ask keeps
-    /// what was known (nothing, at first, so nothing is requested).
+    /// what was known: at first nothing is, and then every kind is requested, as before.
     private func refreshPlaced(widgetsChanged: Bool) async {
         guard reloads.shouldAsk(at: Date(), widgetsChanged: widgetsChanged) else { return }
         let kinds: [String]? = await withCheckedContinuation { continuation in
@@ -100,7 +102,14 @@ final class WidgetRefreshCoordinator {
                 continuation.resume(returning: (try? result.get())?.map(\.kind))
             }
         }
-        guard let kinds else { return }
+        guard let kinds else {
+            // Once a run, so that a macOS that will not say is seen in the log without filling it.
+            if !askFailureLogged {
+                askFailureLogged = true
+                Log.write("Widgets", "macOS did not say which widgets are placed; reloads go to every kind")
+            }
+            return
+        }
         reloads.setPlaced(kinds, at: Date())
     }
 
