@@ -267,6 +267,33 @@ fn three_readings_well_under_it_stand_it_down_for_a_day_of_hours() {
     assert_ne!(meters.estimate(&0, UtcMs(after + 1)), Err(Down::Runaway));
 }
 
+/// Three readings in a row: one with no estimate to be judged by between two that are under
+/// it breaks the row.
+#[test]
+fn a_reading_with_no_estimate_breaks_a_row_of_runaway_readings() {
+    let mut meters = one(None);
+    let level = steady(&mut meters, 0, 0, 30, 0.0).floor();
+    let from = 30 * HOUR_MS;
+    meters.spend(&0, UtcMs(from), "claude-opus", &opus(1.0));
+    let high = Live {
+        whole: level + 3.0,
+        ..meters.estimate(&0, UtcMs(from + MIN)).unwrap()
+    };
+    assert!(high.is_estimate);
+    let meter = &mut meters.meters.get_mut(&0).unwrap().meter;
+    let mut read = |minute: i64, shown: Option<&Live>| {
+        meter.read(&reading(from + minute * MIN, level, RESETS), None, shown);
+        (meter.runaway, meter.held_until.is_some())
+    };
+    read(2, Some(&high));
+    read(4, Some(&high));
+    assert_eq!(read(6, None), (0, false));
+    assert_eq!(read(8, Some(&high)), (1, false));
+    // Three in a row do stand it down.
+    read(10, Some(&high));
+    assert_eq!(read(12, Some(&high)), (0, true));
+}
+
 #[test]
 fn a_new_login_borrows_the_rates_of_the_same_limit_on_the_same_plan() {
     let mut meters = Meters::default();

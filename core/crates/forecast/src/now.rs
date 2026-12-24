@@ -622,14 +622,15 @@ impl Meter {
         self.advance(reading.at);
         let length = self.length_ms;
         let percent = reading.percent;
-        // Runaway: readings well under what was shown.
-        if let Some(shown) = shown {
-            let is_under = shown.is_estimate && whole(percent) <= shown.whole - RUNAWAY_POINTS;
-            self.runaway = if is_under { self.runaway + 1 } else { 0 };
-            if self.runaway >= RUNAWAY_READINGS {
-                self.held_until = Some(self.fitted + RUNAWAY_HOURS);
-                self.runaway = 0;
-            }
+        // Runaway: readings well under what was shown, in a row. One with no estimate to be
+        // judged by breaks the row, as one that is not under it does.
+        let is_under = shown.is_some_and(|shown| {
+            shown.is_estimate && whole(percent) <= shown.whole - RUNAWAY_POINTS
+        });
+        self.runaway = if is_under { self.runaway + 1 } else { 0 };
+        if self.runaway >= RUNAWAY_READINGS {
+            self.held_until = Some(self.fitted + RUNAWAY_HOURS);
+            self.runaway = 0;
         }
         // The pair it makes with the newest reading, whoever said that.
         let pair = self.last.as_ref().and_then(|last| {
