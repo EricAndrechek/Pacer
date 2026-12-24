@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pacer_api::{Reading, source_name};
@@ -75,7 +76,6 @@ pub struct Follow<'a> {
 pub fn follow(with: &Follow, hub: &Arc<Hub>) {
     let mut following = Following::new(with, hub);
     let bell = &hub.bell;
-    let mut earliest = UtcMs(i64::MIN);
     loop {
         following.do_what_is_wanted();
         following.look();
@@ -93,10 +93,9 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
             continue;
         }
         if bell.waiting_since().is_some() {
-            let apart = earliest.0.saturating_sub(following.now().0);
+            let apart = following.earliest.0.saturating_sub(following.now().0);
             bell.gather(duration(apart.clamp(GATHER, APART)));
             following.take_changes();
-            earliest = UtcMs(following.now().0 + APART);
         } else if following.folders_left > 0 {
             following.look_at_folders();
         }
@@ -115,6 +114,8 @@ struct Following<'a> {
     trouble: bool,
     /// Nobody has looked at these yet. Commands come in between.
     folders_left: usize,
+    /// When changes may be taken in again ([`APART`]).
+    earliest: UtcMs,
 }
 
 struct Source {
@@ -165,6 +166,7 @@ impl<'a> Following<'a> {
             missed: Gathered::default(),
             trouble: false,
             folders_left: 0,
+            earliest: UtcMs(i64::MIN),
         }
     }
 
@@ -186,7 +188,8 @@ impl<'a> Following<'a> {
         }
     }
 
-    /// Looks at everything of the sources for which it is time.
+    /// Looks at everything of the sources for which it is time. A long history goes on later
+    /// from where it was when something that may not wait is heard: that is taken in first.
     fn look(&mut self) {
         for nth in 0..self.sources.len() {
             let began = self.now();
@@ -202,7 +205,10 @@ impl<'a> Following<'a> {
             }
             let hub = self.hub;
             let writing = hub.writes();
-            let fresh = self.take_in(&self.sources[nth].alone, None);
+            let alone = &self.sources[nth].alone;
+            // What is the only copy is never much, and goes in with the rest.
+            let may_yield = !alone[0].sources[0].is_only_copy();
+            let fresh = self.take_in(alone, None, may_yield);
             let is_complete = fresh.state == State::CaughtUp && is_whole(&fresh);
             let took = self.now().0 - began.0;
             let now = self.now();
@@ -216,6 +222,9 @@ impl<'a> Following<'a> {
             source.due = UtcMs(now.0 + source.next_look(&fresh.state, took));
             self.tell(&fresh);
             drop(writing);
+            if fresh.state == State::Stopped && !self.hub.bell.is_pausing() {
+                return;
+            }
         }
         if self.sources.iter().all(|source| source.was_read) {
             self.hub.has_read_all();
@@ -225,6 +234,7 @@ impl<'a> Following<'a> {
     fn take_changes(&mut self) {
         let heard = self.hub.bell.take();
         let now = self.now();
+        self.earliest = UtcMs(now.0 + APART);
         for (nth, why) in heard.lost {
             let source = &mut self.sources[nth];
             source.watched = None;
@@ -250,11 +260,12 @@ impl<'a> Following<'a> {
         let changed: Vec<_> = heard.changed.into_iter().collect();
         let hub = self.hub;
         let _writing = hub.writes();
-        let fresh = self.take_in(self.with.agents, Some(&changed));
+        let fresh = self.take_in(self.with.agents, Some(&changed), false);
         match fresh.state {
             // It may have looked before this changed, or not have come to it.
             State::OtherCommand | State::Daemon | State::Stopped => {
-                self.hub.bell.ring(0, Ok(&changed));
+                // Of any source: some may be the only copy.
+                self.hub.bell.ring(0, true, Ok(&changed));
                 self.hub.bell.again();
             }
             State::NotStored(_) => {
@@ -276,15 +287,24 @@ impl<'a> Following<'a> {
     fn look_at_folders(&mut self) {
         let hub = self.hub;
         let _writing = hub.writes();
-        let fresh = self.take_in(self.with.agents, Some(&[]));
+        let fresh = self.take_in(self.with.agents, Some(&[]), false);
         if matches!(fresh.state, State::NotStored(_)) {
             self.folders_left = 0; // until something else is stored again
         }
         self.tell(&fresh);
     }
 
-    fn take_in(&self, agents: &[Provider], changed: Option<&[PathBuf]>) -> Freshness {
+    /// `may_yield`: it stops between two batches for what may not wait, once changes may be
+    /// taken in again. Read is still stored, and the rest comes after.
+    fn take_in(
+        &self,
+        agents: &[Provider],
+        changed: Option<&[PathBuf]>,
+        may_yield: bool,
+    ) -> Freshness {
         (self.with.before)();
+        let bell = &self.hub.bell;
+        let yielding = AtomicBool::new(false);
         let pushed = Batch {
             facts: self.pushed.clone(),
             gaps: self.missed.to_store(),
@@ -300,9 +320,16 @@ impl<'a> Following<'a> {
             pushed: if is_any { &[pushed] } else { &[] },
             patience: PATIENCE,
             looking: LOOKING,
-            stopping: self.hub.bell.pausing(),
+            stopping: match may_yield {
+                true => &yielding,
+                false => bell.pausing(),
+            },
         };
         let fresh = self.with.engine.catch_up(&work, &mut |progress| {
+            let is_due = || self.now() >= self.earliest && bell.may_not_wait();
+            if may_yield && (bell.is_pausing() || is_due()) {
+                yielding.store(true, Ordering::Relaxed);
+            }
             if let Progress::Reading {
                 files: Some(Portion { files, of }),
                 ..
@@ -355,8 +382,10 @@ impl<'a> Following<'a> {
         // What was watched until now first lets go: there may be few to be had.
         source.watched = None;
         let bell = self.hub.bell.clone();
-        let ring =
-            Box::new(move |change: Result<&[PathBuf], PlatformError>| bell.ring(nth, change));
+        let only_copy = source.alone[0].sources[0].is_only_copy();
+        let ring = Box::new(move |change: Result<&[PathBuf], PlatformError>| {
+            bell.ring(nth, only_copy, change);
+        });
         match self.with.watcher.watch(&roots, ring) {
             Ok(guard) => {
                 source.watched = Some((roots, guard));

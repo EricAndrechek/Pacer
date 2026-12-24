@@ -107,3 +107,24 @@ fn what_a_switcher_hears_by_the_right_clock_is_taken() {
     world.clock.set(UtcMs(NOW + 10 * MINUTE));
     assert_eq!(hear(&mut world, 8), 1);
 }
+
+/// What a switcher got an answer with is said of the token, so that nobody reads Pacer's own
+/// silence as the token being unused.
+#[test]
+fn a_token_says_when_a_switcher_last_got_an_answer_with_it() {
+    let mut world = signed_in();
+    world.server.is_of(TOKEN, "acme");
+    world.put(".local/share/claude-swap/sequence.json", ROSTER_TEXT);
+    let at = world.now().0 / 1000 - 120;
+    let row = format!(
+        r#"{{"schemaVersion":2,"accounts":{{"1":{{"organizationUuid":"acme","fetchedAt":{at}.0,
+        "lastAttemptAt":{at}.0,"nextPollAt":{}.0,"lastGood":{{"five_hour":{{"pct":7.0}}}}}}}}}}"#,
+        at + 600
+    );
+    world.put(".local/share/claude-swap/cache/usage.json", &row);
+    world.round();
+    let rows = world.asking.tokens(world.now());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].last, None);
+    assert_eq!(rows[0].switcher_answered, Some(UtcMs(at * 1000)));
+}

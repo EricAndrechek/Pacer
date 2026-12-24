@@ -212,6 +212,10 @@ impl UsageSource for Inbox {
         }
     }
 
+    fn is_only_copy(&self) -> bool {
+        true
+    }
+
     /// No checkpoints: what was read is gone. `changed` is no help either, as there is
     /// never more here than a glance takes in.
     fn catch_up(
