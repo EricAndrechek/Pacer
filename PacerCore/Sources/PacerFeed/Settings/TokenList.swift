@@ -162,6 +162,8 @@ extension TokenList {
         public let lastAnswer: String?
         private let tone: Tone
         public let lastAskedAt: Date?
+        /// When claude-swap last got an answer with it, where that is later than Pacer's own ask.
+        public let switcherAnsweredAt: Date?
         public let next: Next
         public let isRemovable: Bool
         /// Pacer holds a copy.
@@ -200,6 +202,10 @@ extension TokenList {
             default: .quiet
             }
             lastAskedAt = token.lastAskedAt
+            switcherAnsweredAt = token.switcherAnsweredAt.flatMap { at in
+                guard let ours = token.lastAskedAt else { return at }
+                return at > ours ? at : nil
+            }
             // One that is due is due at each look, which would make each a new answer.
             next = token.nextAskAt.map { $0 <= look ? .now : .at($0) } ?? .never
             isRemovable = token.isRemovable
@@ -245,10 +251,22 @@ extension TokenList {
         static let lately: TimeInterval = 15 * 60
 
         /// Answered, not ended, and asked with within `lately` of `now`.
+        /// A token claude-swap got an answer with counts as answering too: Pacer leaves it to that.
         public func isAnswering(at now: Date) -> Bool {
-            guard tone == .good, endsAt.map({ $0 > now }) ?? true, let asked = lastAskedAt else { return false }
-            return now.timeIntervalSince(asked) <= Self.lately
+            guard endsAt.map({ $0 > now }) ?? true else { return false }
+            let ours = tone == .good ? lastAskedAt : nil
+            guard let answered = [ours, switcherAnsweredAt].compactMap({ $0 }).max() else { return false }
+            return now.timeIntervalSince(answered) <= Self.lately
         }
+
+        /// Whether the last answer was claude-swap's, and not Pacer's.
+        public var isUpdatedBySwitcher: Bool { switcherAnsweredAt != nil }
+
+        /// When it last answered: the later of Pacer's ask and claude-swap's.
+        public var updatedAt: Date? { switcherAnsweredAt ?? lastAskedAt }
+
+        /// For the tooltip of UPDATED.
+        public static let switcherName = "claude-swap"
 
         public func expires(at now: Date) -> String {
             guard let endsAt else { return "—" }
@@ -257,7 +275,7 @@ extension TokenList {
 
         /// When Pacer last asked Anthropic with it.
         public func updated(at now: Date) -> String {
-            lastAskedAt.map { PacerReadAge.string($0, now: now) } ?? "never"
+            updatedAt.map { PacerReadAge.string($0, now: now) } ?? "never"
         }
 
         /// As `pacer tokens` says it.

@@ -337,12 +337,18 @@ private struct TokenRow: View {
                 .help(row.endsAt.map(pacerRelativeExact) ?? "")
                 .frame(width: TokenColumn.expires, alignment: .leading)
 
-            Text(row.updated(at: now))
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .help(row.lastAskedAt.map(pacerRelativeExact) ?? "")
-                .frame(width: TokenColumn.updated, alignment: .leading)
+            HStack(spacing: 3) {
+                // Answered to claude-swap, which Pacer leaves it to: its own icon, as in the SOURCE column.
+                if row.isUpdatedBySwitcher {
+                    Image(systemName: "arrow.left.arrow.right").font(.system(size: 9))
+                }
+                Text(row.updated(at: now))
+                    .lineLimit(1)
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .help(row.updatedAt.map { (row.isUpdatedBySwitcher ? "\(TokenList.Row.switcherName): " : "") + pacerRelativeExact($0) } ?? "")
+            .frame(width: TokenColumn.updated, alignment: .leading)
 
             // Always the column's width, so that every row lines up with the header.
             Group {

@@ -139,6 +139,27 @@ struct TokensTests {
         #expect(try title(idle + "," + due) == "CHECKING…")
     }
 
+    @Test("A token that claude-swap got an answer with counts as answering, and says it was claude-swap")
+    func switcherAnswered() throws {
+        let now = Self.look
+        func row(_ fields: String) throws -> TokenList.Row {
+            try #require(TokenList(try Recorded.read(#"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":true,"tokens":[{"fingerprint":"0f9e8d7c6b5a","account":"aaaa","source":"claude-swap","isKept":true,"isRemovable":false,\#(fields)}]}"#), accounts: [])
+                .groups.first?.rows.first)
+        }
+        // Pacer's own ask is old, claude-swap's is not.
+        let swapped = try row(#""lastAnswer":"answered","lastAskedAt":"2026-10-15T19:20:00Z","switcherAnsweredAt":"2026-10-15T19:55:00Z","nextAskAt":"2026-10-15T20:05:00Z""#)
+        #expect(swapped.isAnswering(at: now) && swapped.isUpdatedBySwitcher)
+        #expect(swapped.updated(at: now) == PacerReadAge.string(swapped.switcherAnsweredAt!, now: now))
+        // An older word of claude-swap's is not shown, and Pacer's own stands.
+        let ours = try row(#""lastAnswer":"answered","lastAskedAt":"2026-10-15T19:58:00Z","switcherAnsweredAt":"2026-10-15T19:30:00Z","nextAskAt":"2026-10-15T20:05:00Z""#)
+        #expect(ours.isAnswering(at: now) && !ours.isUpdatedBySwitcher)
+        // Neither lately: grey.
+        let stale = try row(#""lastAnswer":"answered","lastAskedAt":"2026-10-15T19:20:00Z","switcherAnsweredAt":"2026-10-15T19:30:00Z","nextAskAt":"2026-10-15T20:05:00Z""#)
+        #expect(!stale.isAnswering(at: now))
+        // Nobody asked: an engine that says nothing of claude-swap reads as before.
+        #expect(try row(#""nextAskAt":"2026-10-15T20:05:00Z""#).updated(at: now) == "never")
+    }
+
     @Test("A daemon that asks with none lists none, and nothing can be added")
     func none() throws {
         let held: HeldTokens = try Recorded.read(#"{"generatedAt":"2026-10-15T20:00:00Z","canAdd":false,"tokens":[]}"#)

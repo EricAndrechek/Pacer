@@ -35,6 +35,9 @@ public struct HeldToken: Decodable, Sendable, Equatable, Identifiable {
     /// it is not asked with again: it ended, the server does not accept it, or it is for requests
     /// only.
     public let nextAskAt: Date?
+    /// When claude-swap last got an answer with this same token: Pacer leaves a token to it while it
+    /// is answered, so this can be later than `lastAskedAt`. Nil from an engine that does not say.
+    public let switcherAnsweredAt: Date?
 
     public var id: String { fingerprint }
 }
