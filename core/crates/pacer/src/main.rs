@@ -32,6 +32,7 @@ mod reports;
 mod reports;
 mod safe;
 mod sessions;
+mod settings_file;
 mod setup;
 mod span;
 mod spend_forecast;

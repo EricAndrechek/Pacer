@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use super::{
     AccountName, AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary,
-    DesktopFolders, EARLY_RESET_IS_ON, LimitAlert, ProjectBudget, ProjectColor, SettingValue,
-    Switched,
+    DesktopFolders, EARLY_RESET_IS_ON, LimitAlert, MenuBar, ProjectBudget, ProjectColor,
+    SettingValue, Switched,
 };
 use crate::{
     AccountId, Extras, FactKey, Invalid, ProjectId, ProjectPair, ProviderId, SettingChange,
@@ -51,10 +51,16 @@ pub enum SettingName {
     AccountName(AccountId),
     /// Where Claude Desktop keeps its sessions too, beside the usual place.
     DesktopFolders,
+    /// What a menu bar or a tray shows.
+    MenuBar,
+    /// Whether Pacer tells its makers when it crashes, and how long things take.
+    TelemetryCrashes,
+    /// Whether Pacer tells its makers once a day how it is used.
+    TelemetryUsage,
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 12] = [
+pub const ONE_OF_EACH: [SettingName; 15] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
@@ -67,6 +73,9 @@ pub const ONE_OF_EACH: [SettingName; 12] = [
     SettingName::UpdateAutomatic,
     SettingName::ApiPort,
     SettingName::DesktopFolders,
+    SettingName::MenuBar,
+    SettingName::TelemetryCrashes,
+    SettingName::TelemetryUsage,
 ];
 
 const PAIR: &str = "project.pair";
@@ -96,6 +105,12 @@ const NO_SUCH: Invalid = Invalid {
     field: "the name",
     problem: "is none that a setting has",
 };
+
+/// Every word a name begins with, and how many parts after it say what it is about.
+pub fn words() -> impl Iterator<Item = (&'static str, usize)> {
+    let one_of_each = ONE_OF_EACH.into_iter().map(|one| (one.word(), 0));
+    one_of_each.chain(ABOUT)
+}
 
 impl SettingName {
     /// `about` is what comes after the word, part by part. The last part takes what is left
@@ -182,6 +197,9 @@ impl SettingName {
             Self::UpdateAutomatic => "update.automatic",
             Self::ApiPort => "api.port",
             Self::DesktopFolders => "desktop.folders",
+            Self::MenuBar => "menubar",
+            Self::TelemetryCrashes => "telemetry.crashes",
+            Self::TelemetryUsage => "telemetry.usage",
         }
     }
 
@@ -217,7 +235,10 @@ impl SettingName {
             | Self::OnlineKeychain
             | Self::UpdateAutomatic
             | Self::ApiPort
-            | Self::DesktopFolders => vec![],
+            | Self::DesktopFolders
+            | Self::MenuBar
+            | Self::TelemetryCrashes
+            | Self::TelemetryUsage => vec![],
         }
     }
 
@@ -244,7 +265,11 @@ impl SettingName {
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
             | Self::AlertEstimates
-            | Self::AccountName(_) => false,
+            | Self::AccountName(_)
+            // What a person chose, which is theirs on every computer they have.
+            | Self::MenuBar
+            | Self::TelemetryCrashes
+            | Self::TelemetryUsage => false,
             Self::CollectionFolders(_)
             | Self::AlertsOn
             | Self::AlertsMutedUntil { .. }
@@ -296,10 +321,13 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
-            | Self::UpdateAutomatic => settled::<bool>(value),
+            | Self::UpdateAutomatic
+            | Self::TelemetryCrashes
+            | Self::TelemetryUsage => settled::<bool>(value),
             Self::ApiPort => settled::<ApiPort>(value),
             Self::AccountName(_) => settled::<AccountName>(value),
             Self::DesktopFolders => settled::<DesktopFolders>(value),
+            Self::MenuBar => settled::<MenuBar>(value),
         }
     }
 
@@ -313,7 +341,10 @@ impl SettingName {
             Self::AlertEarlyReset => Some(Switched::to(EARLY_RESET_IS_ON).value()),
             Self::AlertDaySummary => Some(DaySummary::default().value()),
             Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),
-            Self::OnlineLimits | Self::OnlinePrices => Some(true.into()),
+            Self::OnlineLimits
+            | Self::OnlinePrices
+            | Self::TelemetryCrashes
+            | Self::TelemetryUsage => Some(true.into()),
             Self::ApiPort => Some(ApiPort::default().value()),
             Self::DesktopFolders => Some(DesktopFolders::default().value()),
             // Depends on who put the program here.
@@ -325,7 +356,9 @@ impl SettingName {
             | Self::CollectionFolders(_)
             | Self::AlertRule(_)
             | Self::AlertsMutedUntil { .. }
-            | Self::AccountName(_) => None,
+            | Self::AccountName(_)
+            // Each client has its own: a menu bar is not a tray.
+            | Self::MenuBar => None,
         }
     }
 
@@ -339,6 +372,8 @@ impl SettingName {
                 | Self::OnlinePrices
                 | Self::OnlineKeychain
                 | Self::UpdateAutomatic
+                | Self::TelemetryCrashes
+                | Self::TelemetryUsage
         );
         match said.map(|said| self.settle(said)) {
             Some(Ok(value)) => Some(value),

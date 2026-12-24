@@ -93,6 +93,8 @@ impl Home {
             .env_clear()
             .env("HOME", &self.0)
             .env("PACER_DATA_DIR", self.data())
+            // Never the settings file of whoever runs the tests.
+            .env("PACER_CONFIG_DIR", self.data())
             .env("TZ", "UTC")
             // Nobody is there: no test reaches a server, whatever login it has made up.
             .env("ALL_PROXY", NOWHERE)

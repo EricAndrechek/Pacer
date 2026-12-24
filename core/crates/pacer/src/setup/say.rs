@@ -524,6 +524,14 @@ pub fn done(here: &Here, plan: &Plan, done: &apply::Done) -> String {
             format!("To have it: sudo loginctl enable-linger {}", user_name()),
         ]);
     }
+    if let Some(why) = &done.telemetry {
+        // A warning: the copy beside the store holds the no here.
+        text.part([
+            "Pacer tells its makers nothing from here, but that could not be stored in its"
+                .to_owned(),
+            format!("settings yet. `pacer setup` tries again. {why}"),
+        ]);
+    }
     if done.at_login {
         text.part([
             format!(

@@ -25,7 +25,24 @@ impl Engine<'_> {
         patience: Duration,
         stopping: &AtomicBool,
     ) -> StoreResult<News> {
-        let value = value.map(|value| name.settle(value)).transpose()?;
+        let one = [(name.clone(), value.cloned())];
+        self.change_all(&one, writer, patience, stopping)
+    }
+
+    /// The same of several, all of them or none: what somebody changed in the settings file
+    /// at once is one change.
+    pub fn change_all(
+        &self,
+        changes: &[(SettingName, Option<Value>)],
+        writer: WriterRole,
+        patience: Duration,
+        stopping: &AtomicBool,
+    ) -> StoreResult<News> {
+        let settled = changes.iter().map(|(name, value)| {
+            let value = value.as_ref().map(|value| name.settle(value)).transpose()?;
+            Ok((name, value))
+        });
+        let settled = settled.collect::<StoreResult<Vec<_>>>()?;
         let mut ledger = self.take_ledger(writer, patience, stopping, &mut |_| {})?;
         let mut news = News {
             from: self.store.revision()?,
@@ -35,14 +52,18 @@ impl Engine<'_> {
             return Err(StoreError::Busy(writer));
         }
         let here = self.store.id();
-        // The latest change counts, and the clock may have been ahead at the last one.
-        let last = self.store.setting(&name.key(), &name.scope(here))?;
-        let before = last.as_ref().and_then(|last| last.value.as_ref());
-        let value = name.going_on(value, before);
-        let after_last = last.map_or(UtcMs(0), |last| UtcMs(last.at.0 + 1));
-        let at = self.clock.now().max(after_last);
+        let now = self.clock.now();
+        let mut settings = vec![];
+        for (name, value) in settled {
+            // The latest change counts, and the clock may have been ahead at the last one.
+            let last = self.store.setting(&name.key(), &name.scope(here))?;
+            let before = last.as_ref().and_then(|last| last.value.as_ref());
+            let value = name.going_on(value, before);
+            let after_last = last.map_or(UtcMs(0), |last| UtcMs(last.at.0 + 1));
+            settings.push(name.change(value, now.max(after_last), here.clone()));
+        }
         let batch = Batch {
-            settings: vec![name.change(value, at, here.clone())],
+            settings,
             only_copy: true,
             ..Batch::default()
         };
@@ -102,6 +123,25 @@ mod tests {
         assert_eq!(now(), Some(both));
         change(&machine, &name, None).unwrap();
         assert_eq!(now(), Some(seed));
+    }
+
+    #[test]
+    fn several_are_one_change_and_one_that_cannot_be_used_stops_all() {
+        let machine = Machine::new();
+        let engine = machine.engine();
+        let all = |changes: &[(SettingName, Option<Value>)]| {
+            engine.change_all(changes, WriterRole::Command, NO_TIME, &NEVER)
+        };
+        let on = (SettingName::AlertReset, Some(json!({ "on": true })));
+        let wrong = (SettingName::AlertsOn, Some(json!("yes")));
+        assert!(matches!(
+            all(&[on.clone(), wrong]),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(machine.store.settings().unwrap().value.is_empty());
+        let news = all(&[on, (SettingName::AlertsOn, Some(json!(true)))]).unwrap();
+        assert!(news.to > news.from);
+        assert_eq!(machine.store.settings().unwrap().value.len(), 2);
     }
 
     #[test]

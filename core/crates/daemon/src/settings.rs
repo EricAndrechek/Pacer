@@ -6,6 +6,7 @@ use serde_json::Value;
 
 use crate::http::{self, Line, Request};
 use crate::hub::Hub;
+use crate::reports;
 use crate::routes::{Refused, Reply, decoded};
 
 /// What may be done at such a path.
@@ -38,16 +39,24 @@ fn done(line: &mut dyn Line, hub: &Hub, request: &mut Request, path: &str) -> Re
     });
     let (name, value) = understood?;
     if request.method != "GET" {
+        // Off at once, also when the store does not take it now: a no is never lost to a store
+        // that is busy or full.
+        if reports::is_switch(&name) && value == Some(Value::Bool(false)) {
+            hub.reports_turning_off(&name);
+        }
         hub.change(name.clone(), value)?;
         match name {
             // Whoever turns it on wants to hear whether it is.
             SettingName::ApiPort => hub.wait_for_port(),
             // There are other folders to read now, or fewer to watch.
             SettingName::DesktopFolders => hub.look_again(),
+            // Whoever turns one is told that it is done once that holds for what is sent.
+            _ if reports::is_switch(&name) => hub.reports_changed(&name),
             _ => {}
         }
     }
-    let setting = hub.ask(|answers| Ok(answers.one_setting(&name)?))?;
+    let mut setting = hub.ask(|answers| Ok(answers.one_setting(&name)?))?;
+    reports::switch_as_done(&mut setting.setting, hub.reports_carried());
     Ok(Reply::json(&setting.with_port(&hub.port())))
 }
 

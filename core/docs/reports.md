@@ -12,10 +12,32 @@ and performance" and "Usage data". `pacer setup` says so before it asks for a ye
 | --- | --- |
 | `pacer telemetry` | what is on, what is in it, where it goes |
 | `pacer telemetry show` | the next message of each kind, as it would be sent |
-| `pacer telemetry off`, `crashes off`, `usage off` | both switches or one, for every shell and the service. What waits for it is deleted before the command ends |
+| `pacer telemetry off`, `crashes off`, `usage off` | both switches or one, for every shell, the service and the app. What waits for it is deleted before the command ends |
 | `PACER_TELEMETRY=off`, `DO_NOT_TRACK=1` | both, whatever the switches say, for what is started with it |
 | a build without addresses | sends nothing, writes nothing down, and says so. That is every build but our releases |
 | `--no-default-features` | has none of the code (`cargo xtask check`) |
+
+**The switches are settings,** `telemetry.crashes` and `telemetry.usage`
+([settings.md](settings.md#telemetrycrashes-and-telemetryusage)), for every computer of the
+person's, so they are in [the settings file](settings.md#the-file) too: a no in somebody's dotfiles
+holds on the next computer from its first start. `pacer telemetry off` and the app's switches
+change them, and so does a line of the file. What is said there is also kept in `switches.json`
+beside the store (below), as it must be readable when the store is not, and before anything else in
+the daemon is: the daemon and every command that changes a setting keep the two the same.
+
+**Where nobody can say which came first, a no wins**
+([settings.md](settings.md#telemetrycrashes-and-telemetryusage)). A switch is turned on only by
+somebody who does that: the app's switch, `pacer telemetry … on`, a `PUT` of `true`, or a `true`
+typed into a settings file that Pacer saw say otherwise. A `true` in a file that Pacer has no
+record of is not taken in; a `false` is, over a yes in the store too. Nor is a `true` that a file
+Pacer wrote had before, put back after a no, as an older copy from dotfiles or a backup would be:
+it stays off, and `pacer config` says how to turn it on. And at the first look of a
+daemon or a command, a no in the copy that the store has not heard is stored: where the store has
+no word of that switch, as with a copy from before the switches were settings, or where the copy
+was written after the store's yes, as by an older Pacer after a downgrade or when the store could
+not take an "off". Later in the same daemon it hears every change of the store, so a no in the copy
+against a yes that did not change is left off until the store says something new of that switch,
+and stored at the next start.
 
 **A variable is true for one process, and the switches for all.** Only the service sends, and
 nobody's shell decides what that has. So `pacer setup` turns both switches off when it sees one of
@@ -32,19 +54,34 @@ other says. So an engine that falls over while the app is closed is heard of, an
 twice. `installed` is `app` there, and every message has the app's version too (`app_version`): the
 number of this program says nothing of which release of the app it came with.
 
-**The app has the switches for both**, in its Settings under Privacy. It brings these here to what
-its own are by `pacerd telemetry crashes off` and the like, at each of its starts and each click, with
-`PACER_ASKED_BY=app`. What is started with that is also not counted among the commands that ran.
+**The app shows the switches for both**, in its Settings under Privacy, and changes the settings,
+as every other door does. What is started with `PACER_ASKED_BY=app` is not counted among the
+commands that ran.
 
-**Until it has done that once, nothing is sent and nothing is noted.** Where nobody has turned a
-switch, both are on everywhere else, and off in an app. macOS may start this program before the app
-has said a word, and somebody may have said no to a Pacer before this one, which only the app knows.
-A crash from before that moment is not told later either. One command after the other is fine too:
-the one that is not said yet stays off.
+**Where nobody turned a switch, it is on,** in the app as everywhere else (decided), and nothing
+that nobody turned is ever written into the settings as if somebody had: it would travel to the
+next computer in the settings file as a "yes" that nobody said.
 
-At a terminal `pacer telemetry` says what is so and where the switches are. `pacer telemetry off`
-changes nothing there and says that, as the app would turn it on again at its next start. `pacer
-setup` leaves them alone for the same reason, whatever `DO_NOT_TRACK` says.
+**But until the app has carried its own switches, nothing is sent and nothing is noted.** Somebody
+may have said no to an older app, which kept its switches itself and only the app knows, and macOS
+may start this program before the app has run once. So the program in an app sends nothing until
+the app's first start of a build that keeps them in the settings has written each switch that was
+turned there into the settings, or found that there was none, and then said so
+(`PUT /v1/reports/carried`, at the socket alone; a file `carried` in `reports/` keeps that). Only
+what somebody turned in the older app is carried: where it has no word, nothing is. A crash from
+before that moment is not told later either. Meanwhile both are off, also one that somebody turned
+on, as a no that only the app knows may be the later word, and `pacer telemetry`, `pacer config`
+and `/v1/settings` say so.
+
+**An "off" holds at once.** The daemon turns the copy beside the store off, and drops what waits
+under it, before it answers the one who turned it, whichever door that was, also while it is busy
+with the settings file, and also when the store cannot take the change then, as when somebody else
+holds it for longer than the daemon waits: it answers 503 then, the copy stays off, and its next
+start stores the no (above). The app keeps its own copy off from the click on, and sends nothing
+that the engine says is on until the engine has heard its "off".
+
+At a terminal `pacer telemetry` says what is so, and `pacer telemetry off` turns them off in the app
+too. `pacer setup` turns them off where it sees `DO_NOT_TRACK`, as on Linux.
 
 ## Who sends
 
@@ -55,10 +92,11 @@ The file stops growing at 96 KB, and for how commands ran at 48 KB, so that a cr
 
 | In `reports/` | |
 | --- | --- |
-| `switches.json` | the two switches. A file, as they must be readable when the store is not |
+| `switches.json` | a copy of the two switches, as they must be readable when the store is not |
 | `state.json` | what waits, what was told today, the numbers for the next day's message, the random id |
 | `noted.jsonl` | lines for the daemon |
 | `sender.lock`, `state.lock` | one sender, and one who changes `state.json` at a time |
+| `carried` | in an app: it has carried its own switches into the settings (empty) |
 
 The id is made by chance for this alone, sent with every message, and unrelated to the store's and
 the computer's. Turning usage data off deletes it, and the next one is another.
