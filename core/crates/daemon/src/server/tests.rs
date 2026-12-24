@@ -50,10 +50,8 @@ fn until(told: &Receiver<Vec<u8>>, topic: &str) -> String {
     all
 }
 
-/// And of usage, once a forecast of today's spend is.
-#[test]
-fn whoever_follows_changes_hears_of_usage_once_a_spend_forecast_is_worked_out() {
-    let hub = Hub::new(Parts {
+fn hub() -> Arc<Hub> {
+    Hub::new(Parts {
         store: Arc::new(MemoryStore::with_id(WriterId::new("w1"))),
         clock: Arc::new(ManualClock::at(UtcMs(1_772_884_800_000))),
         zone: Box::new(|_| Zone::utc()),
@@ -62,7 +60,13 @@ fn whoever_follows_changes_hears_of_usage_once_a_spend_forecast_is_worked_out() 
         token: TokenFile::of("/nowhere".as_ref()),
         switcher: Box::new(Switcher::default),
         say: Box::new(|_| {}),
-    });
+    })
+}
+
+/// And of usage, once a forecast of today's spend is.
+#[test]
+fn whoever_follows_changes_hears_of_usage_once_a_spend_forecast_is_worked_out() {
+    let hub = hub();
     let worked_out: Arc<Mutex<Option<Tell>>> = Arc::default();
     let keep = Arc::clone(&worked_out);
     hub.forecast_spend_with(|told| {
@@ -85,16 +89,7 @@ fn whoever_follows_changes_hears_of_usage_once_a_spend_forecast_is_worked_out() 
 
 #[test]
 fn whoever_follows_changes_hears_of_limits_once_a_forecast_is_worked_out() {
-    let hub = Hub::new(Parts {
-        store: Arc::new(MemoryStore::with_id(WriterId::new("w1"))),
-        clock: Arc::new(ManualClock::at(UtcMs(1_772_884_800_000))),
-        zone: Box::new(|_| Zone::utc()),
-        names: testing::names(),
-        about: About::new("0", "w1".to_owned(), &[]),
-        token: TokenFile::of("/nowhere".as_ref()),
-        switcher: Box::new(Switcher::default),
-        say: Box::new(|_| {}),
-    });
+    let hub = hub();
     let worked_out: Arc<Mutex<Option<Tell>>> = Arc::default();
     let keep = Arc::clone(&worked_out);
     hub.forecast_with(|told| {
@@ -113,4 +108,100 @@ fn whoever_follows_changes_hears_of_limits_once_a_forecast_is_worked_out() {
     assert!(next.contains(r#""topics":["limits"]"#), "{next}");
     hub.stop();
     following.join().unwrap();
+}
+
+/// The owner's socket, in a folder of its own, answered by `hub` until it is dropped.
+#[cfg(unix)]
+struct Socket {
+    folder: std::path::PathBuf,
+    standing: Option<Standing>,
+}
+
+#[cfg(unix)]
+impl Socket {
+    fn new(test: &str, hub: &Arc<Hub>) -> Self {
+        let name = format!("pacer-server-{}-{test}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let door = Door::socket(&folder.join("s")).unwrap();
+        let standing = Some(Server::new(hub).answer_at(door).unwrap());
+        Self { folder, standing }
+    }
+
+    fn connect(&self) -> std::os::unix::net::UnixStream {
+        std::os::unix::net::UnixStream::connect(self.folder.join("s")).unwrap()
+    }
+
+    /// The whole answer to `GET path`.
+    fn get(&self, path: &str) -> String {
+        use std::io::{Read, Write};
+
+        let mut line = self.connect();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        line.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        line.read_to_string(&mut answer).unwrap();
+        answer
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if let Some(standing) = self.standing.take() {
+            standing.close();
+        }
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// Each takes a thread for its seconds, as before, and nobody else waits for one.
+#[cfg(unix)]
+#[test]
+#[allow(clippy::disallowed_methods)] // how long an answer takes
+fn whoever_says_nothing_keeps_nobody_waiting() {
+    use std::io::Write;
+    use std::time::Instant;
+
+    let hub = hub();
+    let socket = Socket::new("silent", &hub);
+    let mut silent: Vec<_> = (0..20).map(|_| socket.connect()).collect();
+    for line in &mut silent {
+        line.write_all(b"GET /").unwrap();
+    }
+    let start = Instant::now();
+    for path in ["/", "/healthz", "/"] {
+        let answer = socket.get(path);
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    }
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "{took:?}");
+    drop(socket);
+    hub.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn requests_are_counted_by_door_and_route() {
+    let hub = hub();
+    let socket = Socket::new("counted", &hub);
+    let count = |route: &str| {
+        let answer = socket.get("/");
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        let about: serde_json::Value = serde_json::from_str(body).unwrap();
+        about["requests"]["socket"][route]
+            .as_u64()
+            .unwrap_or_default()
+    };
+    // Others in this process count as well.
+    let before = (count("/healthz"), count("other"));
+    for path in ["/healthz", "/healthz?x", "/nope", "/v1/nope"] {
+        socket.get(path);
+    }
+    let after = (count("/healthz"), count("other"));
+    assert!(after.0 >= before.0 + 2, "{before:?} {after:?}");
+    assert!(after.1 >= before.1 + 2, "{before:?} {after:?}");
+    drop(socket);
+    hub.stop();
 }

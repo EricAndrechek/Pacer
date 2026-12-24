@@ -151,6 +151,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         import: imported::last(&folder),
     }));
     let _ = answering.set((Arc::clone(&hub), Arc::clone(&only)));
+    pacer_daemon::give_memory_back_with(pacer_platform_native::memory::give_back);
     let door = socket.open()?;
     let opened = Server::new(&hub).answer_at(door);
     opened.map_err(|error| cannot("The API cannot be started", &error))?;
