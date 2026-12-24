@@ -8,10 +8,13 @@ use std::time::Duration;
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
 
-use crate::answers::{self, Accounts, AllLimits, Compared, Daily, Readings, Settings, Usage};
+use crate::answers::{
+    self, Accounts, AllLimits, Compared, Daily, Readings, Sessions, Settings, Usage,
+};
 use crate::clock;
 use crate::engine::{Engine, Next, Trouble};
 use crate::screen::{self, Engine as State, Known};
+use crate::words::Time;
 
 /// What the window is handed.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,6 +103,7 @@ impl<F: FnMut(Told)> Feed<F> {
     fn load(&mut self) -> Result<(), Trouble> {
         self.limits(true)?;
         self.today()?;
+        self.happening()?;
         self.settings()?;
         Ok(())
     }
@@ -150,6 +154,9 @@ impl<F: FnMut(Told)> Feed<F> {
         if usage {
             self.today()?;
         }
+        if usage || has(Changed::Sessions) {
+            self.happening()?;
+        }
         if settings {
             self.settings()?;
         }
@@ -161,6 +168,16 @@ impl<F: FnMut(Told)> Feed<F> {
         let Some(moment) = screen::next_moment(&self.known, from).filter(|at| at.0 <= to.0) else {
             return Ok(false);
         };
+        let hour_ended = self
+            .known
+            .now
+            .as_ref()
+            .and_then(|now| now.ends_at)
+            .is_some_and(|ends| ends.0 == moment.0);
+        if hour_ended {
+            self.happening()?;
+            return Ok(true);
+        }
         let day_ended = self
             .known
             .today
@@ -232,6 +249,31 @@ impl<F: FnMut(Told)> Feed<F> {
         let compared: Option<Compared> = self.get("/v1/usage/compared").ok();
         self.known.today = screen::today(&daily, &usage, compared.as_ref());
         self.seen(usage.revision);
+        Ok(())
+    }
+
+    /// What each account has used all told, and the Now card: the last two hours, the session
+    /// used last and what it cost.
+    fn happening(&mut self) -> Result<(), Trouble> {
+        let totals: Usage = self.get("/v1/usage?by=account")?;
+        self.known.totals = screen::totals(&totals);
+        let zone = clock::System;
+        let time = Time {
+            now: clock::now(),
+            zone: &zone,
+            hour12: false,
+        };
+        let hours: Usage = self.get(&screen::hours_path(&time))?;
+        let sessions: Sessions = self.get("/v1/sessions?within=604800")?;
+        let session_use: Option<Usage> = match sessions.sessions.first() {
+            Some(session) => Some(self.get(&format!(
+                "/v1/usage?session={}",
+                screen::escape(&session.session_id)
+            ))?),
+            None => None,
+        };
+        self.known.now = Some(screen::now(&hours, &sessions, session_use.as_ref(), &time));
+        self.seen(totals.revision);
         Ok(())
     }
 

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use pacer_domain::UtcMs;
 use pacer_window::answers::{
-    self, Accounts, AllLimits, Compared, Daily, Readings, Settings, Usage,
+    self, Accounts, AllLimits, Compared, Daily, Readings, Sessions, Settings, Usage,
 };
 use pacer_window::screen::{self, Engine, Known};
 use pacer_window::ui::{self, MainWindow};
@@ -45,9 +45,21 @@ fn known() -> Known {
     let compared: Compared = read("crates/pacer/tests/screens/compared.json");
     let settings: Settings = read("crates/pacer/tests/screens/settings.json");
     let readings: Readings = read("crates/pacer/tests/screens/readings-of-a-window.json");
+    let sessions: Sessions = answers::read(
+        r#"{ "sessions": [ { "sessionId": "s-busy", "model": "claude-fable-5", "project": "storefront",
+            "lastActiveAt": "2026-10-15T19:58:00Z" } ] }"#,
+    )
+    .expect("sessions");
+    let session_use: Usage = answers::read(
+        r#"{ "rows": [ { "costUSD": 39.04, "firstAt": "2026-10-15T18:04:00Z",
+            "lastAt": "2026-10-15T19:58:00Z", "requests": 40 } ] }"#,
+    )
+    .expect("a session's use");
     let mut known = Known {
         accounts: screen::accounts(&accounts, &limits),
         today: screen::today(&daily, &usage, Some(&compared)),
+        totals: screen::totals(&usage),
+        now: None,
         settings: screen::settings(&settings),
     };
     // The one window with recorded readings has them; the others climb evenly to where they
@@ -78,6 +90,13 @@ fn known() -> Known {
     if let Some(today) = &mut known.today {
         today.ratio = Some(1.6);
     }
+    let zone = Fixed(-240);
+    let time = Time {
+        now: answers::moment(Some("2026-10-15T20:00:00Z")).expect("a moment"),
+        zone: &zone,
+        hour12: true,
+    };
+    known.now = Some(screen::now(&usage, &sessions, Some(&session_use), &time));
     known
 }
 

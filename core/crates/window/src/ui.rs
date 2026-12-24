@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
-use crate::band::Band;
+use crate::band::{Band, PaceBand};
 use crate::icon;
 use crate::screen::{self, Chip, Engine, Known, LimitView, Tint};
 use crate::words::Time;
@@ -35,6 +35,15 @@ fn band_index(band: Option<Band>) -> i32 {
     }
 }
 
+fn pace_index(band: PaceBand) -> i32 {
+    match band {
+        PaceBand::Green => 0,
+        PaceBand::OnPace => 1,
+        PaceBand::Yellow => 2,
+        PaceBand::Red => 3,
+    }
+}
+
 fn model<T: Clone + 'static>(rows: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(rows)))
 }
@@ -57,7 +66,7 @@ fn limit(view: &LimitView) -> LimitData {
         .iter()
         .map(|at| format!("M {0:.1} 0 L {0:.1} 1000", at * 1000.0))
         .collect();
-    let (dot_x, dot_y, dot_band) = view.chart.dot.unwrap_or((0.0, 0.0, Band::Green));
+    let (dot_x, dot_y, dot_band) = view.chart.dot.unwrap_or((0.0, 0.0, PaceBand::OnPace));
     LimitData {
         title: view.title.as_str().into(),
         caption: view.caption.as_str().into(),
@@ -74,7 +83,7 @@ fn limit(view: &LimitView) -> LimitData {
                 .iter()
                 .map(|(commands, band)| RunData {
                     commands: commands.as_str().into(),
-                    band: band_index(Some(*band)),
+                    band: pace_index(*band),
                 })
                 .collect(),
         ),
@@ -97,7 +106,7 @@ fn limit(view: &LimitView) -> LimitData {
         has_dot: view.chart.dot.is_some(),
         dot_x,
         dot_y,
-        dot_band: band_index(Some(dot_band)),
+        dot_band: pace_index(dot_band),
         waiting: view.waiting.is_some(),
         waiting_title: view.waiting.as_ref().map_or("", |(title, _)| title).into(),
         waiting_detail: view
@@ -116,6 +125,13 @@ pub fn fill(window: &MainWindow, known: &Known, engine: Engine, note: &str, time
         .map(|account| AccountData {
             name: account.name.as_str().into(),
             signed_in: account.signed_in,
+            summary: account
+                .id
+                .as_deref()
+                .and_then(|id| known.totals.iter().find(|(of, _)| of == id))
+                .map(|(_, totals)| screen::totals_line(totals, time))
+                .unwrap_or_default()
+                .into(),
             limits: model(
                 account
                     .limits
@@ -125,7 +141,6 @@ pub fn fill(window: &MainWindow, known: &Known, engine: Engine, note: &str, time
             ),
         })
         .collect();
-    window.set_several(accounts.len() > 1);
     window.set_accounts(model(accounts));
     let nothing = known.accounts.is_empty() && known.today.is_none();
     let (banner, missing_title, missing_detail) = match engine {
@@ -164,6 +179,22 @@ pub fn fill(window: &MainWindow, known: &Known, engine: Engine, note: &str, time
             window.set_today_tokens_tip(view.tokens_tip.into());
         }
         None => window.set_has_today(false),
+    }
+    match &known.now {
+        Some(now) => {
+            let view = screen::now_view(now, time);
+            window.set_has_now(true);
+            window.set_now_rate(view.rate.into());
+            window.set_now_rate_tip(view.rate_tip.into());
+            window.set_now_line(view.line.into());
+            window.set_now_line_tip(view.line_tip.into());
+            window.set_now_live(view.live);
+            window.set_now_last_sample(view.last_sample.into());
+            let (title, detail) = view.quiet.unwrap_or_default();
+            window.set_now_quiet_title(title.into());
+            window.set_now_quiet_detail(detail.into());
+        }
+        None => window.set_has_now(false),
     }
     fill_switches(window, known);
     window.set_settings_note(note.into());

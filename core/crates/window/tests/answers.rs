@@ -48,6 +48,7 @@ fn known() -> Known {
         accounts: screen::accounts(&accounts, &limits),
         today: screen::today(&daily, &usage, Some(&compared)),
         settings: screen::settings(&settings),
+        ..Known::default()
     }
 }
 
@@ -329,5 +330,131 @@ fn settings_are_switched_without_losing_what_this_window_does_not_know() {
     assert_eq!(
         pacer_api::setting_path("alert.reset", &[]),
         "/v1/settings/alert.reset"
+    );
+}
+
+/// A 5-hour window that began at moment 0, read at the 120th minute, with the readings of its
+/// first two hours every half hour.
+fn five_hours(line: &[(i64, f64)]) -> screen::LimitKnown {
+    const MINUTE: i64 = 60_000;
+    screen::LimitKnown {
+        length_ms: Some(300 * MINUTE),
+        resets_at: Some(UtcMs(300 * MINUTE)),
+        read_at: line.last().map(|(minute, _)| UtcMs(minute * MINUTE)),
+        used: line.last().map(|(_, used)| *used),
+        line: line
+            .iter()
+            .map(|(minute, used)| (UtcMs(minute * MINUTE), *used))
+            .collect(),
+        ..screen::LimitKnown::default()
+    }
+}
+
+#[test]
+fn the_line_is_coloured_by_pace_as_the_mac_does() {
+    use pacer_window::band::PaceBand;
+    // The even pace is at 10, 20, 30 and 40% at minutes 30, 60, 90 and 120. Each stretch has the
+    // colour of its earlier reading against the pace at that moment:
+    //   minute   0: 0%  at pace  0 -> on pace (within 5 points)
+    //   minute  30: 3%  at pace 10 -> green (7 below, more than 5)
+    //   minute  60: 26% at pace 20 -> yellow (6 above; 25 is still on pace)
+    //   minute  90: 46% at pace 30 -> red (16 above; 45 is still yellow)
+    //   minute 120: 36% at pace 40 -> on pace (4 below), which only the dot has.
+    let limit = five_hours(&[(0, 0.0), (30, 3.0), (60, 26.0), (90, 46.0), (120, 36.0)]);
+    let zone = Fixed(0);
+    let time = Time {
+        now: UtcMs(120 * 60_000),
+        zone: &zone,
+        hour12: false,
+    };
+    let chart = screen::chart(&limit, &time);
+    let bands: Vec<PaceBand> = chart.runs.iter().map(|(_, band)| *band).collect();
+    assert_eq!(
+        bands,
+        [
+            PaceBand::OnPace,
+            PaceBand::Green,
+            PaceBand::Yellow,
+            PaceBand::Red
+        ]
+    );
+    assert_eq!(chart.dot.map(|(_, _, band)| band), Some(PaceBand::OnPace));
+}
+
+#[test]
+fn the_five_hour_axis_is_in_clock_times() {
+    let limit = five_hours(&[(0, 0.0), (30, 3.0)]);
+    let zone = Fixed(0);
+    // A window that began at 17:00 UTC, as a clock of 12 hours and of 24 shows its hours.
+    let began = 17 * 3_600_000;
+    let mut limit = limit;
+    limit.resets_at = Some(UtcMs(began + 300 * 60_000));
+    for (hour12, expected) in [(true, ["6p", "7p", "8p", "9p"]), (false, ["18", "19", "20", "21"])]
+    {
+        let time = Time {
+            now: UtcMs(began),
+            zone: &zone,
+            hour12,
+        };
+        let chart = screen::chart(&limit, &time);
+        let labels: Vec<&str> = chart.labels.iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(labels, expected);
+    }
+}
+
+#[test]
+fn the_header_says_the_turns_and_the_dates_and_now_says_the_rate() {
+    let usage: Usage = read("crates/pacer/tests/screens/usage-of-accounts-today.json");
+    let totals = screen::totals(&usage);
+    let time = at(then());
+    let first = totals.first().expect("an account").1.clone();
+    // 4 requests on one day.
+    assert_eq!(screen::totals_line(&first, &time), "4 turns · Oct 15");
+    let many = screen::TotalsKnown {
+        turns: 24_565,
+        first_at: answers::moment(Some("2026-06-10T15:00:00Z")),
+        last_at: answers::moment(Some("2026-09-18T15:00:00Z")),
+    };
+    assert_eq!(
+        screen::totals_line(&many, &time),
+        "24,565 turns · Jun 10 – Sep 18"
+    );
+
+    let sessions: answers::Sessions = answers::read(
+        r#"{ "sessions": [ { "sessionId": "s1", "model": "claude-fable-5", "project": "storefront",
+            "lastActiveAt": "2026-10-15T19:58:00Z" } ] }"#,
+    )
+    .expect("sessions");
+    let session_use: Usage = answers::read(
+        r#"{ "rows": [ { "costUSD": 39.04, "firstAt": "2026-10-15T18:04:00Z",
+            "lastAt": "2026-10-15T19:58:00Z" } ] }"#,
+    )
+    .expect("use");
+    let hours: Usage = answers::read(
+        r#"{ "rows": [ { "costUSD": 34.84, "requests": 60, "input": 1000, "output": 2000,
+            "cacheRead": 66000000 } ] }"#,
+    )
+    .expect("hours");
+    let known = screen::now(&hours, &sessions, Some(&session_use), &time);
+    let view = screen::now_view(&known, &time);
+    assert_eq!(view.rate, "$34.8");
+    // 18:04 to 19:58 is 114 minutes, 1.9 hours.
+    assert_eq!(view.line, "storefront · 1.9 hr session · $39.0");
+    assert!(view.live);
+    // Twenty minutes on, it is no longer running: the line is the hour's, and the chip an age.
+    let later = at(UtcMs(then().0 + 20 * 60_000));
+    let view = screen::now_view(&known, &later);
+    assert!(!view.live);
+    assert_eq!(view.last_sample, "last sample 22m ago");
+    assert_eq!(view.line, "66M tokens · 60 samples this hour");
+    // Nothing spent: nothing is running.
+    let quiet = screen::now(&Usage::default(), &sessions, None, &later);
+    let view = screen::now_view(&quiet, &later);
+    assert_eq!(
+        view.quiet,
+        Some((
+            "Nothing running.".to_owned(),
+            "Last activity 22m ago — Fable 5.".to_owned()
+        ))
     );
 }

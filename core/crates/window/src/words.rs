@@ -119,6 +119,21 @@ pub fn weekday(day: Day) -> &'static str {
     WEEKDAYS[(day.0 + 3).rem_euclid(7) as usize]
 }
 
+/// "Jun 10": a day of the month, as the Mac's account header has it in English.
+pub fn day_month(day: Day) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    // Written `YYYY-MM-DD`, which is the only way to read a day's parts.
+    let text = day.to_string();
+    let month = text.get(5..7).and_then(|part| part.parse::<usize>().ok());
+    let of_month = text.get(8..10).and_then(|part| part.parse::<u32>().ok());
+    match (month.and_then(|month| MONTHS.get(month.wrapping_sub(1))), of_month) {
+        (Some(month), Some(of_month)) => format!("{month} {of_month}"),
+        _ => text,
+    }
+}
+
 pub fn weekday_short(day: Day) -> &'static str {
     &weekday(day)[..3]
 }
@@ -329,6 +344,12 @@ mod tests {
         assert_eq!(age(10), "just now");
         assert_eq!(age(300), "5m ago");
         assert_eq!(age(2 * HOUR + 5), "2h ago");
+    }
+
+    #[test]
+    fn a_day_of_the_month() {
+        assert_eq!(day_month(pacer_domain::Day::read("2026-06-10").unwrap()), "Jun 10");
+        assert_eq!(day_month(pacer_domain::Day::read("2026-12-01").unwrap()), "Dec 1");
     }
 
     #[test]

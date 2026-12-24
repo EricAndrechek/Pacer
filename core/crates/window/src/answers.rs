@@ -117,6 +117,10 @@ pub struct Usage {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UsedRow {
+    /// Of `by=account`.
+    pub account: Option<String>,
+    pub first_at: Option<String>,
+    pub last_at: Option<String>,
     #[serde(rename = "costUSD")]
     pub cost_usd: Option<f64>,
     pub requests: Option<u64>,
@@ -144,6 +148,23 @@ impl UsedRow {
         .map(|count| count.unwrap_or(0))
         .sum()
     }
+}
+
+/// `/v1/sessions`: the one used last is first.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Sessions {
+    #[serde(default)]
+    pub sessions: Vec<SessionRow>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionRow {
+    pub session_id: String,
+    pub model: Option<String>,
+    pub project: Option<String>,
+    pub project_path: Option<String>,
+    pub last_active_at: Option<String>,
 }
 
 /// `/v1/usage/compared`.

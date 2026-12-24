@@ -15,6 +15,7 @@ export struct ChipData {
 
 export struct RunData {
     commands: string,
+    // The Mac's PaceBand: 0 green, 1 on pace (primary), 2 yellow, 3 red.
     band: int,
 }
 
@@ -48,6 +49,8 @@ export struct LimitData {
 export struct AccountData {
     name: string,
     signed-in: bool,
+    // "24,565 turns · Jun 10 – Sep 18".
+    summary: string,
     limits: [LimitData],
 }
 
@@ -77,6 +80,19 @@ export global Theme {
     out property <color> yellow: dark ? #ffd60a : #ffcc00;
     out property <color> orange: dark ? #ff9f0a : #ff9500;
     out property <color> red: dark ? #ff453a : #ff3b30;
+
+    public pure function pace(index: int) -> color {
+        if index == 0 {
+            return green;
+        }
+        if index == 2 {
+            return yellow;
+        }
+        if index == 3 {
+            return red;
+        }
+        return primary;
+    }
 
     public pure function band(index: int) -> color {
         if index == 0 {
@@ -189,18 +205,18 @@ component Chart inherits Rectangle {
     property <length> foot: 13px;
     height: 96px;
     for level[index] in [{ text: "100%", at: 0 }, { text: "50%", at: 0.5 }, { text: "0%", at: 1 }]: Text {
-        x: 0;
+        x: plot.x + plot.width + 4px;
         y: plot.y + plot.height * level.at - self.height / 2;
         width: root.gutter - 4px;
-        horizontal-alignment: right;
+        horizontal-alignment: left;
         text: level.text;
         font-size: 9px;
         color: Theme.secondary;
     }
     plot := Rectangle {
-        x: root.gutter;
+        x: 0;
         y: 4px;
-        width: root.width - root.gutter - 4px;
+        width: root.width - root.gutter;
         height: root.height - root.foot - 8px;
         Path {
             width: 100%;
@@ -243,7 +259,7 @@ component Chart inherits Rectangle {
             viewbox-height: 1000;
             fit: fill;
             commands: run.commands;
-            stroke: Theme.band(run.band);
+            stroke: Theme.pace(run.band);
             stroke-width: 2px;
         }
         if limit.has-dot: Rectangle {
@@ -252,7 +268,7 @@ component Chart inherits Rectangle {
             border-radius: 3.5px;
             x: parent.width * limit.dot-x - self.width / 2;
             y: parent.height * limit.dot-y - self.height / 2;
-            background: Theme.band(limit.dot-band);
+            background: Theme.pace(limit.dot-band);
         }
     }
 
@@ -363,7 +379,6 @@ component LimitColumn inherits VerticalLayout {
 
 component PaceCard inherits Card {
     in property <[AccountData]> accounts;
-    in property <bool> several;
     in property <string> empty-title;
     in property <string> empty-detail;
     VerticalLayout {
@@ -379,8 +394,8 @@ component PaceCard inherits Card {
         for account in accounts: VerticalLayout {
             spacing: 10px;
             padding-bottom: 8px;
-            if several: HorizontalLayout {
-                spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
                 alignment: start;
                 Text {
                     text: account.name;
@@ -392,6 +407,12 @@ component PaceCard inherits Card {
 
                 if account.signed-in: Chip {
                     chip: { text: "signed in", tint: 0, tip: "Claude Code is using this account right now." };
+                }
+                Text {
+                    text: account.summary;
+                    font-size: 10px;
+                    color: Theme.secondary;
+                    vertical-alignment: center;
                 }
             }
             HorizontalLayout {
@@ -418,6 +439,85 @@ component PaceCard inherits Card {
                 color: Theme.secondary;
                 wrap: word-wrap;
             }
+        }
+    }
+}
+
+component NowCard inherits Card {
+    in property <string> rate;
+    in property <string> rate-tip;
+    in property <string> line;
+    in property <string> line-tip;
+    in property <bool> live;
+    in property <string> last-sample;
+    in property <string> quiet-title;
+    in property <string> quiet-detail;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        HorizontalLayout {
+            Eyebrow {
+                text: "NOW";
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            if live: Chip {
+                chip: { text: "live", tint: 1, tip: "Claude Code used in the last ten minutes." };
+            }
+            if !live && last-sample != "": Text {
+                text: last-sample;
+                font-size: 11px;
+                color: Theme.secondary;
+            }
+        }
+
+        if quiet-title == "": HorizontalLayout {
+            alignment: start;
+            spacing: 2px;
+            rate-text := Text {
+                text: rate;
+                font-size: 32px;
+                font-weight: 600;
+                color: Theme.primary;
+                Hover {
+                    tip: rate-tip;
+                }
+            }
+
+            Text {
+                text: "/hr";
+                font-size: 18px;
+                font-weight: 500;
+                color: Theme.secondary;
+                vertical-alignment: bottom;
+                height: rate-text.preferred-height - 6px;
+            }
+        }
+        if quiet-title == "": Text {
+            text: line;
+            font-size: 11px;
+            font-weight: 500;
+            color: Theme.secondary;
+            overflow: elide;
+            height: 16px;
+            Hover {
+                tip: line-tip;
+            }
+        }
+        if quiet-title != "": Text {
+            text: quiet-title;
+            font-size: 13px;
+            color: Theme.secondary;
+            wrap: word-wrap;
+        }
+        if quiet-title != "": Text {
+            text: quiet-detail;
+            font-size: 12px;
+            color: Theme.tertiary;
+            wrap: word-wrap;
         }
     }
 }
@@ -494,12 +594,20 @@ component Tab inherits Rectangle {
 export component MainWindow inherits Window {
     in property <int> page;
     in property <[AccountData]> accounts;
-    in property <bool> several;
     in property <string> banner;
     in property <string> missing-title;
     in property <string> missing-detail;
     in property <string> empty-title: "Waiting for the first rate-limit reading";
     in property <string> empty-detail: "Your limits come from your Claude Code sessions, once “Show your limits” is on in Pacer's setup. They appear here with the next answer.";
+    in property <bool> has-now;
+    in property <string> now-rate;
+    in property <string> now-rate-tip;
+    in property <string> now-line;
+    in property <string> now-line-tip;
+    in property <bool> now-live;
+    in property <string> now-last-sample;
+    in property <string> now-quiet-title;
+    in property <string> now-quiet-detail;
     in property <bool> has-today;
     in property <string> today-cost;
     in property <string> today-cost-tip;
@@ -633,17 +741,31 @@ export component MainWindow inherits Window {
                     }
                 }
                 // What happens now first, then how full the limits are, as the Mac's dashboard.
-                if page == 0 && missing-title == "" && has-today: TodayCard {
-                    cost: today-cost;
-                    cost-tip: today-cost-tip;
-                    has-remark: has-remark;
-                    remark: today-remark;
-                    tokens: today-tokens;
-                    tokens-tip: today-tokens-tip;
+                if page == 0 && missing-title == "" && (has-today || has-now): HorizontalLayout {
+                    spacing: 16px;
+                    if has-now: NowCard {
+                        horizontal-stretch: 1;
+                        rate: now-rate;
+                        rate-tip: now-rate-tip;
+                        line: now-line;
+                        line-tip: now-line-tip;
+                        live: now-live;
+                        last-sample: now-last-sample;
+                        quiet-title: now-quiet-title;
+                        quiet-detail: now-quiet-detail;
+                    }
+                    if has-today: TodayCard {
+                        horizontal-stretch: 1;
+                        cost: today-cost;
+                        cost-tip: today-cost-tip;
+                        has-remark: has-remark;
+                        remark: today-remark;
+                        tokens: today-tokens;
+                        tokens-tip: today-tokens-tip;
+                    }
                 }
                 if page == 0 && missing-title == "": PaceCard {
                     accounts: accounts;
-                    several: several;
                     empty-title: empty-title;
                     empty-detail: empty-detail;
                 }

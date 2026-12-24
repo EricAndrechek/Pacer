@@ -40,6 +40,36 @@ impl Band {
     }
 }
 
+/// The Mac's `PaceBand`, which colours the used line of a pace chart by where it is against the
+/// even pace at the same moment: red from 90% used or more than 15 points above the pace, yellow
+/// more than `TOLERANCE` points above it, green more than `TOLERANCE` below it, and otherwise on
+/// pace, which the Mac draws in its primary colour (dark in light mode, light in dark mode).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaceBand {
+    Green,
+    OnPace,
+    Yellow,
+    Red,
+}
+
+/// The Mac's `PaceBand` tolerance, in points of the window.
+pub const TOLERANCE: f64 = 5.0;
+
+impl PaceBand {
+    /// `used` and `pace` are 0 to 100. The red ceiling is checked first, as on the Mac.
+    pub fn of(used: f64, pace: f64) -> PaceBand {
+        if used >= 90.0 || used > pace + 15.0 {
+            PaceBand::Red
+        } else if used > pace + TOLERANCE {
+            PaceBand::Yellow
+        } else if used < pace - TOLERANCE {
+            PaceBand::Green
+        } else {
+            PaceBand::OnPace
+        }
+    }
+}
+
 /// `systemBlue`: the even pace, solid, as on the Mac's dashboard.
 pub fn even_blue(dark: bool) -> Rgb {
     if dark {
@@ -55,6 +85,30 @@ pub struct Rgb(pub u8, pub u8, pub u8);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pace_bands_are_the_macs() {
+        // Pace 40: green below 35, on pace from 35 to 45 (both ends), yellow above 45, red above
+        // 55 (40 + 15).
+        assert_eq!(PaceBand::of(34.9, 40.0), PaceBand::Green);
+        assert_eq!(PaceBand::of(35.0, 40.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(40.0, 40.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(45.0, 40.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(45.1, 40.0), PaceBand::Yellow);
+        assert_eq!(PaceBand::of(55.0, 40.0), PaceBand::Yellow);
+        assert_eq!(PaceBand::of(55.1, 40.0), PaceBand::Red);
+        // At pace 0 (a fresh window): 5 is still on pace, 5.1 yellow, 15.1 red.
+        assert_eq!(PaceBand::of(5.0, 0.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(5.1, 0.0), PaceBand::Yellow);
+        assert_eq!(PaceBand::of(15.0, 0.0), PaceBand::Yellow);
+        assert_eq!(PaceBand::of(15.1, 0.0), PaceBand::Red);
+        // From 90% used it is red whatever the pace says, 90 itself included.
+        assert_eq!(PaceBand::of(89.9, 95.0), PaceBand::OnPace);
+        assert_eq!(PaceBand::of(90.0, 100.0), PaceBand::Red);
+        assert_eq!(PaceBand::of(90.0, 90.0), PaceBand::Red);
+        // Far behind the pace is green.
+        assert_eq!(PaceBand::of(10.0, 80.0), PaceBand::Green);
+    }
 
     #[test]
     fn the_bands_are_the_macs() {

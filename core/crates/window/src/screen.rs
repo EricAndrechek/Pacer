@@ -7,8 +7,10 @@
 use pacer_domain::{Day, UtcMs};
 use serde_json::Value;
 
-use crate::answers::{self, Accounts, AllLimits, Compared, Daily, Readings, Settings, Usage};
-use crate::band::Band;
+use crate::answers::{
+    self, Accounts, AllLimits, Compared, Daily, Readings, Sessions, Settings, Usage,
+};
+use crate::band::{Band, PaceBand};
 use crate::words::{self, Time};
 
 const SECOND: i64 = 1000;
@@ -20,7 +22,40 @@ const DAY: i64 = 24 * HOUR;
 pub struct Known {
     pub accounts: Vec<AccountKnown>,
     pub today: Option<TodayKnown>,
+    /// What is happening now, as the Mac's Now card has it.
+    pub now: Option<NowKnown>,
+    /// How much each account has used all told, by the account's id.
+    pub totals: Vec<(String, TotalsKnown)>,
     pub settings: Vec<SettingKnown>,
+}
+
+/// All an account has used: the header's "24,565 turns · Jun 10 – Sep 18".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TotalsKnown {
+    pub turns: u64,
+    pub first_at: Option<UtcMs>,
+    pub last_at: Option<UtcMs>,
+}
+
+/// The last hour or two, and the session used last.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NowKnown {
+    /// The Mac's: this hour so far and the hour before, for the rate of the last hour.
+    pub hour_cost: f64,
+    pub hour_tokens: u64,
+    pub hour_requests: u64,
+    pub session: Option<SessionKnown>,
+    /// When the hour turns here, which nothing at `/v1/changes` tells.
+    pub ends_at: Option<UtcMs>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SessionKnown {
+    pub project: String,
+    pub model: Option<String>,
+    pub first_at: Option<UtcMs>,
+    pub last_at: UtcMs,
+    pub cost: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -210,6 +245,82 @@ pub fn today(daily: &Daily, usage: &Usage, compared: Option<&Compared>) -> Optio
     Some(today)
 }
 
+/// What an account has used all told, from `/v1/usage?by=account`.
+pub fn totals(usage: &Usage) -> Vec<(String, TotalsKnown)> {
+    usage
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.account.clone()?;
+            Some((
+                id,
+                TotalsKnown {
+                    turns: row.requests.unwrap_or(0),
+                    first_at: answers::moment(row.first_at.as_deref()),
+                    last_at: answers::moment(row.last_at.as_deref()),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// The question for the last hour and the one before it, which is how the Mac rates "$/hr":
+/// from the start of the previous hour here to a moment past now.
+pub fn hours_path(time: &Time) -> String {
+    let offset = time.zone.minutes_east(time.now) * 60 * SECOND;
+    let this_hour = (time.now.0 + offset).div_euclid(HOUR) * HOUR - offset;
+    format!(
+        "/v1/usage?from={}&to={}",
+        pacer_api::Moment(UtcMs(this_hour - HOUR)),
+        pacer_api::Moment(UtcMs(time.now.0 + 60 * SECOND))
+    )
+}
+
+/// The Now card from the last two hours of use, the session used last and what it cost.
+pub fn now(
+    hours: &Usage,
+    sessions: &Sessions,
+    session_use: Option<&Usage>,
+    time: &Time,
+) -> NowKnown {
+    let mut now = NowKnown {
+        ends_at: Some(next_hour(time)),
+        ..NowKnown::default()
+    };
+    for row in &hours.rows {
+        now.hour_cost += row.cost_usd.unwrap_or(0.0);
+        now.hour_tokens += row.tokens();
+        now.hour_requests += row.requests.unwrap_or(0);
+    }
+    now.session = sessions.sessions.first().and_then(|row| {
+        let last_at = answers::moment(row.last_active_at.as_deref())?;
+        let used = session_use.and_then(|usage| usage.rows.first());
+        let project = row
+            .project
+            .clone()
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                let path = row.project_path.as_deref()?;
+                path.trim_end_matches('/').rsplit('/').next().map(str::to_owned)
+            })
+            .unwrap_or_default();
+        Some(SessionKnown {
+            project,
+            model: row.model.clone(),
+            first_at: used.and_then(|used| answers::moment(used.first_at.as_deref())),
+            last_at,
+            cost: used.and_then(|used| used.cost_usd),
+        })
+    });
+    now
+}
+
+/// Nothing at `/v1/changes` tells when the hour turns, which changes what the last hour is.
+pub fn next_hour(time: &Time) -> UtcMs {
+    let offset = time.zone.minutes_east(time.now) * 60 * SECOND;
+    UtcMs((time.now.0 + offset).div_euclid(HOUR) * HOUR - offset + HOUR)
+}
+
 pub fn settings(answer: &Settings) -> Vec<SettingKnown> {
     let plain = answer
         .settings
@@ -277,9 +388,9 @@ pub struct LimitView {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Chart {
     /// The used line, in runs of one colour: SVG path commands in a box of 1000 × 1000, y down.
-    pub runs: Vec<(String, Band)>,
+    pub runs: Vec<(String, PaceBand)>,
     /// Where the latest reading is, as shares of the width and the height from the top.
-    pub dot: Option<(f32, f32, Band)>,
+    pub dot: Option<(f32, f32, PaceBand)>,
     /// The axis's gridlines, as shares of the width, and its labels.
     pub grid: Vec<f32>,
     pub labels: Vec<(f32, String)>,
@@ -400,13 +511,15 @@ pub fn chart(limit: &LimitKnown, time: &Time) -> Chart {
         points.push((at, used));
     }
     let gap = length / 8;
-    let mut runs: Vec<(String, Band)> = Vec::new();
-    let mut open: Option<(String, Band)> = None;
+    let mut runs: Vec<(String, PaceBand)> = Vec::new();
+    let mut open: Option<(String, PaceBand)> = None;
+    // Where the even pace is at a moment, as the Mac's `PaceBand` compares a reading with it.
+    let pace_band = |at: UtcMs, used: f64| PaceBand::of(used, x(at) * 100.0);
     for pair in points.windows(2) {
         let ((from_at, from), (to_at, to)) = (pair[0], pair[1]);
-        // The colour of where it arrives, so that the stretch that crossed into a band has it,
-        // as the number and the dot do.
-        let band = Band::of(to);
+        // The colour of where the stretch starts, as the Mac's chart has it: a stretch is
+        // coloured by its earlier reading against the even pace at that moment.
+        let band = pace_band(from_at, from);
         if to_at.0 - from_at.0 > gap {
             runs.extend(open.take());
             continue;
@@ -428,7 +541,7 @@ pub fn chart(limit: &LimitKnown, time: &Time) -> Chart {
     runs.extend(open);
     let dot = points
         .last()
-        .map(|(at, used)| (x(*at) as f32, y(*used) as f32, Band::of(*used)));
+        .map(|(at, used)| (x(*at) as f32, y(*used) as f32, pace_band(*at, *used)));
     let (grid, labels) = axis(starts, length, time);
     Chart {
         runs,
@@ -550,6 +663,131 @@ pub fn today_view(today: &TodayKnown) -> TodayView {
         tokens: format!("{} tokens", words::tokens(today.tokens)),
         tokens_tip: format!("{} tokens", words::grouped(today.tokens as i64)),
     }
+}
+
+/// The Now card: the rate of the last hour, and what is running.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowView {
+    /// "$34.8", or empty while nothing was spent.
+    pub rate: String,
+    pub rate_tip: String,
+    /// What is under it.
+    pub line: String,
+    pub line_tip: String,
+    /// The chip: "live", or "last sample 3m ago" in words.
+    pub live: bool,
+    pub last_sample: String,
+    /// Where nothing was spent this hour: the two lines of "Nothing running."
+    pub quiet: Option<(String, String)>,
+}
+
+/// A session counts as running when it was used in the last ten minutes, as the Mac has it.
+const RUNNING: i64 = 600;
+
+pub fn now_view(now: &NowKnown, time: &Time) -> NowView {
+    let age = now
+        .session
+        .as_ref()
+        .map(|session| (time.now.0 - session.last_at.0).div_euclid(SECOND));
+    let live = age.is_some_and(|age| age < RUNNING);
+    let last_sample = match (live, age) {
+        (false, Some(age)) => format!("last sample {}", words::age(age)),
+        _ => String::new(),
+    };
+    let mut view = NowView {
+        rate: String::new(),
+        rate_tip: String::new(),
+        line: String::new(),
+        line_tip: String::new(),
+        live,
+        last_sample,
+        quiet: None,
+    };
+    if now.hour_tokens == 0 && now.hour_cost == 0.0 {
+        view.quiet = Some(match (&now.session, age) {
+            (Some(session), Some(age)) => (
+                "Nothing running.".to_owned(),
+                format!(
+                    "Last activity {}{}.",
+                    words::age(age),
+                    session
+                        .model
+                        .as_deref()
+                        .map(|model| format!(" — {}", pacer_domain::model_display_name(model)))
+                        .unwrap_or_default()
+                ),
+            ),
+            _ => (
+                "No samples yet. This tile lights up as Claude Code activity hits the store."
+                    .to_owned(),
+                String::new(),
+            ),
+        });
+        return view;
+    }
+    view.rate = words::cost(now.hour_cost);
+    view.rate_tip = format!(
+        "{} over the last hour — {} tokens, {} samples",
+        words::cost_exact(now.hour_cost),
+        words::grouped(now.hour_tokens as i64),
+        words::grouped(now.hour_requests as i64)
+    );
+    match now.session.as_ref().filter(|_| live) {
+        Some(session) => {
+            let duration = session
+                .first_at
+                .map(|first| (session.last_at.0 - first.0).max(0) as f64 / HOUR as f64)
+                .map(|hours| {
+                    if hours < 1.0 {
+                        format!("{} min", ((hours * 60.0).round() as i64).max(1))
+                    } else {
+                        format!("{hours:.1} hr")
+                    }
+                });
+            let mut parts = vec![session.project.clone()];
+            if let Some(duration) = duration {
+                parts.push(format!("{duration} session"));
+            }
+            if let Some(cost) = session.cost {
+                parts.push(words::cost(cost));
+            }
+            view.line = parts.join(" · ");
+            if let Some(cost) = session.cost {
+                view.line_tip = format!("Session total {}", words::cost_exact(cost));
+            }
+        }
+        None => {
+            let samples = now.hour_requests;
+            view.line = if samples > 0 {
+                format!(
+                    "{} tokens · {} sample{} this hour",
+                    words::tokens(now.hour_tokens),
+                    samples,
+                    if samples == 1 { "" } else { "s" }
+                )
+            } else {
+                format!("{} tokens this hour", words::tokens(now.hour_tokens))
+            };
+        }
+    }
+    view
+}
+
+/// "24,565 turns · Jun 10 – Sep 18", as the Mac's account header has it; empty without turns.
+pub fn totals_line(totals: &TotalsKnown, time: &Time) -> String {
+    if totals.turns == 0 {
+        return String::new();
+    }
+    let mut parts = vec![format!("{} turns", words::grouped(totals.turns as i64))];
+    if let (Some(first), Some(last)) = (totals.first_at, totals.last_at) {
+        let (first, last) = (words::day_month(time.day_of(first)), words::day_month(time.day_of(last)));
+        parts.push(if first == last {
+            last
+        } else {
+            format!("{first} – {last}")
+        });
+    }
+    parts.join(" · ")
 }
 
 /// The tray: its icon, its tooltip and its menu's rows.
@@ -692,7 +930,8 @@ pub fn next_moment(known: &Known, after: UtcMs) -> Option<UtcMs> {
         .flat_map(|account| &account.limits)
         .filter_map(|limit| limit.resets_at);
     let ends = known.today.as_ref().and_then(|today| today.ends_at);
-    resets.chain(ends).filter(|at| at.0 > after.0).min()
+    let hour = known.now.as_ref().and_then(|now| now.ends_at);
+    resets.chain(ends).chain(hour).filter(|at| at.0 > after.0).min()
 }
 
 /// A switch of Settings.
