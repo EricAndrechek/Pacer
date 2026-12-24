@@ -155,17 +155,29 @@ final class MainThreadStallWatchdog {
             // stall (an unlock lifts it), `nap` reads no and the `[Hang]`
             // line, which read it while stuck, has the answer. Before
             // ` · ran: …`, after the displays part, so neither prefix moves.
-            let sched = stall.wall >= SchedulingLog.stallThreshold
-                ? SchedulingLog.stallFragment(SchedulingSnapshot.read(), presence: AppPresence.current,
-                                              screenLocked: ScreenLock.isLocked(),
-                                              thermal: ProcessInfo.processInfo.thermalState)
-                : ""
-            Log.write("MainThread",
-                      "stalled \(Int(stall.wall * 1000))ms (cpu \(Int(stall.cpu * 1000))ms)"
-                        + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : "")
-                        + (!asleep && lockHeld ? " · views held (screen locked)" : "")
-                        + sched
-                        + (ran.isEmpty ? "" : " · ran: " + ran.joined(separator: ", ")))
+            let head = "stalled \(Int(stall.wall * 1000))ms (cpu \(Int(stall.cpu * 1000))ms)"
+                + (asleep ? " · displays asleep" + (holding ? "" : " · views live") : "")
+                + (!asleep && lockHeld ? " · views held (screen locked)" : "")
+            let tail = ran.isEmpty ? "" : " · ran: " + ran.joined(separator: ", ")
+            if stall.wall >= SchedulingLog.stallThreshold {
+                let snapshot = SchedulingSnapshot.read()
+                let presence = AppPresence.current
+                let thermal = ProcessInfo.processInfo.thermalState
+                // Whether the screen is locked is a round trip to the window
+                // server, which the main thread is not to wait for: behind a
+                // lock it is napped, and this is the line about a stall it
+                // just had. Asked as the hang reporter asks, on a thread of
+                // its own with one in flight at most, and the line is written
+                // from here once it answered, or after 2 s with `screen ?`.
+                let lock = ScreenLock.PendingRead.start()
+                DispatchQueue.global(qos: .utility).async {
+                    let sched = SchedulingLog.stallFragment(
+                        snapshot, presence: presence, screenLocked: lock.value(waitingUpTo: 2), thermal: thermal)
+                    Log.write("MainThread", head + sched + tail)
+                }
+            } else {
+                Log.write("MainThread", head + tail)
+            }
             // The log keeps every stall over 100 ms; telemetry sends only the
             // ones a person would feel (250 ms and up). The rest are one
             // in-memory tally, drained into the daily check-in.
