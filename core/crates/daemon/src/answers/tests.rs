@@ -853,6 +853,7 @@ fn a_live_level_that_is_the_reading_says_it_is_not_an_estimate() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let metrics = answers.metrics(None).unwrap().text();
     let line = |name: &str| {
