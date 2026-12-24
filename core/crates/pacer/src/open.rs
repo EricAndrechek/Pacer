@@ -261,6 +261,11 @@ impl Pacer {
         pacer_client::daemon(&self.data, VERSION, self.store.id().as_str())
     }
 
+    /// The same, without having it store first what it heard: for who reads that where it waits.
+    pub fn daemon_as_it_is(&self) -> Option<About> {
+        pacer_client::daemon_as_it_is(&self.data, VERSION, self.store.id().as_str())
+    }
+
     /// Takes in what is new, and shows on a terminal what it is waiting for. With a
     /// daemon that does this all the time there is nothing to do.
     pub fn catch_up(&self, work: &Work) -> Freshness {

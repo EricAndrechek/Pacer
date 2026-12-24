@@ -23,7 +23,7 @@ use pacer_ports::{Clock, Store, Views};
 
 use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
-use crate::foresight::Foresight;
+use crate::foresight::{self, Foresight};
 use crate::live::Live;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
@@ -86,7 +86,8 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
-    let (pages, live_pages, counted) = (
+    let (pages, live_pages, counted, spent) = (
+        Arc::clone(&pacer.store),
         Arc::clone(&pacer.store),
         Arc::clone(&pacer.store),
         Arc::clone(&pacer.store),
@@ -108,9 +109,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
             Box::new(say),
         );
         let told = move || told();
-        Box::new(
-            Foresight::new(Box::new(page), clock, Box::new(told), Box::new(say)).with_live(live),
-        )
+        let spending = move |accounts: &[_]| foresight::spend(&*spent, accounts);
+        let foresight = Foresight::new(Box::new(page), clock, Box::new(told), Box::new(say));
+        Box::new(foresight.with_live(live).spending(Box::new(spending)))
     });
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));

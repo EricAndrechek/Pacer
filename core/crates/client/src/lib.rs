@@ -35,6 +35,15 @@ pub fn daemon(folder: &Path, version: &str, store: &str) -> Option<About> {
     about.filter(|about| about.version == version && about.store == store)
 }
 
+/// The same daemon, as it is: it is not asked to store first what it heard. For whoever reads
+/// that where it waits, as the gate does. Each `/?fresh` has the daemon write what is new at
+/// once, and every other answer is made again after a write: asked by many sessions every few
+/// seconds, that was most of what the daemon did.
+pub fn daemon_as_it_is(folder: &Path, version: &str, store: &str) -> Option<About> {
+    let about = about(folder, "/".to_owned(), PATIENCE);
+    about.filter(|about| about.version == version && about.store == store)
+}
+
 /// The daemon that runs for `folder`, of whatever version it is. Not for what has to be quick.
 pub fn any_daemon(folder: &Path) -> Option<About> {
     about(folder, "/".to_owned(), PATIENCE_TO_LOOK)

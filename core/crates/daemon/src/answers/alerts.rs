@@ -7,7 +7,7 @@ use pacer_alerts::{Budget, Elsewhere, Level, Limit, Memory, Spent, Sums, Wants};
 use pacer_api::usd;
 use pacer_domain::{AccountId, Day, LimitScope, UtcMs};
 use pacer_engine::SetUp;
-use pacer_engine::limits::{LimitNow, levels_elsewhere, limits_now};
+use pacer_engine::limits::{LimitNow, levels_elsewhere, limits_now_with};
 use pacer_ports::{Dim, StoreResult};
 
 use super::{Answers, accounts::label};
@@ -29,7 +29,8 @@ impl Answers<'_> {
         let known = self.keep.accounts(self.store, self.now)?;
         let current = known.current().map(|current| &current.account);
         // Of several logins that nobody named, it is the one that was heard last.
-        let every = limits_now(self.store, self.now)?;
+        let links = self.keep.links(self.store)?;
+        let every = limits_now_with(self.store, &links, self.now)?;
         let mut limits: BTreeMap<_, &LimitNow> = BTreeMap::new();
         for limit in &every {
             let reading = &limit.reading;
