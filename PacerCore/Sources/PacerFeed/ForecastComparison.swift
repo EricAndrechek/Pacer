@@ -82,14 +82,24 @@ public struct ForecastComparison: Equatable, Sendable {
         /// seven came out the same green); a new way takes the identity colour its name has.
         public var color: Color { Self.palette[id] ?? pacerGeneratedColor(id) }
 
+        /// 0.9's seven curve fits keep the colours 0.9 drew them in, so that a line looks as it
+        /// did there. The engine's own ways take the hues 0.9 kept for its other models, and one
+        /// slate for staying where it is.
         static let palette: [String: Color] = [
-            "past-moments": .blue,
-            "past-recent-pace": .green,
-            "picked-by-likeness": .orange,
-            "past-self-scaled": .purple,
-            "average-pace": .pink,
-            "last-eight": .teal,
-            "stays": .brown,
+            "linear-recent": .blue,
+            "recency-weighted": .green,
+            "damped-acceleration": .purple,
+            "saturating": .orange,
+            "kalman-trend": .pink,
+            "diurnal-rate": .teal,
+            "recent-rate": .indigo,
+            "past-moments": .cyan,
+            "past-recent-pace": .mint,
+            "picked-by-likeness": .yellow,
+            "past-self-scaled": Color(red: 0.55, green: 0.45, blue: 0.85),
+            "average-pace": .red,
+            "last-eight": .brown,
+            "stays": Color(red: 0.45, green: 0.52, blue: 0.6),
         ]
 
         /// In the rule's own words (`core/crates/forecast/src/rules.rs`). Unknown ones are named
@@ -112,6 +122,21 @@ public struct ForecastComparison: Equatable, Sendable {
                 ("Picked by likeness", "Of five of these, the one that missed least at past moments most like this one")
             case "chosen-by-record":
                 ("Chosen by record", "Picked by likeness where that did better at this point of a window, else past and recent pace")
+            // 0.9's curve fits, in 0.9's words.
+            case "linear-recent":
+                ("Straight line, recent stretch", "A straight line through the most recent readings, extended to the reset")
+            case "recent-rate":
+                ("Latest pace, held", "Your most recent rise, held at the same pace until the reset")
+            case "recency-weighted":
+                ("Trend, weighted to recent", "One straight line through the whole window, recent readings weighted most")
+            case "saturating":
+                ("Slowing toward a ceiling", "A curve that rises and flattens toward a ceiling it fits")
+            case "diurnal-rate":
+                ("Your daily rhythm", "Your usual pace at each hour of each weekday, added up to the reset")
+            case "damped-acceleration":
+                ("Trend with a fading speed-up", "The weighted trend, plus a speed-up term that fades before the reset")
+            case "kalman-trend":
+                ("Smoothed trend (Kalman filter)", "A filter that tracks your level and pace through noisy readings")
             default:
                 (rule.prefix(1).uppercased() + rule.dropFirst().replacingOccurrences(of: "-", with: " "), nil)
             }

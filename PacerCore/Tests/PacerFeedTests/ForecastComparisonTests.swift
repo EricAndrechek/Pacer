@@ -207,9 +207,13 @@ import Testing
     /// Each way the engine has its own colour, as 0.9 gave its models: no two alike.
     @Test func eachWayHasAColourOfItsOwn() {
         let ways = ["past-moments", "past-recent-pace", "picked-by-likeness", "past-self-scaled", "average-pace",
-                    "last-eight", "stays"]
+                    "last-eight", "stays", "linear-recent", "recent-rate", "recency-weighted", "saturating",
+                    "diurnal-rate", "damped-acceleration", "kalman-trend"]
         #expect(Set(ways.compactMap { ForecastComparison.Rule.palette[$0] }).count == ways.count)
         #expect(ForecastComparison.Rule.palette["a-new-way"] == nil)
+        // 0.9's fits are drawn in 0.9's colours.
+        #expect(ForecastComparison.Rule.palette["linear-recent"] == .blue)
+        #expect(ForecastComparison.Rule.palette["recent-rate"] == .indigo)
     }
 
     // MARK: - The words of a row
@@ -221,6 +225,14 @@ import Testing
         #expect(names.map(\.name) == ["Stays", "Average pace", "Last eight", "Past moments", "Past and recent pace",
                                       "Past, self-scaled", "Picked by likeness", "Chosen by record"])
         #expect(names.allSatisfy { $0.summary?.isEmpty == false })
+        // 0.9's curve fits, by 0.9's names.
+        let fits = ["linear-recent", "recent-rate", "recency-weighted", "saturating", "diurnal-rate",
+                    "damped-acceleration", "kalman-trend"]
+            .map { ForecastComparison.Rule(id: $0, atReset: nil) }
+        #expect(fits.map(\.name) == ["Straight line, recent stretch", "Latest pace, held", "Trend, weighted to recent",
+                                     "Slowing toward a ceiling", "Your daily rhythm", "Trend with a fading speed-up",
+                                     "Smoothed trend (Kalman filter)"])
+        #expect(fits.allSatisfy { $0.summary?.isEmpty == false })
         // One nobody here knows yet: by its own name, and nothing more.
         let new = ForecastComparison.Rule(id: "tide-tables", atReset: 50)
         #expect(new.name == "Tide tables" && new.summary == nil && new.note == nil)

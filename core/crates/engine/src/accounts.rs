@@ -80,27 +80,33 @@ pub(crate) fn is_apart(link: &AccountLink) -> bool {
 
 impl KnownAccounts {
     pub fn read(store: &dyn Store, now: UtcMs) -> StoreResult<Self> {
+        Self::read_with(store, &store.account_links()?.value, now)
+    }
+
+    /// The same, with what [`pacer_ports::Views::account_links`] says: all of them, which only
+    /// a write changes, and whoever asks often keeps until then.
+    pub fn read_with(store: &dyn Store, links: &[AccountLink], now: UtcMs) -> StoreResult<Self> {
         let mut known = Self::default();
-        let mut links = store.account_links()?.value;
-        links.retain(|link| link.at <= now); // or a wrong clock would be right for good
+        // Or a wrong clock would be right for good.
+        let mut links: Vec<&AccountLink> = links.iter().filter(|link| link.at <= now).collect();
         links.sort_by_key(|link| link.at);
         for link in links {
-            let is_of_machine = is_of_machine(&link, store.id());
+            let is_of_machine = is_of_machine(link, store.id());
             let at = link.at;
-            if is_apart(&link) {
+            if is_apart(link) {
                 known.apart.extend(link.session.clone());
             }
             let Some(account) = link.account.clone() else {
-                match link.session {
-                    Some(session) => drop(known.sessions.remove(&session)),
+                match &link.session {
+                    Some(session) => drop(known.sessions.remove(session)),
                     None if is_of_machine => known.login = Login::Nobody(at),
                     None => {}
                 }
                 continue;
             };
-            known.describe(&link, &account);
+            known.describe(link, &account);
             known.hear(&account, at);
-            if let Some(session) = link.session {
+            if let Some(session) = link.session.clone() {
                 known.sessions.insert(session, (at, account));
             } else if is_of_machine {
                 // A link that says the same again does not begin anything.

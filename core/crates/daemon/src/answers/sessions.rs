@@ -105,7 +105,7 @@ impl Answers<'_> {
         let since = UtcMs(self.now.0 - (within * 1000.0) as i64);
         let accounts = self.keep.accounts(self.store, self.now)?;
         let mut sessions = Vec::new();
-        for session in sessions_now(self.store, since, MOST)? {
+        for session in self.keep.sessions_now(self.store, since, MOST)? {
             let current = self.current_of(&session, &accounts);
             let is_asked = match whose {
                 None => true,

@@ -75,6 +75,7 @@ struct WidgetReloadTests {
     @Test func theFirstAtOnceAndTheRestAsOneAfterTheInterval() async throws {
         var sent: [String] = []
         let reloads = WidgetReloads(interval: { $0 == "slow" ? .seconds(600) : .milliseconds(150) }) { sent.append($0) }
+        reloads.setPlaced(["a", "slow"], at: now)
         reloads.request("a")
         #expect(sent == ["a"])
         for _ in 0..<5 {
@@ -85,5 +86,52 @@ struct WidgetReloadTests {
         let limit = ContinuousClock.now + .seconds(20)
         while sent.count < 3, ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(20)) }
         #expect(sent == ["a", "slow", "a"])
+    }
+
+    /// Until macOS has said which kinds are placed, every kind is asked for, as before: an ask that
+    /// fails must not leave a placed widget without its reloads. Once it has said none, nothing is.
+    @Test func everyKindIsAskedForUntilMacOSHasSaidWhatIsPlaced() {
+        var sent: [String] = []
+        let reloads = WidgetReloads { sent.append($0) }
+        #expect(reloads.shouldAsk(at: now))
+        for kind in WidgetKinds.all { reloads.request(kind) }
+        #expect(Set(sent) == Set(WidgetKinds.all))
+        sent.removeAll()
+        reloads.setPlaced([], at: now)
+        for kind in WidgetKinds.all { reloads.request(kind) }
+        #expect(sent.isEmpty)
+    }
+
+    @Test func onlyThePlacedKindIsAskedFor() {
+        var sent: [String] = []
+        let reloads = WidgetReloads { sent.append($0) }
+        reloads.setPlaced([WidgetKinds.paceGauges], at: now)
+        for kind in WidgetKinds.all { reloads.request(kind) }
+        #expect(sent == [WidgetKinds.paceGauges])
+    }
+
+    @Test func aKindPlacedLaterIsAskedForOnceKnown() {
+        var sent: [String] = []
+        let reloads = WidgetReloads { sent.append($0) }
+        reloads.setPlaced([], at: now)
+        reloads.request(WidgetKinds.liveSession)
+        #expect(sent.isEmpty)
+        // A change of the widgets' file while none is placed asks again at once.
+        #expect(reloads.shouldAsk(at: now.addingTimeInterval(5), widgetsChanged: true))
+        reloads.setPlaced([WidgetKinds.liveSession], at: now.addingTimeInterval(5))
+        reloads.request(WidgetKinds.liveSession)
+        #expect(sent == [WidgetKinds.liveSession])
+        // With one known, a change of the file does not ask.
+        #expect(!reloads.shouldAsk(at: now.addingTimeInterval(10), widgetsChanged: true))
+    }
+
+    @Test func macOSIsAskedAgainEveryTenMinutes() {
+        let reloads = WidgetReloads { _ in }
+        reloads.setPlaced([WidgetKinds.paceGauges], at: now)
+        #expect(!reloads.shouldAsk(at: now.addingTimeInterval(599)))
+        #expect(reloads.shouldAsk(at: now.addingTimeInterval(600)))
+        reloads.setPlaced([], at: now.addingTimeInterval(600))
+        #expect(!reloads.shouldAsk(at: now.addingTimeInterval(1199)))
+        #expect(reloads.shouldAsk(at: now.addingTimeInterval(1200)))
     }
 }

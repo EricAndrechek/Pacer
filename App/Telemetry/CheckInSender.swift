@@ -34,6 +34,7 @@ final class CheckInSender {
     }
 
     private func sendIfDue() async {
+        MainThreadTrail.mark("check-in")
         let toSentry = TelemetryController.shared.isRunning && TelemetryController.performanceAllowed
         let toPostHog = AnalyticsController.shared.isRunning && TelemetryController.analyticsAllowed
         guard toSentry || toPostHog else { return }
@@ -63,8 +64,12 @@ final class CheckInSender {
         if toPostHog { parts.append(await Self.answers(of: DayKey.of(yesterday.start))) }
         let checkIn = CheckIn(day: today, reason: reason, parts, counters: counters)
 
-        // What was counted yesterday went with the first one of today.
-        let widgets = reason == .day ? WidgetRefreshLog.entries() : []
+        // What was counted yesterday went with the first one of today. Off the main actor: the
+        // file is up to `WidgetRefreshLog.byteCap` of lines, each with a date to parse, and on the
+        // main thread that took 2.9 s of a napped Mac behind the lock screen.
+        let widgets = reason == .day
+            ? await Task.detached(priority: .utility) { WidgetRefreshLog.entries() }.value
+            : []
         if toPostHog { tellPostHog(checkIn, placed, widgets, yesterday) }
         if toSentry { tellSentry(checkIn, began: now, counters, widgets, yesterday, cpu: cpu - cpuBefore) }
         cpuBefore = cpu
