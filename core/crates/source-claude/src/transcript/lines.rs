@@ -5,8 +5,15 @@ use std::io::{self, Read, Seek, SeekFrom};
 use memchr::memchr;
 use sha2::{Digest, Sha256};
 
-/// Read at a time. Reads of a quarter of this to four times it are equally fast.
+/// Read at a time, at the most. Reads of a quarter of this to four times it are equally fast.
 const CHUNK: usize = 1 << 20;
+
+/// Read first, and twice as much each time that a read came back full. What a session wrote
+/// since the last look is a few kilobytes, and thirty of them are looked at every few
+/// seconds: with room for two megabytes each, that was megabytes taken, cleared and given
+/// back for every file, which an allocator holds on to for a while (14 MB of a Mac's
+/// footprint with seven readers).
+const FIRST: usize = 64 << 10;
 
 /// A line longer than this is let go: what a request used is in the first few
 /// kilobytes around its text, and no answer is this long.
@@ -25,6 +32,8 @@ pub struct Lines<F> {
     filled: usize,
     /// No line ends between `next` and here.
     searched: usize,
+    /// How much the next read asks for.
+    step: usize,
     /// Where `next` is in the file, or where the line being let go begins.
     offset: u64,
     /// The part of an overlong line that is gone from the buffer, and the
@@ -42,10 +51,20 @@ pub enum Found<'a> {
 impl<F: Read + Seek> Lines<F> {
     /// Goes on after the first `offset` bytes, which a line's end must close.
     /// `None` when the file is shorter than that.
-    pub fn resume(mut file: F, offset: u64) -> io::Result<Option<Self>> {
+    #[cfg(test)]
+    pub fn resume(file: F, offset: u64) -> io::Result<Option<Self>> {
+        Self::resume_in(file, offset, Vec::new())
+    }
+
+    /// [`Lines::resume`] in the memory that another file was read in ([`Lines::into_buffer`]),
+    /// so that many small files take it once.
+    pub fn resume_in(mut file: F, offset: u64, mut buffer: Vec<u8>) -> io::Result<Option<Self>> {
         let kept = usize::try_from(offset).unwrap_or(TAIL).min(TAIL);
         file.seek(SeekFrom::Start(offset - kept as u64))?;
-        let mut buffer = vec![0; kept + 2 * CHUNK];
+        // The same for every place in a file, so that the next one needs no more.
+        if buffer.len() < TAIL + FIRST {
+            buffer.resize(TAIL + FIRST, 0);
+        }
         match file.read_exact(&mut buffer[..kept]) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
@@ -57,6 +76,7 @@ impl<F: Read + Seek> Lines<F> {
             next: kept,
             filled: kept,
             searched: kept,
+            step: FIRST,
             offset,
             let_go: None,
             longest: LONGEST,
@@ -67,6 +87,15 @@ impl<F: Read + Seek> Lines<F> {
     /// still being written.
     pub fn offset(&self) -> u64 {
         self.offset
+    }
+
+    /// The memory it read in, for the next file ([`Lines::resume_in`]). Not what a file with
+    /// long lines made of it: that is given back.
+    pub fn into_buffer(self) -> Vec<u8> {
+        match self.buffer.len() <= TAIL + 2 * CHUNK {
+            true => self.buffer,
+            false => Vec::new(),
+        }
     }
 
     /// A fingerprint of the bytes just before [`Lines::offset`].
@@ -121,16 +150,20 @@ impl<F: Read + Seek> Lines<F> {
             self.filled -= unneeded;
             self.searched -= unneeded;
         }
-        if self.buffer.len() - self.filled < CHUNK {
+        while self.buffer.len() - self.filled < self.step {
             self.buffer.resize(self.buffer.len() * 2, 0);
         }
         loop {
             match self
                 .file
-                .read(&mut self.buffer[self.filled..self.filled + CHUNK])
+                .read(&mut self.buffer[self.filled..self.filled + self.step])
             {
                 Ok(got) => {
                     self.filled += got;
+                    // There is more where that came from.
+                    if got == self.step {
+                        self.step = (self.step * 2).min(CHUNK);
+                    }
                     return Ok(got > 0);
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
@@ -228,6 +261,61 @@ mod tests {
             assert_eq!(found, [Some(vec![b'x'; length]), Some(b"next".to_vec())]);
             assert_eq!(offset, text.len() as u64);
         }
+    }
+
+    /// The first reads are short, and each that comes back full is followed by one twice as
+    /// long: a line is whole wherever in them it ends.
+    #[test]
+    fn a_line_across_the_short_reads_that_a_file_begins_with() {
+        for length in [
+            FIRST - 2,
+            FIRST - 1,
+            FIRST,
+            FIRST + 1,
+            3 * FIRST - 1,
+            3 * FIRST,
+            7 * FIRST,
+        ] {
+            let text = [vec![b'x'; length], b"\nnext\n".to_vec()].concat();
+            let (found, offset) = all(&text, 0, CHUNK, LONGEST);
+            assert_eq!(found, [Some(vec![b'x'; length]), Some(b"next".to_vec())]);
+            assert_eq!(offset, text.len() as u64);
+        }
+    }
+
+    /// A file with a few new lines takes what it reads first and no more, and the next one
+    /// is read in the same memory, with nothing of the one before in it.
+    #[test]
+    fn many_files_are_read_in_the_memory_of_the_first() {
+        let first = [vec![b'a'; 3000], b"\nlast of the first\n".to_vec()].concat();
+        let mut lines = Lines::resume(Cursor::new(first), 0).unwrap().unwrap();
+        while lines.next_line().unwrap().is_some() {}
+        let buffer = lines.into_buffer();
+        assert_eq!(buffer.len(), TAIL + FIRST);
+        let place = buffer.as_ptr();
+
+        let second = b"one\ntwo\nhalf".to_vec();
+        let mut lines = Lines::resume_in(Cursor::new(second), 4, buffer)
+            .unwrap()
+            .unwrap();
+        assert_eq!(lines.tail(), fingerprint(b"one\n"));
+        assert_eq!(lines.next_line().unwrap(), Some(Found::Line(b"two")));
+        assert_eq!(lines.next_line().unwrap(), None);
+        assert!(lines.is_unfinished());
+        assert_eq!(lines.offset(), 8);
+        let buffer = lines.into_buffer();
+        assert_eq!((buffer.len(), buffer.as_ptr()), (TAIL + FIRST, place));
+    }
+
+    /// What a file with long lines made of it is not kept for the files after it.
+    #[test]
+    fn the_memory_of_a_file_with_long_lines_is_given_back() {
+        let text = [vec![b'x'; 3 * CHUNK], b"\n".to_vec()].concat();
+        let mut lines = Lines::resume(Cursor::new(text), 0).unwrap().unwrap();
+        assert!(
+            matches!(lines.next_line().unwrap(), Some(Found::Line(line)) if line.len() == 3 * CHUNK)
+        );
+        assert_eq!(lines.into_buffer(), Vec::<u8>::new());
     }
 
     #[test]

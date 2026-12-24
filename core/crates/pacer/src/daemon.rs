@@ -82,6 +82,8 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     // After that: stderr is the log's file by then.
     log::begin();
     parts::end_with_each();
+    // Before any other thread allocates.
+    pacer_platform_native::memory::keep_in_few_places();
     pacer_platform_native::process::keep_memory_private();
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();
@@ -228,7 +230,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say(&failure.message);
     }
 
-    let mut errands = online::errands(&pacer, &places);
+    let mut errands = online::errands(&pacer, &places, &hub);
     errands.push(memory::errand());
     if let Err(error) = run_errands(errands, &hub) {
         let what = "No server is asked for limits or prices, as a thread cannot be started";

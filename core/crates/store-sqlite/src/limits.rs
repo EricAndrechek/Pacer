@@ -14,6 +14,7 @@ use pacer_domain::{
     LimitReading, ProviderId, SessionId, UtcMs, settle_limits,
 };
 use pacer_ports::EndedLimit;
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 
 use crate::counting::Writing;
@@ -65,8 +66,10 @@ impl Stored {
 /// What was read and written lately.
 #[derive(Default)]
 pub struct Readings {
-    /// With what they say besides, which for most is nothing or the same again.
-    said: HashMap<(i64, Option<String>), LimitReading>,
+    /// With what they say besides, which for most is nothing or the same again: by the list
+    /// and a hash of the rest, so that a row that says what one before it said is read without
+    /// a copy of its text. Two that share a hash take each other's place.
+    said: HashMap<(i64, i64), (Option<String>, LimitReading)>,
     sessions: HashMap<i64, SessionId>,
     series: HashMap<String, i64>,
 }
@@ -139,16 +142,21 @@ impl Readings {
     }
 
     fn read(&mut self, db: &Connection, row: &Row) -> Result<Stored> {
-        let says = (row.get(2)?, row.get(7)?);
+        let said: i64 = row.get(2)?;
+        let rest = match row.get_ref(7)? {
+            ValueRef::Null => None,
+            text => Some(text.as_str().map_err(|_| UNREADABLE)?),
+        };
+        let says = (said, rest.map_or(0, pack::hash));
         let mut reading = match self.said.get(&says) {
-            Some(reading) => reading.clone(),
-            None => {
-                let (said, rest) = &says;
-                let reading: LimitReading = said::read(db, *said, rest.as_deref(), ",\"at\":0")?;
+            Some((kept, reading)) if kept.as_deref() == rest => reading.clone(),
+            _ => {
+                let reading: LimitReading = said::read(db, said, rest, ",\"at\":0")?;
                 if self.said.len() >= REMEMBERED {
                     self.said.clear();
                 }
-                self.said.insert(says, reading.clone());
+                let kept = (rest.map(str::to_owned), reading.clone());
+                self.said.insert(says, kept);
                 reading
             }
         };
@@ -315,7 +323,11 @@ impl Writing<'_> {
                 &[&from, &to],
             )?,
         };
-        self.find_owners(found)
+        // How far back the link reaches among the readings.
+        if let Some(at) = self.find_owners(found)? {
+            self.done.reach.reread(at);
+        }
+        Ok(())
     }
 
     /// The same for the sessions that are not heard any more, or since another moment.
@@ -334,7 +346,9 @@ impl Writing<'_> {
         Ok(())
     }
 
-    pub fn find_owners(&mut self, of: Vec<Stored>) -> Result<()> {
+    /// Says the earliest of them that is another's now.
+    pub fn find_owners(&mut self, of: Vec<Stored>) -> Result<Option<UtcMs>> {
+        let mut earliest: Option<UtcMs> = None;
         for stored in of {
             let series = self.series_of(&stored.reading)?;
             if series != stored.series {
@@ -342,9 +356,11 @@ impl Writing<'_> {
                     .db
                     .prepare_cached("UPDATE reading SET series = ?2 WHERE n = ?1")?;
                 update.execute([stored.n, series])?;
+                let at = stored.reading.at;
+                earliest = Some(earliest.map_or(at, |was| was.min(at)));
             }
         }
-        Ok(())
+        Ok(earliest)
     }
 }
 

@@ -3,13 +3,17 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use pacer_domain::{AccountId, Fact, SLOT_MS, UtcMs};
+use pacer_domain::{AccountId, SLOT_MS, UtcMs};
 use pacer_ports::{CountedPage, CountedRequest};
 use rusqlite::Connection;
 
 use crate::error::Result;
 use crate::requests::Reader;
 use crate::texts;
+
+/// So many requests at the most have room in a page before any is read: whoever asks for all
+/// there are at once gets a page that grows.
+const ROOM: usize = 16_384;
 
 /// See [`pacer_ports::Views::counted`]. The rows of `usage` are found by their quarter hours,
 /// and each request in them as it is counted: a request is in the quarter hour of its time.
@@ -32,6 +36,12 @@ pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<Coun
             row.get::<_, i64>(2)?,
         ))
     })?;
+    // Room for a page from the start. Grown as it filled, a page of 5,000 was allocated a
+    // dozen times over, each time twice as large, and a Mac's allocator keeps megabytes that
+    // were freed for seconds: read one after the other, the pages of a history were most of
+    // what the daemon held at its fullest. Room that is not written to is held by nobody.
+    let room = most.min(ROOM);
+    page.requests.reserve(room + room / 4);
     let mut reader = Reader::default();
     let mut accounts: HashMap<i64, Option<AccountId>> = HashMap::new();
     let mut last_slot = None;
@@ -62,18 +72,14 @@ pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<Coun
             }
         }
     }
-    // As the memory store has them: by time, then by what each is.
-    let mut keyed: Vec<_> = page
-        .requests
-        .into_iter()
-        .map(|one| {
-            (
-                (one.request.at, Fact::Request(one.request.clone()).key()),
-                one,
-            )
-        })
-        .collect();
-    keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    page.requests = keyed.into_iter().map(|(_, one)| one).collect();
+    // As the memory store has them: by time, then by what each is. Few are of one moment, and
+    // only of those is a key made: made of every one, the keys were a tenth of what a page
+    // allocated, and a copy of each request to make them of was half of the rest. Sorted in
+    // place, with no second list of half the page: no two have one key, so none can change
+    // places with its like.
+    page.requests.sort_unstable_by(|a, b| {
+        let (a, b) = (&a.request, &b.request);
+        a.at.cmp(&b.at).then_with(|| a.key().cmp(&b.key()))
+    });
     Ok(page)
 }

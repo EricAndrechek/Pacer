@@ -710,6 +710,23 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
     shown
 }
 
+/// For `pacer setup --remove`: the file goes if it is still only what Pacer started it with,
+/// and its folder if that is then empty. Nobody said anything there, so it is part of what
+/// setup made, and "everything as it was" holds. A file with a setting in it, or a word of
+/// somebody's own, or a link, is theirs and stays: it may be in their dotfiles.
+pub fn remove_if_untouched(here: &Locations) {
+    let path = &here.settings;
+    let is_file = fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file());
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let is_untouched = is_file && text.trim_end() == form::HEADER.trim_end();
+    if is_untouched
+        && fs::remove_file(path).is_ok()
+        && let Some(folder) = path.parent()
+    {
+        let _ = fs::remove_dir(folder);
+    }
+}
+
 /// For the daemon, before a switch of reports is turned off at its API: it is off in the copy
 /// beside the store when this returns, whatever becomes of the change and whatever the thread
 /// that keeps the file is doing. Under the lock, or a look that read the copy before could

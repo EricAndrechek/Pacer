@@ -259,6 +259,7 @@ fn nobody_is_refused_for_where_they_come_from() {
         "/v1/projects",
         "/v1/collections",
         "/v1/store",
+        "/v1/tokens",
     ] {
         let (status, why) = get(port, path, "");
         assert_eq!(status, 403);
@@ -525,4 +526,90 @@ fn a_program_that_fills_the_port_takes_no_place_at_the_socket() {
     assert!(told.starts_with("HTTP/1.1 408"), "{told}");
     let took = start.elapsed();
     assert!(took < Duration::from_secs(10), "{took:?}");
+}
+
+/// Nobody's, and of the form of a login's.
+const LOGIN: &str = "sk-ant-oat01-MARKER-sent-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+#[cfg(feature = "online")]
+const TYPED: &str = "sk-ant-oat01-MARKER-typed-in-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `pacer` with these words, and this as its input.
+#[cfg(feature = "online")]
+fn typed(home: &Home, words: &str, input: &str) -> Output {
+    let mut command = home.command(words);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut process = command.stderr(Stdio::piped()).spawn().unwrap();
+    let mut given = process.stdin.take().unwrap();
+    given.write_all(input.as_bytes()).unwrap();
+    drop(given);
+    process.wait_with_output().unwrap()
+}
+
+/// A login's token is somebody's credential, and the port can be reached by every program and
+/// every web page on this computer.
+#[test]
+fn tokens_are_added_and_taken_away_at_the_socket_alone() {
+    let home = home();
+    let daemon = daemon(&home);
+    let port = free();
+    set(&daemon, &json!({ "port": port }));
+    let sent = format!(r#"{{"token":"{LOGIN}"}}"#);
+    let mut said = String::new();
+    for (method, path) in [("POST", "/v1/tokens"), ("DELETE", "/v1/tokens/3f2a9c")] {
+        let answer = ask(port, &request(method, path, "", &sent));
+        let (status, why) = parts(&answer);
+        assert_eq!(status, 403, "{method}");
+        assert!(why.contains("pacer.sock"), "{why}");
+        said += &answer;
+    }
+    let wrong = daemon.ask(&request("PUT", "/v1/tokens", "", "{}"));
+    assert_eq!(parts(&wrong).0, 405);
+    assert!(wrong.contains("Allow: GET, POST"), "{wrong}");
+
+    // The command takes it from the input alone, and says nothing of it.
+    let refused = home.run(&format!("tokens add {LOGIN}"));
+    assert_eq!(refused.status.code(), Some(1));
+    said += &String::from_utf8_lossy(&refused.stderr);
+
+    // Without the code that asks, nothing can be added.
+    #[cfg(not(feature = "online"))]
+    {
+        assert_eq!(daemon.json("/v1/tokens")["canAdd"], false);
+        let answer = daemon.ask(&request("POST", "/v1/tokens", "", &sent));
+        assert_eq!(parts(&answer).0, 409, "{answer}");
+        said += &answer;
+    }
+    // At the socket, once the daemon has looked at them. Nobody can be reached from a test.
+    #[cfg(feature = "online")]
+    {
+        wait_for("a look at the tokens", || {
+            daemon.json("/v1/tokens")["canAdd"] == true
+        });
+        assert_eq!(daemon.json("/v1/tokens")["tokens"], json!([]));
+        let answer = daemon.ask(&request("POST", "/v1/tokens", "", &sent));
+        let (status, why) = parts(&answer);
+        assert_eq!(status, 502, "{answer}");
+        assert!(why.contains("could not be reached"), "{why}");
+        said += &answer;
+        let gone = daemon.ask(&request("DELETE", "/v1/tokens/3f2a9c", "", ""));
+        assert_eq!(parts(&gone).0, 404, "{gone}");
+
+        let output = typed(&home, "tokens add", &format!("{TYPED}\n"));
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let why = String::from_utf8_lossy(&output.stderr);
+        assert!(why.contains("Anthropic could not be reached"), "{why}");
+        said += &why;
+        // Asked with a moment ago.
+        let again = typed(&home, "tokens add", TYPED);
+        assert!(String::from_utf8_lossy(&again.stderr).contains("five minutes"));
+        said += &String::from_utf8_lossy(&again.stderr);
+        let listed = home.text("tokens");
+        assert!(
+            listed.starts_with("The daemon asks with no token now."),
+            "{listed}"
+        );
+    }
+    assert!(!said.contains("MARKER"), "{said}");
+    let log = log(daemon);
+    assert!(!log.contains("MARKER"), "{log}");
 }

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use pacer_domain::{Fact, LimitReading, LimitScope, Request, SessionId, SourceId, WriterId};
+use pacer_domain::{Fact, LimitReading, LimitScope, Renew, Request, SessionId, SourceId, WriterId};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, WriterRole};
 use serde_json::{Value, json};
@@ -15,6 +15,16 @@ const DAY: i64 = 24 * HOUR;
 
 /// What `facts` are answered with, where a request costs a dollar.
 fn ask<T>(facts: Vec<Fact>, switcher: &Switcher, question: impl Fn(&Answers) -> T) -> T {
+    ask_with(facts, switcher, None, question)
+}
+
+/// The same, where whoever asks for limits said this of the logins.
+fn ask_with<T>(
+    facts: Vec<Fact>,
+    switcher: &Switcher,
+    logins: Option<&[LoginEnd]>,
+    question: impl Fn(&Answers) -> T,
+) -> T {
     let store = MemoryStore::with_id(WriterId::new("w1"));
     let rules = FlatRules {
         nano_per_token: 200_000_000,
@@ -37,6 +47,7 @@ fn ask<T>(facts: Vec<Fact>, switcher: &Switcher, question: impl Fn(&Answers) -> 
         said_again: &[],
         version: "0",
         switcher: &|| switcher.clone(),
+        logins,
     })
 }
 
@@ -96,6 +107,43 @@ fn accounts_are_listed_by_their_numbers_wherever_they_are() {
     let (listed, parallelism) = order(&all);
     assert_eq!(listed, ["globex", "acme", "initech", "umbrella"]);
     assert_eq!(parallelism, "concurrent");
+}
+
+#[test]
+fn an_account_says_when_its_login_ends_how_it_is_renewed_and_whether_it_is_signed_out() {
+    let id = |name: &str| AccountId::new(format!("maker/{name}"));
+    let logins = [
+        LoginEnd {
+            account: id("acme"),
+            ends: UtcMs(NOW + 2 * DAY + 1500),
+            renew: Renew::Switcher(1),
+            signed_out: false,
+        },
+        LoginEnd {
+            account: id("globex"),
+            ends: UtcMs(NOW - DAY),
+            renew: Renew::Agent,
+            signed_out: true,
+        },
+    ];
+    let accounts = ask_with(four_accounts(), &Switcher::default(), Some(&logins), |it| {
+        json(&it.accounts().unwrap())
+    });
+    let all = accounts["accounts"].as_array().unwrap();
+    let of = |name: &str| all.iter().find(|it| it["id"] == name).unwrap().clone();
+    let acme = of("acme");
+    assert_eq!(acme["loginEndsAt"], json!("2026-03-09T12:00:01Z"));
+    assert_eq!(acme["renewWith"], json!({"kind": "claude-swap", "slot": 1}));
+    assert_eq!(acme["signedOut"], json!(false));
+    let globex = of("globex");
+    assert_eq!(globex["loginEndsAt"], json!("2026-03-06T12:00:00Z"));
+    assert_eq!(globex["renewWith"], json!({"kind": "claude-code"}));
+    assert_eq!(globex["signedOut"], json!(true));
+    // Nothing of one whose logins are not read.
+    let initech = of("initech");
+    for field in ["loginEndsAt", "renewWith", "signedOut"] {
+        assert!(initech.get(field).is_none(), "{initech}");
+    }
 }
 
 /// Somebody with one account works on no several at once, whatever folders there are.
@@ -455,6 +503,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let of = |whose: Option<Whose>| json(&answers.limit_forecasts(whose.as_ref()).unwrap());
     let all = of(None);
@@ -580,6 +629,7 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let get = |target: &str| crate::reply(&answers, target).unwrap();
     let compared = |target: &str| -> Value {
@@ -806,6 +856,7 @@ fn the_live_estimate_is_said_beside_the_reading() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let now = answers(None);
     let all = json(&now.all_limits().unwrap());
@@ -943,6 +994,7 @@ fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let wants = |estimates: bool| {
         let settings = [

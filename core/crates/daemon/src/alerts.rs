@@ -1,5 +1,5 @@
-//! Tells whoever is at this computer that a limit fills or was reset and what a day cost, as
-//! far as they want to know (`core/docs/settings.md`, "Alerts"). What there is to say and
+//! Tells whoever is at this computer that a limit fills or was reset, what a day cost and that
+//! a login ends, as far as they want to know (`core/docs/settings.md`, "Alerts"). What there is to say and
 //! what was said already is [`pacer_alerts`]'s; here it gets its facts, and its memory a
 //! place in the store.
 
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use pacer_alerts::{Facts, Limit, Memory, Say, Wants, judge};
+use pacer_alerts::{Facts, Limit, Login, Memory, Say, Wants, judge, next_login};
 use pacer_api::Changed;
 use pacer_domain::{Day, UtcMs};
 use pacer_engine::settings_here;
@@ -54,14 +54,17 @@ pub fn say_alerts(with: Alerting, hub: &Arc<Hub>) -> io::Result<()> {
         let mut telling = Telling::new(with, &hub);
         while !hub.bell.is_stopping() {
             // Before looking: what comes while it looks is for the next time.
-            let (news, forecasts) = (hub.news(), hub.times().forecasts);
+            let times = hub.times();
+            let (news, forecasts, logins) = (hub.news(), times.forecasts, times.logins);
             telling.forecasts = forecasts;
             let most = telling.look();
             hub.bell.pause(every);
-            // A live estimate moves between the changes of the store.
+            // A live estimate moves between the changes of the store, and so do logins.
             let estimates = telling.wants.estimates();
-            let is_old =
-                |now: Times| now.news == news && (!estimates || now.forecasts == forecasts);
+            let is_old = |now: Times| {
+                let is_same = now.news == news && now.logins == logins;
+                is_same && (!estimates || now.forecasts == forecasts)
+            };
             hub.wait_while(most, is_old);
         }
     })?;
@@ -188,6 +191,7 @@ impl Telling {
                 true => Some(answers.spent_to_judge(wants, hour)?),
                 false => None,
             };
+            let logins = answers.logins_to_judge()?;
             let trouble = Cell::new(None);
             let say = judge(
                 &Facts {
@@ -203,6 +207,7 @@ impl Telling {
                             vec![]
                         })
                     },
+                    logins: logins.as_deref(),
                 },
                 wants,
                 &mut memory,
@@ -210,7 +215,7 @@ impl Telling {
             if let Some(error) = trouble.take() {
                 return Err(error.into());
             }
-            let next = next_moment(answers, wants, &memory, minute);
+            let next = next_moment(answers, wants, &memory, minute, logins.as_deref());
             Ok((say, next, (today, hour)))
         });
         // Without an answer the log says why, and the memory stays as it was.
@@ -341,14 +346,22 @@ fn word<E>(permission: &Result<Permission, E>) -> &'static str {
     }
 }
 
-/// When a notice is not true any more, or the day is to be summed up. `minute` is that of the
-/// day.
-fn next_moment(answers: &Answers, wants: &Wants, memory: &Memory, minute: i64) -> Option<UtcMs> {
+/// When a notice is not true any more, the day is to be summed up, or a login comes to a day
+/// before its end. `minute` is that of the day.
+fn next_moment(
+    answers: &Answers,
+    wants: &Wants,
+    memory: &Memory,
+    minute: i64,
+    logins: Option<&[Login]>,
+) -> Option<UtcMs> {
     let summary = wants.summary_hour().map(|hour| i64::from(hour) * 60);
     let summary = summary.filter(|at| *at > minute);
     // The clock can be changed until then, which is found out when it wakes.
     let summary = summary.map(|at| UtcMs(answers.now.0 + (at - minute) * HOUR_MS / 60));
-    memory.next_over().into_iter().chain(summary).min()
+    let login = logins.and_then(|logins| next_login(logins, answers.now));
+    let all = memory.next_over().into_iter().chain(summary).chain(login);
+    all.min()
 }
 
 #[cfg(test)]

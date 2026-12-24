@@ -38,8 +38,9 @@ FILTER=APIVectorTests`.
 
 ## How
 
-- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else, and `PUT` for [the app's switches](#v1reportscarried). One request for each connection, HTTP/1.1. Answers are JSON (but for
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token),
+  `POST` and `DELETE` for [the tokens of logins](#v1tokens), `PUT` for [the app's switches](#v1reportscarried),
+  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -53,7 +54,7 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store`, and the port asks for no token; or it is about the token itself. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, or adds or takes away a login's token. |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -141,7 +142,8 @@ They are the windows that `pacer report` judges, from one function (`windows::re
 endpoint. Here several sessions tell, at different times, so:
 
 - The level is the one to believe (`gate::believe`): an answer that came late, or a session that
-  says again what it was told an hour ago, does not lower it. A refusal without a number is 100.
+  says again what it was told an hour ago, does not lower it; a poll that says it is lower does,
+  at once ([the gate](gate.md), "A limit given back"). A refusal without a number is 100.
 - A session that does not say whose its limits are counts for the account whose windows reset
   at the same moments.
 - A window is left out once it ended and what reported it names others since, or when it ended
@@ -168,6 +170,9 @@ endpoint. Here several sessions tell, at different times, so:
 | `accounts[].configRoots` | Empty: which account a folder has now is known, and not whether another used it before. |
 | `accounts[].clients` with `app`, `lastAt` | New here: the programs that used the account in the last 30 minutes, and when each did last, the last first. `app` is `claude-code`, or `claude-desktop` for a session of Claude Desktop, which signs in by itself. The app also had a CLI that is signed in as one, which is `isActive`, and the profiles of an account switcher, whose sessions are not read here. `accounts` at `/v1/changes` says when these change, the clock included. |
 | `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Served where a login or an account switcher on this computer says it, and absent for an account that only a session told of. |
+| `accounts[].loginEndsAt` | New: when the account's freshest login ends, of Claude Code's and claude-swap's, which only signing in again renews ([online](online.md#when-a-login-ends)). Of an account that claude-swap parked in a Mac's keychain it is what `cswap list --json` says, asked while one of its accounts is near its end and after its commands, so a `cswap login 2` shows here before that account is in use. After it the account's sessions go on until the last token of that login ends. Absent where no such login of it was read, for one that only Claude Desktop or an added token has, and while limits are off. |
+| `accounts[].renewWith` | New, with `loginEndsAt`: where that login is signed in again. `{"kind": "claude-swap", "slot": 2}` for claude-swap's account 2 (`cswap login 2`), or `{"kind": "claude-code"}` (`/login` in Claude Code). `kind` is a word of a closed list. |
+| `accounts[].signedOut` | New, with `loginEndsAt`: `true` where every login of it was refused, or its end passed and no token of it is still good. Claude Desktop answering for it does not count. `accounts` at `/v1/changes` says when one of the three changes, by the clock too. |
 
 ### `/v1/sessions?within=<seconds>&account=` and `/v1/session?id=`
 
@@ -632,6 +637,72 @@ takes it away. Each answers with how it is then:
 
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
+
+### `/v1/tokens`
+
+The tokens of Claude logins that the daemon asks for limits with ([online](online.md#the-tokens-pacer-keeps)),
+for a screen like the Mac app's Tokens card. **No answer ever has a token**: each is named by its
+fingerprint. `GET` lists them, at the socket and at a port that asks for a token. **`POST` adds one
+and `DELETE` takes one away at the socket alone** (403 at a port, also with the token): a login's
+token is somebody's credential, the port can be reached by every program on this computer, and its
+token is optional and can be in another program's settings. The Mac app talks to the daemon at the
+socket.
+
+`GET /v1/tokens`:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-24T09:30:05Z", "canAdd": true,
+  "tokens": [
+    { "fingerprint": "3f2a9c1b04de", "account": "8c1e…", "plan": "Ultra", "source": "keychain",
+      "isKept": true, "isRemovable": false, "endsAt": "2026-12-24T17:00:00Z",
+      "lastAnswer": "answered", "lastAskedAt": "2026-12-24T09:28:41Z",
+      "nextAskAt": "2026-12-24T09:31:11Z" },
+    { "fingerprint": "77aa00bb11cc", "source": "desktop", "isKept": true, "isRemovable": true,
+      "lastAnswer": "too-often", "lastAskedAt": "2026-12-24T09:26:11Z" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `generatedAt` | When the daemon last looked at them: every five seconds while limits are asked for. |
+| `canAdd` | Whether `POST` can add one now: limits are asked for, and this daemon has the code that asks. |
+| `tokens` | Those of one account together, in the order they are asked with. |
+| `fingerprint` | Twelve hex digits of the token's SHA-256. What `DELETE` takes, or the beginning of it. |
+| `account` | The public id of the account it answered for, as in `/v1/accounts`. Absent until it answered. |
+| `plan` | As Claude Code or Desktop say it, as `Ultra` or `Max 5x`. Absent where nothing says. |
+| `source` | `claude-code` (a file), `keychain` (Claude Code's item in a Mac's keychain), `claude-swap`, `desktop` (Claude Desktop), `added` (by somebody), `imported` (kept by the Mac app before 0.10, which did not say from where: asked with only while `online.keychain` is on), `unknown` (kept by a later version of Pacer, from a place that this one does not know: never asked with). A word of a closed list, as below. |
+| `isKept` | Pacer keeps a copy, so it is asked with while it works, wherever else it is gone from. Every token that Pacer keeps is listed, also while limits are off and while its place may not be read (`online.desktop`, `online.keychain`), so that it can be taken away. |
+| `isRemovable` | Whether `DELETE` takes it. Not Claude Code's or claude-swap's while they have it: it goes when they have it no more. |
+| `endsAt` | When it ends, where that is known. |
+| `lastAnswer` | What came of the last question with it: `answered`, `refused`, `too-often`, `signed-out`, `no-network` or `not-understood`. With `lastAskedAt`. Absent before the first. |
+| `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only; and while it is not asked with now: limits are off, its place may not be read, or it is `unknown`. In the past where it is due. |
+
+`POST /v1/tokens` with `{"token": "sk-ant-oat01-…"}` asks the server once with it, at once, and keeps
+it if that answered for an account. It takes up to about half a minute.
+
+```json
+{ "schemaVersion": 1, "isKept": true, "token": { "fingerprint": "5d0e…", "account": "…", … } }
+```
+
+| Status | When |
+| --- | --- |
+| 200 | Kept, and asked with from now on, every five minutes like every token. One that is there already gets 200 too, and nobody is asked. |
+| 202 | It answered, and the daemon keeps it at its next look at the tokens, within seconds. `isKept` is `false`. |
+| 400 | No token of a Claude login: empty, an API key (`sk-ant-api…`), a cookie of claude.ai, or not of the form. Or no JSON. The text says which, without any of it. |
+| 409 | Limits are not asked for, or this Pacer was built without the code that asks. |
+| 422 | The server refused it: for requests only (from `claude setup-token`, without the scope `user:profile`), so it cannot give readings; or not accepted (ended, signed out). Not kept. |
+| 429 | Asked with in the last five minutes (also here: one try in five minutes for each token), or the server says it was asked too often. Not kept. |
+| 502 | The server could not be reached, answered with another status, or with what is not understood. Not kept. |
+
+`DELETE /v1/tokens/<fingerprint>` takes away one that Pacer keeps, by up to twelve hex digits of the
+beginning of its fingerprint, also while limits are off: nobody is asked for it. It is not kept
+again from where it was found while it could still be good ([online](online.md#the-tokens-pacer-keeps)). 200 with `{"schemaVersion": 1, "fingerprint": "…", "isDone": true}`;
+202 with `"isDone": false` when the daemon does it at its next look. 400 for what is not a
+fingerprint, or one that more than one begins with; 404 where none does; 409 for one that is not
+removable. Other methods get 405 with `Allow`.
+
+What a card needs beyond this: an account's name is at `/v1/accounts`, by the same id, and whether
+limits are on at `/v1/settings/online.limits`. Whoever listens at `/v1/changes` is not told of
+tokens: ask again, every few seconds while the card is shown.
 
 ### `/v1/reports/carried`
 

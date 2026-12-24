@@ -87,17 +87,25 @@ from the facts, so it can change at any time and correct what came before.
 
 ## Logins and prices
 
-- **On a Mac** Claude Code's login is in the keychain, which is read only where somebody turned
-  that on, as the Mac app asks with the same token ([online](online.md#the-keychain-of-a-mac)). When
-  the app is on the core, one of them asks, and the switch can go. What is not done:
+- **On a Mac** Claude Code's login is in the keychain, which is read unless somebody turned that
+  off ([online](online.md#the-keychain-of-a-mac)). What is not done:
   - **claude-swap's copies** for its other accounts are in the keychain too (service `claude-swap`),
-    and are not read. So on a Mac only the account in use is asked about.
+    and are not read. So on a Mac only the account in use is asked about. When their logins end
+    claude-swap is asked instead ([online](online.md#when-a-login-ends)).
   - **A `CLAUDE_CONFIG_DIR` with more than ASCII characters, or with several folders.** Claude Code
     makes the item's name of its text in Unicode's form C, for which the core has no tables. Pacer
     says that nobody can tell which item it is, and reads none.
   - **Another keychain than `login.keychain-db`.** `security` looks in all of them. Only changes of
     that one are seen, so a login in another is read when the daemon starts and not again.
 - **Claude Code's encrypted file and a desktop's keyring** on Linux are said once, and not opened.
+- **Claude Desktop's logins on Linux and Windows** are not read. Electron keeps its key in the
+  desktop's keyring there (libsecret), and on Windows with DPAPI, and nobody has seen how Desktop's
+  entries look on either ([online](online.md#claude-desktop)). Nor are the tokens Pacer keeps put
+  anywhere on Windows: a file for its owner alone takes an ACL there, which `files` cannot make yet.
+- **A second account in Claude Desktop** is read only once the tokens kept of the first stop
+  working, also after `pacer online desktop on`: the key is not kept, and to ask for it brings up a
+  dialog. The Mac app kept the key, and its copy is used once after each start; keeping one too
+  would read any account at once, at the cost of a key to Desktop's other secrets in Pacer's item.
 - **One limit of one model under two names.** The plugin hears its number and the endpoint
   its name. They are shown as one when the plugin has also seen which model was used
   (`limits/windows.rs`, `is_one`), and as two until then.
@@ -132,7 +140,9 @@ from the facts, so it can change at any time and correct what came before.
 - **What needs a forecast** (`crates/alerts`): that a limit is about to be hit, and that it is used
   faster than it lasts. They come with the forecasts. `alert.limit` can have a field for them then.
 - **Two computers** that read one account both say that its limit fills, as each has its own memory
-  of what it said.
+  of what it said. So with a login that ends, where each reads it.
+- **A login that is signed out by a token's end** is told of within a quarter of an hour of that,
+  when the alerts look next: nothing in the store changes then.
 - **A permission that changes** is seen the next time that the daemon looks, after a write or within
   a quarter of an hour. Until then `pacer doctor` says what was so.
 

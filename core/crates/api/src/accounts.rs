@@ -74,6 +74,28 @@ pub struct Account {
     pub overage_at: Option<Moment>,
     /// The programs that used it in the last half hour, the last first.
     pub clients: Vec<Client>,
+    /// When its freshest login ends, of those that only signing in again renews. Absent where
+    /// no login of it is read, while limits are off, and for one that renews itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_ends_at: Option<Moment>,
+    /// Where that login is signed in again. With `loginEndsAt`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub renew_with: Option<RenewWith>,
+    /// Every login of it was refused, or its end passed and no token of it answers. With
+    /// `loginEndsAt`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_out: Option<bool>,
+}
+
+/// Where a login is signed in again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenewWith {
+    /// `claude-code` (`/login` in it) or `claude-swap` (`cswap login <slot>`).
+    pub kind: &'static str,
+    /// claude-swap's number for the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<u64>,
 }
 
 /// A program that used an account.

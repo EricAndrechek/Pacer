@@ -2,7 +2,8 @@
 
 `crates/pacer/tests/cost.rs` holds the engine to budgets of what it does: the statements it runs
 on its store, SQLite's steps for them, the tables it reads whole, the pages it writes, the bytes
-it reads and writes, the files it opens and the threads it has. Counts only, never a time: a time
+it reads and writes, the files it opens, the threads it has and what reading its history asks
+of the allocator. Counts only, never a time: a time
 changes with the load of the machine, and CI's runners have no counters of the processor. A
 count is the same on any computer, so a change that makes something a hundred times dearer fails
 a test, as the table scan of a take-in did not (it passed every test there was).
@@ -40,6 +41,12 @@ tests that compare.
 - **Plans**: `EXPLAIN QUERY PLAN` of each statement, and what it reads from one end.
 - **Pages written** are the frames in the store's log after it was emptied.
 - **Threads** come from `/proc/<pid>/status`, Linux only.
+- **Allocations** (`pacer_platform_native::memory::counted`, with that crate's feature `testing`).
+  The test program's allocator is the system's with a count beside it for each thread: how often
+  a piece of work asked for memory, how many bytes, and the most it held at one moment over what
+  it held when it began. Of the test's own thread, reading a store it opened itself: a program
+  that a test starts is not counted, and neither is what SQLite allocates. The same number on a
+  Mac and on Linux.
 - **Bytes and files** come from `strace` on Linux, where it is there; without it those tests say
   so and count nothing. The daemon keeps its memory private (`keep_memory_private`), so that its
   counters in `/proc/<pid>/io` are the system's to read, and no other program, `strace` included,
@@ -58,6 +65,7 @@ a workstream is a test that is ignored, with the number of today in its reason.
 | A request of a session the store knows | statements; steps; pages written | 51; 301,497; 9–12 | 102; 603,000; 24 |
 | A first request of a session | statements; steps; pages written | 52; 664; 16 | 104; 1,400; 32 |
 | A message of the plugin (a link and 3 readings) | statements; steps; pages written | 59; 807–1,377; 18 | 118; 2,800; 36 |
+| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 1,576; 42,024 | 3,200; 90,000 |
 | Every statement of the fill and of those | reads a table that grows with the history from one end | 86 statements, one does | none but the one known |
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
@@ -140,6 +148,24 @@ links. Today it reads every link of the store, and with a daemon so does the dae
 492,957 steps in all against 59,388 with a tenth of the links; without a daemon 246,692 against
 30,505.
 
+### Reading the history
+
+What the daemon reads all of when it starts, and again when a fact comes late: every reading of
+every limit for the forecasts, and every counted request for the live estimate. Both a page at a
+time, as the daemon reads them.
+
+| What | Counted | Today | Budget |
+| --- | --- | --- | --- |
+| Every reading of every limit, pages of 2,000 | allocations for a hundred readings; bytes held at once | 238; 2,196,488 | 500; 4,400,000 |
+| Every counted request, pages of 5,000 | allocations for a hundred requests; bytes held at once | 445; 3,948,078 | 900; 8,000,000 |
+
+Before an id shared its text with its copies and a request what its provider added, a hundred
+readings took 1,037 allocations and a hundred requests 5,245: a copy of every text of each, twice
+for a request. A page of requests held 14.3 MB at its fullest: it grew as it filled and was
+sorted through a second list. On the largest history measured (1.9 million requests, a seventh of them with
+numbers that their provider added) the daemon's first minute asked the allocator 286 million
+times for 36 GB, and since then 51 million times for 14 GB, in half the processor's time.
+
 ### At rest
 
 | What | Today | Budget |
@@ -161,6 +187,36 @@ that to a fixed crew, and adds that line.
 
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
 time, 5 statements every 5 s.
+
+### The live estimates
+
+What the thread `live` does (`what_the_live_estimates_cost`), on the heavy store:
+
+| What | Today | Budget |
+| --- | --- | --- |
+| The first answers that ask for them (`/v1/limits`, `/v1/snapshot`): 71 days read once | 28,102 statements, 3.89 million steps | 34,000, 4.7 million |
+| The same answers asked again | 0 statements | 0 |
+| A session's first answer taken in (the plugin's message: whose it is, and its limits) | 200 statements, 5,600 steps | 400, 12,000 |
+
+The first budget is not twice what was measured: it is there to catch all of it being read a
+second time, which is what twice costs. Until 2026-12-24 the first answer alone had it read
+twice (40,442 statements, 6.7 million steps: it asks about one kind of limit after the other, and
+the thread had begun with the first), and every session that said whose it was had it read again,
+as did an answer that came between a write of the daemon and its news. Now the store says how far
+back each change reaches (`Reached`), a read that is asked otherwise while it runs is given up at
+the next day, and all of it is not read again for nine times as long as reading it took.
+
+How much of a core that is, is not counted here but held by how the thread works
+(`crates/pacer/src/turns.rs`): 50 ms of its own time a piece, in turns with the forecasts'
+threads, and twice as long a rest for all of them after each.
+
+### The widgets' file
+
+What the thread `widgets` does to work out all that the widgets draw, once the days before today
+are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on the heavy store,
+budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
+does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
+only when a widget would show something else ([widget-file.md](widget-file.md), "When").
 
 ### A cold read (Linux, with `strace`)
 
