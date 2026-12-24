@@ -308,6 +308,7 @@ mod tests {
             said_again,
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let all = answers.all_limits().unwrap();
         let [one] = &all.accounts[..] else {

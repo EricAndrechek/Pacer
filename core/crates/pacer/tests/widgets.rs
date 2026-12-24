@@ -43,6 +43,7 @@ fn drawn_after(times: &[&str]) -> Value {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
             zone: &Zone::utc(),
             now: ms(time),
         };

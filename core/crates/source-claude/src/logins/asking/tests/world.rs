@@ -1,15 +1,15 @@
 //! What the tests of the asking share: a home folder with logins, a server that answers for
 //! them, and a clock.
 
-use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use pacer_domain::{Evidence, Extras, LoginId, Request, RequestId, SourceId, Tokens};
-use pacer_ports::testing::{FlatRules, ManualClock, MemoryKeychain, MemoryStore};
-use pacer_ports::{Batch, Store as _, Views as _, WriterRole};
+use pacer_ports::testing::{FlatRules, ManualClock, MemoryKeychain, MemoryStore, MemoryVault};
+use pacer_ports::{Batch, PlatformError, Store as _, Views as _, WriterRole};
 
 use super::super::*;
 use crate::logins::answer::tests::ANSWER;
@@ -92,19 +92,75 @@ fn http_date(at: UtcMs) -> String {
     format!("Fri, {day} {month} {year} {hour:02}:{minute:02}:{second:02} GMT")
 }
 
+/// Stands in for claude-swap's `cswap`, as the daemon starts it.
+#[derive(Default)]
+pub struct Swap {
+    /// What `cswap list --json` prints, or how it fails. `None`: it is not installed.
+    pub says: Mutex<Option<Result<String, PlatformError>>>,
+    /// How often it was started.
+    pub started: Mutex<usize>,
+}
+
+impl Swap {
+    pub fn says(&self, said: Option<Result<String, PlatformError>>) {
+        *self.says.lock().unwrap() = said;
+    }
+
+    /// How often it was started since the last time.
+    pub fn started(&self) -> usize {
+        std::mem::take(&mut *self.started.lock().unwrap())
+    }
+}
+
+impl Programs for Swap {
+    fn find(&self, name: &str, also: &[PathBuf]) -> Option<PathBuf> {
+        assert_eq!(name, "cswap");
+        assert!(also.iter().all(|it| it.ends_with(".local/bin/cswap")));
+        self.says.lock().unwrap().as_ref().map(|_| also[0].clone())
+    }
+
+    fn ask(
+        &self,
+        program: &Path,
+        words: &[&str],
+        environment: &[(&str, &OsStr)],
+        limit: Duration,
+        longest: usize,
+    ) -> Result<String, PlatformError> {
+        assert!(program.ends_with(".local/bin/cswap"));
+        assert_eq!(words, ["list", "--json"]);
+        assert!(limit <= Duration::from_secs(2) && longest <= 256 * 1024);
+        // Where it keeps what is its own, and nothing else of the daemon's.
+        let allowed = ["HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME"];
+        assert!(environment.iter().all(|(name, _)| allowed.contains(name)));
+        assert!(environment.iter().any(|(name, _)| *name == "HOME"));
+        *self.started.lock().unwrap() += 1;
+        let says = self.says.lock().unwrap();
+        says.clone()
+            .unwrap_or(Err(PlatformError::Unavailable("not installed")))
+    }
+}
+
 pub struct World {
     pub home: Folder,
     pub clock: ManualClock,
     pub server: Server,
     pub asking: Asking,
     pub store: MemoryStore,
-    pub used: Cell<Option<UtcMs>>,
     pub is_online: bool,
     /// Where Claude Code has its login, if not in a file, and whether anybody may look there.
     pub keychain: Option<MemoryKeychain>,
     pub may_look: bool,
     /// How much later the clock here is than the server's.
     pub ahead: i64,
+    /// Where Pacer keeps its own tokens, where it keeps any.
+    pub vault: Option<MemoryVault>,
+    /// Where Claude Desktop's key is, where it may be read, and since when.
+    pub desktop: Option<MemoryKeychain>,
+    pub desktop_since: Option<UtcMs>,
+    /// claude-swap's program, which may be started unless that is off.
+    pub swap: Swap,
+    pub may_start: bool,
     /// All that ever came out.
     pub facts: Vec<Fact>,
     pub says: Vec<String>,
@@ -120,11 +176,15 @@ impl World {
             clock: ManualClock::at(UtcMs(NOW)),
             server: Server::default(),
             store: MemoryStore::with_id(WriterId::new("w1")),
-            used: Cell::new(None),
             is_online: true,
             keychain: None,
             may_look: true,
             ahead: 0,
+            vault: None,
+            desktop: None,
+            desktop_since: None,
+            swap: Swap::default(),
+            may_start: true,
             facts: vec![],
             says: vec![],
         }
@@ -143,6 +203,7 @@ impl World {
     pub fn asking(home: &Folder) -> Asking {
         let places = Places {
             home: home.path().to_owned(),
+            apps: Some(home.path().join("Library/Application Support")),
             ..Places::default()
         };
         let kept = home.path().join("data/asked.json");
@@ -198,6 +259,14 @@ impl World {
         }
     }
 
+    /// As a daemon is: with tokens of its own.
+    pub fn with_vault() -> Self {
+        Self {
+            vault: Some(MemoryVault::default()),
+            ..Self::new()
+        }
+    }
+
     /// Something in it is another, and need not be Claude Code's.
     pub fn touch_keychain(&self) {
         if let Some(keychain) = &self.keychain {
@@ -223,7 +292,12 @@ impl World {
                 _ => None,
             },
             links: &|| self.store.account_links().unwrap().value,
-            last_use: &|| self.used.get(),
+            vault: self.vault.as_ref().map(|vault| vault as &dyn Vault),
+            desktop: self.desktop.as_ref().map(|keychain| DesktopKey {
+                keychain,
+                since: self.desktop_since,
+            }),
+            programs: self.may_start.then_some(&self.swap as &dyn Programs),
         };
         *self.server.now.lock().unwrap() = Some(UtcMs(self.clock.now().0 - self.ahead));
         let round = self.asking.round(&around);

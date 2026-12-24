@@ -41,12 +41,18 @@ use pacer_domain::{
 };
 use pacer_engine::{Rules, price_list};
 use pacer_platform_native::SystemClock;
+use pacer_platform_native::memory::counted::{self, Counted};
 use pacer_ports::{Batch, Store, UsageSource, Views, WriterRole};
 use pacer_source_claude::{Inbox, Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 use pacer_store_sqlite::testing::cost::{
     COUNTS_TO, Counts, Meter, empty_log, log_frames, plan, scanned,
 };
+
+/// What each thread of this program asks of the allocator is counted, for the tests of what
+/// reading allocates. The programs that these tests start have the system's own.
+#[global_allocator]
+static COUNTED: Counted = Counted;
 
 // ---------------------------------------------------------------------------------------------
 // A store of a heavy user's shape.
@@ -803,6 +809,111 @@ fn every_statement_of_a_take_in_reads_by_an_index() {
         all.len()
     );
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// What reading allocates.
+
+/// What reading all of a history a page at a time may ask of the allocator, for each hundred
+/// of what was read, and the most bytes it may hold at once.
+#[derive(Debug, Clone, Copy)]
+struct Reading {
+    calls_a_hundred: u64,
+    held: u64,
+}
+
+/// Every reading of every limit, a page at a time, as the forecasts read them when they
+/// start.
+const READINGS: Reading = Reading {
+    calls_a_hundred: 500,
+    held: 4_400_000,
+};
+
+/// Every counted request, a page at a time, as the live estimate reads them when it starts.
+const COUNTED_REQUESTS: Reading = Reading {
+    calls_a_hundred: 900,
+    held: 8_000_000,
+};
+
+/// A copy of the heavy store, opened, and when it ends.
+fn opened() -> (Home, SqliteStore, i64) {
+    assert!(counted::is_counting(), "the allocator does not count");
+    let home = Home::new();
+    let made = fresh(HEAVY, &home);
+    let store = SqliteStore::open(&home.data()).unwrap();
+    (home, store, made.end)
+}
+
+fn within_reading(what: &str, read: u64, allocated: counted::Allocated, budget: Reading) {
+    assert!(read > 0, "{what}: nothing was read");
+    let why = || format!("{read} read, {allocated:?}");
+    within(
+        &format!("{what}: allocations for a hundred"),
+        allocated.calls * 100 / read,
+        budget.calls_a_hundred,
+        why,
+    );
+    within(
+        &format!("{what}: bytes held at once"),
+        allocated.most,
+        budget.held,
+        why,
+    );
+}
+
+/// A reading is a dozen texts, and a copy of each used to be allocated for every reading
+/// read: 1,037 allocations for a hundred on 2026-12-24, and 238 since an id shares its text
+/// with its copies.
+#[test]
+fn what_reading_the_limits_allocates() {
+    let (_home, store, end) = opened();
+    let latest = store.latest_limits(None, UtcMs(end + DAY)).unwrap().value;
+    let limits: BTreeSet<_> = latest.iter().map(LimitReading::limit).collect();
+    let (read, allocated) = counted::during(|| {
+        let mut read = 0;
+        for limit in &limits {
+            let mut from = UtcMs(i64::MIN);
+            loop {
+                let time = from..UtcMs(end + DAY);
+                let page = store.limit_page(limit, time, 2_000).unwrap().value;
+                read += page.readings.len();
+                match page.more_from {
+                    Some(more) => from = more,
+                    None => break,
+                }
+            }
+        }
+        read
+    });
+    assert_eq!(read, HEAVY.readings / limits.len() * limits.len());
+    let read = u64::try_from(read).unwrap();
+    within_reading("the readings of every limit", read, allocated, READINGS);
+}
+
+/// A request is some twenty texts and whatever its provider added, and two copies of all of
+/// it used to be allocated for every request read: 5,245 allocations for a hundred on
+/// 2026-12-24 (twice that in a history whose requests say more), and 445 since a copy shares
+/// them. A page held 14.3 MB at its fullest, and 3.9 MB since it has its room from the start
+/// and is sorted in place.
+#[test]
+fn what_reading_the_counted_requests_allocates() {
+    let (_home, store, end) = opened();
+    let (read, allocated) = counted::during(|| {
+        let mut read = 0;
+        let mut from = UtcMs(end - HEAVY.days * DAY - DAY);
+        loop {
+            let page = store.counted(from..UtcMs(end + DAY), 5_000).unwrap().value;
+            read += page.requests.len();
+            match page.more_from {
+                Some(more) => from = more,
+                None => break,
+            }
+        }
+        read
+    });
+    assert_eq!(read, HEAVY.requests);
+    let read = u64::try_from(read).unwrap();
+    within_reading("every counted request", read, allocated, COUNTED_REQUESTS);
 }
 
 // ---------------------------------------------------------------------------------------------

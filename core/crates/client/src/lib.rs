@@ -146,6 +146,19 @@ pub fn change(
     exchange(&folder.join(SOCKET), asked, PATIENCE_TO_CHANGE)
 }
 
+/// Longer than the daemon takes to ask Anthropic once with a token, and to keep it.
+const PATIENCE_TO_ADD: Duration = Duration::from_secs(90);
+
+/// Asks the daemon at its socket, with time for one question to a server. The status and the
+/// text of its answer. `body` is for a POST, and is sent nowhere else.
+pub fn tokens(folder: &Path, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    exchange(
+        &folder.join(SOCKET),
+        request(method, path, body),
+        PATIENCE_TO_ADD,
+    )
+}
+
 fn about(folder: &Path, path: String, patience: Duration) -> Option<About> {
     let asked = request("GET", &path, "");
     let (status, answer) = exchange(&folder.join(SOCKET), asked, patience)?;

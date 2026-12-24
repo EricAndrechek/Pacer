@@ -39,7 +39,8 @@ pub use forecast::{
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
-    OnChange, OnPressed, Permission, PlatformError, Pressed, Secret, WatchGuard, Watcher,
+    OnChange, OnPressed, Permission, PlatformError, Pressed, Programs, Secret, Vault, WatchGuard,
+    Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use spend::{

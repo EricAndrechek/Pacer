@@ -40,6 +40,33 @@ pub struct Switcher {
     pub has_sessions_apart: bool,
 }
 
+/// When an account's login ends, and what then. No fact: it is said again at each look at the
+/// logins of this computer, and is nothing once they are not read.
+///
+/// A login lasts as long as its sign-in does, about a month, and only signing in again
+/// renews it. After its end its sessions go on until the last token that it gave ends; then
+/// the account is signed out here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginEnd {
+    pub account: AccountId,
+    /// The end of its freshest login of those that end: the latest of them. Not one that its
+    /// program renews by itself, as Claude Desktop does.
+    pub ends: UtcMs,
+    /// Where that login is, which is how it is renewed.
+    pub renew: Renew,
+    /// Every login of it was refused, or its end passed and no token of it answers any more.
+    pub signed_out: bool,
+}
+
+/// Where a login is signed in again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Renew {
+    /// In the agent itself.
+    Agent,
+    /// With the program that switches between accounts, by its number for the account.
+    Switcher(u64),
+}
+
 impl Switcher {
     /// Where in a list an account is: by its number, so that the one that `switch 2` means is
     /// the second, and none changes places with every login. Those without one come after, who

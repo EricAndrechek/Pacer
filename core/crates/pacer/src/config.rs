@@ -44,7 +44,7 @@ VALUE is JSON, or on or off. These are all the names:
   collection.folders/ID        folders=[\"/work/acme\"]
   alert.limit/AGENT/LIMIT      at=[75,90], on=false
   alert.rule/ID                name=Busy metric=day_cost above=100
-  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
+  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary, alert.login
   alerts.on, online.limits, online.prices, online.keychain, update.automatic
   api.port                     on port=7223 address=127.0.0.1
   desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude

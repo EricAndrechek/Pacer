@@ -32,11 +32,18 @@ fn what_was_asked_is_read() {
     }
     let mut lines = HELP.lines().chain(HELP_KEYCHAIN.lines());
     assert!(lines.all(|line| line.chars().count() <= 80));
-    // Where there is none, it is a word like any other.
-    let keychain = parse("keychain on");
+    // Where there is none, they are words like any other.
+    let keychain = parse("keychain off");
+    let desktop = parse("desktop on");
     match cfg!(target_os = "macos") {
-        true => assert_eq!(keychain, Ok(Task::Turn(Thing::Keychain, true))),
-        false => assert!(keychain.unwrap_err().message().ends_with("or nothing.")),
+        true => {
+            assert_eq!(keychain, Ok(Task::Turn(Thing::Keychain, false)));
+            assert_eq!(desktop, Ok(Task::Turn(Thing::Desktop, true)));
+        }
+        false => {
+            assert!(keychain.unwrap_err().message().ends_with("or nothing."));
+            assert!(desktop.unwrap_err().message().ends_with("or nothing."));
+        }
     }
 }
 
@@ -62,6 +69,14 @@ fn each_is_on_until_it_is_turned_off_by_itself() {
     assert!(Thing::Limits.is_on(&store));
     set("weekly".into(), 3);
     assert!(!Thing::Limits.is_on(&store));
+    // Claude Code's item brings up no dialog, and Claude Desktop's key does.
+    assert!(Thing::Keychain.is_on(&store) && !Thing::Desktop.is_on(&store));
+    assert_eq!(Thing::Desktop.since(&store), None);
+    turn(&store, Thing::Desktop, true.into(), 4);
+    assert!(Thing::Desktop.is_on(&store));
+    assert_eq!(Thing::Desktop.since(&store), Some(UtcMs(4)));
+    turn(&store, Thing::Desktop, false.into(), 5);
+    assert_eq!(Thing::Desktop.since(&store), None);
 }
 
 #[test]
@@ -88,9 +103,9 @@ fn a_price_is_missed_while_something_is_used_that_has_none() {
 }
 
 #[test]
-fn the_keychain_is_not_read_until_somebody_turns_it_on() {
+fn the_keychain_is_read_unless_somebody_turns_it_off() {
     let store = MemoryStore::default();
-    assert!(!Thing::Keychain.is_on(&store));
+    assert!(Thing::Keychain.is_on(&store));
     let here = Locations {
         home: "/nonexistent/sam".into(),
         data: "/nonexistent/data".into(),
@@ -99,14 +114,14 @@ fn the_keychain_is_not_read_until_somebody_turns_it_on() {
         settings: "/nonexistent/config/pacer/settings.toml".into(),
     };
     let is_mac = cfg!(target_os = "macos");
+    // Only where the home folder is that of whoever runs this.
     for store in [None, Some(&store as &dyn Store)] {
-        let expected = is_mac.then_some(KeychainUse::Off);
+        let expected = is_mac.then_some(KeychainUse::OtherHome);
         assert_eq!(KeychainUse::find(&here, store), expected);
     }
-    turn(&store, Thing::Keychain, true.into(), 1);
-    assert!(Thing::Keychain.is_on(&store));
-    // And then only where the home folder is that of whoever runs this.
-    let expected = is_mac.then_some(KeychainUse::OtherHome);
+    turn(&store, Thing::Keychain, false.into(), 1);
+    assert!(!Thing::Keychain.is_on(&store));
+    let expected = is_mac.then_some(KeychainUse::Off);
     assert_eq!(KeychainUse::find(&here, Some(&store)), expected);
     turn(&store, Thing::Keychain, "weekly".into(), 2);
     assert!(!Thing::Keychain.is_on(&store));
@@ -137,6 +152,7 @@ fn it_says_how_things_stand() {
             login("/h/.claude/l", LoginState::Usable, Some("Max 20x")),
         ],
         keychain: None,
+        desktop: None,
         now: UtcMs(4 * 60_000),
         prices: Some(Day(20_000)),
         unanswered: None,
@@ -157,13 +173,14 @@ fn it_says_how_things_stand() {
         last: None,
     }];
     on_a_mac.keychain = Some(KeychainUse::On);
+    on_a_mac.desktop = Some(false);
     assert_eq!(
         says(&on_a_mac),
         "Limits: on.\n  Claude Code's item in the keychain was not looked at yet. The daemon does \
          that.\n\
          Prices: on. The list here was checked on 2024-10-04.\n\
-         Keychain: on. If the Mac app asks with the login that is there too, Anthropic refuses \
-         both.\n\
+         Keychain: on: the login that Claude Code keeps there is read.\n\
+         Desktop: off.\n\
          The daemon asks for them, and none runs.\n"
     );
     let said = says(&standing(true, [false, true], false));
@@ -184,6 +201,7 @@ fn that_nobody_answered_about_prices_is_said_until_somebody_does() {
             daemon_runs: true,
             logins: vec![],
             keychain: None,
+            desktop: None,
             now: UtcMs(5 * 60_000),
             prices: Some(Day(20_000)),
             unanswered: Unanswered::read(&folder),

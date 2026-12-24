@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame,
-    public_id, short_frame,
+    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, TOKENS,
+    frame, public_id, short_frame,
 };
 use pacer_ports::Revision;
 
@@ -22,8 +22,8 @@ use crate::long;
 use crate::reports;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
-use crate::token;
 use crate::{counted, crew};
+use crate::{token, tokens};
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
@@ -33,6 +33,11 @@ const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at t
 
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 const ONLY_THE_APP: &str = "That is for the app on this computer, at the socket pacer.sock\n";
+
+/// A login's token is somebody's credential, and the port can be reached by every program
+/// and every web page on this computer.
+const ONLY_OWNER_TOKENS: &str = "Tokens are added and taken away at the socket pacer.sock \
+    alone\n";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -53,7 +58,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, STORE, TOKEN, CARRIED]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN, TOKENS, CARRIED]);
     all
 }
 
@@ -212,7 +217,9 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let can_change = path.starts_with(SETTING) || path == TOKEN || path == CARRIED;
     let is_change = can_change && matches!(request.method.as_str(), "PUT" | "DELETE");
-    let reply = if request.method != "GET" && !is_change {
+    // What is wrong with a method there is said below.
+    let is_tokens = path == TOKENS || path.starts_with(tokens::ONE);
+    let reply = if request.method != "GET" && !is_change && !is_tokens {
         Reply {
             headers: match can_change {
                 true => &[("Allow", METHODS)],
@@ -234,6 +241,9 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
         match rules.receive(&request) {
             Err(refused) => refused,
             Ok(guest) if path == TOKEN && guest != Guest::Owner => Reply::text(403, ONLY_OWNER),
+            Ok(guest) if is_tokens && request.method != "GET" && guest != Guest::Owner => {
+                Reply::text(403, ONLY_OWNER_TOKENS)
+            }
             Ok(guest) if path == CARRIED && guest != Guest::Owner => Reply::text(403, ONLY_THE_APP),
             Ok(Guest::Anybody) if is_private(path) => Reply::text(403, ONLY_PRIVATE),
             Ok(_) if path == TOKEN => token::answer(line, hub, &mut request),
@@ -243,6 +253,7 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             },
             Ok(_) if path == CARRIED => reports::answer(hub, &request),
             Ok(_) if path == STORE => Reply::json(&hub.store_now()),
+            Ok(_) if is_tokens => tokens::answer(line, hub, &mut request, path),
             Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
             Ok(_) if path == STREAM || path == CHANGES => {
                 // For as long as somebody listens, on a thread that is no longer the crew's.
@@ -339,7 +350,8 @@ fn changes(
         if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits) {
             changes.topics.push(Changed::Limits);
         }
-        if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {
+        let is_other = times.programs != told.programs || times.logins != told.logins;
+        if is_other && !changes.topics.contains(&Changed::Accounts) {
             changes.topics.push(Changed::Accounts);
         }
         if times.spend != told.spend && !changes.topics.contains(&Changed::Usage) {

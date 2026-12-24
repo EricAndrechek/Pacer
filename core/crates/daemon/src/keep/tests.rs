@@ -76,6 +76,7 @@ impl World {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let account = |name: &str| Some(Whose::Account(AccountId::new(name)));
         let mut all = vec![text(&answers.accounts().unwrap())];
@@ -300,6 +301,7 @@ fn reset_early(world: &World, keep: &Keep) -> serde_json::Value {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let all = serde_json::to_value(answers.all_limits().unwrap()).unwrap();
     all["accounts"][0]["limits"]["week"]["resetEarlyAt"].clone()
