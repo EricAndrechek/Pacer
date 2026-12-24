@@ -7,6 +7,8 @@ pub mod background;
 pub mod blas;
 mod clock;
 pub mod commands;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod copies;
 #[cfg(unix)]
 pub mod files;
 pub mod git;
