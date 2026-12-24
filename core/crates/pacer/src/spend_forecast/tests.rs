@@ -335,6 +335,9 @@ fn of_a_month_its_days_of_work_are_said() {
     let nobody = daemon.ask(target);
     assert_eq!(nobody["account"], "unattributed", "{nobody}");
     assert_eq!(nobody["atMonthEndUSD"], 3520.0, "{nobody}");
+    // Of one account the point alone: its ranges are not calibrated.
+    assert!(nobody.get("lowUSD").is_none(), "{nobody}");
+    assert!(nobody.get("highUSD").is_none(), "{nobody}");
 }
 
 #[test]

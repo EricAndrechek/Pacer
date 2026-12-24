@@ -653,10 +653,18 @@ fn say(history: &DayHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> Spend
 /// What `history` says of this month, of which today is as `asked` has it, at `now`.
 fn say_month(history: &MonthHistory, asked: &SpendAsk, zone: &Zone, now: UtcMs) -> MonthOutlook {
     let (today, share) = today(asked, zone, now);
+    // Of one account, the point alone. Its month ends where its use is taken, which its own days
+    // cannot say: one person rotated logins as each filled, and an account's month was then
+    // much more, or barely more, than it had been. Where said, its ranges held seven in ten of
+    // those months, not four in five; and none of the ways of following its ranges tried did
+    // better, as what a range did is known thirty days late, and an account's use turns on and
+    // off at that pace. Of all of them together, they held 87% (`pacer forecast-replay
+    // --month`).
+    let calibrated = matches!(asked.whose, Spender::Everybody);
     match history.forecast(&today, share).said {
         Ok(at) => MonthOutlook::Said(AtMonthEnd {
             usd: at.usd,
-            range: at.range,
+            range: at.range.filter(|_| calibrated),
             rule: word(at.by.name()),
             typical_miss: at.typical_miss,
         }),

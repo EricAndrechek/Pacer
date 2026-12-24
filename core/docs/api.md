@@ -509,14 +509,14 @@ says why not, and there is no forecast to show. Nothing shows it yet.
 | `unpriced` | How many of this month's requests have no known price. Absent when none. |
 | `paceUSD` | `costUSD` carried on at the same pace to `endsAt`, by the clock from midnight on the first, to the cent. Arithmetic, not a forecast, and always there: what the forecast is held against. |
 | `atMonthEndUSD` | Where this month will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
-| `lowUSD`, `highUSD` | Four in five of the rule's earlier forecasts near this share of a month ended within theirs, of those that were said: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMonthEndUSD` is between them. |
+| `lowUSD`, `highUSD` | Of all accounts together only, without `account`. Four in five of the rule's earlier forecasts near this share of a month ended within theirs, of those that were said: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMonthEndUSD` is between them. Of one account there are none: its month ends where its use is taken, which its own days cannot say, and on one person's history its ranges held 70% where said; a range that is shown is a calibrated one. |
 | `rule` | Which way of saying it was chosen, by how well each did near this share of a month: `last-four-weeks`, `last-two-weeks` or `by-kind-of-day`, what is left of the month at what such days cost lately. There can be new ones. |
 | `typicalMissPercent` | Its record: how far what was chosen said near this share of a month was from where those thirty days ended, as a share of what they cost, on average, each counting half as much for every 60 thirty days after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMonthEndUSD`. |
 | `why` | There instead of `atMonthEndUSD`. `building`, `unpriced` and `failed` as for the day, of this month: `building` is worked out with the day's, from the same days. `firstMonths`: there are too few earlier days to go by, or to have a record near this share of a month, which takes about three months of them. `noBetterThanPace`: near this share of a month, the rule with the best record is the pace so far, or its forecasts did not miss a fifth less than `paceUSD` would have, or not less than it at two in three of those moments. There can be new ones. |
 
 **For a card** (Pacer 0.9's Month outlook): at a glance `atMonthEndUSD`, as "≈$7,020" by the
 month's end, and nothing more. One step in, on hover or in a detail view: the cents, `lowUSD` to
-`highUSD`, how it stands to `paceUSD` ("↑ 18% above pace", "↓ 12% below pace", "on pace" within
+`highUSD` where there are, how it stands to `paceUSD` ("↑ 18% above pace", "↓ 12% below pace", "on pace" within
 5%), and its record, "typically off by 25%". Where `why` is there, there is no forecast of the month's end: the month so far,
 `costUSD`, and a word of why (`firstMonths`: "Not enough months yet to project"; `noBetterThanPace`:
 "No better than the pace so far" with `paceUSD` one step in, as what it costs "if the rate holds").
@@ -530,8 +530,9 @@ before, against what the thirty days cost. On one person's history (eight calend
 so far knows least: of all accounts together at 6% of the moments, missing 29% of what the month
 cost where the pace missed 44%; of each account on its own at 6%, 34% against 86%. From then on
 the pace was as good as any rule, and nothing is said. Those months were also what its constants
-were chosen on, so only months from 2027 on prove anything. Its range held 87% of the months of
-all accounts together where said, 70% of each account's. A day of which a request has no known
+were chosen on, so only months from 2027 on prove anything, and nothing is to show it until one
+has. Its range held 87% of the months of all accounts together where said; of each account's it
+would have held 70%, and is not given. A day of which a request has no known
 price is in no rate and no record, and of a month with one nothing is said. It depends only on the
 days, what today cost so far and the time asked, and is worked out and kept as the day's is.
 

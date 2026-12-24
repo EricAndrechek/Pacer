@@ -51,6 +51,10 @@ the store; it is only read.
                     as fast
   --spend           where each day's spend ended at midnight, instead of limits:
                     its misses as a share of what the day cost, by the hour
+  --month           where each calendar month's spend ended, instead of limits,
+                    and that of every thirty days in a row: its misses as a
+                    share of what it cost, by the day of the month. DAY above
+                    is the one it ends on
   --live            the live estimate between readings instead: how far it and
                     the reading alone missed the next reading, by its age, on
                     the last 30 days of each limit
@@ -60,10 +64,6 @@ the store; it is only read.
                     scores it came, its own moment: the default) or age (at
                     the age scored)
   --by-account      with --live, each account's limits apart, by number
-  --month           where each calendar month's spend ended, instead of limits,
-                    and that of every thirty days in a row: its misses as a
-                    share of what it cost, by the day of the month. DAY above
-                    is the one it ends on
   --at-cuts SHARES  instead, what each rule said at these shares (0.1,0.55,...)
                     of every window that is over, a line a moment, with its
                     account and reset: for the owner's parity tool, and for
@@ -247,8 +247,10 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
     if of_spend && asked.at_cuts.is_some() {
         return Err(Failure::misused("--at-cuts is of limits, not of spend."));
     }
-    if asked.spend && asked.month {
-        return Err(Failure::misused("--spend or --month: one at a time."));
+    if usize::from(asked.spend) + usize::from(asked.month) + usize::from(asked.live) > 1 {
+        return Err(Failure::misused(
+            "--spend, --month or --live: one at a time.",
+        ));
     }
     let held_out = match (asked.spend, asked.month) {
         (_, true) => HELD_OUT[2],

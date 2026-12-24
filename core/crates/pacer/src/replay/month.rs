@@ -40,7 +40,14 @@ pub fn run(store: &SqliteStore, zone: &Zone, now: UtcMs, asked: &Asked) -> Resul
         MonthRule::Chosen.name()
     );
     let (months, windows) = month_replay(&as_spent(&together(&all)));
-    write_kind(&mut out, "all accounts together", &months, &windows, asked);
+    write_kind(
+        &mut out,
+        "all accounts together",
+        &months,
+        &windows,
+        asked,
+        true,
+    );
     let (mut months, mut windows) = (vec![], vec![]);
     for account in all.values() {
         let (of_months, of_windows) = month_replay(&as_spent(account));
@@ -48,7 +55,7 @@ pub fn run(store: &SqliteStore, zone: &Zone, now: UtcMs, asked: &Asked) -> Resul
         windows.extend(of_windows);
     }
     let name = format!("each of {} on its own, added up", all.len());
-    write_kind(&mut out, &name, &months, &windows, asked);
+    write_kind(&mut out, &name, &months, &windows, asked, false);
     Ok(out)
 }
 
@@ -56,12 +63,15 @@ fn is_asked(moment: &MonthMoment, asked: &Asked) -> bool {
     moment.ends >= asked.from && asked.until.is_none_or(|until| moment.ends < until)
 }
 
+/// Of `name`, whose ranges are `given` or, as of one account alone, not: then what they would
+/// have held is printed, which is why they are not.
 fn write_kind(
     out: &mut String,
     name: &str,
     months: &[MonthMoment],
     windows: &[MonthMoment],
     asked: &Asked,
+    given: bool,
 ) {
     let months: Vec<&MonthMoment> = months.iter().filter(|it| is_asked(it, asked)).collect();
     let _ = writeln!(
@@ -72,7 +82,7 @@ fn write_kind(
     );
     write_by_day(out, &months, asked);
     write_rules(out, &months, LONGEST);
-    write_said(out, &months);
+    write_said(out, &months, given);
     let windows: Vec<&MonthMoment> = windows.iter().filter(|it| is_asked(it, asked)).collect();
     let _ = writeln!(
         out,
@@ -82,7 +92,7 @@ fn write_kind(
         count(&windows)
     );
     write_rules(out, &windows, 30);
-    write_said(out, &windows);
+    write_said(out, &windows, given);
     for (title, from) in [("apart", asked.split), ("after the freeze", MONTHS_FROZEN)] {
         let late: Vec<&MonthMoment> = windows
             .iter()
@@ -198,7 +208,7 @@ fn write_rules(out: &mut String, moments: &[&MonthMoment], longest: usize) {
 }
 
 /// The middle miss where said, the range, and which rule was said.
-fn write_said(out: &mut String, moments: &[&MonthMoment]) {
+fn write_said(out: &mut String, moments: &[&MonthMoment], given: bool) {
     let said: Vec<&MonthMoment> = moments
         .iter()
         .copied()
@@ -225,7 +235,12 @@ fn write_said(out: &mut String, moments: &[&MonthMoment]) {
         }
         let _ = writeln!(
             out,
-            "range of 80%, {title}: given at {}; held {}; mean width {} of the month",
+            "range of 80%{}, {title}: given at {}; held {}; mean width {} of the month",
+            if given {
+                ""
+            } else {
+                " (none is given of one account: had they been)"
+            },
             share(with, of.len()),
             share(held, with),
             match with {

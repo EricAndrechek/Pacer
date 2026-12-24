@@ -278,7 +278,12 @@ impl Window {
                 typical_miss: Some(0.254_49),
             };
             set.set_month(Spender::Everybody, MonthOutlook::Said(month.clone()));
+            // Of one account, the point alone.
             let account = AccountId::in_realm("anthropic", "bbbbbbbb-2222-4222-8222-0000000000b2");
+            let month = AtMonthEnd {
+                range: None,
+                ..month
+            };
             set.set_month(Spender::Account(account), MonthOutlook::Said(month));
             Box::new(set)
         });
