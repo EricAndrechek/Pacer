@@ -1,4 +1,5 @@
-//! Where today's spend will likely stand at midnight, from what was spent on the days before.
+//! Where today's spend will likely stand at midnight, and this month's at its end, from what was
+//! spent on the days before.
 //!
 //! The one that `pacer` makes of `pacer-forecast` is the implementation. As with the limits'
 //! ([`crate::Forecasts`]), an answer never waits for what takes long: what the forecast goes
@@ -76,6 +77,27 @@ pub struct AtMidnight {
     pub days: u32,
 }
 
+/// What is said of where this month's spend will stand when it ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MonthOutlook {
+    Said(AtMonthEnd),
+    Unsaid(SpendUnsaid),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AtMonthEnd {
+    /// In dollars, never under what this month cost so far.
+    pub usd: f64,
+    /// Low and high, in dollars: as wide as held so many of the earlier misses near this share
+    /// of a month. Once there are enough of them.
+    pub range: Option<(f64, f64)>,
+    /// The rule that said it, in a word of the implementation's (`last-four-weeks`).
+    pub rule: String,
+    /// How far its earlier forecasts near this share of a month were from where they ended, as
+    /// a share of what those cost, on average: 0.25 for 25%.
+    pub typical_miss: Option<f64>,
+}
+
 /// Why nothing is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SpendUnsaid {
@@ -89,9 +111,12 @@ pub enum SpendUnsaid {
     Early,
     /// Too few earlier days to go by, or to have a record near this hour.
     FirstDays,
-    /// Near this hour, the rule with the best record so far is the pace so far carried on to
-    /// midnight, or it did not miss a fifth less than that pace would have: the simple rule is
-    /// as good.
+    /// Of a month: too few earlier days to go by, or to have a record near this share of a
+    /// month, which takes about two months of them.
+    FirstMonths,
+    /// Near this hour, or this share of a month, the rule with the best record so far is the
+    /// pace so far carried on to its end, or it did not miss a fifth less than that pace would
+    /// have: the simple rule is as good.
     NoBetterThanPace,
     /// Working it out went wrong. Where the store could not be read it is tried again in a
     /// while, else once the days change; whoever was told so is told again once it works.
@@ -106,6 +131,7 @@ impl SpendUnsaid {
             Self::Unpriced => "unpriced",
             Self::Early => "early",
             Self::FirstDays => "firstDays",
+            Self::FirstMonths => "firstMonths",
             Self::NoBetterThanPace => "noBetterThanPace",
             Self::Failed => "failed",
         }
@@ -127,6 +153,16 @@ pub trait SpendForecasts: Send + Sync {
         now: UtcMs,
     ) -> SpendOutlook;
 
+    /// Where the month of `asked.today` will likely end, as [`SpendForecasts::at_midnight`]
+    /// says of the day: from the same days before today, with today as far as it went.
+    fn at_month_end(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> MonthOutlook;
+
     /// What it holds, in bytes, as far as it knows.
     fn bytes(&self) -> usize;
 }
@@ -141,6 +177,16 @@ impl<T: SpendForecasts + ?Sized> SpendForecasts for std::sync::Arc<T> {
         now: UtcMs,
     ) -> SpendOutlook {
         (**self).at_midnight(asked, days, zone, now)
+    }
+
+    fn at_month_end(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> MonthOutlook {
+        (**self).at_month_end(asked, days, zone, now)
     }
 
     fn bytes(&self) -> usize {
