@@ -110,6 +110,31 @@ each gate, status and look of a wait): `the_open_limits_are_found_however_many_r
 in the store's tests holds that. A wait at rest asks the store two small questions every 2 s, and
 looks again only for news of the limits or the logins, not for requests.
 
+A wait at rest keeps 2,300 kB of memory of its own on Linux over this test's store (three runs;
+the budget is 4,600). On a Mac under real use on 2026-12-24, release builds, 30 waits beside one
+daemon over a copy of a real store, 30 minutes side by side with `main`:
+
+| 30 waits | `main` | Now |
+| --- | --- | --- |
+| Of a core, together | 16.2% | 6.2% |
+| Footprint, each | 18.0 MB | 15.3 MB |
+| Wake-ups an hour, each (the look at the store every 2 s) | 1,806 | 1,849 |
+| The worst 2 s of all together | 51% of a core | 53% |
+| The middle 2 s | 17.8% | 2.6% |
+
+When a reading is stored, about 200 times an hour there, all thirty look within the same 2 s:
+0.35 s of a core then, and 0.94 s at the most. That is what is left of the worst 2 s, and a reset
+that many wait for is the same once. `pacer wait --until-pause` is the same loop and costs the
+same; a session that arms both pays twice.
+
+The daemon beside them was at 26 to 31% of a core, against under 1% with nobody asking: an answer
+that fell between one of its own commits and the news of it told the forecasts that anything might
+have changed, and the live estimate read its 70 days again, about 5 s of a core, 14 times in three
+and a half minutes. Its own writes no longer do that
+(`an_ask_between_the_daemons_writes_and_its_news_tells_the_forecasts_nothing` in the daemon's
+tests): 7.7% against 15.1% in ten minutes side by side. What is left of it is the same read after
+every link to an account that is stored, one or two a minute there.
+
 **Waits for workstream 4** (a gate reads its own links): what it costs does not grow with the
 links. Today it reads every link of the store, and with a daemon so does the daemon for it:
 492,957 steps in all against 59,388 with a tenth of the links; without a daemon 246,692 against

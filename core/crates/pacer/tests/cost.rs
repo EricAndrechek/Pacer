@@ -1342,12 +1342,12 @@ impl Drop for Ended {
     }
 }
 
-/// What a wait at rest may keep in memory of its own, in kB: on 2026-12-24 a release build
-/// held 17 MB on a Mac, in each of 30 sessions, of which most was what its last look had read.
-/// Not measured on Linux yet: this is a ceiling to start from, to be made twice what a run
-/// there says.
+/// What a wait at rest may keep in memory of its own, in kB: twice the 2,300 that three runs
+/// measured on Linux on 2026-12-24, over this test's small store. On a Mac a release build
+/// held 18 MB over a real store in each of 30 sessions before it let go between looks, most of
+/// it what its last look had read, and 15 MB since.
 #[cfg(target_os = "linux")]
-const WAIT_RESIDENT_KB: u64 = 40_000;
+const WAIT_RESIDENT_KB: u64 = 4_600;
 
 /// The memory that a process has in use and that no file is behind: Linux only, where the
 /// kernel says.
