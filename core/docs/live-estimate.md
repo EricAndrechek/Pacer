@@ -149,12 +149,14 @@ estimate had already started again in) and under 100:
   moved it, and what was spent since. Its whole points, `liveWholePercentage`, are what the gate
   and the alerts judge, and the range is about them. None of those can tell that the estimate
   went on: the replay's numbers are the same to the last digit.
-- **Where the reading agrees with it, what is shown does not go back.** A reading of `p`, said in
-  steps of `step` (a point, where its source says no finer), agrees with an estimate that said `e`
-  where `p − step/2 ≤ e < p + step`: `e` floors to `p`, or rounds to it. `livePercentage` is then
-  the larger of the sum and what was shown just before the reading, held inside the reading's step
-  (from `p` to just under `p + step`), cut to a tenth as ever. Once the sum has passed what was
-  shown, it is the sum alone.
+- **Where the reading agrees with it, what is shown does not go back under the estimate as the
+  reading came.** A reading of `p`, said in steps of `step` (a point, where its source says no
+  finer), agrees with an estimate that said `e` where `p − step/2 ≤ e < p + step`: `e` floors to
+  `p`, or rounds to it. `livePercentage` is then the larger of the sum and what the estimate was
+  as the reading came, held inside the reading's step (from `p` to just under `p + step`), cut to
+  a tenth as ever. Once the sum has passed that, it is the sum alone, and the next reading holds
+  what the estimate is as it comes: never what was shown, which can be what the reading before
+  held, so no hold goes on from one reading to the next.
 - **Where it says otherwise, it is the reading and its carry**, at once: what the estimate was
   with the first cent spent after that reading, and nothing of what was shown before.
 - **`liveIsEstimate` stays true**, and `liveAddedPoints` is 0 until a whole point is added again.
@@ -165,13 +167,20 @@ estimate had already started again in) and under 100:
 A reading that `/v1/limits` has and the meters have not taken yet (they do within the second) is
 gone on from alike where it agrees; where it says otherwise there is no estimate until they have.
 
-Why the hour of spend, and why never back, on the 70 days of the owner's store (2026-12-24):
+Why the hour of spend, and why a hold at all, on the 70 days of the owner's store (2026-12-24):
 181,760 readings met an estimate, and 176,542 of them (97%) agreed with it. Of those, 1,209 came
 with nothing spent here in the hour before: the estimate of a computer that had stopped, which
 would have gone on from reading to reading for as long as another computer kept the limit read.
 And at 86,651 of the 175,333 that it went on across (49%), the sum from the new reading was under
 what was shown, by 1.6 tenths on average: without the rule the number would have stepped back at
 every second reading, which is what a screen showed before, only smaller.
+
+Why not what was shown (the owner's decision, 2026-12-24): the first build held that, and what was
+shown carries the hold of the reading before. A hold then went on from reading to reading, and for
+as long as the readings said the same point what was shown was the highest that the estimate had
+reached since they came to it: 42.9 for hours, where the sum said 42.3. The number is never under
+the reading, never at its next step, and never a peak that is past. Held at the estimate as the
+reading came, it goes back where the sum went back, a reading later.
 
 The guard for readings that come in under the estimate ("When it stands down") counts a reading
 only against an estimate that had added something: one that only went on across a reading has
@@ -207,7 +216,7 @@ reading.
 
 | Field | |
 | --- | --- |
-| `livePercentage` | The number to show. With `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, so its whole part is `liveWholePercentage`, at most 100; after a reading that agreed with it, never under what was shown before that reading ("Across a reading"). Without, the reading, whole |
+| `livePercentage` | The number to show. With `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, so its whole part is `liveWholePercentage`, at most 100; after a reading that agreed with it, never under what the estimate was as that reading came, until the next one ("Across a reading"). Without, the reading, whole |
 | `liveIsEstimate` | Whether it is an estimate rather than the reading. It is the reading where nothing was spent since it and no estimate stood when it came, at 100, and where nothing was spent here in the hour before it |
 | `liveWholePercentage` | The whole points the estimate has reached: what the gate and the alerts judge |
 | `liveAsOf` | How far what was spent is in it: when the requests were taken in last, less how late they were read (`dataSource.ingestLagSeconds`), as the app had it. The gate's L5 pads from it. Before the review of 2026-12-23 it was when the answer was made, which made an estimate on spend not taken in yet look new |
@@ -530,12 +539,18 @@ The owner took each answer above (2026-12-23). Two more came from the build:
     the reading for its burn (L3). Where the estimate stands there, it goes by `young` rates, which
     L5 pads a point more (the gate, above). The switch was taken out of the replay and the product.
 
-And two from the work on what it costs (2026-12-24), which are not his yet:
+And two from the work on what it costs (2026-12-24). He took the first, without what it was built
+with first; the second is not his yet:
 
-12. **Should an estimate stay on the screens across a reading that agrees with it, showing no less
-    than it showed before, for as long as this computer spent something in the hour before that
-    reading?** Yes ("Across a reading"). 97 in 100 of the readings that met an estimate in 70 days
-    agreed with it, and each of them took it off every screen for some seconds.
+12. **Should an estimate stay on the screens across a reading that agrees with it, for as long as
+    this computer spent something in the hour before that reading?** Yes ("Across a reading"). 97
+    in 100 of the readings that met an estimate in 70 days agreed with it, and each of them took it
+    off every screen for some seconds. It was built showing no less than it showed before the
+    reading, which made a ratchet: what was shown carried the hold of the reading before, and
+    stayed at the highest the estimate had reached while the readings said that point. **No
+    ratchet** (2026-12-24): what is shown is the estimate as the reading came, held inside the
+    reading's point, and from the next reading on that one's; never under the reading, never at
+    its next step, never a peak that is past.
 13. **And across a reading that says otherwise, as the reading and its carry at once, where it was
     the whole reading until the next request?** Yes. It is the number that the next request showed
     in any case. Going on only across readings that agree, the week of the account in use still

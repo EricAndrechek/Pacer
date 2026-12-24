@@ -116,8 +116,14 @@ fn estimated(meters: &mut Meters<u8>, last: i64) -> Live {
 }
 
 /// A reading that the estimate floors to does not take it off the screens: it goes on from
-/// the reading, still an estimate, and what is shown is not under what was shown before. Its
-/// whole points, which the gate and the alerts judge, are what they were without this.
+/// the reading, still an estimate, and what is shown is not under what the estimate was as the
+/// reading came. Its whole points, which the gate and the alerts judge, are what they were
+/// without this.
+///
+/// That holds until the next reading and no longer: across the next one, what is shown is what
+/// the estimate was as that one came, never what the one before held. Held from what was shown,
+/// a hold went on from reading to reading, and the number stayed at the highest the estimate had
+/// reached while the readings said that point (42.9 for hours, where it said 42.3).
 #[test]
 fn a_reading_that_agrees_with_the_estimate_does_not_replace_it() {
     let mut meters = one(None);
@@ -133,19 +139,22 @@ fn a_reading_that_agrees_with_the_estimate_does_not_replace_it() {
     assert_eq!((after.reading, after.read_at), (before.whole, UtcMs(at)));
     assert_eq!((after.whole, after.added), (before.whole, 0.0));
     assert!(after.shown >= before.shown, "{after:?} after {before:?}");
+    assert_eq!(after.said, before.exact.max(after.exact));
     assert!(after.exact >= after.reading && after.exact < after.reading + 1.0);
     assert_eq!(after.until, UtcMs(at + STANDS_MS));
-    // And across the next one that agrees, with a little spent between.
+    // And across the next one that agrees, with a little spent between: what the estimate was
+    // as it came, which is under what the reading before held.
     meters.spend(&0, UtcMs(at + MIN), "claude-opus", &opus(0.01));
     let between = meters.estimate(&0, UtcMs(at + 2 * MIN)).unwrap();
     assert!(between.is_estimate && between.is_added);
     assert!(between.shown >= after.shown);
+    assert!(between.said > between.exact, "still held: {between:?}");
     meters.read(&0, &reading(at + 2 * MIN, before.whole, RESETS));
     let again = meters.estimate(&0, UtcMs(at + 2 * MIN)).unwrap();
-    assert!(
-        again.is_estimate && again.shown >= between.shown,
-        "{again:?}"
-    );
+    assert!(again.is_estimate, "{again:?}");
+    let as_it_came = in_point(between.exact, before.whole, 1.0);
+    assert_eq!(again.said, as_it_came.max(again.exact), "{again:?}");
+    assert!(again.said < between.said, "{again:?} after {between:?}");
 }
 
 /// One that the estimate rounds up to: it goes on from that reading, never under it.
@@ -252,6 +261,14 @@ fn an_estimate_goes_on_from_a_reading_the_meters_have_not_taken() {
         onto.range
             .is_none_or(|(low, high)| low >= onto.reading && low <= onto.whole && high >= low)
     );
+    // Of one that a reading before held up, the estimate as it is: no hold goes on.
+    let held = Live {
+        said: before.whole + 0.95,
+        ..before
+    };
+    assert!(held.said > before.exact, "{before:?}");
+    let onto = held.onto(before.whole, 1.0).unwrap();
+    assert_eq!(onto.said, before.exact);
     assert_eq!(before.onto(before.whole + 2.0, 1.0), None);
     assert_eq!(before.onto(before.whole - 1.0, 1.0), None);
     // A full limit is the reading.

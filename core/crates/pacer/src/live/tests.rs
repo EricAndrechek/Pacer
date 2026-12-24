@@ -336,7 +336,8 @@ fn an_estimate_goes_on_across_a_reading_that_agrees_with_it() {
     assert_eq!((kept.percent, kept.whole), (before.percent, before.whole));
     assert_eq!((kept.added, kept.fed), (0.0, before.fed));
 
-    // And once they have: still an estimate, not under what was shown, of the new reading.
+    // And once they have: still an estimate, of the new reading, and not under what it was as
+    // that reading came: nothing was spent since.
     world.live.late(UtcMs(NOW + 30_000));
     let after = until(|| world.ask().filter(|it| it.fed.0 > NOW));
     assert!(after.is_estimate, "{after:?}");

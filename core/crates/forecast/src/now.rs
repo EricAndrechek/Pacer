@@ -224,8 +224,8 @@ pub struct Live {
     /// The reading it starts from.
     pub reading: f64,
     pub read_at: UtcMs,
-    /// What `shown` is cut from: the estimate, or what was said before a reading that agreed
-    /// with it, where that was more ([`Live::agrees`]).
+    /// What `shown` is cut from: the estimate, or what it was as a reading that agreed with it
+    /// came, where that is more ([`Live::agrees`]).
     pub said: f64,
     /// Whether anything was added to the reading, or the window started again: what a reading
     /// can come in under (the runaway guard). An estimate that only goes on across a reading
@@ -246,14 +246,15 @@ impl Live {
     }
 
     /// This estimate going on from a newer reading of `percent` that whoever keeps the meters
-    /// has not given them yet: itself where the reading agrees with it, never under the
-    /// reading, and nothing where it does not.
+    /// has not given them yet: itself where the reading agrees with it, inside the reading's
+    /// step, and nothing where it does not. What is shown is the estimate, and not what the
+    /// reading before held ([`Meters::read`]).
     pub fn onto(&self, percent: f64, step: f64) -> Option<Self> {
         if !self.agrees(percent, step) {
             return None;
         }
         let exact = self.exact.max(percent);
-        let said = self.said.max(percent);
+        let said = in_point(self.exact, percent, step);
         let whole_points = whole(exact).min(100.0);
         let range = self.range.map(|(low, high)| {
             let low = low.max(whole(percent)).min(whole_points);
@@ -271,6 +272,13 @@ impl Live {
             ..*self
         })
     }
+}
+
+/// `estimate` held inside the point that a reading of `percent` in steps of `step` says: never
+/// under the reading, never at its next step.
+fn in_point(estimate: f64, percent: f64, step: f64) -> f64 {
+    let step = if step > 0.0 { step } else { 1.0 };
+    estimate.min(percent + step - 1e-6).max(percent)
 }
 
 /// What to show of an estimate at `said`, whose whole points are `whole_points`: cut to a
@@ -512,9 +520,10 @@ struct Last {
     resets: Option<UtcMs>,
     source: usize,
     spent: Arc<Spent>,
-    /// Where an estimate stood when it came, which goes on from this reading: what that said
-    /// just before, where the reading agreed with it ([`Live::agrees`]), and what is shown
-    /// does not go back under it; and else the reading.
+    /// Where an estimate stood when it came, which goes on from this reading: what the estimate
+    /// was then, inside the reading's step, where the reading agreed with it ([`Live::agrees`]),
+    /// and what is shown does not go back under it until the next reading; and else the
+    /// reading.
     kept: Option<f64>,
 }
 
@@ -815,12 +824,15 @@ impl Meter {
                 });
             spent_lately && is_its && shown.is_estimate && percent < 100.0
         });
-        // Where the reading agrees with it, what is shown does not go back under what was
-        // shown. Where it says otherwise, it is the reading and its carry: what the estimate
-        // was with the first cent spent after it, a moment later, when until then every screen
-        // had gone back to the whole reading.
+        // Where the reading agrees with it, what is shown does not go back under what the
+        // estimate was as the reading came, held inside the reading's step. Never what was
+        // shown, which can be what the reading before held: held so, a hold went on from
+        // reading to reading, and what was shown stayed at the highest that the estimate had
+        // reached while the readings said that point, for hours. Where it says otherwise, it
+        // is the reading and its carry: what the estimate was with the first cent spent after
+        // it, a moment later, when until then every screen had gone back to the whole reading.
         let kept = stood.map(|shown| match shown.agrees(percent, step) {
-            true => shown.said.clamp(percent, percent + step - 1e-6),
+            true => in_point(shown.exact, percent, step),
             false => percent,
         });
         let carry = self.carry(reading, step, bound, &spent);
@@ -1245,7 +1257,8 @@ impl<K: Ord + Clone> Meters<K> {
         let exact = (level + carry + added).max(level);
         let is_added = (restarted || added > 0.0) && level < 100.0;
         // It goes on across a reading, and across one that agreed with it what is shown is
-        // never under what was shown before. Its whole points are the estimate's own.
+        // never under what the estimate was as it came. Its whole points are the estimate's
+        // own.
         let kept = last.kept.filter(|_| !restarted && level < 100.0);
         let is_estimate = is_added || kept.is_some();
         let (whole_points, said) = match is_estimate {
