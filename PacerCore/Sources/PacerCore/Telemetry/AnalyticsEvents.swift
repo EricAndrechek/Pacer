@@ -50,6 +50,8 @@ extension AnalyticsEvent {
         case day
         case project
         case session
+        /// The forecast chip's sheet: every model's line and record (0.9's compare-models board).
+        case projection
         case aliasManager = "alias_manager"
         case collectionsManager = "collections_manager"
         case collectionEditor = "collection_editor"

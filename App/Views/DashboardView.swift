@@ -31,7 +31,10 @@ struct DashboardView: View {
                     .layoutShiftProbe("now-strip")
             }
             // Its limits are asked for without a refusal, and it would go on waiting for a reading.
-            if !why.contains(.unknownAccount) { PaceChartCard(scope: account).layoutShiftProbe("pace") }
+            if !why.contains(.unknownAccount) {
+                PaceChartCard(scope: account) { modalRoot = .projection(account: $0.account, window: $0.window) }
+                    .layoutShiftProbe("pace")
+            }
             TodayCards(account: account, onToday: openToday)
             LastDaysCards(account: account) { modalRoot = .day($0) }
         }

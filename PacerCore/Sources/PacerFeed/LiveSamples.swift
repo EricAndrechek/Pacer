@@ -70,7 +70,8 @@ public enum LiveSamples {
     public static func columns(at now: Date) -> [PaceCard.Limit] {
         [session(now), week(now), fable(now), restarted(now), full(now), ended(now)].enumerated().map { index, item in
             PaceCard.Limit(
-                id: "\(index)|\(item.key)", name: item.displayName, duration: item.duration, isScoped: item.isScoped,
+                id: "\(index)|\(item.key)", account: nil, window: item.key, name: item.displayName,
+                duration: item.duration, isScoped: item.isScoped,
                 used: item.usedPercentage, readAt: item.sampledAt, resetsAt: item.resetsAt, isActive: item.isActive,
                 severity: nil, whyStale: nil, resetEarlyAt: nil, burnPerHour: nil, line: nil, earlyReset: nil,
                 live: item.live)

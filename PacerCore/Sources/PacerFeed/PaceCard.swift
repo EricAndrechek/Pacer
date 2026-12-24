@@ -40,6 +40,10 @@ public struct PaceCard: Equatable, Sendable {
     public struct Limit: Equatable, Sendable, Identifiable {
         /// Of all columns, as two accounts have the same limits.
         public let id: String
+        /// Whose it is, nil where nobody knows, and its `identity`: what the daemon is asked about
+        /// it by.
+        public let account: String?
+        public let window: String
         public let name: String
         /// From one reset to the next, in seconds.
         public let duration: TimeInterval
@@ -271,7 +275,8 @@ public struct PaceCard: Equatable, Sendable {
             let line = lines[item.key]
             let fell = window?.resetEarlyAt
             return Limit(
-                id: Limit.id(account: account?.id, window: item.key), name: item.displayName, duration: item.duration,
+                id: Limit.id(account: account?.id, window: item.key), account: account?.id, window: item.key,
+                name: item.displayName, duration: item.duration,
                 isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,

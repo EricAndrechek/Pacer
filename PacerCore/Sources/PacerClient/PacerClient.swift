@@ -73,6 +73,13 @@ public struct PacerClient: Sendable {
         try await answer("/v1/limits/forecast")
     }
 
+    /// Every way of saying where one limit of `account` ends at its reset, each with its record:
+    /// what the forecast was chosen from. `notFound` where there is nothing to compare yet, and of
+    /// a daemon older than the route.
+    public func limitsForecastCompare(account: String?, window: String) async throws -> LimitsForecastCompare {
+        try await answer("/v1/limits/forecast/compare", [("account", account), ("window", window)])
+    }
+
     /// How often each limit was nearly or fully used, of `account` or of every one.
     public func limitCycles(account: String? = nil) async throws -> LimitCycles {
         try await answer("/v1/limits/cycles", [("account", account)])
