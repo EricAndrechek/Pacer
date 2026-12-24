@@ -16,6 +16,7 @@ fn crew(staying: usize, give_back: fn()) -> &'static Crew {
         staying,
         Duration::from_millis(100),
         Duration::from_millis(50),
+        Duration::ZERO,
         give_back,
     );
     Box::leak(Box::new(crew))
@@ -124,6 +125,37 @@ fn memory_is_given_back_once_after_a_burst_and_not_while_one_is_answered() {
     assert_eq!(given(), 1);
     done_by(crew, || {}).recv().unwrap();
     until("memory to be given back again", || given() == 2);
+}
+
+static TRICKLED: AtomicUsize = AtomicUsize::new(0);
+
+fn give_back_to_trickle() {
+    TRICKLED.fetch_add(1, Ordering::Relaxed);
+}
+
+#[test]
+fn memory_is_given_back_no_more_often_than_its_spacing_whatever_is_asked() {
+    let crew = Box::leak(Box::new(Crew::new(
+        "test-crew",
+        4,
+        Duration::from_millis(100),
+        Duration::from_millis(20),
+        Duration::from_millis(600),
+        give_back_to_trickle,
+    )));
+    let given = || TRICKLED.load(Ordering::Relaxed);
+    // One every 60 ms for 1.8 s: gaps of more than the quiet, so each is a chance to give back.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1_800) {
+        done_by(crew, || {}).recv().unwrap();
+        thread::sleep(Duration::from_millis(60));
+    }
+    // The first at once, then at most one in each 600 ms.
+    assert!((1..=4).contains(&given()), "{}", given());
+    // What is owed is still given back, once the spacing has passed.
+    let before = given();
+    done_by(crew, || {}).recv().unwrap();
+    until("what is owed to be given back", || given() > before);
 }
 
 #[test]

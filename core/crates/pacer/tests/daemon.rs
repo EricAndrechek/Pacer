@@ -453,8 +453,25 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
 }
 
 /// What a daemon that answered them may have in memory on Linux, where the system says it of
-/// another process: a test build, with its allocator's arenas (glibc's) given back.
-const RESIDENT_KB: u64 = 100_000;
+/// another process: a test build, with its allocator's arenas (glibc's) given back. The same
+/// requests left 35.7 MB (main, three runs: 35.7, 36.3, 36.3) and 35.1 MB (this, 35.3, 35.1,
+/// 35.4) on a 16-core Linux box: a limit of twice that is not a measure of the saving, only of
+/// what an allocator left to itself would hold (the soak of an app's load kept 207 MB without
+/// the give-back, 88 MB with it).
+const RESIDENT_KB: u64 = 70_000;
+
+/// What the daemon holds in memory, as the system says on Linux.
+fn resident_kb(daemon: &Daemon) -> u64 {
+    let process = daemon.process.id();
+    let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    line.unwrap()
+        .trim()
+        .strip_suffix(" kB")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
 
 /// How many threads the daemon has, as the system says.
 fn threads(daemon: &Daemon) -> usize {
@@ -517,12 +534,11 @@ fn ten_thousand_requests_leave_neither_threads_nor_memory_behind() {
         threads(&daemon) <= before + 4
     });
     if cfg!(target_os = "linux") {
-        let process = daemon.process.id();
-        let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
-        let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
-        let line = line.unwrap().trim().strip_suffix(" kB").unwrap();
-        let resident: u64 = line.parse().unwrap();
-        assert!(resident < RESIDENT_KB, "{resident} kB");
+        // Given back once it has been quiet for a moment, and not within ten seconds of the
+        // last time.
+        wait_for("memory to be given back", || {
+            resident_kb(&daemon) < RESIDENT_KB
+        });
     }
 }
 

@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::server::GUEST;
 
@@ -32,11 +32,16 @@ const LINGER: Duration = Duration::from_secs(10);
 /// questions comes one after the other within milliseconds.
 const QUIET: Duration = Duration::from_millis(250);
 
+/// The least time between two of those: a trickle of questions, one every second or two as the
+/// app asks, would otherwise give back after each of them, and each takes the pages away that
+/// the next needs again.
+const SPACING: Duration = Duration::from_secs(10);
+
 pub type Job = Box<dyn FnOnce() + Send>;
 
 /// One for the whole process, for every door: the threads that are there are used before any
 /// is made.
-static SHARED: Crew = Crew::new(GUEST, STAYING, LINGER, QUIET, give_back_shared);
+static SHARED: Crew = Crew::new(GUEST, STAYING, LINGER, QUIET, SPACING, give_back_shared);
 
 /// What gives memory back, from the program that chose it.
 static GIVE_BACK: OnceLock<fn()> = OnceLock::new();
@@ -70,6 +75,7 @@ pub struct Crew {
     staying: usize,
     linger: Duration,
     quiet: Duration,
+    spacing: Duration,
     give_back: fn(),
     state: Mutex<State>,
     woken: Condvar,
@@ -86,6 +92,8 @@ struct State {
     made: u64,
     /// Something was done since memory was given back.
     owed: bool,
+    /// When it was last given back.
+    given_at: Option<Instant>,
 }
 
 impl Crew {
@@ -94,6 +102,7 @@ impl Crew {
         staying: usize,
         linger: Duration,
         quiet: Duration,
+        spacing: Duration,
         give_back: fn(),
     ) -> Self {
         Self {
@@ -101,6 +110,7 @@ impl Crew {
             staying,
             linger,
             quiet,
+            spacing,
             give_back,
             state: Mutex::new(State {
                 jobs: VecDeque::new(),
@@ -109,6 +119,7 @@ impl Crew {
                 begun: 0,
                 made: 0,
                 owed: false,
+                given_at: None,
             }),
             woken: Condvar::new(),
         }
@@ -175,7 +186,13 @@ impl Crew {
             let is_quiet = state.waiting == state.members;
             // Whether it may end once it has waited so long.
             let (wait, may_end) = match () {
-                () if state.owed && is_quiet => (self.quiet, false),
+                () if state.owed && is_quiet => {
+                    // Not before `spacing` has passed since the last time.
+                    let left = state.given_at.map_or(Duration::ZERO, |at| {
+                        self.spacing.saturating_sub(at.elapsed())
+                    });
+                    (self.quiet.max(left), false)
+                }
                 () if state.members > self.staying => (self.linger, true),
                 () => {
                     state = self
@@ -193,6 +210,7 @@ impl Crew {
             }
             if state.owed && state.waiting == state.members {
                 state.owed = false;
+                state.given_at = Some(Instant::now());
                 // Not one that waits while it does that: who comes meanwhile gets another.
                 state.waiting -= 1;
                 drop(state);
