@@ -168,6 +168,18 @@ struct SessionsSince {
 }
 
 impl Kept {
+    /// What of this the history says, and no write changes but as its news tells: all but what
+    /// is of one revision only.
+    fn of_history(self) -> Self {
+        Self {
+            accounts: None,
+            limits: None,
+            links: None,
+            sessions: Vec::new(),
+            ..self
+        }
+    }
+
     /// Of the day that began at `midnights.today`. Nothing was heard of what was used since
     /// the last midnight but that it changed: before today it is all new. What was before
     /// today is before yesterday now.
@@ -329,31 +341,37 @@ impl Keep {
         let revision = store.revision()?;
         let mut kept = self.lock();
         if kept.revision != revision {
-            if self.writing.load(Ordering::Acquire) {
-                // The daemon wrote that and has not told it yet: its news follows on from what
-                // was heard and says what changed, and how far back. Until then what was known
-                // of the days before stays, a forecast answers from what it has, and so does
-                // what was worked out from all of history. Taken for another process's write,
-                // all of that would be read again from the beginning now, each time an answer
-                // is asked for while something is taken in.
-                kept.revision = revision;
-                kept.limits_from = revision;
-                kept.accounts = None;
-                kept.limits = None;
-                kept.links = None;
-                kept.sessions.clear();
-                return Ok(kept);
-            }
+            // Where the daemon wrote that and has not told it yet, its news follows on from
+            // what was heard and says what changed: until then what was known of the days
+            // before stays, and a forecast of the same day answers from what it has. Taken for
+            // another process's write, both revisions would move now, and again with the news.
+            let own = self.writing.load(Ordering::Acquire);
+            let (heard, days_from, days_of) = match own {
+                true => (kept.heard, kept.days_from, kept.days_of),
+                false => (revision, DaysFrom::all(revision), None),
+            };
+            // And so does all that was worked out from the days before, from the windows that
+            // are over and of the projects: the same news says how far back it makes that wrong
+            // (`hear`). Dropped here, the month of every answer and the widgets' 90 days were
+            // read again for each answer that fell between a commit and its news.
+            let worked_out = match own {
+                true => std::mem::take(&mut *kept).of_history(),
+                false => Kept::default(),
+            };
             *kept = Kept {
                 revision,
-                heard: revision,
+                heard,
                 limits_from: revision,
-                days_from: DaysFrom::all(revision),
-                ..Kept::default()
+                days_from,
+                days_of,
+                ..worked_out
             };
             // Another process wrote, and nobody heard what: the next news follows on from this
-            // revision, and would not say so. It only notes how far back to read.
-            if let Some(forecasts) = self.forecasts() {
+            // revision, and would not say so. It only notes how far back to read. Of what the
+            // daemon wrote itself its news says how far back that is: told here that it could
+            // be anything, a live estimate read all it has ever read again, for every answer
+            // that fell between a commit and its news, and a command in every session asks.
+            if let Some(forecasts) = self.forecasts().filter(|_| !own) {
                 forecasts.heard(UtcMs(i64::MIN));
                 forecasts.used(UtcMs(i64::MIN));
             }
