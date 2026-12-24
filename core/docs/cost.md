@@ -58,6 +58,7 @@ a workstream is a test that is ignored, with the number of today in its reason.
 | A request of a session the store knows | statements; steps; pages written | 51; 301,497; 9–12 | 102; 603,000; 24 |
 | A first request of a session | statements; steps; pages written | 52; 664; 16 | 104; 1,400; 32 |
 | A message of the plugin (a link and 3 readings) | statements; steps; pages written | 59; 807–1,377; 18 | 118; 2,800; 36 |
+| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 1,576; 42,024 | 3,200; 90,000 |
 | Every statement of the fill and of those | reads a table that grows with the history from one end | 86 statements, one does | none but the one known |
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
