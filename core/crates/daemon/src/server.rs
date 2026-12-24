@@ -350,7 +350,8 @@ fn changes(
         if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits) {
             changes.topics.push(Changed::Limits);
         }
-        if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {
+        let is_other = times.programs != told.programs || times.logins != told.logins;
+        if is_other && !changes.topics.contains(&Changed::Accounts) {
             changes.topics.push(Changed::Accounts);
         }
         if times.spend != told.spend && !changes.topics.contains(&Changed::Usage) {

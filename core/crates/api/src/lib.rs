@@ -30,7 +30,7 @@ mod window;
 
 pub use about::{About, FRESH, Port, Requests, SOCKET, Telemetry, source_name};
 pub use accounts::{
-    Account, AccountLimits, AccountUsage, Accounts, Client, UNATTRIBUTED, public_id,
+    Account, AccountLimits, AccountUsage, Accounts, Client, RenewWith, UNATTRIBUTED, public_id,
 };
 pub use asked::{
     Asked, Each, LimitReadings, ProjectIs, ReadingRow, SessionIs, SubfolderIs, UsedRow, When,

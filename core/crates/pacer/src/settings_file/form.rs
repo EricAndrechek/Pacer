@@ -65,6 +65,7 @@ pub fn is_in_file(name: &SettingName) -> bool {
         | SettingName::AlertReset
         | SettingName::AlertEarlyReset
         | SettingName::AlertDaySummary
+        | SettingName::AlertLogin
         | SettingName::AlertEstimates
         | SettingName::AlertsOn
         | SettingName::AccountName(_)

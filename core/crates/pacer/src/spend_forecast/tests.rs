@@ -206,6 +206,7 @@ impl Daemon {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let reply = pacer_daemon::reply(&answers, target).unwrap();
         assert_eq!(reply.status, 200, "{}", reply.body);

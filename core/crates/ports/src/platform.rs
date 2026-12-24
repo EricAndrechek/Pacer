@@ -1,6 +1,7 @@
 //! What the operating system does for Pacer. Small separate interfaces, so that
 //! whoever needs the time is not handed the credentials too.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -173,6 +174,28 @@ pub trait Vault: Send + Sync {
     fn earlier_desktop_key(&self) -> Option<Secret> {
         None
     }
+}
+
+/// Another program on this computer, asked a short question: one that a tool installed, that
+/// answers in a moment and asks nobody anything.
+pub trait Programs: Send + Sync {
+    /// Where the program `name` is: in a folder of `PATH`, else the first of `also` that is
+    /// one. `None` where it is in neither.
+    fn find(&self, name: &str, also: &[PathBuf]) -> Option<PathBuf>;
+
+    /// What `program` printed when it was run with `words`: with nothing to read, at a low
+    /// priority, and with no environment but `environment` and a `PATH` of its own folder and
+    /// the system's. What it says on its other output is not read. More than `longest` bytes is
+    /// [`PlatformError::Failed`], as is any ending but a good one; [`PlatformError::TooSlow`]
+    /// once it was ended after `limit`.
+    fn ask(
+        &self,
+        program: &Path,
+        words: &[&str],
+        environment: &[(&str, &OsStr)],
+        limit: Duration,
+        longest: usize,
+    ) -> Result<String, PlatformError>;
 }
 
 /// Whether the system shows what Pacer has to tell.

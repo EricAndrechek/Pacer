@@ -67,6 +67,17 @@ pub struct Token {
     pub last: Option<Last>,
 }
 
+/// The end of an account's freshest login of those that end (`refreshTokenExpiresAt`), as it
+/// was seen last: so that it is known also once no token of that login is read any more, as of
+/// an account that claude-swap keeps in a Mac's keychain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ending {
+    pub ends: UtcMs,
+    /// claude-swap's number for the account, where the login was one of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap: Option<u64>,
+}
+
 /// Claude Desktop's key was asked for at `at`, when its logins were these.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopRead {
@@ -120,6 +131,12 @@ pub struct Kept {
     /// When the keychain said no to it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub desktop_no: Option<UtcMs>,
+    /// Of each account whose login ends, its freshest. None of it is secret.
+    #[serde(
+        deserialize_with = "if_known",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub logins: BTreeMap<AccountId, Ending>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -175,6 +192,8 @@ impl Kept {
             let is_left = token.is_left && token.left_until.is_none_or(|until| until > now);
             is_left || now.0 - last < FORGET_MS
         });
+        self.logins
+            .retain(|_, ending| super::asking::is_remembered(ending, now));
         let text = serde_json::to_vec(self)?;
         replace(&self.file, &text)
     }

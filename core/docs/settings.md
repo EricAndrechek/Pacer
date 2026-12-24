@@ -127,6 +127,14 @@ that can matter (`crates/daemon/src/alerts.rs`):
 - **An early reset** is said once lower levels are believed (`gate::believe`, ten minutes) and have
   stayed for four more, of the account that is in use. It says whose doing it seems to be: the
   provider's where other accounts fell too, somebody's own where only this one did.
+- **A login that ends** ([online](online.md#when-a-login-ends)) is said a day before its end, and
+  once more when its account is signed out, each once for each login (by its end): "Pacer: Work
+  login ends in 23 hours" with "Renew with `cswap login 1` before then.", and "Pacer: Work signed
+  out" with "Renew with `cswap login 1`." Of every account whose login Pacer knows the end of: the
+  one in use, those that claude-swap parked, and those seen only before. Unlike a limit, a login
+  first seen within the day or signed out, as at the first start, is said at once: work is about to
+  stop, and nothing else says so. Its switch is `alert.login`; off, the notices that can still be
+  seen are taken away, and turned on again it says where each login stands.
 
 ### `alert.limit/<agent>/<limit>`: how full a limit is
 
@@ -175,13 +183,14 @@ account's (basis `tier`). What estimates reached is kept apart from what reading
 estimate that the next reading puts lower is no fall. **Where nothing was said** it is off. The
 import takes it from the Mac app's "Alert from: Readings and live estimates".
 
-### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`
+### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`, `alert.login`
 
 ```json
 {"name":"alert.day_cost","scope":"everywhere","value":{"on":true,"usd":50.0},"at":1766000000000,"writer":"w1"}
 {"name":"alert.reset","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
 {"name":"alert.early_reset","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
 {"name":"alert.day_summary","scope":"everywhere","value":{"hour":21,"on":true},"at":1766000000000,"writer":"w1"}
+{"name":"alert.login","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
 ```
 
 | | Says | Where nothing was said |
@@ -190,6 +199,7 @@ import takes it from the Mac app's "Alert from: Readings and live estimates".
 | `alert.reset` | that a limit was reset when it was due | off |
 | `alert.early_reset` | that the provider reset a limit before that | on |
 | `alert.day_summary` | what today came to, once after `hour` (0 to 23) if there was anything | off, 21 |
+| `alert.login` | that an account's login ends within a day, and that it was signed out | on |
 
 ### `alerts.on` and `alerts.muted_until/<agent>/<account>/<limit>`
 

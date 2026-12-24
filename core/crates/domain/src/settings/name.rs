@@ -32,6 +32,8 @@ pub enum SettingName {
     AlertReset,
     AlertEarlyReset,
     AlertDaySummary,
+    /// That an account's login ends within a day, and that it was signed out.
+    AlertLogin,
     /// Whether the thresholds of `alert.limit` are judged on live estimates too.
     AlertEstimates,
     /// Whether this computer says any alert.
@@ -62,11 +64,12 @@ pub enum SettingName {
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 16] = [
+pub const ONE_OF_EACH: [SettingName; 17] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
     SettingName::AlertDaySummary,
+    SettingName::AlertLogin,
     SettingName::AlertEstimates,
     SettingName::AlertsOn,
     SettingName::OnlineLimits,
@@ -190,6 +193,7 @@ impl SettingName {
             Self::AlertReset => "alert.reset",
             Self::AlertEarlyReset => "alert.early_reset",
             Self::AlertDaySummary => "alert.day_summary",
+            Self::AlertLogin => "alert.login",
             Self::AlertEstimates => "alert.estimates",
             Self::AlertsOn => "alerts.on",
             Self::AlertsMutedUntil { .. } => MUTED,
@@ -232,6 +236,7 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertLogin
             | Self::AlertEstimates
             | Self::AlertsOn
             | Self::OnlineLimits
@@ -269,6 +274,7 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertLogin
             | Self::AlertEstimates
             | Self::AccountName(_)
             // What a person chose, which is theirs on every computer they have.
@@ -318,7 +324,7 @@ impl SettingName {
             Self::AlertLimit { .. } => settled::<LimitAlert>(value),
             Self::AlertRule(_) => settled::<AlertRule>(value),
             Self::AlertDayCost => settled::<DayCostAlert>(value),
-            Self::AlertReset | Self::AlertEarlyReset | Self::AlertEstimates => {
+            Self::AlertReset | Self::AlertEarlyReset | Self::AlertLogin | Self::AlertEstimates => {
                 settled::<Switched>(value)
             }
             Self::AlertDaySummary => settled::<DaySummary>(value),
@@ -346,6 +352,8 @@ impl SettingName {
             Self::AlertDayCost => Some(DayCostAlert::default().value()),
             Self::AlertReset | Self::AlertEstimates => Some(Switched::to(false).value()),
             Self::AlertEarlyReset => Some(Switched::to(EARLY_RESET_IS_ON).value()),
+            // Signed out, an account's sessions stop.
+            Self::AlertLogin => Some(Switched::to(true).value()),
             Self::AlertDaySummary => Some(DaySummary::default().value()),
             // Off until the person is asked, as a system asks them first; and Desktop's key
             // brings up a dialog.

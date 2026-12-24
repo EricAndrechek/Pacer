@@ -226,6 +226,7 @@ fn what_the_app_asks_every_few_seconds_is_answered_at_once() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
         zone: &utc,
         now: UtcMs(now),
     };

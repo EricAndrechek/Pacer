@@ -6,7 +6,7 @@ use pacer_api::{Moment, Trouble, Why};
 use pacer_daemon::{Errand, Hub, LimitsOnline};
 use pacer_domain::Fact;
 use pacer_platform_native::keychain::LoginKeychain;
-use pacer_ports::{Keychain, Store, Vault, Web};
+use pacer_ports::{Keychain, Programs, Store, Vault, Web};
 use pacer_source_claude::{Around, Asking, DesktopKey, Hindrance, Outcome, Round};
 
 use super::Thing;
@@ -20,6 +20,8 @@ pub struct Asks {
     /// Claude Desktop's key, which the person is asked for.
     pub desktop: Option<LoginKeychain>,
     pub vault: Option<Box<dyn Vault>>,
+    /// To ask claude-swap when the logins that it parked end.
+    pub programs: Option<Box<dyn Programs>>,
 }
 
 pub fn errand(store: Arc<dyn Store>, asking: Asking, asks: Asks, desk: Arc<Shared>) -> Errand {
@@ -79,6 +81,9 @@ impl Limits {
             keychain: keychain as &dyn Keychain,
             since: Thing::Desktop.since(store),
         });
+        // On a Mac claude-swap reads its logins in the keychain to list them: not for somebody
+        // who said that Pacer reads no keychain. Elsewhere they are files, which are read here.
+        let programs = self.asks.programs.as_deref().filter(|_| keychain.is_some());
         let round = self.asking.round(&Around {
             clock: hub.clock(),
             zone: &hub.zone(),
@@ -90,10 +95,14 @@ impl Limits {
             },
             vault: self.asks.vault.as_deref(),
             desktop,
+            programs,
         });
         round.says.iter().for_each(|sentence| hub.say(sentence));
         self.left = hub.push(round.facts).err().unwrap_or_default();
         self.desk.looked(&self.asking, web.is_some(), now, done);
+        // With limits off no login is read, so nothing is said of when one ends.
+        let now = hub.clock().now();
+        hub.logins_now(web.map(|_| self.asking.login_ends(now)));
         hub.limits_online(match web {
             None => LimitsOnline::Off,
             Some(_) => {

@@ -90,7 +90,8 @@ from the facts, so it can change at any time and correct what came before.
 - **On a Mac** Claude Code's login is in the keychain, which is read unless somebody turned that
   off ([online](online.md#the-keychain-of-a-mac)). What is not done:
   - **claude-swap's copies** for its other accounts are in the keychain too (service `claude-swap`),
-    and are not read. So on a Mac only the account in use is asked about.
+    and are not read. So on a Mac only the account in use is asked about. When their logins end
+    claude-swap is asked instead ([online](online.md#when-a-login-ends)).
   - **A `CLAUDE_CONFIG_DIR` with more than ASCII characters, or with several folders.** Claude Code
     makes the item's name of its text in Unicode's form C, for which the core has no tables. Pacer
     says that nobody can tell which item it is, and reads none.
@@ -139,7 +140,9 @@ from the facts, so it can change at any time and correct what came before.
 - **What needs a forecast** (`crates/alerts`): that a limit is about to be hit, and that it is used
   faster than it lasts. They come with the forecasts. `alert.limit` can have a field for them then.
 - **Two computers** that read one account both say that its limit fills, as each has its own memory
-  of what it said.
+  of what it said. So with a login that ends, where each reads it.
+- **A login that is signed out by a token's end** is told of within a quarter of an hour of that,
+  when the alerts look next: nothing in the store changes then.
 - **A permission that changes** is seen the next time that the daemon looks, after a write or within
   a quarter of an hour. Until then `pacer doctor` says what was so.
 

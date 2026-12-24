@@ -95,6 +95,13 @@ pub fn files(folder: &Path) -> [PathBuf; 4] {
     [ROSTER, USAGE, LOG, PARKED].map(|name| folder.join(name))
 }
 
+/// What its commands write that change a login: `cswap login`, `add` and `switch` write the
+/// list of accounts again, and on Linux the folder of logins. Not what it writes as it asks for
+/// limits by itself.
+pub fn written_by_commands(folder: &Path) -> [PathBuf; 2] {
+    [ROSTER, PARKED].map(|name| folder.join(name))
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", bound(deserialize = "'de: 'a"))]
 struct Roster<'a> {
@@ -295,6 +302,33 @@ impl Level<'_> {
             resets: self.resets_at.get().and_then(time::parse),
         })
     }
+}
+
+/// What `cswap list --json` says of when each of its logins ends, by its number, those that
+/// it parked included: on a Mac only it can read them, in its items in the keychain. Nothing
+/// else of what it prints is read, as its rows name people and their organizations too. A row
+/// that cannot be read is left out, and so is all of it where it is not JSON of this form.
+pub fn listed_ends(text: &str) -> Vec<(u64, UtcMs)> {
+    let listed: Listed = serde_json::from_str(text).unwrap_or_default();
+    let rows = listed.accounts.0.given().unwrap_or_default();
+    let rows = rows.into_iter().filter_map(|row| row.0.given());
+    let ends =
+        rows.filter_map(|row| Some((row.number.get()?, time::parse(row.login_expires_at.get()?)?)));
+    ends.collect()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, bound(deserialize = "'de: 'a"))]
+struct Listed<'a> {
+    accounts: List<Listing<'a>>,
+}
+
+/// Only these of a row: serde leaves the others where they are, in the text.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", bound(deserialize = "'de: 'a"))]
+struct Listing<'a> {
+    number: Count,
+    login_expires_at: Text<'a>,
 }
 
 fn moment(seconds: Amount) -> Option<UtcMs> {

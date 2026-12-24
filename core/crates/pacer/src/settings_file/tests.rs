@@ -152,6 +152,9 @@ on = true
 on = true
 at = [75, 90]
 
+[alert.login]
+on = false
+
 [alert.reset]
 on = true
 
@@ -838,6 +841,8 @@ fn a_mute_is_not_kept_in_the_file() {
 #[test]
 fn no_setting_in_the_file_is_a_credential() {
     let words = pacer_domain::settings::words().map(|(word, _)| word);
+    // A switch for the notices about logins: it holds whether it is on, and nothing else.
+    let words = words.filter(|word| *word != "alert.login");
     for word in words {
         for secret in ["token", "secret", "password", "login", "credential"] {
             assert!(!word.contains(secret), "{word}");

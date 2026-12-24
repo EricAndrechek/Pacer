@@ -371,6 +371,7 @@ impl Pacer {
             version: VERSION,
             // No command that asks here lists the accounts.
             switcher: &Switcher::default,
+            logins: None,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
     }

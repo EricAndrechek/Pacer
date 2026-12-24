@@ -170,6 +170,60 @@ Else one question for all of its folders, and the daemon waits 90 seconds for an
 
 On Linux and Windows nothing of Desktop's is read yet ([later](later.md)).
 
+### When a login ends
+
+A login of Claude Code's lasts as long as its sign-in, about a month: `refreshTokenExpiresAt`,
+which no renewal changes (claude-swap calls it `loginExpiresAt`). Only signing in again renews it.
+After its end the account's sessions go on until the last token that the login gave ends, and
+then it is signed out here. With several accounts one of them falls due about every week. So of
+each account the daemon says (`/v1/accounts`, [api](api.md#v1accounts)):
+
+- **when its freshest login ends:** the latest end of its logins that Pacer reads, Claude Code's
+  (file or keychain), claude-swap's and the copies that Pacer kept of them. Not Claude Desktop's,
+  which renews its own for as long as it is signed in, nor a token that somebody added or that
+  the Mac app kept: they say nothing of a sign-in.
+- **how it is renewed:** with claude-swap, by its number for the account (`cswap login 2`), where
+  claude-swap has one: the login was one of its own, or claude-swap lists the account. Else in
+  Claude Code (`/login`).
+- **whether it is signed out:** every login of it was refused (401), or its end passed and no
+  token of it is still good. Claude Desktop answering for the same account does not count: Claude
+  Code's sessions stop all the same. An account that somebody switched away from is not signed
+  out: its login can come back.
+
+What was seen is kept in `limits-asked.json`, each account's end and claude-swap's number, so that
+it is known also once no token of that login is read any more: claude-swap keeps the logins of the
+accounts that are not in use in a Mac's keychain, which is not read here, and a copy that Pacer
+kept goes when its token ends. It is forgotten a month after its end. **With limits off** no
+login is read, nothing of this is said and nothing is written down.
+
+**What claude-swap knows.** A login that somebody renewed with `cswap login 2` while another
+account is in use is in that keychain, so claude-swap itself is asked: `cswap list --json` says
+when each of its logins ends, those that it parked included. It is run only when that can change
+an answer:
+
+- while one of its accounts is shown as ending (within three days) or signed out, at most once an
+  hour;
+- ten seconds after its commands wrote its list of accounts (`sequence.json`) or its folder of
+  logins, as `cswap login`, `add` and `switch` do, at most once a minute; and
+- once while the daemon runs where it has an account whose end nobody here knows yet.
+
+Only on a Mac, and only while Pacer may read the keychain itself ([above](#the-keychain-of-a-mac)):
+claude-swap reads its logins there to list them. Elsewhere they are files, which are read here.
+Never otherwise, so that whoever has nothing near its end never pays for it (it takes about a
+seventh of a second). Of what it prints only each row's `number` and `loginExpiresAt` are read:
+nothing else is logged, kept or passed on, as the rows name people and their organizations too. A
+later end than the one that was known takes its place, which takes back the warning or the "signed
+out"; claude-swap says it to the second, and one second is one end. It is looked for on `PATH`,
+then at `~/.local/bin/cswap`, and started with `HOME`, `CLAUDE_CONFIG_DIR` and `XDG_DATA_HOME` (where
+they are set) and nothing else of the daemon's, a `PATH` of its own folder and the system's,
+nothing to read, at a lower priority, for at most two seconds and 256 KiB of answer. Where it is
+not there, fails, takes longer or says something else, what was known stays, and nothing is said.
+When it asks Anthropic for limits as it lists them is claude-swap's own matter (its plan of when
+to ask); what it hears lands in its cache, which Pacer reads anyway.
+
+An [alert](settings.md#alerts) says it once a day before a login ends, and once when an account
+is signed out, of every account whose end is known (`alert.login`).
+
 ## The tokens Pacer keeps
 
 A copy of each token that can ask for limits: Claude Code's (its file and its item in a

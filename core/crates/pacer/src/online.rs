@@ -171,6 +171,7 @@ pub fn errands(pacer: &Pacer, here: &Locations, hub: &Hub) -> Vec<Errand> {
         keychain: keychain::of(&here.home).ok(),
         desktop: keychain::of(&here.home).ok().map(|it| it.within(ANSWERED)),
         vault: vault(here),
+        programs: Some(Box::new(pacer_platform_native::SystemPrograms)),
     };
     let limits = limits::errand(pacer.store.clone(), asking, asks, shared);
     let prices = web().map(|web| look_for_prices(pacer, web));

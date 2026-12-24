@@ -146,6 +146,7 @@ fn a_token_is_in_the_question_and_nowhere_else() {
                     links: &Vec::new,
                     vault: Some(&vault),
                     desktop: None,
+                    programs: None,
                 })
             }));
             asked += *count.1.lock().unwrap();
