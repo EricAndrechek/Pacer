@@ -32,9 +32,11 @@ import Testing
             print("[AMinuteOfChanges] \(name): \(count.total) a minute (\(count.events) events) · \(routes) · asked by \(seats)")
         }
         // With answers kept 3 s (they were 30 s once: the daemon keeps limits 1 s, and what moves with
-        // the clock needs no event), the replay gives 149 asked against 99 kept at the usual pace and
-        // 150 against 94 at 5 s: about 50 a minute fewer, a third. (181 against 128 and 166 against
-        // 116 before the Now tile asked every 10 s, the last days every 30 s, and the pace card kept
+        // the clock needs no event), the replay gives 113 asked against 71 kept at the usual pace and
+        // 113 against 67 at 5 s: about 40 a minute fewer, a third. (149 against 99 and 150 against
+        // 94 before today's sum, its cards, the Now tile and the label's today all asked every 15 s
+        // and the day's budget only when a setting changed; 181 against 128 and 166 against 116
+        // before the Now tile asked every 10 s, the last days every 30 s, and the pace card kept
         // the readings of its lines: 12-24.) The saving is the burst of
         // readers right after one event, which 3 s still covers. Held to a tenth: how
         // many share an answer moves with how busy the Mac is, and `AnswerMemoTests` holds the rule
@@ -82,8 +84,9 @@ import Testing
             Seat("remarks", [.usage], .seconds(60)) { _ = try await DashboardRemarks($0, account: nil, now: now) },
             Seat("limit source", [.limits, .accounts], .seconds(5)) { _ = try await LimitSource.read($0, account: nil) },
             Seat("welcome", [.usage, .limits], .seconds(3600)) { _ = try await LastHeard($0, account: nil) },
-            Seat("now", [.usage], .seconds(10)) { _ = try await HappeningNow($0, .init(account: nil, minute: now)) },
-            Seat("today", [.usage, .settings], nil) { _ = try await TodaysSum($0, account: nil, now: now) },
+            Seat("now", [.usage], .seconds(15)) { _ = try await HappeningNow($0, .init(account: nil, minute: now)) },
+            Seat("today", [.usage], .seconds(15)) { _ = try await TodaysUse($0, .init(account: nil), now: now) },
+            Seat("budget", [.settings], .seconds(2)) { _ = try await DayBudget($0) },
             Seat("today's pace", [.usage], .seconds(30)) { _ = try await TodaysPace($0, account: nil, now: now) },
             Seat("overage", [.limits, .accounts], .seconds(10)) { _ = try await Overage($0, account: nil) },
             Seat("pace", [.limits, .accounts], .seconds(5)) {
@@ -97,7 +100,7 @@ import Testing
             Seat("label", [.limits, .accounts], nil) {
                 _ = try await ShownLimits($0, .init(account: nil, pinned: [pinned]))
             },
-            Seat("label's today", [.usage], nil) { _ = try await TodaysUse($0, .init(account: nil), now: now) },
+            Seat("label's today", [.usage], .seconds(15)) { _ = try await TodaysUse($0, .init(account: nil), now: now) },
             Seat("menu", [.limits, .accounts], .seconds(60)) {
                 _ = try await MenuBlock.read($0, .init(scope: nil, opening: 0), now: now)
             },

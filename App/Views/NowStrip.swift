@@ -52,9 +52,10 @@ private struct NowTile: View {
         .opacity(shown == nil || shown?.account == account ? 1 : 0.5)
         .unlessRefused(happening.refusal)
         // Two questions, one over the hour's sessions, that an agent at work would have asked each
-        // second: the rate of an hour moves little in ten. The minute's own question is at once.
+        // second: the rate of an hour moves little in a quarter of a minute, and that is the pace
+        // of all that the Dashboard asks about today. The minute's own question is at once.
         .reads($happening, on: [.usage], for: HappeningNow.Question(account: account, minute: now),
-               atMostEvery: .seconds(10)) {
+               atMostEvery: .seconds(15)) {
             try await HappeningNow($0, $1)
         }
     }
@@ -136,7 +137,9 @@ private struct FreshnessChip: View {
 private struct TodayTile: View {
     let account: String?
     let onToday: () -> Void
-    @State private var today = Answer<TodaysSum>()
+    @State private var today = Answer<TodaysUse>()
+    /// A setting, so asked when one changed, and not with what was used.
+    @State private var budget = Answer<DayBudget>()
     /// Asked apart: the sum is needed each second, and this compares it with weeks of days.
     @State private var pace = Answer<TodaysPace>()
     /// Asked apart too: it changes with a reading of the limits, and not with each request.
@@ -148,17 +151,17 @@ private struct TodayTile: View {
         let shown = today.value
         let remark = pace.isOfAnother ? nil : pace.value?.remark
         let overUSD = over.isOfAnother ? nil : over.value?.usd
-        let byTonight = ahead.isOfAnother ? nil : shown.flatMap { ByTonight(ahead.value?.forecast, spent: $0.used.costUSD) }
+        let byTonight = ahead.isOfAnother ? nil : shown.flatMap { ByTonight(ahead.value?.forecast, spent: $0.costUSD) }
         StripTile(label: "Today", onTap: onToday, tapHelp: "Open today's breakdown") {
             if let shown {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(pacerCost(shown.used.costUSD)).help(pacerCostExact(shown.used.costUSD))
+                        Text(pacerCost(shown.costUSD)).help(pacerCostExact(shown.costUSD))
                             .font(.system(size: 32, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
-                        PacerPricePendingMark(models: shown.used.unpricedModels, size: 13)
+                        PacerPricePendingMark(models: shown.unpricedModels, size: 13)
                     }
                     // Always as high as a chip: it comes after the number, and all the cards below
                     // would move down with it.
@@ -174,30 +177,35 @@ private struct TodayTile: View {
                                     .fixedSize()
                                     .help("Over the included quota by \(pacerCostExact(overUSD))")
                             }
-                            Text("\(pacerTokens(Int64(shown.used.tokens))) tokens")
+                            Text("\(pacerTokens(Int64(shown.tokens))) tokens")
                                 .font(.system(size: 11, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .help("\(pacerTokensExact(Int64(shown.used.tokens))) tokens")
+                                .help("\(pacerTokensExact(Int64(shown.tokens))) tokens")
                         }
                     }
                     Spacer(minLength: 0)
                     if let byTonight {
-                        SpendProgressBar(spent: shown.used.costUSD, projected: byTonight.projectedUSD,
+                        SpendProgressBar(spent: shown.costUSD, projected: byTonight.projectedUSD,
                                          projectedLabel: byTonight.label, help: byTonight.help)
                     }
-                    if let budget = shown.budgetUSD { BudgetBar(spent: shown.used.costUSD, budget: budget) }
+                    if let budget = budget.value?.usd { BudgetBar(spent: shown.costUSD, budget: budget) }
                 }
             }
         }
         // These answers change its height, the row of chips being always as high as one: the bar
         // comes with the forecast. Until the first of each is there, the tile keeps the height of
         // the last time.
-        .holdsHeight("today-tile", while: shown == nil || (ahead.value == nil && ahead.refusal == nil))
+        .holdsHeight("today-tile", while: shown == nil || (ahead.value == nil && ahead.refusal == nil)
+            || (budget.value == nil && budget.refusal == nil))
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
-        // The budget is a setting.
-        .reads($today, on: [.usage, .settings], for: account) { try await TodaysSum($0, account: $1) }
+        // At the pace of today's cards below it, which add up to it: an agent at work has
+        // something used every few seconds, and "$41.20" a quarter of a minute old is today's sum.
+        .reads($today, on: [.usage], for: TodaysUse.Question(account: account), atMostEvery: .seconds(15)) {
+            try await TodaysUse($0, $1, now: PacerClock.now)
+        }
+        .reads($budget, on: [.settings], for: 0, atMostEvery: .seconds(2)) { daemon, _ in try await DayBudget(daemon) }
         .reads($pace, on: [.usage], for: account, atMostEvery: .seconds(30)) { try await TodaysPace($0, account: $1) }
         // The engine works it out again as the day's use changes, and says so.
         .reads($ahead, on: [.usage], for: account, atMostEvery: .seconds(30)) {

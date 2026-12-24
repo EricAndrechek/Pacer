@@ -258,7 +258,7 @@ import Testing
             let isSetting = request.path.hasPrefix("/v1/settings")
             request.answer(body: isSetting ? #"{"name":"alert.day_cost","here":false,"value":\#(value)}"#
                 : Say.usage([Say.row(Self.opus, cost: 12)]))
-        }) { try await TodaysSum($0, account: nil, now: Self.now) }.value.budgetUSD
+        }) { try await DayBudget($0) }.value.usd
     }
 
     @Test func theBudgetIsTheAlertsAsLongAsThatOneIsOn() async throws {

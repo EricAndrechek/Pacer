@@ -104,18 +104,18 @@ private extension [Usage.Row] {
     var newest: Usage.Row? { self.max { ($0.lastAt ?? .distantPast) < ($1.lastAt ?? .distantPast) } }
 }
 
-/// What today came to, beside what the owner wants to spend in a day.
-public struct TodaysSum: Equatable, Sendable {
-    public let account: String?
-    public let used: TodaysUse
-    /// From the alert for a day's cost. Nil while that one is off.
-    public let budgetUSD: Double?
+/// What the owner wants to spend in a day at most: the amount of the alert for a day's cost, while
+/// that one is on.
+///
+/// Asked apart from what was used. It is a setting, and changes when somebody writes it: as a part
+/// of today's sum it was asked with every request that was used, 12 times a minute.
+public struct DayBudget: Equatable, Sendable {
+    /// Nil while the alert is off.
+    public let usd: Double?
 
-    public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now) async throws {
-        self.account = account
-        used = try await TodaysUse(daemon, .init(account: account), now: now)
+    public init(_ daemon: PacerClient) async throws {
         let alert = try await daemon.setting(.alertDayCost).value
-        budgetUSD = alert?["on"]?.bool == true ? alert?["usd"]?.number.flatMap { $0 > 0 ? $0 : nil } : nil
+        usd = alert?["on"]?.bool == true ? alert?["usd"]?.number.flatMap { $0 > 0 ? $0 : nil } : nil
     }
 }
 

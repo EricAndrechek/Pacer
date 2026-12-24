@@ -56,7 +56,9 @@ struct MenuBarLabel: View {
             .background {
                 // Most people have no such chip, and then nothing is asked.
                 if showsToday {
-                    Color.clear.reads($today, on: [.usage], for: TodaysUse.Question(account: account)) {
+                    // With the Dashboard's sum, so that the two are one question to the engine.
+                    Color.clear.reads($today, on: [.usage], for: TodaysUse.Question(account: account),
+                                      atMostEvery: .seconds(15)) {
                         try await TodaysUse($0, $1)
                     }
                 }
