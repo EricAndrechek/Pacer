@@ -7,6 +7,9 @@ import Foundation
 /// in the app and in PacerUI.
 public struct PacerClient: Sendable {
     public let socket: String
+    /// One answer for each question while nothing changed (`AnswerMemo`), shared by every copy of
+    /// this client: `CoreFeed.shared.client` is handed to each view's read. Nil asks every time.
+    let memo: AnswerMemo?
 
     /// How long an answer may stay silent. The longest one of a big history takes about 3 s.
     private static let patience: Duration = .seconds(30)
@@ -14,7 +17,12 @@ public struct PacerClient: Sendable {
     private static let attempts = 3
 
     public init(socket: String) {
+        self.init(socket: socket, memo: AnswerMemo())
+    }
+
+    init(socket: String, memo: AnswerMemo?) {
         self.socket = socket
+        self.memo = memo
     }
 
     public func about() async throws -> About {
@@ -97,17 +105,33 @@ public struct PacerClient: Sendable {
     }
 
     func answer<Answer: Decodable & Sendable>(to request: HTTPRequest) async throws -> Answer {
-        let body = try await ask(request)
+        let (body, landed) = try await body(of: request)
+        let answer: Answer
         do {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
-            return try decoder.decode(Answer.self, from: body)
+            answer = try decoder.decode(Answer.self, from: body)
         } catch {
             // One that is written while it is read has no length, so this is how it tells that it
             // broke off: what came is no JSON.
             let whole = (try? JSONSerialization.jsonObject(with: body, options: .fragmentsAllowed)) != nil
             throw whole ? PacerClientError.unreadable : PacerClientError.brokenOff
         }
+        // Read whole, so it can be handed to the next who asks.
+        if let landed { memo?.keep(landed) }
+        return answer
+    }
+
+    /// From the daemon, or as it answered a moment ago (`AnswerMemo`).
+    private func body(of request: HTTPRequest) async throws -> (Data, AnswerMemo.Landed?) {
+        guard let memo else { return (try await ask(request), nil) }
+        guard request.method == .get else {
+            // What this client changed is in every answer from now on, also where it failed
+            // without saying so (`noAnswer`), so none from before it is handed out.
+            defer { memo.empty() }
+            return (try await ask(request), nil)
+        }
+        return try await memo.body(of: request.path) { [self] in try await ask(request) }
     }
 
     /// The body of a 200. Waits and asks again while the daemon is busy, also for a change: one
