@@ -269,10 +269,12 @@ impl Reader {
     }
 
     /// The statement of [`Self::counted_between`], for whoever asks it of many rows of
-    /// `usage` in a row: found once, and not for each of them.
+    /// `usage` in a row: found once, and not for each of them. `BETWEEN` works the time of a
+    /// request out once, where two comparisons did twice, for each request of 70 days when
+    /// the live estimates start.
     pub fn counted_between_in(db: &Connection) -> Result<CachedStatement<'_>> {
         Ok(db.prepare_cached(select!(
-            "used = ?1 AND coalesce(settled, at) >= ?2 AND coalesce(settled, at) < ?3 ORDER BY n"
+            "used = ?1 AND coalesce(settled, at) BETWEEN ?2 AND ?3 ORDER BY n"
         ))?)
     }
 
@@ -287,7 +289,9 @@ impl Reader {
         used: i64,
         time: &Range<UtcMs>,
     ) -> Result<Vec<Stored>> {
-        let counted = self.rows(db, select, &[used, time.start.0, time.end.0])?;
+        // Up to its end and not at it, in whole milliseconds.
+        let last = time.end.0.saturating_sub(1);
+        let counted = self.rows(db, select, &[used, time.start.0, last])?;
         self.settled(db, counted)
     }
 
