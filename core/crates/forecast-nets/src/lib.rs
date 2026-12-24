@@ -1,0 +1,68 @@
+//! Pretrained forecasting networks, ported by hand, as Pacer 0.9 ran them: from the bytes of a
+//! network's weights and a limit's readings to where the limit stands at its reset.
+//!
+//! One network so far, Timestral 5M (Mistral AI), on the meter's cumulative burn
+//! (`fm-timestral-5m-meter` in 0.9's arena). Its code is a translation of 0.9's Swift
+//! (`PacerCore/Sources/PacerCore/Forecast/Arena/Kit/FM/`), itself a translation of Mistral AI's
+//! Python, step for step, so that its numbers are 0.9's: within 1e-3 of PyTorch's on the
+//! fixtures of `core/testdata/forecast/0.9/nets/`.
+//!
+//! - [`safetensors`] reads the weights where they lie, from `&[u8]`. Mapping a file is
+//!   `pacer-platform-native`'s; this crate never opens one.
+//! - [`tensor`] has the few operations a network is made of: a product of matrices, norms,
+//!   softmax, activations.
+//! - [`timestral`] is the network, its scaler and the forecaster around it.
+//! - [`meter`] turns a limit's readings into the series the network reads, and its quantiles
+//!   into where the limit stands at any time to its reset.
+//! - [`pins`] says which weights are the ones that were measured, and under what licence.
+//!
+//! Single-threaded, with a fixed order of sums: one machine gives the same bits every time.
+//! Machines of another kind of processor may differ in the last bits.
+//!
+//! No window is named here: a limit is its length, and the shape of what the network reads
+//! is chosen from that ([`meter::Shape::of_window`]).
+
+#![forbid(unsafe_code)]
+
+pub mod meter;
+pub mod pins;
+pub mod safetensors;
+pub mod tensor;
+pub mod timestral;
+
+use std::fmt;
+
+/// Why a network did not load or did not answer. Fixed text, never another library's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    /// The weights are shorter than they say they are.
+    Truncated,
+    /// The weights' header is not what the format says.
+    Header,
+    /// A tensor the network needs is missing, or not of the shape it needs.
+    Tensor,
+    /// A tensor is stored as a type that is not read here.
+    Dtype,
+    /// The config is not one this port runs.
+    Config,
+    /// The series is empty or ragged, or nothing is asked for.
+    Input,
+    /// The network said NaN: what it was given is degenerate.
+    Unstable,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Truncated => "the weights are cut short",
+            Self::Header => "the weights' header is not safetensors",
+            Self::Tensor => "a tensor of the network is missing or of another shape",
+            Self::Dtype => "a tensor is of a type that is not read",
+            Self::Config => "the network's config is not one this port runs",
+            Self::Input => "the series is empty or ragged, or nothing is asked",
+            Self::Unstable => "the network said NaN",
+        })
+    }
+}
+
+impl std::error::Error for Error {}

@@ -67,6 +67,31 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      # Timestral 5M (21 MB of Mistral AI's weights, never in the repository) for the tests that
+      # hold its port to PyTorch's numbers, at the revision crates/forecast-nets/src/pins.rs pins;
+      # the tests check every file against the pins. Kept between runs. When Hugging Face cannot
+      # be reached, those tests say they were skipped.
+      - name: Where the network weights go
+        run: echo "PACER_TIMESTRAL_5M=$HOME/.cache/pacer-weights/Timestral-5M@bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f" >>"$GITHUB_ENV"
+
+      - name: Network weights
+        id: weights
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pacer-weights
+          key: weights-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
+
+      - name: Fetch the network weights
+        if: steps.weights.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p "$PACER_TIMESTRAL_5M"
+          for file in config.json model.safetensors LICENSE; do
+            curl -fsSL --retry 3 -o "$PACER_TIMESTRAL_5M/$file" \
+              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file" \
+              || { rm -rf "$PACER_TIMESTRAL_5M"; exit 1; }
+          done
+
       - name: Tests
         run: cargo test --workspace --all-features --locked
 
@@ -109,6 +134,28 @@ jobs:
 
       - name: Toolchain
         run: rustup toolchain install
+
+      # As on Linux.
+      - name: Where the network weights go
+        run: echo "PACER_TIMESTRAL_5M=$HOME/.cache/pacer-weights/Timestral-5M@bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f" >>"$GITHUB_ENV"
+
+      - name: Network weights
+        id: weights
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pacer-weights
+          key: weights-timestral-5m-bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f
+
+      - name: Fetch the network weights
+        if: steps.weights.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p "$PACER_TIMESTRAL_5M"
+          for file in config.json model.safetensors LICENSE; do
+            curl -fsSL --retry 3 -o "$PACER_TIMESTRAL_5M/$file" \
+              "https://huggingface.co/mistralai/Timestral-5M/resolve/bdd20cfc15a3fea0e4cb5ccef37f8d3ca7aa335f/$file" \
+              || { rm -rf "$PACER_TIMESTRAL_5M"; exit 1; }
+          done
 
       # As it is in the app: without the updater, which Linux tests.
       - name: Tests

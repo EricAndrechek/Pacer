@@ -15,6 +15,8 @@ pub mod keychain;
 #[cfg(unix)]
 pub mod launchd;
 mod locations;
+#[cfg(unix)]
+pub mod mapped;
 mod notices;
 pub mod process;
 mod programs;
