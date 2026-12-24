@@ -8,7 +8,7 @@ use pacer_domain::gate::{Live, Window};
 use pacer_domain::{Fact, Switcher, WriterId, Zone};
 use pacer_engine::News;
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
-use pacer_ports::{Batch, Store, Views, WriterRole};
+use pacer_ports::{Batch, Store, StoreError, Views, WriterRole};
 
 use super::*;
 use crate::hub::Parts;
@@ -367,12 +367,15 @@ fn a_window_that_an_estimate_holds_is_looked_at_as_that_stops_counting() {
 struct World {
     store: Arc<MemoryStore>,
     hub: Arc<Hub>,
+    said: Arc<Mutex<Vec<String>>>,
 }
 
 impl World {
     fn new() -> Self {
         let store = Arc::new(MemoryStore::with_id(WriterId::new("w1")));
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let said = Arc::new(Mutex::new(vec![]));
+        let says = Arc::clone(&said);
         let hub = Hub::new(Parts {
             store: store.clone(),
             clock,
@@ -381,9 +384,23 @@ impl World {
             about: About::new("0", "w1".to_owned(), &[]),
             token: TokenFile::of("/nowhere".as_ref()),
             switcher: Box::new(Switcher::default),
-            say: Box::new(|_| {}),
+            say: Box::new(move |sentence| says.lock().unwrap().push(sentence.to_owned())),
         });
-        Self { store, hub }
+        Self { store, hub, said }
+    }
+
+    /// What the daemon said that has `word` in it.
+    fn said(&self, word: &str) -> Vec<String> {
+        let said = self.said.lock().unwrap();
+        said.iter()
+            .filter(|it| it.contains(word))
+            .cloned()
+            .collect()
+    }
+
+    /// The thread, with what fails tried again within moments.
+    fn keep(&self, written: &Written, look: Look) {
+        keep_room_with(written.put(), Box::new(|| None), &self.hub, QUICK, look).unwrap();
     }
 
     /// As the thread that writes stores them, and then says so.
@@ -415,15 +432,55 @@ fn polled(account: &str, at: i64, percent: u32, ends: i64) -> Fact {
 }
 
 /// What was written, as `files::put_if_new` writes it: only what is not there already. And
-/// how often it was asked to, as each time opens the file.
+/// how often it was asked to, as each time opens the file, and how many times more it fails.
 #[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<Vec<u8>>>>, Arc<Mutex<usize>>);
+struct Written(
+    Arc<Mutex<Vec<Vec<u8>>>>,
+    Arc<Mutex<usize>>,
+    Arc<Mutex<usize>>,
+);
+
+/// What fails is tried again within moments.
+const QUICK: Retry = Retry {
+    soon: Duration::from_millis(50),
+    later: Duration::from_millis(200),
+};
+
+/// The daemon's look, as it is, but for what `fails` says of the call with that number.
+fn look(fails: impl Fn(usize) -> Option<StoreError> + Send + 'static) -> (Look, Arc<Mutex<usize>>) {
+    let calls = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&calls);
+    let look: Look = Box::new(move |hub: &Hub| {
+        let call = {
+            let mut calls = counted.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        if let Some(error) = fails(call) {
+            return Err(error);
+        }
+        hub.in_turn(|answers| Ok((answers.judged()?, answers.now)))
+    });
+    (look, calls)
+}
 
 impl Written {
+    fn failing(times: usize) -> Self {
+        let written = Self::default();
+        *written.2.lock().unwrap() = times;
+        written
+    }
+
     fn put(&self) -> Put {
         let written = self.clone();
         Box::new(move |text: &[u8]| {
             *written.1.lock().unwrap() += 1;
+            let mut fails = written.2.lock().unwrap();
+            if *fails > 0 {
+                *fails -= 1;
+                return Err(io::Error::other("no space left on the disk"));
+            }
+            drop(fails);
             let mut all = written.0.lock().unwrap();
             let is_new = all.last().is_none_or(|last| last != text);
             if is_new {
@@ -458,7 +515,7 @@ fn the_file_is_written_when_a_line_changes_and_only_then() {
     let world = World::new();
     world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
     let written = Written::default();
-    keep_room(written.put(), Box::new(|| None), &world.hub).unwrap();
+    world.keep(&written, look(|_| None).0);
     let first = written.until(1);
     assert_eq!(first.len(), 1);
     let acme = line(&first[0], "acme");
@@ -477,6 +534,62 @@ fn the_file_is_written_when_a_line_changes_and_only_then() {
     assert_eq!(all.len(), 2, "{:?}", all.last());
     assert!(line(&all[1], "acme").room);
     assert_eq!(all[1].rev, all[0].rev + 1);
+    world.hub.stop();
+}
+
+/// What could not be read is looked at again: soon, and then every so often, and said once.
+/// The news that it was to look at is not lost.
+#[test]
+fn a_look_that_fails_is_made_again() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::default();
+    let busy = StoreError::Busy(WriterRole::Command);
+    let (look, calls) = look(move |call| (2..=4).contains(&call).then(|| busy.clone()));
+    world.keep(&written, look);
+    assert_eq!(written.until(1).len(), 1);
+    // Half of it given back.
+    world.store(vec![polled("acme", NOW - MINUTE, 50, NOW + 2 * HOUR)]);
+    let all = written.until(2);
+    assert_eq!(all.len(), 2);
+    assert!(line(&all[1], "acme").room);
+    assert_eq!(*calls.lock().unwrap(), 5);
+    assert_eq!(
+        world.said("cannot be read").len(),
+        1,
+        "{:?}",
+        world.said("")
+    );
+    world.hub.stop();
+}
+
+/// A file that cannot be written is written again, without news.
+#[test]
+fn a_write_that_fails_is_made_again() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::failing(2);
+    world.keep(&written, look(|_| None).0);
+    assert_eq!(written.until(1).len(), 1);
+    assert_eq!(written.asked(), 3);
+    assert_eq!(world.said("cannot be written").len(), 1);
+    world.hub.stop();
+}
+
+/// A fault in a look ends nothing for good: the file is kept again, from what it says.
+#[test]
+fn a_fault_starts_the_keeping_again() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::default();
+    let (look, calls) = look(|call| {
+        assert!(call > 1, "a fault in the look");
+        None
+    });
+    world.keep(&written, look);
+    assert_eq!(written.until(1).len(), 1);
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert_eq!(world.said("after a fault").len(), 1);
     world.hub.stop();
 }
 

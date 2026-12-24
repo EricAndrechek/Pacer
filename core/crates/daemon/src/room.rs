@@ -13,9 +13,13 @@
 //! higher. With the time alone a line changes only at a held window's reset, or where a live
 //! estimate holds one, as that estimate stops counting (L5): a daemon with nothing to do writes
 //! nothing.
+//!
+//! What fails is tried again, soon and then every minute, and said once; a fault in a look
+//! starts the keeping again from what the file says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -23,7 +27,7 @@ use std::time::Duration;
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{Anchor, Bar, Counts, LIVE_MOST_READ_AGO, Stop, Why, full};
-use pacer_ports::Revision;
+use pacer_ports::{Revision, StoreResult};
 use serde::{Deserialize, Serialize};
 
 use crate::answers::Judged;
@@ -60,6 +64,20 @@ const AWAKE: Duration = Duration::from_secs(60);
 /// A reset is looked at this long after it: the clocks of the server and of this computer
 /// differ by a little. So is the end of an estimate, whose reading's age is in whole seconds.
 const PAST_RESET_MS: i64 = 500;
+
+/// How soon what failed is tried again: a look, a write, or all of it after a fault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Retry {
+    /// The first time: a store that is busy, or a disk that was full, is not for long.
+    pub soon: Duration,
+    /// Every time after that, for as long as it fails.
+    pub later: Duration,
+}
+
+const RETRY: Retry = Retry {
+    soon: Duration::from_secs(5),
+    later: Duration::from_secs(60),
+};
 
 /// The file, as the plugin reads it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -311,69 +329,145 @@ fn key(stop: &Stop) -> (String, String) {
     (stop.account.clone(), stop.id.clone())
 }
 
+/// What the gate would judge now, and when that is.
+type Look = Box<dyn Fn(&Hub) -> StoreResult<(Judged, UtcMs)> + Send>;
+
 /// Keeps the file on a thread of its own for as long as the process runs: `put` writes it where
 /// it belongs when it is not the same already, and `seen` reads what is there.
 pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
+    let look: Look = Box::new(|hub| hub.in_turn(|answers| Ok((answers.judged()?, answers.now))));
+    keep_room_with(put, seen, hub, RETRY, look)
+}
+
+pub(crate) fn keep_room_with(
+    put: Put,
+    seen: Seen,
+    hub: &Arc<Hub>,
+    retry: Retry,
+    look: Look,
+) -> io::Result<()> {
     let hub = Arc::clone(hub);
     let thread = thread::Builder::new().name(ROOM.to_owned());
     thread.spawn(move || {
-        let mut rooms = Rooms::from_file(seen().as_deref(), hub.clock().now());
-        let mut said = None;
-        let mut is_put = false;
-        let mut last: Option<Judging> = None;
+        let mut faults = Streak::default();
         while !hub.bell.is_stopping() {
-            // Before looking: what comes while it looks is for the next time.
-            let times = hub.times();
-            let changes = hub.changes_since(last.map(|last| last.revision));
-            let now = hub.clock().now();
-            let due = last.map_or(Due::Now, |last| {
-                due(&rooms, last, times, now, &changes.topics)
-            });
-            if due == Due::Now {
-                let judged = hub.ask(|answers| Ok((answers.judged()?, answers.now)));
-                // Only when a line changed, and once after the start, where it may be missing
-                // or of another version: a look that changes nothing opens no file.
-                let is_new = |(judged, now)| rooms.judge(&judged, now) || !is_put;
-                if judged.is_ok_and(is_new) {
-                    let error = put(&rooms.text()).err().map(|error| error.to_string());
-                    is_put = error.is_none();
-                    if let Some(error) = error.as_ref().filter(|_| error != said) {
-                        hub.say(&format!(
-                            "The file of paused sessions cannot be written: {error}."
-                        ));
-                    }
-                    said = error;
-                }
-                last = Some(Judging {
-                    revision: Revision(changes.revision),
-                    forecasts: times.forecasts,
-                    at: now,
-                });
-                hub.bell.pause(GAP);
-                continue;
+            // A fault would leave the file as it was for good, while the socket stays and says
+            // that a daemon runs: it is kept again, from what the file says.
+            let keeping = || keep(&put, &seen, &hub, retry, &look, &mut faults);
+            if panic::catch_unwind(AssertUnwindSafe(keeping)).is_ok() {
+                break;
             }
-            let now = hub.clock().now();
-            let reset = rooms
-                .next_reset()
-                .map(|resets| UtcMs(resets.0 + PAST_RESET_MS));
-            let next = [reset, rooms.estimates_end].into_iter().flatten();
-            let next = next.min().map(|at| {
-                let left = (at.0 - now.0).max(0);
-                Duration::from_millis(left.unsigned_abs())
+            let wait = faults.failed(&hub, retry, || {
+                "The file of paused sessions was left after a fault, and is kept again in a moment."
+                    .to_owned()
             });
-            // A wait of the system does not count while the computer sleeps: a reset is looked
-            // at within a minute of waking.
-            let mut most = next.map_or(AT_LEAST_EVERY, |left| left.min(AWAKE));
-            if let Due::In(left) = due {
-                most = most.min(left);
-            }
-            let is_near = rooms.is_near;
-            hub.wait_while(most, |later| {
-                later.news == times.news && (!is_near || later.forecasts == times.forecasts)
-            });
+            hub.bell.pause(wait);
         }
     })?;
     Ok(())
+}
+
+/// Until the process stops, or a fault.
+fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) {
+    let mut rooms = Rooms::from_file(seen().as_deref(), hub.clock().now());
+    let (mut looking, mut writing) = (Streak::default(), Streak::default());
+    let mut is_put = false;
+    let mut last: Option<Judging> = None;
+    while !hub.bell.is_stopping() {
+        // Before looking: what comes while it looks is for the next time.
+        let times = hub.times();
+        let changes = hub.changes_since(last.map(|last| last.revision));
+        let now = hub.clock().now();
+        let due = match last {
+            // Once after the start, and again after a write that failed.
+            Some(last) if is_put => due(&rooms, last, times, now, &changes.topics),
+            _ => Due::Now,
+        };
+        if due == Due::Now {
+            let (judged, at) = match look(hub) {
+                Ok(judged) => judged,
+                Err(error) => {
+                    // What it was to look at is still to be looked at: nothing is put down as
+                    // seen.
+                    let wait = looking.failed(hub, retry, || {
+                        format!(
+                            "The file of paused sessions waits, as the limits cannot be read: \
+                             {error}."
+                        )
+                    });
+                    hub.bell.pause(wait);
+                    continue;
+                }
+            };
+            looking.over();
+            faults.over();
+            // Only when a line changed, and once after the start, where it may be missing or
+            // of another version: a look that changes nothing opens no file.
+            let mut wait = GAP;
+            if rooms.judge(&judged, at) || !is_put {
+                match put(&rooms.text()) {
+                    Ok(_) => {
+                        is_put = true;
+                        writing.over();
+                    }
+                    Err(error) => {
+                        is_put = false;
+                        wait = writing.failed(hub, retry, || {
+                            format!("The file of paused sessions cannot be written: {error}.")
+                        });
+                    }
+                }
+            }
+            last = Some(Judging {
+                revision: Revision(changes.revision),
+                forecasts: times.forecasts,
+                at: now,
+            });
+            hub.bell.pause(wait);
+            continue;
+        }
+        let reset = rooms
+            .next_reset()
+            .map(|resets| UtcMs(resets.0 + PAST_RESET_MS));
+        let next = [reset, rooms.estimates_end].into_iter().flatten();
+        let next = next.min().map(|at| millis((at.0 - now.0).max(0)));
+        // A wait of the system does not count while the computer sleeps: a reset is looked
+        // at within a minute of waking.
+        let mut most = next.map_or(AT_LEAST_EVERY, |left| left.min(AWAKE));
+        if let Due::In(left) = due {
+            most = most.min(left);
+        }
+        let is_near = rooms.is_near;
+        hub.wait_while(most, |later| {
+            later.news == times.news && (!is_near || later.forecasts == times.forecasts)
+        });
+    }
+}
+
+/// Something that fails again and again: said the first time, and tried again soon, then later.
+#[derive(Debug, Default)]
+struct Streak(u32);
+
+impl Streak {
+    fn failed(&mut self, hub: &Hub, retry: Retry, said: impl FnOnce() -> String) -> Duration {
+        if self.0 == 0 {
+            hub.say(&said());
+        }
+        self.0 = self.0.saturating_add(1);
+        if self.0 == 1 { retry.soon } else { retry.later }
+    }
+
+    fn over(&mut self) {
+        self.0 = 0;
+    }
+}
+
+fn millis(ms: i64) -> Duration {
+    Duration::from_millis(ms.unsigned_abs())
+}
+
+fn is_within_the_hour(last: Judging, now: UtcMs) -> bool {
+    (0..AT_LEAST_EVERY_MS).contains(&(now.0 - last.at.0))
 }
 
 /// What was looked at last, and when.
@@ -407,7 +501,7 @@ fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed
         .is_some_and(|resets| now.0 >= resets.0 + PAST_RESET_MS);
     let has_ended = rooms.estimates_end.is_some_and(|ends| now >= ends);
     let since = now.0 - last.at.0;
-    if is_told || is_reset || has_ended || !(0..AT_LEAST_EVERY_MS).contains(&since) {
+    if is_told || is_reset || has_ended || !is_within_the_hour(last, now) {
         return Due::Now;
     }
     let has_moved = topics.contains(&Changed::Usage) || times.forecasts != last.forecasts;
@@ -416,7 +510,7 @@ fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed
     }
     match ESTIMATES_EVERY_MS - since {
         ..=0 => Due::Now,
-        left => Due::In(Duration::from_millis(left.unsigned_abs())),
+        left => Due::In(millis(left)),
     }
 }
 

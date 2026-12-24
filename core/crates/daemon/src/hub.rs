@@ -726,8 +726,8 @@ impl Hub {
         })
     }
 
-    /// One answer after the other.
-    fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
+    /// One answer after the other. What went wrong is for the caller to say.
+    pub(crate) fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
         let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
         self.with(self.clock().now(), ask)
     }
