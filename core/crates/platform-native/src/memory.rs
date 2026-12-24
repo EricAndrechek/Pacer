@@ -8,6 +8,15 @@ pub mod counted;
 /// them in an arena for each thread that ran at the same time. Takes a millisecond or so, and
 /// the next allocations that need the pages again take them back. Where there is nothing to do
 /// it does nothing: musl gives them back by itself.
+///
+/// On a Mac it is for macOS 15 alone. There a program that is not Apple's own has the older
+/// allocator, whose answer to this call is to give back the free pages of its small blocks and
+/// the large ones it kept (libmalloc 646 and 657, `szone_pressure_relief`; read, not measured:
+/// there was no macOS 15 to measure on). The allocator of macOS 26 and 27 answers 0 and gives
+/// nothing back, of blocks of any size from 48 bytes to 40 MB, in under a microsecond
+/// (measured on 26.6 and 27.0, 2026-12-24): it gives memory back in its own time, within ten
+/// seconds on 27, and on 26 only as later allocations come. So the call stays, and costs
+/// nothing where it does nothing.
 pub fn give_back() {
     #[cfg(target_os = "macos")]
     {

@@ -507,7 +507,7 @@ mod tests {
                 "claude-code",
                 "account",
                 "anthropic/acme",
-                "five_hour",
+                "short",
                 "",
                 "",
             ],
