@@ -468,7 +468,7 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 | `rule` | Which way of saying it was chosen, by how well each did near this hour on earlier days, as `past-same-kind-of-day` or `shaped-by-the-hour`. There can be new ones. |
 | `typicalMissPercent` | Its record: how far what was chosen said near this hour on earlier days was from where those days ended, as a share of what they cost, on average, each day counting half as much for every 30 days of spend after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMidnightUSD`, and absent until one of them was scored. For a detail view, beside the range. |
 | `days` | How many earlier days it goes by. With `atMidnightUSD`. |
-| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 1.8 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
+| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 2 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
 
 It goes by the days on which anything was spent, of whose it is: an earlier day of which a request
 has no known price is not one of them. It depends only on those, what today cost so far and the
@@ -478,7 +478,7 @@ midnight. Earlier days are worked out once, where nobody waits. After that, on n
 (in the first hour of a day a copy of one of its requests can still come), only yesterday is read
 again, and added again if it changed. At midnight the days before yesterday are read again too,
 about 85 ms for two years, and held against what they were; where they are as they were, only yesterday is
-added. All of them are worked out again, about 1.8 s for two years, where something before
+added. All of them are worked out again, about 2 s for two years, where something before
 yesterday was stored late, became somebody else's, or is counted at other prices; where another
 process wrote to the store; where the days read at midnight were not what they were, which is how
 a change nobody heard of is found (a copy of a request that wins over one of another day more
@@ -490,6 +490,56 @@ wall. An earlier day's record is scored on that day as it ended up, with what ca
 today is only what came so far, so where much of a day comes late, the record is a little
 kinder than what is seen live. `pacer forecast-replay --spend` shows how it did on one's own days: how far each rule's
 forecast at each hour was from where those days ended, as a share of what they cost.
+
+### `/v1/usage/forecast/month?account=`
+
+Where this month's spend will likely stand at its end, in dollars, from one's own earlier days.
+Without `account` it is of all of them. It is said only where, near this share of a month, it
+missed at least a fifth less than the simple rule did, this month's spend so far carried on at the
+same pace to its end, and missed less than that at two in three of those moments; elsewhere `why`
+says why not, and there is no forecast to show. Nothing shows it yet.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-04T15:04:05Z", "revision": 48213,
+  "month": "2026-12", "endsAt": "2027-01-01T00:00:00Z", "costUSD": 1489.1, "paceUSD": 10947.35,
+  "atMonthEndUSD": 7020.4, "lowUSD": 5100, "highUSD": 10450.25, "rule": "last-four-weeks",
+  "typicalMissPercent": 24.6 }
+```
+
+| Field | |
+| --- | --- |
+| `account` | Whose, as in `/v1/usage`, when one was asked for. |
+| `month`, `endsAt` | This month in the zone the daemon is in, and the midnight that ends it. |
+| `costUSD` | What this month has cost so far, today with it, as `/v1/usage` has it. |
+| `unpriced` | How many of this month's requests have no known price. Absent when none. |
+| `paceUSD` | `costUSD` carried on at the same pace to `endsAt`, by the clock from midnight on the first, to the cent. Arithmetic, not a forecast, and always there: what the forecast is held against. |
+| `atMonthEndUSD` | Where this month will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
+| `lowUSD`, `highUSD` | Of all accounts together only, without `account`. Four in five of the rule's earlier forecasts near this share of a month ended within theirs, of those that were said: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMonthEndUSD` is between them. Of one account there are none: its month ends where its use is taken, which its own days cannot say, and on one person's history its ranges held 70% where said; a range that is shown is a calibrated one. |
+| `rule` | Which way of saying it was chosen, by how well each did near this share of a month: `last-four-weeks`, `last-two-weeks` or `by-kind-of-day`, what is left of the month at what such days cost lately. There can be new ones. |
+| `typicalMissPercent` | Its record: how far what was chosen said near this share of a month was from where those thirty days ended, as a share of what they cost, on average, each counting half as much for every 60 thirty days after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMonthEndUSD`. |
+| `why` | There instead of `atMonthEndUSD`. `building`, `unpriced` and `failed` as for the day, of this month: `building` is worked out with the day's, from the same days. `firstMonths`: there are too few earlier days to go by, or to have a record near this share of a month, which takes about three months of them. `noBetterThanPace`: near this share of a month, the rule with the best record is the pace so far, or its forecasts did not miss a fifth less than `paceUSD` would have, or not less than it at two in three of those moments. There can be new ones. |
+
+**For a card** (Pacer 0.9's Month outlook): at a glance `atMonthEndUSD`, as "≈$7,020" by the
+month's end, and nothing more. One step in, on hover or in a detail view: the cents, `lowUSD` to
+`highUSD` where there are, how it stands to `paceUSD` ("↑ 18% above pace", "↓ 12% below pace", "on pace" within
+5%), and its record, "typically off by 25%". Where `why` is there, there is no forecast of the month's end: the month so far,
+`costUSD`, and a word of why (`firstMonths`: "Not enough months yet to project"; `noBetterThanPace`:
+"No better than the pace so far" with `paceUSD` one step in, as what it costs "if the rate holds").
+Where it is said it is early in a month, when a forecast misses most: say "likely", never a
+point that sounds exact.
+
+A person has had few calendar months, so it learns from every thirty days in a row that are over,
+from any day on: at noon of each of their days, what each rule would have said with only the days
+before, against what the thirty days cost. On one person's history (eight calendar months,
+`pacer forecast-replay --month`) it was said in the first week of a month alone, where the pace
+so far knows least: of all accounts together at 6% of the moments, missing 29% of what the month
+cost where the pace missed 44%; of each account on its own at 6%, 34% against 86%. From then on
+the pace was as good as any rule, and nothing is said. Those months were also what its constants
+were chosen on, so only months from 2027 on prove anything, and nothing is to show it until one
+has. Its range held 87% of the months of all accounts together where said; of each account's it
+would have held 70%, and is not given. A day of which a request has no known
+price is in no rate and no record, and of a month with one nothing is said. It depends only on the
+days, what today cost so far and the time asked, and is worked out and kept as the day's is.
 
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
@@ -542,7 +592,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 
 | Topic | Ask again |
 | --- | --- |
-| `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend that was `building` is there, which is in no store |
+| `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/forecast/month`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend or this month's that was `building` is there, which is in no store |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
 | `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |

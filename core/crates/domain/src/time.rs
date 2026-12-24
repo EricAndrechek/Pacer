@@ -100,15 +100,20 @@ impl Day {
         {
             return None;
         }
+        let day = Self::from_civil(year, month, day);
+        // Written back it must be the same text, which refuses the 31st of February and
+        // every other spelling at once.
+        (day.to_string() == text).then_some(day)
+    }
+
+    /// Of a year, a month from 1 and a day of it from 1: Howard Hinnant's `days_from_civil`.
+    fn from_civil(year: i64, month: i64, day: i64) -> Self {
         let year = if month <= 2 { year - 1 } else { year };
         let era = year.div_euclid(400);
         let year_of_era = year.rem_euclid(400);
         let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
         let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-        let day = Self(era * 146_097 + day_of_era - 719_468);
-        // Written back it must be the same text, which refuses the 31st of February and
-        // every other spelling at once.
-        (day.to_string() == text).then_some(day)
+        Self(era * 146_097 + day_of_era - 719_468)
     }
 
     pub fn month(self) -> Month {
@@ -117,6 +122,31 @@ impl Day {
             year,
             month: month as u8,
         }
+    }
+}
+
+impl Month {
+    pub fn first_day(self) -> Day {
+        Day::from_civil(self.year, i64::from(self.month), 1)
+    }
+
+    /// The one after it.
+    pub fn next(self) -> Self {
+        match self.month {
+            12 => Self {
+                year: self.year + 1,
+                month: 1,
+            },
+            month => Self {
+                year: self.year,
+                month: month + 1,
+            },
+        }
+    }
+
+    /// How many days it has: 28 to 31.
+    pub fn days(self) -> usize {
+        usize::try_from(self.next().first_day().0 - self.first_day().0).unwrap_or(0)
     }
 }
 
@@ -252,6 +282,26 @@ mod tests {
         assert_eq!(Day(20_805).to_string(), "2026-12-18");
         assert_eq!(Day(20_805).month().to_string(), "2026-12");
         assert_eq!(Day(-1).to_string(), "1969-12-31");
+    }
+
+    #[test]
+    fn a_month_begins_on_its_first_and_has_its_days() {
+        let month = |text: &str| Day::read(&format!("{text}-15")).map(Day::month);
+        for (text, days) in [
+            ("2026-01", 31),
+            ("2026-02", 28),
+            ("2024-02", 29),
+            ("2100-02", 28),
+            ("2000-02", 29),
+            ("2026-04", 30),
+            ("2026-12", 31),
+        ] {
+            let of = month(text).unwrap();
+            assert_eq!(of.first_day().to_string(), format!("{text}-01"));
+            assert_eq!(of.days(), days, "{text}");
+            assert_eq!(Day(of.first_day().0 + days as i64).month(), of.next());
+        }
+        assert_eq!(month("2026-12").unwrap().next().to_string(), "2027-01");
     }
 
     #[test]
