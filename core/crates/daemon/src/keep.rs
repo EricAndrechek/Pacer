@@ -270,18 +270,19 @@ impl Keep {
         if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
             kept.projects = None;
         }
+        // A link tells whose something was, and the store says the earliest use and the
+        // earliest reading that are another account's with it. Nearly every link moves none: a
+        // session says its account when it starts, and it is its login's.
+        let used = news.oldest.into_iter().chain(news.moved).min();
         // What came in the first hour of a day can still be a copy of a request of the day
         // before, which is then counted in the one it came in.
-        if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
+        if used.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
             kept.days_from.before_today = news.to;
             kept.before = None;
             kept.hours = None;
             kept.past = None;
         }
-        if news
-            .oldest
-            .is_some_and(|at| at.0 < midnights.yesterday.0 + LATE_MS)
-        {
+        if used.is_some_and(|at| at.0 < midnights.yesterday.0 + LATE_MS) {
             kept.days_from.before_yesterday = news.to;
         }
         // A session says now and then what it last heard of a window that is long over.
@@ -292,36 +293,33 @@ impl Keep {
         if let Some(read) = news.read {
             forget_since(&mut kept.watched, read);
         }
-        if others || news.topics.contains(&Topic::Accounts) {
+        if others {
             kept.days_from = DaysFrom::all(news.to);
         }
-        if news.topics.contains(&Topic::Accounts) {
-            kept.before = None;
-            kept.hours = None;
+        // Readings that are another account's now are of other limits, in any window.
+        if news.reread.is_some() {
             kept.cycles = Arc::default();
             kept.watched.clear();
+            kept.filled.clear();
         }
-        // Before today another account did it, or it was in another project.
-        if kept.projects.is_none() || news.topics.contains(&Topic::Accounts) {
+        // It was in another project.
+        if kept.projects.is_none() {
             kept.past = None;
             kept.filled.clear();
         }
         drop(kept);
-        // Readings can find another account at any time of their history, and what another
-        // program wrote can be anything.
-        let anything = others || news.topics.contains(&Topic::Accounts);
-        let read = news.read.filter(|_| !anything);
-        if let Some(forecasts) = self.forecasts()
-            && (anything || read.is_some())
-        {
-            forecasts.heard(read.unwrap_or(UtcMs(i64::MIN)));
-        }
-        // What was spent can be anyone's after a link, and anything another program wrote.
-        let used = news.oldest.filter(|_| !anything);
-        if let Some(forecasts) = self.forecasts()
-            && (anything || used.is_some())
-        {
-            forecasts.used(used.unwrap_or(UtcMs(i64::MIN)));
+        // What another program wrote can be anything.
+        let from = |one: Option<UtcMs>, other: Option<UtcMs>| match others {
+            true => Some(UtcMs(i64::MIN)),
+            false => one.into_iter().chain(other).min(),
+        };
+        if let Some(forecasts) = self.forecasts() {
+            if let Some(read) = from(news.read, news.reread) {
+                forecasts.heard(read);
+            }
+            if let Some(used) = from(news.oldest, news.moved) {
+                forecasts.used(used);
+            }
         }
         others
     }
@@ -331,20 +329,26 @@ impl Keep {
         let revision = store.revision()?;
         let mut kept = self.lock();
         if kept.revision != revision {
-            // Where the daemon wrote that and has not told it yet, its news follows on from
-            // what was heard and says what changed: until then what was known of the days
-            // before stays, and a forecast of the same day answers from what it has. Taken for
-            // another process's write, both revisions would move now, and again with the news.
-            let (heard, days_from, days_of) = match self.writing.load(Ordering::Acquire) {
-                true => (kept.heard, kept.days_from, kept.days_of),
-                false => (revision, DaysFrom::all(revision), None),
-            };
+            if self.writing.load(Ordering::Acquire) {
+                // The daemon wrote that and has not told it yet: its news follows on from what
+                // was heard and says what changed, and how far back. Until then what was known
+                // of the days before stays, a forecast answers from what it has, and so does
+                // what was worked out from all of history. Taken for another process's write,
+                // all of that would be read again from the beginning now, each time an answer
+                // is asked for while something is taken in.
+                kept.revision = revision;
+                kept.limits_from = revision;
+                kept.accounts = None;
+                kept.limits = None;
+                kept.links = None;
+                kept.sessions.clear();
+                return Ok(kept);
+            }
             *kept = Kept {
                 revision,
-                heard,
+                heard: revision,
                 limits_from: revision,
-                days_from,
-                days_of,
+                days_from: DaysFrom::all(revision),
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this

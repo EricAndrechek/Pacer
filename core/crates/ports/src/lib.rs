@@ -48,7 +48,8 @@ pub use spend::{
 };
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
-    Dim, EndedLimit, Filter, FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision,
+    Dim, EndedLimit, Filter, FolderLooks, Grain, Ledger, Portion, Reached, Readings, Rederive,
+    Revision,
     SessionPlace, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
     UsageRow, Views, WriterRole,
 };

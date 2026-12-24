@@ -57,6 +57,18 @@ pub struct Past {
     sessions: BTreeMap<Owner, SessionNow>,
 }
 
+#[cfg(test)]
+impl Past {
+    /// With nothing in it: for what keeps one.
+    pub(crate) fn of_nothing(midnight: Slot) -> Self {
+        Self {
+            midnight,
+            days: Days::new(),
+            sessions: BTreeMap::new(),
+        }
+    }
+}
+
 impl Answers<'_> {
     /// All that any widget draws.
     pub fn widgets(&self) -> StoreResult<Widgets> {
