@@ -293,11 +293,11 @@ fn at_cuts(
                 scored(&&moment)
             );
             for rule in Rule::ALL {
-                match moment.answer.had(rule) {
-                    true => write!(out, "\t{}", moment.answer.of(rule)),
-                    false => write!(out, "\t-"),
-                }
-                .ok();
+                let _ = if moment.answer.had(rule) {
+                    write!(out, "\t{}", moment.answer.of(rule))
+                } else {
+                    write!(out, "\t-")
+                };
             }
             out.push('\n');
         }

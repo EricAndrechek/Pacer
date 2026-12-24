@@ -58,7 +58,7 @@ impl Spend {
     /// In the order of the series; each in any order.
     pub fn new(mut by_series: Vec<Vec<Spent>>) -> Self {
         for spent in &mut by_series {
-            spent.sort_by(|a, b| (a.slot, a.family).cmp(&(b.slot, b.family)));
+            spent.sort_by_key(|it| (it.slot, it.family));
         }
         Self { by_series }
     }
