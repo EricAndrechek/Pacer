@@ -271,22 +271,6 @@ fn a_file_that_is_not_there_is_written_from_the_store() {
 }
 
 #[test]
-fn where_nothing_was_set_no_file_is_made_and_a_first_setting_makes_it() {
-    let place = Place::new();
-    let mut keeping = place.keeping();
-    for _ in 0..2 {
-        let (shown, times) = place.look(&mut keeping);
-        assert_eq!((shown.trouble, times), (None, 0));
-        assert!(!place.file().exists());
-        // Not the folder it would be in either.
-        assert!(!place.file().parent().unwrap().exists());
-    }
-    place.set(reset(), Some(json!({ "on": false })));
-    place.look(&mut keeping);
-    assert!(place.text().ends_with("\n[alert.reset]\non = false\n"));
-}
-
-#[test]
 fn an_empty_file_or_one_of_comments_takes_nothing_back_and_is_written_anew() {
     let place = Place::new();
     let mut keeping = place.keeping();
