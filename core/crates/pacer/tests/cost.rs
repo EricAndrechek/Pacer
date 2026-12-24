@@ -864,6 +864,24 @@ impl Engine {
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
         daemon.wait_until_up_to_date();
+        // The folders of the history are looked at after the transcripts, a few at a time
+        // between the commands, and each that is not on this machine is stored as gone. On a
+        // quick machine that is over at once; on a runner with other tests beside it (a Mac's)
+        // it came into the middle of a window that a test counted, and changed the store, so
+        // that an answer asked again was worked out anew (2026-12-24, Core (macOS)).
+        // Which takes minutes on a runner with two cores, so this waits longer than `wait_for`.
+        let start = Instant::now();
+        loop {
+            let left = daemon.json("/")["foldersLeft"].clone();
+            if left == 0 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(300),
+                "{left} folders still not looked at"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         let mut engine = Self {
             home,
             daemon,
@@ -884,6 +902,11 @@ impl Engine {
     /// What answering `path` cost, in the threads that answer. Nothing else is asked meanwhile,
     /// and the daemon has nothing to take in.
     fn ask(&mut self, path: &str) -> Counts {
+        // What the daemon wrote since the last ask changes the store, and so what an answer
+        // kept for it is worth: said, so that a run that fails says why.
+        let (before, _) = Counts::read(&self.counts, self.read, |_| true).unwrap();
+        let writes: Vec<_> = before.each.keys().filter(|sql| is_write(sql)).collect();
+        println!("cost: before {path}: written meanwhile with {writes:?}");
         self.since(|_| true);
         self.daemon.get(path);
         self.since(|thread| thread == pacer_daemon::GUEST)
@@ -1756,4 +1779,12 @@ fn files_opened_for_an_answer() {
             );
         }
     }
+}
+
+/// Whether a statement changes the store.
+fn is_write(sql: &str) -> bool {
+    let sql = sql.trim_start().to_ascii_uppercase();
+    ["INSERT", "UPDATE", "DELETE", "REPLACE"]
+        .iter()
+        .any(|word| sql.starts_with(word))
 }
