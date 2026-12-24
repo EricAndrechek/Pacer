@@ -20,11 +20,18 @@ import Foundation
 //     window server's session (`ScreenLock`) both saying so.
 //
 // A held lock is looked at again rather than trusted, so an unlock notice that never arrives
-// cannot leave a stale view in front of anyone: every refresh offered while it holds asks the
+// cannot leave a stale view in front of anyone: a refresh offered while it holds asks the
 // window server again; so does anything that says someone may be back (Pacer, or one of its
 // windows, turning visible, active or key); and the menu opening delivers outright
 // (`someoneIsLooking()`), since nobody can open it behind a lock. Input events are not used for
 // this: they happen at the lock screen too.
+//
+// The refreshes ask at most once in `lockLookGap`, though. The ask is a round trip to the window
+// server on the main thread, and behind a lock that thread is napped: an engine at work offers a
+// refresh every few seconds all night, each asked, and the locked hangs were in that call. One
+// that comes sooner after the last "locked" is held without asking, and the window server is
+// asked once when the gap is over, so a refresh that was offered is never held longer than the
+// gap past an unlock nobody told of. The other two ways ask at once, as before.
 //
 // The screen saver alone does not hold. Where it locks the screen, the lock already holds; where
 // it does not, any key takes it down, and the window server keeps nothing to confirm by that it
@@ -78,26 +85,37 @@ public final class ViewRefreshGate {
     /// What loginwindow last reported, or the launch seed.
     private var reportedLocked = false
     private var lockRecheck: Task<Void, Never>?
+    /// When the window server last said "locked", while the lock holds.
+    private var lockSeenAt: Date?
+    /// The one look that the refreshes offered inside the gap wait for.
+    private var lockLook: Task<Void, Never>?
 
     private let allDisplaysAsleep: () -> Bool
     private let screenLocked: () -> Bool?
     private let now: () -> Date
     private let log: (String) -> Void
+    private let lockLookGap: TimeInterval
 
     /// Rechecks after a sleep or lock report that the system did not confirm yet: a display may
     /// report asleep, and the session locked, a moment after the notification.
     static let recheckDelays: [Duration] = [.seconds(2), .seconds(10), .seconds(60)]
+
+    /// How often at most the refreshes offered behind a lock ask the window server whether it
+    /// still holds.
+    public static let lockLookGap: TimeInterval = 5
 
     /// `screenLocked` answers nil when the session could not be read, which counts as unlocked.
     /// Neither is asked until the system has reported that state.
     public init(allDisplaysAsleep: @escaping () -> Bool = { DisplaySleepState.allDisplaysAsleepNow() },
                 screenLocked: @escaping () -> Bool? = { ScreenLock.isLocked() },
                 now: @escaping () -> Date = { Date() },
-                log: @escaping (String) -> Void = { Log.write("ViewWork", $0) }) {
+                log: @escaping (String) -> Void = { Log.write("ViewWork", $0) },
+                lockLookGap: TimeInterval = ViewRefreshGate.lockLookGap) {
         self.allDisplaysAsleep = allDisplaysAsleep
         self.screenLocked = screenLocked
         self.now = now
         self.log = log
+        self.lockLookGap = lockLookGap
     }
 
     /// Every display is asleep, or the screen is locked.
@@ -143,11 +161,22 @@ public final class ViewRefreshGate {
     }
 
     /// A display that woke without telling us (a new one, Sidecar, a wake the main thread missed
-    /// while stuck), or a screen unlocked with no notice. One CoreGraphics or window-server read
-    /// each, only while that reason holds.
+    /// while stuck), or a screen unlocked with no notice. One CoreGraphics read, and one of the
+    /// window server at most each `lockLookGap`, only while that reason holds.
     private func lookAgainBeforeHolding() {
         if asleep, !allDisplaysAsleep() { move(asleep: false, released: "displays awake") }
-        screenMayBeUnlocked("at a refresh")
+        guard locked else { return }
+        // A clock that was set back asks.
+        let since = lockSeenAt.map { now().timeIntervalSince($0) } ?? lockLookGap
+        guard since >= 0, since < lockLookGap else { return screenMayBeUnlocked("at a refresh") }
+        guard lockLook == nil else { return }
+        let wait = lockLookGap - since
+        lockLook = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.lockLook = nil
+            self.screenMayBeUnlocked("after a refresh")
+        }
     }
 
     // MARK: - Displays
@@ -215,7 +244,14 @@ public final class ViewRefreshGate {
     /// again, and deliver unless it still says locked. This is what keeps a lost unlock notice
     /// from freezing what someone is looking at. Does nothing while no lock holds.
     public func screenMayBeUnlocked(_ why: String) {
-        guard locked, screenLocked() != true else { return }
+        guard locked else { return }
+        if screenLocked() == true {
+            // Whatever waited for a look had it now.
+            lockLook?.cancel()
+            lockLook = nil
+            lockSeenAt = now()
+            return
+        }
         reportedLocked = false
         lockRecheck?.cancel()
         lockRecheck = nil
@@ -223,7 +259,10 @@ public final class ViewRefreshGate {
     }
 
     private func confirmLocked(attempt: Int) {
-        if screenLocked() == true { return move(locked: true) }
+        if screenLocked() == true {
+            lockSeenAt = now()
+            return move(locked: true)
+        }
         if attempt == 0 {
             log("screen reported locked, but the window server does not say so — not holding for it")
         }
@@ -250,6 +289,11 @@ public final class ViewRefreshGate {
         let before = reason
         self.asleep = asleep ?? self.asleep
         self.locked = locked ?? self.locked
+        if !self.locked {
+            lockLook?.cancel()
+            lockLook = nil
+            lockSeenAt = nil
+        }
         guard reason != before else { return }
         if isHolding {
             if holdingSince == nil { holdingSince = now() }

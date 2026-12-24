@@ -12,7 +12,11 @@
 #   PACER_RENDER_WINDOW  the limit whose compare panel PAGES=compare opens, as `seven_day`.
 #   PACER_RENDER_APP     the Pacer.app to draw with, instead of the installed one. make: APP=
 #   PACER_RENDER_HOLD    draw nothing to a file: keep each page mounted for so many seconds and say
-#                        what that cost. make: HOLD=
+#                        what that cost: processor, memory and its peak, what was asked of the
+#                        daemon and which reads were drawn again. make: HOLD=
+#                        With scopes named the pages are held for each in turn (a walk of the tabs
+#                        and a switch of the account); PAGES=open is all that is there while the
+#                        window is open, and strip, pace, today, days the Dashboard's cards apart.
 #   PACER_RENDER_SETTINGS settings for this run only, which it does not keep:
 #                        `pacer.models.grouping=family pacer.history.range=7d`. make: SETTINGS=
 #   PACER_WIDGET_FILE    what the widgets are drawn from; the one that bin/dev-invented.py names

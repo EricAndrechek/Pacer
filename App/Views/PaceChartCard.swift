@@ -33,7 +33,8 @@ struct PaceChartCard: View {
                     }
                 } cell: { limit, arrangement in
                     PaceColumn(limit: limit, owner: Self.owner(of: limit, in: shown, arrangement),
-                               past: cycles?.byLimit[limit.id], onForecast: onForecast.map { open in { open(limit) } })
+                               past: cycles?.byLimit[limit.id], onForecast: onForecast)
+                        .equatable()
                 }
                 .modifier(RememberedHeight(scope: shown.scope))
             } else if shown != nil {

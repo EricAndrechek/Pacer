@@ -11,21 +11,37 @@ import SwiftUI
 /// Between two readings the number is the daemon's estimate, with its decimal, and the line under
 /// it says what was read: "estimate · Anthropic read 42% 3m ago". Where the next reading will
 /// likely be is one step in, on hovering the number.
-struct PaceColumn: View {
-    let limit: PaceCard.Limit
-    /// Nil where it is said elsewhere, or there is only one.
-    let owner: PaceCard.Account?
-    /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
-    let past: String?
-    /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Nil, the chip
-    /// is only a chip.
-    var onForecast: (() -> Void)? = nil
+///
+/// Compared (`==`), and drawn again only when what it shows is another: a new reading of one
+/// account is a new card, and every other column of it is as it was, chart and all. An estimate
+/// that moved, or ends at another time, is another (`PaceCard.Column`).
+struct PaceColumn: View, Equatable {
+    /// All that it is given to draw from. Anything new that it is to draw goes in there, where
+    /// `==` has it by itself (`PaceCardTests.aColumnIsAnotherWithAnotherEstimate`).
+    let shown: PaceCard.Column
+    /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Without one
+    /// the chip is only a chip (`shown.opensForecast`). Told the limit as this column has it when
+    /// it is clicked. Nothing of the limit is kept in it: a closure is never the same as another,
+    /// so `==` cannot look into it.
+    private let onForecast: ((PaceCard.Limit) -> Void)?
     @State private var hovering = false
     @State private var sharing = false
     /// When an estimate that was shown stopped on its own: the reading is shown from then on.
     @State private var estimateEnded = Date.distantPast
 
     private static let chartHeight: CGFloat = 96
+
+    /// `owner`: nil where it is said elsewhere, or there is only one.
+    init(limit: PaceCard.Limit, owner: PaceCard.Account?, past: String?,
+         onForecast: ((PaceCard.Limit) -> Void)? = nil) {
+        shown = PaceCard.Column(limit: limit, owner: owner, past: past, opensForecast: onForecast != nil)
+        self.onForecast = onForecast
+    }
+
+    nonisolated static func == (a: PaceColumn, b: PaceColumn) -> Bool { a.shown == b.shown }
+
+    private var limit: PaceCard.Limit { shown.limit }
+    private var past: String? { shown.past }
 
     var body: some View {
         // Read here, so that what it presents opens at once (AGENTS.md).
@@ -71,8 +87,8 @@ struct PaceColumn: View {
                     .accessibilityLabel("Currently the active limit")
                     .help("Currently the active limit for this account")
             }
-            Eyebrow(text: limit.name + (owner.map { " · \($0.name)" } ?? ""))
-            if owner?.isSignedIn == true { SignedInChip() }
+            Eyebrow(text: limit.name + (shown.owner.map { " · \($0)" } ?? ""))
+            if shown.ownerIsSignedIn { SignedInChip() }
             if let severity = limit.severity {
                 Chip(text: severity.word, tint: severity.band.color, size: .compact)
             }
@@ -211,7 +227,7 @@ struct PaceColumn: View {
     @ViewBuilder
     private func forecastChip(_ chip: Chip, help: String) -> some View {
         if let onForecast {
-            Button(action: onForecast) { chip }
+            Button { onForecast(limit) } label: { chip }
                 .buttonStyle(.plain)
                 .fixedSize()
                 .help("\(help) Click to compare models.")
@@ -261,7 +277,7 @@ struct PaceColumn: View {
     @ViewBuilder
     private func compareButton(_ cycle: DisplayCycle?, _ now: Date) -> some View {
         if let onForecast, cycle?.isAwaiting == false, limit.chart(at: now) != nil {
-            Button(action: onForecast) {
+            Button { onForecast(limit) } label: {
                 Image(systemName: "chart.xyaxis.line")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)

@@ -182,9 +182,78 @@ import Testing
         }
         #expect(try await questions("15 19:55", at: Self.now) == ["acme", "globex"])
         #expect(try await questions("15 19:55", at: Self.now + 5) == [])
-        #expect(try await questions("15 20:00", at: Self.now + 10) == ["globex"])
+        // Read again: of a week one reading in 24 minutes is drawn, and the line ends in the new one.
+        #expect(try await questions("15 20:00", at: Self.now + 10) == [])
         // Whose a reading was can be learned later.
-        #expect(try await questions("15 20:00", at: Self.now + 605) == ["acme"])
+        #expect(try await questions("15 20:00", at: Self.now + 605) == ["acme", "globex"])
+    }
+
+    /// While agents work a limit is read every few seconds, and a week of its readings is 160 kB
+    /// and more: each reading had all of them asked for again, ten times a minute (2026-12-24).
+    @Test func aLimitReadAgainWithinAStretchGoesOnWithTheReadingsThatAreKept() async throws {
+        let lines = PaceLines()
+        func read(_ used: Double, at readAt: String, resets: String = "15 21:00", now: Date)
+        async throws -> (asked: Int, line: PaceChartView.Data?) {
+            let window = Window.fiveHour.with { $0.used = used; $0.readAt = readAt; $0.resetsAt = resets }
+            let all = #"{"generatedAt":"2026-10-15T20:00:00Z","accounts":[{"account":"acme","limits":\#(Self.limits([window]))}]}"#
+            let asked = try await Asked({ request in
+                if request.path == "/v1/accounts" { return request.answer(body: Say.accounts(["Acme"])) }
+                request.answer(body: request.path == "/v1/limits" ? all : Self.readings([
+                    Self.reading("five_hour", "15 19:00", 20, resets: "15 21:00"),
+                    Self.reading("five_hour", "15 19:50", 35, resets: "15 21:00"),
+                ]))
+            }) { try await PaceCard($0, scope: nil, lines: lines, now: now) }
+            return (asked.questions.filter { $0.hasPrefix("/v1/limits/readings") }.count,
+                    asked.value.accounts[0].limits[0].line(at: now))
+        }
+        let first = try await read(37, at: "15 19:55", now: Self.now)
+        #expect(first.asked == 1)
+        #expect(first.line?.points.map(\.value) == [20, 35, 37, 37])
+
+        // Half a minute later it says more: no question, and the line ends in that.
+        let again = try await read(38, at: "15 20:00", now: Self.now + 30)
+        #expect(again.asked == 0)
+        #expect(again.line?.points.map(\.value) == [20, 35, 38, 38])
+        #expect(again.line?.points.map(\.time) == [
+            Say.at("15 19:00"), Say.at("15 19:50"), Say.at("15 20:00"), Self.now + 30,
+        ])
+        // The same once more is the same.
+        #expect(try await read(38, at: "15 20:00", now: Self.now + 35).asked == 0)
+
+        // Of five hours one reading in 45 seconds is drawn: after that there can be one more.
+        #expect(try await read(39, at: "15 20:01", now: Self.now + 60).asked == 1)
+        // It says less: it was reset, and where it fell from is a reading.
+        #expect(try await read(2, at: "15 20:01", now: Self.now + 70).asked == 1)
+        // The next window.
+        #expect(try await read(2, at: "15 20:01", resets: "16 02:00", now: Self.now + 80).asked == 1)
+        #expect(try await read(2, at: "15 20:01", resets: "16 02:00", now: Self.now + 90).asked == 0)
+    }
+
+    @Test func aLineGoesOnOnlyInItsWindowAndUpwards() {
+        func week(_ used: Double?, read: String? = "15 19:55", resets: Date? = Say.at("19 15:00"), key: String = "seven_day")
+        -> MenuBarWindowItem {
+            MenuBarWindowItem(key: key, displayName: "7-day", usedPercentage: used, sampledAt: read.map(Say.at),
+                              resetsAt: resets, duration: 7 * 86_400, group: "", isScoped: false)
+        }
+        func goOn(_ before: MenuBarWindowItem, _ now: MenuBarWindowItem) -> Bool {
+            PaceLines.goOn([before], [now], duration: 7 * 86_400)
+        }
+        #expect(goOn(week(40), week(40, read: "15 20:00")))
+        #expect(goOn(week(40), week(41, read: "15 20:00")))
+        // The server writes the reset anew with each answer, some seconds apart.
+        #expect(goOn(week(40), week(41, read: "15 20:00", resets: Say.at("19 15:00") - 2)))
+        #expect(!goOn(week(40), week(39, read: "15 20:00")))
+        #expect(!goOn(week(40), week(1, read: "15 20:00", resets: Say.at("26 15:00"))))
+        // A reading that is older than the one before is of something else.
+        #expect(!goOn(week(40, read: "15 20:00"), week(41)))
+        #expect(!goOn(week(40), week(41, read: "15 20:00", key: "weekly_scoped|Fable|")))
+        // One that was never read has no line: once it is, that is asked for.
+        #expect(goOn(week(nil, read: nil), week(nil, read: nil)))
+        #expect(!goOn(week(nil, read: nil), week(3, read: "15 20:00")))
+        #expect(!PaceLines.goOn([week(40)], [week(40), week(1, key: "weekly_scoped|Fable|")], duration: 7 * 86_400))
+        // A week is drawn a reading in 24 minutes, five hours one in 45 seconds.
+        #expect(PaceLines.stretch(of: 7 * 86_400) == 1440)
+        #expect(PaceLines.stretch(of: 5 * 3600) == 45)
     }
 
     /// A session that is drawn again says what it knew, and not when that was.
@@ -463,6 +532,57 @@ import Testing
         // A newer daemon's word.
         let new = try #require(await source(["Acme"], Self.oauth + #","trouble":{"why":"solar-flare"}"#))
         #expect(new.warning(at: Say.at("15 22:00"))?.hasSuffix("Recent polls failed.") == true)
+    }
+
+    // MARK: - What a column is compared by
+
+    /// A column equal to the one before is not drawn again (`PaceColumn`, `.equatable()`), so one
+    /// whose estimate moved, or ends at another time, has to be another: nothing else tells the
+    /// card to draw it, and it would go on showing the number of the reading before.
+    @Test func aColumnIsAnotherWithAnotherEstimate() async throws {
+        func live(_ percent: Double, until: String = "15 20:10", high: Double = 43, asOf: String = "15 20:00") -> String {
+            """
+            ,"livePercentage":\(percent),"liveIsEstimate":true,"liveUntil":"\(Say.iso(until))",
+            "liveAsOf":"\(Say.iso(asOf))","liveLowPercent":40,"liveHighPercent":\(high)
+            """
+        }
+        func limit(_ live: String) async throws -> PaceCard.Limit {
+            let card = try await card([("Acme", [Window.week.with { $0.more = live }])]).value
+            return try #require(card.accounts.first?.limits.first)
+        }
+        func column(_ limit: PaceCard.Limit, past: String? = nil, opens: Bool = false) -> PaceCard.Column {
+            PaceCard.Column(limit: limit, owner: nil, past: past, opensForecast: opens)
+        }
+        let read = try await limit(live(40.6))
+        let one = column(read)
+        #expect(read.readout(at: Self.now)?.isEstimate == true)
+        #expect(read.estimateEnds(at: Self.now) == Say.at("15 20:10"))
+        #expect(one == column(try await limit(live(40.6))))
+
+        // Only the estimate, the reading being the one it was.
+        let moved = try await limit(live(40.7))
+        #expect(moved.used == read.used && moved.readAt == read.readAt)
+        #expect(one != column(moved))
+        // Only when it ends: the column goes back to the reading then, of itself.
+        #expect(one != column(try await limit(live(40.6, until: "15 20:11"))))
+        // Only what the hover of the number says.
+        #expect(one != column(try await limit(live(40.6, high: 44))))
+        #expect(one != column(try await limit(live(40.6, asOf: "15 19:59"))))
+        // No estimate any more.
+        #expect(one != column(try await limit("")))
+
+        // And the rest of what it draws.
+        #expect(one != column(read, past: "hit the limit 1×"))
+        #expect(one != column(read, opens: true))
+        let two = try await card([("Acme", [.week]), ("Globex", [.week])]).value
+        let acme = two.accounts[0]
+        let named = PaceCard.Column(limit: acme.limits[0], owner: acme, past: nil, opensForecast: false)
+        #expect(named != column(acme.limits[0]))
+        #expect(named.owner == "Acme" && named.ownerIsSignedIn)
+        // The other limits of its account are not drawn in it.
+        var more = acme
+        more.limits.append(read)
+        #expect(named == PaceCard.Column(limit: acme.limits[0], owner: more, past: nil, opensForecast: false))
     }
 
     // MARK: - Where it will be at the reset

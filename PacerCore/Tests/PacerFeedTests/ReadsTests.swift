@@ -263,6 +263,44 @@ struct ReadsTests {
         rig.feed.stop()
     }
 
+    /// As the welcome banner asks: often until there is something, and then hardly ever.
+    private struct Banner: View {
+        let stage: Stage
+        let feed: CoreFeed
+        let reads: Reads
+        @State private var number = Answer<Int>()
+
+        var body: some View {
+            let hasData = (number.value ?? 0) >= 2
+            return Text("\(number.value ?? 0)")
+                .reads($number, on: [.accounts], for: 0, atMostEvery: hasData ? .seconds(3600) : .milliseconds(20),
+                       feed: feed, line: stage.line) { _, _ in try await reads.read() }
+        }
+    }
+
+    /// The pace a call names can change with its own answer. The banner went on asking every 5 s
+    /// for good, as the task that asks was begun again for another question only, and kept the
+    /// pace it began with.
+    @Test func aCallThatNamesAnotherPaceAsksAtThatOne() async {
+        let rig = Rig()
+        await rig.start()
+        let reads = Reads()
+        let host = NSHostingView(rootView: Banner(stage: Stage(line: #line), feed: rig.feed, reads: reads))
+        host.layoutSubtreeIfNeeded()
+        #expect(await until { reads.asked == 1 })
+        try? await Task.sleep(for: .milliseconds(100))
+        // The second answer is the one with data in it. The new pace begins with one question.
+        rig.changes.say("accounts")
+        #expect(await until { reads.asked == 3 })
+        for _ in 0..<3 {
+            rig.changes.say("accounts")
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        #expect(reads.asked == 3)
+        withExtendedLifetime(host) {}
+        rig.feed.stop()
+    }
+
     /// As the menu's content is while the menu is closed: it has to be right, and of the right
     /// size, at the moment it opens.
     @Test func whatIsInNoWindowIsReadToo() async {

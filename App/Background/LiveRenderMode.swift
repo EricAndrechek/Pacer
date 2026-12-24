@@ -11,7 +11,8 @@ import SwiftUI
 /// not come to the front and asks only what any view asks, of the daemon at `PACER_SOCKET` or the
 /// owner's own. `PACER_RENDER_LIVE` names the accounts (`auto`: all together, then each) and
 /// `PACER_RENDER_PAGES` the pages, or all of them. With `PACER_RENDER_HOLD` in seconds nothing is
-/// drawn to a file: each page stays mounted that long and the log says what it cost.
+/// drawn to a file: each page stays mounted that long and the log says what it cost, the app and
+/// in questions the daemon. With accounts named then, the pages are held for each in turn.
 @MainActor
 enum LiveRenderMode {
     /// A page that shows usage is drawn for each account, as `live-<page>-<account>.png`.
@@ -53,6 +54,16 @@ enum LiveRenderMode {
         case share
         /// The About window, as a build made from source has it.
         case about
+        /// All that is there while the window is open on its first tab, as somebody who keeps it
+        /// open has it: the menu bar's label, its closed menu, what is around the tabs and the
+        /// Dashboard. For `PACER_RENDER_HOLD`, so only when it is named.
+        case open
+        /// The Dashboard's cards by what they ask together, for `PACER_RENDER_HOLD` to say which
+        /// of them costs what: the two tiles at the top, the limits, today, and the days before.
+        case strip, pace, today, days
+
+        /// Only when named: they are in `dashboard` already.
+        static let onlyHeld: Set<Page> = [.open, .strip, .pace, .today, .days]
         /// The daemon's estimate between two readings, made up: the label, the menu, the pace card's
         /// columns and the widgets, each with one, also before an engine on this Mac gives any.
         case live
@@ -70,11 +81,14 @@ enum LiveRenderMode {
     static func run() async {
         let environment = ProcessInfo.processInfo.environment
         let named = (environment["PACER_RENDER_PAGES"] ?? "").split(separator: ",")
-        let pages = named.isEmpty ? Page.allCases : named.compactMap { Page(rawValue: String($0)) }
+        let pages = named.isEmpty ? Page.allCases.filter { !Page.onlyHeld.contains($0) } : named.compactMap { Page(rawValue: String($0)) }
         // That none answers is known after a few seconds, and is in the picture then.
         while CoreFeed.shared.engine == .unknown { try? await Task.sleep(for: .milliseconds(50)) }
         if let seconds = environment["PACER_RENDER_HOLD"].flatMap(Double.init) {
-            return await measure(pages, seconds)
+            // The scope that is stored, unless some are named: then the pages are held for each in
+            // turn, as somebody has them who walks the tabs and switches the account.
+            let named = environment["PACER_RENDER_LIVE"] ?? "auto"
+            return await measure(pages, seconds, scopes: named == "auto" ? nil : await accounts(named))
         }
         let accounts = await accounts(environment["PACER_RENDER_LIVE"] ?? "")
         log("rendering \(accounts.count) scope(s) → \(ScreenshotMode.outputDirectory.path)")
@@ -98,21 +112,55 @@ enum LiveRenderMode {
     }
 
     /// What a page costs while the daemon has news, beside what the process costs without any.
-    private static func measure(_ pages: [Page], _ seconds: Double) async {
-        func report(_ name: String, _ hold: () async -> Void) async {
+    private static func measure(_ pages: [Page], _ seconds: Double, scopes: [String?]?) async {
+        func report(_ name: String, _ seconds: Double, _ hold: () async -> Void) async {
             await OffscreenRenderer.settle(seconds: 2)
             let before = ProcessUsage.now()
+            let askedBefore = PacerClientLoad.ofThisProcess.now
+            _ = ReadsDrawn.shared.take()
+            let routesBefore = PacerClientLoad.ofThisProcess.byRoute
             await hold()
             let after = ProcessUsage.now()
+            let asked = PacerClientLoad.ofThisProcess.now - askedBefore
             let share = (after.processorSeconds - before.processorSeconds) / seconds * 100
-            log(String(format: "%@: %.2f%% of one core over %.0f s, %.0f MB",
-                       name, share, seconds, Double(after.footprint) / 1_048_576))
+            // What the page costs the engine too: each question is work there.
+            func aMinute(_ count: Int) -> Double { Double(count) / seconds * 60 }
+            log(String(format: "%@: %.2f%% of one core over %.0f s, %.0f MB (peak %.0f MB) · a minute: %.0f changes, "
+                           + "%.0f questions, %.0f kB received, %.0f kB decoded",
+                       name, share, seconds, Double(after.footprint) / 1_048_576,
+                       Double(after.peakFootprint) / 1_048_576, aMinute(asked.changes), aMinute(asked.questions),
+                       aMinute(asked.received) / 1024, aMinute(asked.decoded) / 1024))
+            // Of which, by what was asked, the largest first.
+            let routes = PacerClientLoad.ofThisProcess.byRoute.compactMap { route, now -> (String, Int, Int)? in
+                let before = routesBefore[route] ?? .init()
+                let questions = now.questions - before.questions
+                return questions > 0 ? (route, questions, now.received - before.received) : nil
+            }.sorted { ($1.2, $0.0) < ($0.2, $1.0) }
+            if !routes.isEmpty {
+                log("  asked a minute: " + routes.prefix(24).map {
+                    String(format: "%@ %.1f (%.0f kB)", $0.0, aMinute($0.1), aMinute($0.2) / 1024)
+                }.joined(separator: ", "))
+            }
+            // Which answers were others, and so drawn: where the processor time above comes from.
+            let drawn = ReadsDrawn.shared.take()
+            if !drawn.isEmpty {
+                log("  drawn anew a minute: " + drawn.prefix(24).map {
+                    String(format: "%@ %.1f", $0.place, aMinute($0.times))
+                }.joined(separator: ", "))
+            }
         }
-        await report("nothing") { await OffscreenRenderer.settle(seconds: seconds) }
-        for page in pages {
-            guard let picture = await picture(of: page) else { continue }
-            await report(page.rawValue) {
-                await OffscreenRenderer.hold(picture.view, width: picture.width, for: seconds)
+        // What the process costs without any view is the same each second.
+        let idle = min(seconds, 20)
+        await report("nothing", idle) { await OffscreenRenderer.settle(seconds: idle) }
+        for (number, scope) in (scopes ?? [UsageScope.shared.accountId]).enumerated() {
+            if scopes != nil { UsageScope.shared.selectEphemeral(scope) }
+            for page in pages {
+                guard let picture = await picture(of: page) else { continue }
+                // By its place in the list: an account's id is not for a log.
+                let name = scopes == nil ? page.rawValue : "\(page.rawValue), scope \(number + 1)"
+                await report(name, seconds) {
+                    await OffscreenRenderer.hold(picture.view, width: picture.width, for: seconds)
+                }
             }
         }
     }
@@ -159,6 +207,33 @@ enum LiveRenderMode {
                 .background(Color(nsColor: .windowBackgroundColor))))
         case .dashboard:
             Picture(name: "", width: 1200, isAlsoLight: true, view: AnyView(DashboardView()))
+        case .open:
+            Picture(name: "", width: 1200, view: AnyView(
+                VStack(spacing: 0) {
+                    HStack {
+                        MenuBarLabel().frame(height: 24)
+                        Spacer()
+                        AccountScopeControl()
+                        ToolbarFreshness()
+                    }
+                    .padding(8)
+                    EngineLine()
+                    DashboardView().readsOfTheWindow()
+                }
+                // There and not drawn, as the menu is while it is closed.
+                .background { MenuDropdown(isInMenu: true).hidden() }))
+        case .strip:
+            Picture(name: "", width: 1200, view: AnyView(
+                NowStrip(account: UsageScope.shared.accountId, onToday: {}) { _, _ in }.padding(20)))
+        case .pace:
+            Picture(name: "", width: 1200, view: AnyView(
+                PaceChartCard(scope: UsageScope.shared.accountId) { _ in }.padding(20)))
+        case .today:
+            Picture(name: "", width: 1200, view: AnyView(
+                TodayCards(account: UsageScope.shared.accountId, onToday: {}).padding(20)))
+        case .days:
+            Picture(name: "", width: 1200, view: AnyView(
+                LastDaysCards(account: UsageScope.shared.accountId) { _ in }.padding(20)))
         case .sidebar, .feedback, .projectSheets, .setup, .about, .live:
             nil
         case .history:
@@ -217,7 +292,7 @@ enum LiveRenderMode {
     /// The same for every account.
     private static func states(of page: Page) -> [Picture] {
         switch page {
-        case .label, .menu, .models, .day, .session, .project, .compare, .share: []
+        case .label, .menu, .models, .day, .session, .project, .compare, .share, .open, .strip, .pace, .today, .days: []
         case .frame: [ColorScheme.dark, .light].map {
             Picture(name: $0 == .light ? "older-light" : "older", width: 900, scheme: $0, view: AnyView(
                 EngineLine(older: OlderEngine(

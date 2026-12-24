@@ -94,7 +94,7 @@ private struct LimitSourceChip: View {
 }
 
 /// The three cards about today. One question for all of them, so that they add up to the same.
-private struct TodayCards: View {
+struct TodayCards: View {
     let account: String?
     let onToday: () -> Void
     @State private var today = Answer<TodaysParts>()
@@ -127,7 +127,7 @@ private struct TodayCards: View {
 }
 
 /// The three cards about the days before.
-private struct LastDaysCards: View {
+struct LastDaysCards: View {
     let account: String?
     let onDay: (String) -> Void
     @State private var last = Answer<LastDays>()
@@ -142,7 +142,9 @@ private struct LastDaysCards: View {
         }
         .opacity(last.isOfAnother ? 0.5 : 1)
         .unlessRefused(last.refusal)
-        .reads($last, on: [.usage], for: account, atMostEvery: .seconds(5)) {
+        // Weeks of days, 47 kB of them, of which a request moves the last bar by a hair: three
+        // cards were drawn again twelve times a minute for it.
+        .reads($last, on: [.usage], for: account, atMostEvery: .seconds(30)) {
             try await LastDays($0, account: $1)
         }
     }

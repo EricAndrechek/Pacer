@@ -56,8 +56,7 @@ struct ContentView: View {
                 tab(open).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .navigationTitle(open.title)
-            .modifier(LimitsInTitle())
-            .modifier(ModelColors())
+            .readsOfTheWindow()
             .toolbar {
                 ToolbarItem(placement: .primaryAction) { AccountScopeControl() }
                 // Or the two would share one capsule, and the pill is no control. Xcode 16 does not
@@ -108,6 +107,12 @@ struct ContentView: View {
         case .settings: SettingsView()
         }
     }
+}
+
+extension View {
+    /// What the window itself asks while it is open, whatever its tab: for a measurement that has
+    /// no window (`LiveRenderMode.Page.open`).
+    func readsOfTheWindow() -> some View { modifier(LimitsInTitle()).modifier(ModelColors()) }
 }
 
 /// "5h 23% • 7d 41%" under the title, which the Dock and ⌘-Tab show too.

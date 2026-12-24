@@ -233,6 +233,33 @@ public struct PaceCard: Equatable, Sendable {
         }
     }
 
+    /// All that a column of the card is drawn from, and so all that it is compared by: one that
+    /// is equal to the one before is not drawn again (`PaceColumn`, `.equatable()`).
+    ///
+    /// Its `==` is the one the compiler makes, of every field here and of every one of `Limit`,
+    /// the estimate between two readings and when that ends among them. Keep it so: a field that
+    /// is left out is a column that stops following it, with nothing to show for it. What a
+    /// column draws beside this, it reads itself (the minute, the pointer over it).
+    public struct Column: Equatable, Sendable {
+        public let limit: Limit
+        /// Whose it is, by name. Nil where that is said elsewhere, or there is only one.
+        public let owner: String?
+        public let ownerIsSignedIn: Bool
+        /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
+        public let past: String?
+        /// Whether a click on its forecast opens every model beside it.
+        public let opensForecast: Bool
+
+        /// Of the owner the name and the chip are drawn, and not the other limits of the account.
+        public init(limit: Limit, owner: Account?, past: String?, opensForecast: Bool) {
+            self.limit = limit
+            self.owner = owner?.name
+            self.ownerIsSignedIn = owner?.isSignedIn ?? false
+            self.past = past
+            self.opensForecast = opensForecast
+        }
+    }
+
     public var hasReading: Bool { accounts.contains { $0.limits.contains { $0.used != nil } } }
     public var hasScoped: Bool { accounts.contains { $0.limits.contains(where: \.isScoped) } }
 
@@ -339,17 +366,28 @@ public struct PaceCard: Equatable, Sendable {
     }
 }
 
-/// How the windows that run filled. Each is up to a week of readings, and of several accounts
-/// mostly one is at work, so a line is asked for again only once its limit was read again.
+/// How the windows that run filled. Each is up to a week of readings (160 kB and more), and of
+/// several accounts mostly one is at work, so a line is asked for again only when its readings can
+/// show what the last ones do not.
+///
+/// A limit that was read again, as one is every few seconds while agents work, has its line made
+/// of the readings that are kept: they are asked for one to a stretch of time (`stretch(of:)`, a
+/// pixel or so of the chart), and the line ends in what the limit says of itself now, so within a
+/// stretch no question would add a point to it. Asked again it is when a stretch went by, when
+/// the window is another one, when it says less than before (a reset: where the meter fell from
+/// is a reading), and every ten minutes.
 public actor PaceLines {
     private struct Asked: Hashable {
         let account: String?
         let duration: TimeInterval
     }
     private struct Told {
-        let items: [MenuBarWindowItem]
+        var items: [MenuBarWindowItem]
+        /// When the readings were asked for.
         let at: Date
-        let lines: [String: PaceChartView.Data]
+        /// As they came, by window.
+        let readings: [String: [PaceReading]]
+        var lines: [String: PaceChartView.Data]
     }
     private var told: [Asked: Told] = [:]
     /// What is older can be learned later, as whose a reading was.
@@ -367,31 +405,64 @@ public actor PaceLines {
         let running = items.filter { ($0.resetsAt ?? .distantPast) > now }.map(\.asRead)
         for (duration, items) in Dictionary(grouping: running, by: \.duration).sorted(by: { $0.key < $1.key }) {
             let asked = Asked(account: account, duration: duration)
-            if let told = told[asked], told.items == items, (0..<Self.longest).contains(now.timeIntervalSince(told.at)) {
-                all.merge(told.lines) { $1 }
-                continue
+            if var kept = told[asked], (0..<Self.longest).contains(now.timeIntervalSince(kept.at)) {
+                if kept.items != items, now.timeIntervalSince(kept.at) < Self.stretch(of: duration),
+                   Self.goOn(kept.items, items, duration: duration) {
+                    kept.items = items
+                    kept.lines = Self.lines(of: items, from: kept.readings, duration: duration)
+                    told[asked] = kept
+                }
+                if kept.items == items {
+                    all.merge(kept.lines) { $1 }
+                    continue
+                }
             }
-            let lines = try await Self.ask(of: items, daemon, account: account, duration: duration, now: now)
-            told[asked] = Told(items: items, at: now, lines: lines)
+            let readings = try await Self.ask(of: items, daemon, account: account, duration: duration, now: now)
+            let lines = Self.lines(of: items, from: readings, duration: duration)
+            told[asked] = Told(items: items, at: now, readings: readings, lines: lines)
             all.merge(lines) { $1 }
         }
         return all
     }
 
+    /// One reading of it is enough of a line, in seconds: a four-hundredth of the window, and
+    /// never so long that a gap is hidden in it.
+    static func stretch(of duration: TimeInterval) -> TimeInterval {
+        max(1, (min(duration / Double(PaceChartView.Data.plotPointCap), ReadingCoverage.maxGap * 0.8)).rounded(.down))
+    }
+
+    /// Whether `now` are the limits of `before` read again, each in the window it was in and none
+    /// with less used: then their lines go on, and end where the limits are now.
+    static func goOn(_ before: [MenuBarWindowItem], _ now: [MenuBarWindowItem], duration: TimeInterval) -> Bool {
+        guard before.map(\.key) == now.map(\.key) else { return false }
+        return zip(before, now).allSatisfy { before, now in
+            // One that had no reading has no line to go on with.
+            guard let was = before.usedPercentage, let used = now.usedPercentage,
+                  let readBefore = before.sampledAt, let read = now.sampledAt,
+                  let resetBefore = before.resetsAt, let resets = now.resetsAt else { return before == now }
+            // The server writes the reset anew each time, some seconds apart (AGENTS.md, rule 9).
+            return used >= was && read >= readBefore && abs(resets.timeIntervalSince(resetBefore)) < duration / 2
+        }
+    }
+
     private static func ask(
         of items: [MenuBarWindowItem], _ daemon: PacerClient, account: String?, duration: TimeInterval, now: Date
-    ) async throws -> [String: PaceChartView.Data] {
+    ) async throws -> [String: [PaceReading]] {
         let from = items.compactMap(\.resetsAt).min().map { $0.addingTimeInterval(-duration) } ?? now
-        // So that no gap is hidden in a stretch.
-        let stretch = min(duration / Double(PaceChartView.Data.plotPointCap), ReadingCoverage.maxGap * 0.8)
         let answer = try await daemon.readings(ReadingsQuestion(
-            from: .at(from), account: account, windows: items.map(\.key), stretch: max(1, Int(stretch))))
+            from: .at(from), account: account, windows: items.map(\.key), stretch: Int(stretch(of: duration))))
+        return Dictionary(uniqueKeysWithValues: Set(items.map(\.key)).map { ($0, answer.line(of: $0)) })
+    }
+
+    private static func lines(
+        of items: [MenuBarWindowItem], from readings: [String: [PaceReading]], duration: TimeInterval
+    ) -> [String: PaceChartView.Data] {
         var lines: [String: PaceChartView.Data] = [:]
         for item in items {
             guard let used = item.usedPercentage, let resetsAt = item.resetsAt, let readAt = item.sampledAt
             else { continue }
             lines[item.key] = .cycle(
-                of: answer.line(of: item.key), usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
+                of: readings[item.key] ?? [], usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
         }
         return lines
     }

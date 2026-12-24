@@ -10,6 +10,8 @@ public struct PacerClient: Sendable {
     /// One answer for each question while nothing changed (`AnswerMemo`), shared by every copy of
     /// this client: `CoreFeed.shared.client` is handed to each view's read. Nil asks every time.
     let memo: AnswerMemo?
+    /// What it asked, counted (`PacerClientLoad`).
+    let load: PacerClientLoad
 
     /// How long an answer may stay silent. The longest one of a big history takes about 3 s.
     private static let patience: Duration = .seconds(30)
@@ -20,9 +22,10 @@ public struct PacerClient: Sendable {
         self.init(socket: socket, memo: AnswerMemo())
     }
 
-    init(socket: String, memo: AnswerMemo?) {
+    init(socket: String, memo: AnswerMemo?, load: PacerClientLoad = .ofThisProcess) {
         self.socket = socket
         self.memo = memo
+        self.load = load
     }
 
     public func about() async throws -> About {
@@ -115,6 +118,7 @@ public struct PacerClient: Sendable {
 
     func answer<Answer: Decodable & Sendable>(to request: HTTPRequest) async throws -> Answer {
         let (body, landed) = try await body(of: request)
+        load.decoded(body.count)
         let answer: Answer
         do {
             let decoder = JSONDecoder()
@@ -165,9 +169,11 @@ public struct PacerClient: Sendable {
     }
 
     private func once(_ request: HTTPRequest) async throws -> (status: Int, body: Data, retryAfter: Double?) {
-        try await onALine(to: socket, patience: Self.patience) { line in
+        try await onALine(to: socket, patience: Self.patience) { [load] line in
             var answer = try HTTPAnswer(to: request, on: line)
-            return (answer.status, try answer.whole(), answer.header("Retry-After").flatMap(Double.init))
+            let body = try answer.whole()
+            load.asked(request.path, received: body.count)
+            return (answer.status, body, answer.header("Retry-After").flatMap(Double.init))
         }
     }
 

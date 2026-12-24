@@ -48,6 +48,28 @@ import Testing
         #expect(daemon.asked("/v1/accounts") == 2)
     }
 
+    /// What `make render-live HOLD=…` prints as the engine's load.
+    @Test func theLoadCountsAQuestionOnceAndEachReadersBytes() async throws {
+        let daemon = try Daemon()
+        defer { daemon.stop() }
+        let load = PacerClientLoad()
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks), load: load)
+        let ear = await Ear(client)
+        defer { ear.stop() }
+        _ = try await client.accounts()
+        let once = load.now
+        #expect(once.questions == 1 && once.received > 0 && once.decoded == once.received)
+        _ = try await client.accounts()
+        // The kept answer was decoded again, and nobody was asked for it.
+        #expect(load.now == .init(questions: 1, received: once.received, decoded: 2 * once.received, changes: 0))
+        #expect(load.byRoute == ["/v1/accounts": .init(questions: 1, received: once.received)])
+        await daemon.says("limits", to: ear)
+        #expect(load.now.changes == 1)
+        // Nothing of whose it is: an account's id is an organization's.
+        #expect(PacerClientLoad.kind(of: "/v1/usage?from=2026-12-24&grain=day&by=model,session&account=a1&session=s1&session=s2")
+            == "/v1/usage?from&grain=day&by=model,session&account&session")
+    }
+
     @Test func aChangeHasItAskedAgain() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }

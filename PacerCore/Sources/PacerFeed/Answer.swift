@@ -49,7 +49,8 @@ extension View {
     ///   colors of the models, which are in the rows that are made here. A question about the last
     ///   minutes takes `PacerViewClock.minute.now` into it.
     /// - `least` is for what need not follow every change: while an agent works there is one each
-    ///   second.
+    ///   second. It may change with what the view knows (`hasData ? 3600 : 5`): the new pace holds
+    ///   from then on, after one question more.
     /// - A view built again, as a page is when its tab comes back, draws the last answer this call
     ///   had to the same question at once, and then asks (`LastAnswers`).
     ///
@@ -110,6 +111,27 @@ final class LastAnswers {
     }
 }
 
+/// How often each `.reads` call was handed an answer that was another one, which is when its view
+/// is drawn again. For measuring (`make render-live HOLD=…` prints the most frequent); nothing in
+/// the app goes by it.
+@MainActor
+public final class ReadsDrawn {
+    public static let shared = ReadsDrawn()
+
+    private var counts: [String: Int] = [:]
+
+    func count(_ place: LastAnswers.Place) {
+        // The file's name is enough to find it by.
+        counts["\(place.file.split(separator: "/").last ?? ""):\(place.line)", default: 0] += 1
+    }
+
+    /// By the place of the call, as "PaceChartCard.swift:66", the most frequent first, and all are forgotten.
+    public func take() -> [(place: String, times: Int)] {
+        defer { counts = [:] }
+        return counts.map { (place: $0.key, times: $0.value) }.sorted { ($1.times, $0.place) < ($0.times, $1.place) }
+    }
+}
+
 private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable>: ViewModifier {
     @Binding var answer: Answer<Value>
     let topics: Set<Topic>
@@ -129,6 +151,12 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
         let colors: UInt64
     }
 
+    /// What the task that asks is for. A change of either begins it again, with one question.
+    private struct Paced: Equatable {
+        let key: Key
+        let least: Duration
+    }
+
     func body(content: Content) -> some View {
         let key = Key(question: question, topics: topics, day: PacerToday.shared.key,
                       colors: PacerModelPaletteSignal.shared.generation)
@@ -140,7 +168,10 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
                 answer.value = last
             }
         }
-        .task(id: key) {
+        // The pace is a part of what the task is for, and not of what the answer is to: a call
+        // that names another one (the welcome banner once there is data, the menu as it closes)
+        // went on asking at the pace it began with.
+        .task(id: Paced(key: key, least: least)) {
             if let last: Value = LastAnswers.shared.value(at: place, for: key) {
                 // This very question was answered before, here or in a view before this one.
                 if answer.value != last { answer.value = last }
@@ -156,7 +187,10 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
             await reading.run { result in
                 switch result {
                 case .success(let value):
-                    if answer.value != value { answer.value = value }
+                    if answer.value != value {
+                        answer.value = value
+                        ReadsDrawn.shared.count(place)
+                    }
                     LastAnswers.shared.keep(value, at: place, for: key)
                     if answer.isOfAnother { answer.isOfAnother = false }
                     if answer.trouble != nil { answer.trouble = nil }
