@@ -17,7 +17,7 @@ fn examples() -> Vec<(SettingName, SettingChange, &'static str)> {
 #[test]
 fn the_page_shows_settings_as_they_are_stored() {
     let examples = examples();
-    assert_eq!(examples.len(), 18);
+    assert_eq!(examples.len(), 21);
     for (name, change, line) in examples {
         let value = change.value.unwrap();
         let value = name
@@ -40,10 +40,27 @@ fn names() -> Vec<SettingName> {
 fn the_page_has_every_name() {
     let page = include_str!("../../../../docs/settings.md");
     let words: std::collections::BTreeSet<_> = names().iter().map(SettingName::word).collect();
-    assert_eq!(words.len(), 22);
+    assert_eq!(words.len(), 25);
     for word in words {
         let is_there = [format!("`{word}`"), format!("`{word}/")];
         assert!(is_there.iter().any(|it| page.contains(it)), "{word}");
+    }
+}
+
+#[test]
+fn every_word_is_listed_once_with_the_parts_it_takes() {
+    let listed: Vec<_> = words().collect();
+    let mut words: Vec<_> = listed.iter().map(|(word, _)| *word).collect();
+    words.sort_unstable();
+    words.dedup();
+    assert_eq!(words.len(), listed.len());
+    for name in names() {
+        let parts = listed
+            .iter()
+            .find(|(word, _)| *word == name.word())
+            .unwrap()
+            .1;
+        assert_eq!(parts, name.about().len(), "{name:?}");
     }
 }
 
@@ -274,6 +291,36 @@ fn what_cannot_be_used_is_said_of_the_field_it_is_in() {
             json!({ "address": "127.0.0.1:7223" }),
             "address is not an address or a name alone, such as 127.0.0.1",
         ),
+        (
+            &SettingName::MenuBar,
+            json!({ "chips": ["icon"] }),
+            "chips is not a list of values with fields",
+        ),
+        (
+            &SettingName::MenuBar,
+            json!({ "chips": [{}] }),
+            "show is missing",
+        ),
+        (
+            &SettingName::MenuBar,
+            json!({ "chips": [{ "show": "used" }] }),
+            "chips has one that shows how full a limit is and names none",
+        ),
+        (
+            &SettingName::MenuBar,
+            json!({ "rings": "week" }),
+            "rings is not a list of texts",
+        ),
+        (
+            &SettingName::MenuBar,
+            json!({ "icon": 1 }),
+            "icon is not a text",
+        ),
+        (
+            &SettingName::TelemetryUsage,
+            json!("off"),
+            "the value is neither true nor false",
+        ),
     ] {
         let refused = name.settle(&value).unwrap_err();
         assert_eq!(refused.to_string(), why, "{value}");
@@ -301,6 +348,15 @@ fn a_value_is_written_in_one_way_and_keeps_what_nobody_here_knows() {
     let pair = SettingName::ProjectPair(ProjectId::new("git:x/a"), ProjectId::new("git:x/b"));
     let value = json!({ "project": "git:x/b", "other": "git:x/a", "one": true, "because": "fork" });
     assert_eq!(settle(pair, value.clone()), value);
+    // A chip of a newer Pacer's, and a field that only one client has, are passed on.
+    let menubar = json!({
+        "chips": [{ "show": "moon", "phase": 3 }, { "show": "used", "limit": "week" }],
+        "rings": [],
+        "tray": { "dark": true }
+    });
+    assert_eq!(settle(SettingName::MenuBar, menubar.clone()), menubar);
+    // None said is not none at all: the first is the client's own, the second shows nothing.
+    assert_eq!(settle(SettingName::MenuBar, json!({})), json!({}));
 }
 
 #[test]
@@ -376,11 +432,23 @@ fn what_cannot_be_used_counts_as_not_said_and_turns_nothing_on() {
         SettingName::AlertDayCost.unless_said()
     );
     assert_eq!(SettingName::OnlineLimits.holding(None), Some(json!(true)));
-    for switch in [SettingName::OnlineLimits, SettingName::UpdateAutomatic] {
+    let switches = [
+        SettingName::OnlineLimits,
+        SettingName::UpdateAutomatic,
+        SettingName::TelemetryCrashes,
+        SettingName::TelemetryUsage,
+    ];
+    for switch in switches {
         assert_eq!(switch.holding(Some(&wrong)), Some(json!(false)));
         assert_eq!(switch.holding(Some(&json!(true))), Some(json!(true)));
     }
     assert_eq!(SettingName::UpdateAutomatic.holding(None), None);
+    // Both on where nobody said anything, as decided, and the same for every computer.
+    for told in [SettingName::TelemetryCrashes, SettingName::TelemetryUsage] {
+        assert_eq!(told.holding(None), Some(json!(true)));
+        assert!(!told.is_of_this_computer());
+    }
+    assert_eq!(SettingName::MenuBar.holding(None), None);
 }
 
 #[test]

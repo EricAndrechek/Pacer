@@ -7,8 +7,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use pacer_api::{
-    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, Snapshot, StoreNow,
-    Telemetry, Transcripts, WindowNames, seconds_between,
+    About, Changed, Changes, Import, Moment, Port, Reading, SCHEMA_VERSION, SettingsFile, Snapshot,
+    StoreNow, Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
@@ -22,6 +22,7 @@ use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::{Keep, Midnights, Writing};
 use crate::online::LimitsOnline;
+use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
 use crate::tokens::TokenDesk;
@@ -85,6 +86,8 @@ pub struct Hub {
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
     tokens: OnceLock<Box<dyn TokenDesk>>,
+    /// What tells Pacer's makers, where there is that.
+    reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
@@ -108,6 +111,10 @@ pub(crate) struct Times {
     pub forecasts: u64,
     /// The same of today's spend.
     pub spend: u64,
+    /// Something in the settings file's folder changed, which may be the file.
+    pub touched: u64,
+    /// What the settings file has that cannot be used is different, or where it is.
+    pub file: u64,
 }
 
 #[derive(Default)]
@@ -135,6 +142,8 @@ struct State {
     port_of: Revision,
     /// As they were last told, and when they are to be looked at again by the clock.
     programs: Option<Programs>,
+    /// How it stands with the settings file, where there is one.
+    settings_file: Option<SettingsFile>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -187,6 +196,7 @@ impl Hub {
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
             tokens: OnceLock::new(),
+            reports: OnceLock::new(),
             asking: Mutex::new(()),
         })
     }
@@ -328,6 +338,37 @@ impl Hub {
         self.tokens.get().map(Box::as_ref)
     }
 
+    /// What tells Pacer's makers, said once before anybody asks: without it, a switch that is
+    /// changed is heard of at the next look of the settings file.
+    pub fn reports_with(&self, reports: Box<dyn Reports>) {
+        let _ = self.reports.set(reports);
+    }
+
+    /// A switch is to be turned off, before that is stored.
+    pub(crate) fn reports_turning_off(&self, name: &SettingName) {
+        if let Some(reports) = self.reports.get() {
+            reports.turning_off(name);
+        }
+    }
+
+    /// A switch was changed in the store.
+    pub(crate) fn reports_changed(&self, name: &SettingName) {
+        if let Some(reports) = self.reports.get() {
+            reports.changed(name);
+        }
+    }
+
+    /// Whether the switches hold yet. Without code that sends nothing waits for them.
+    pub(crate) fn reports_carried(&self) -> bool {
+        self.reports
+            .get()
+            .is_none_or(|reports| reports.is_carried())
+    }
+
+    pub(crate) fn reports_carry(&self) -> std::io::Result<()> {
+        self.reports.get().map_or(Ok(()), |reports| reports.carry())
+    }
+
     /// Who says where limits will stand at their resets, made with what it calls once it has
     /// worked out something that it had to say was being worked out. Said once, before anybody
     /// asks: without it, `/v1/limits/forecast` says nothing of where they end.
@@ -439,6 +480,49 @@ impl Hub {
     pub(crate) fn widgets_changed(&self) {
         self.state().times.widgets += 1;
         self.told.notify_all();
+    }
+
+    /// Something changed where the settings file is: there may be something to take in.
+    pub fn settings_file_touched(&self) {
+        self.state().times.touched += 1;
+        self.told.notify_all();
+    }
+
+    /// How it stands with the settings file now. Whoever listens at `/v1/changes` hears
+    /// `settings` when something is wrong with it, or no more: that it was read at the start
+    /// and is fine is not news, or everybody who comes would hear of it.
+    pub(crate) fn settings_file_is(&self, file: Option<SettingsFile>) {
+        let wrong = |file: &Option<SettingsFile>| {
+            let file = file.as_ref();
+            file.map(|it| (it.problems.clone(), it.trouble.clone()))
+                .unwrap_or_default()
+        };
+        let mut state = self.state();
+        if state.settings_file != file {
+            let is_news = wrong(&state.settings_file) != wrong(&file);
+            state.settings_file = file;
+            if is_news {
+                state.times.file += 1;
+                self.told.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn settings_file(&self) -> Option<SettingsFile> {
+        self.state().settings_file.clone()
+    }
+
+    /// Sets these together, or takes back what was said of each that comes with `None`. All of
+    /// it is in the store and in every answer when this returns, or none of it.
+    pub fn change_settings(&self, changes: Vec<(SettingName, Option<Value>)>) -> StoreResult<()> {
+        let done = self.want(move |engine, hub| {
+            let stopping = hub.bell.stopping();
+            let news = engine.change_all(&changes, WriterRole::Daemon, TO_SET, stopping)?;
+            hub.announce(&news);
+            Ok(())
+        });
+        done.recv()
+            .unwrap_or(Err(StoreError::Busy(WriterRole::Daemon)))
     }
 
     /// How it stands with asking for limits, from whoever does.
@@ -589,7 +673,11 @@ impl Hub {
             "/v1/snapshot" => self.now().map(|now| Reply::json(&now.snapshot)),
             "/v1/settings" => {
                 let settings = self.in_turn(|answers| answers.settings());
-                settings.map(|all| Reply::json(&all.with_port(&self.port())))
+                let (file, is_carried) = (self.settings_file(), self.reports_carried());
+                settings.map(|all| {
+                    let all = all.with_port(&self.port()).with_file(file);
+                    Reply::json(&reports::switches_as_done(all, is_carried))
+                })
             }
             _ => self.in_turn(|answers| routes::reply(answers, target)),
         };

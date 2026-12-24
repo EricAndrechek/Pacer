@@ -955,3 +955,25 @@ fn a_variable_against_telemetry_turns_it_off_for_every_shell() {
     assert!(said.contains("as DO_NOT_TRACK says"), "{said}");
     assert_eq!(switches(&home), off);
 }
+
+/// The copy beside the store holds the no, which is what is read before anything is sent: a
+/// store that cannot take it too is said, and no reason to stop.
+#[cfg(feature = "online")]
+#[test]
+fn a_store_that_cannot_take_the_no_does_not_stop_setup() {
+    let home = Home::new();
+    fs::create_dir_all(home.data()).unwrap();
+    fs::write(home.data().join("store.sqlite"), "not a store").unwrap();
+    let output = command(&home, YES)
+        .env("DO_NOT_TRACK", "1")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        said.contains("Pacer tells its makers nothing from here, but that could not be stored"),
+        "{said}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let switches = fs::read_to_string(home.data().join("reports/switches.json")).unwrap();
+    assert_eq!(switches, r#"{"crashes":false,"usage":false}"#);
+}
