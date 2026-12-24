@@ -1289,10 +1289,11 @@ const LIVE_ALL: Budget = Budget {
     steps: 4_700_000,
 };
 
-/// And what taking on what is new may: the hour before now, read again.
+/// And what taking on what is new may: the hour before now, read again. 200 statements and
+/// 5,600 steps when this was set.
 const LIVE_NEW: Budget = Budget {
-    statements: 600,
-    steps: 60_000,
+    statements: 400,
+    steps: 12_000,
 };
 
 /// The live estimates read all of 71 days once, when they are first asked for, and after that

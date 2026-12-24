@@ -214,6 +214,11 @@ impl Ledger for MemoryLedger<'_> {
             state.changes += 1;
             state.recount(derive);
         }
+        // A link that counts from another moment now: nothing says what that moved.
+        if topics.contains(&Topic::Accounts) {
+            done.reach.moved(UtcMs(i64::MIN));
+            done.reach.reread(UtcMs(i64::MIN));
+        }
         done.revision = Revision(state.changes);
         done.topics = topics.into_iter().collect();
         Ok(done)
@@ -292,8 +297,7 @@ impl State {
             Fact::Request(request) => {
                 done.reach.stored(request.at);
                 let is_copy = |copy: &Request| {
-                    request.id.request().is_some()
-                        && copy.id.request() == request.id.request()
+                    copy.id.request() == request.id.request()
                         && copy.id.stand_in() == request.id.stand_in()
                         && copy.provider == request.provider
                 };

@@ -125,6 +125,28 @@ that to a fixed crew, and adds that line.
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
 time, 5 statements every 5 s.
 
+### The live estimates
+
+What the thread `live` does (`what_the_live_estimates_cost`), on the heavy store:
+
+| What | Today | Budget |
+| --- | --- | --- |
+| The first answers that ask for them (`/v1/limits`, `/v1/snapshot`): 71 days read once | 28,102 statements, 3.89 million steps | 34,000, 4.7 million |
+| The same answers asked again | 0 statements | 0 |
+| A session's first answer taken in (the plugin's message: whose it is, and its limits) | 200 statements, 5,600 steps | 400, 12,000 |
+
+The first budget is not twice what was measured: it is there to catch all of it being read a
+second time, which is what twice costs. Until 2026-12-24 the first answer alone had it read
+twice (40,442 statements, 6.7 million steps: it asks about one kind of limit after the other, and
+the thread had begun with the first), and every session that said whose it was had it read again,
+as did an answer that came between a write of the daemon and its news. Now the store says how far
+back each change reaches (`Reached`), a read that is asked otherwise while it runs is given up at
+the next day, and all of it is not read again for nine times as long as reading it took.
+
+How much of a core that is, is not counted here but held by how the thread works
+(`crates/pacer/src/turns.rs`): 50 ms of its own time a piece, in turns with the forecasts'
+threads, and twice as long a rest for all of them after each.
+
 ### A cold read (Linux, with `strace`)
 
 `pacer usage` on 50 MB of transcripts and no store: 50,229,799 bytes, 1,800 requests in 90 files
