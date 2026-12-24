@@ -2,7 +2,7 @@
 
 use pacer_domain::{AccountId, WriterId};
 use pacer_ports::testing::{MemoryKeychain, MemoryVault};
-use pacer_ports::{PlatformError, Secret};
+use pacer_ports::{PlatformError, Secret, Vault};
 
 use super::*;
 use crate::logins::asking::{Checked, Removed, Round, check};
@@ -54,15 +54,15 @@ fn desktop_is_read_once_and_what_it_has_is_kept_so_that_a_restart_asks_nobody() 
     world.round();
     assert_eq!(desktop_asked(&world), ["find", "read"]);
     assert!(vault(&world).contains(DESKTOP) && vault(&world).contains(DESKTOP_CLI));
+    // Never what renews a login: Pacer renews none.
+    assert!(!vault(&world).contains("sk-ant-ort01"), "{}", vault(&world));
     // Both of the account's, in turns.
     let asked = world.run(20 * MINUTE);
     let desktop = asked.iter().filter(|(_, token)| token == DESKTOP).count();
     assert!(desktop >= 4, "{asked:?}");
+    // From the first: the second waits its turn, before it answered for anybody too.
     assert!(
-        asked
-            .windows(2)
-            .skip(2)
-            .all(|two| two[1].0 - two[0].0 == 150),
+        asked.windows(2).all(|two| two[1].0 - two[0].0 == 150),
         "{asked:?}"
     );
     let read = accounts_read(&world.facts);
@@ -124,6 +124,51 @@ fn what_was_kept_of_desktop_is_asked_with_only_while_somebody_allows_it() {
         "{asked:?}"
     );
     assert!(desktop_asked(&world).is_empty());
+}
+
+#[test]
+fn a_copy_of_the_keychains_login_is_not_asked_with_while_the_keychain_is_off() {
+    use crate::logins::file::tests::TOKEN;
+    let mut world = World::with_keychain();
+    world.vault = Some(MemoryVault::default());
+    world.server.is_of(TOKEN, "acme");
+    world.sign_in(TOKEN, "");
+    world.round();
+    assert!(vault(&world).contains(TOKEN));
+    world.server.asked();
+    world.may_look = false;
+    let asked = world.run(30 * MINUTE);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(vault(&world).contains(TOKEN), "kept meanwhile");
+    world.may_look = true;
+    assert!(!world.run(10 * MINUTE).is_empty());
+}
+
+#[test]
+fn tokens_of_one_place_that_answered_for_nobody_yet_take_turns_as_one_accounts() {
+    let pool: Vec<String> = (1..=3)
+        .map(|nth| format!("sk-ant-oat01-MARKER-pool-{nth}-{}", "c".repeat(40)))
+        .collect();
+    let list: Vec<String> = pool
+        .iter()
+        .map(|token| format!(r#"{{"credential":{{"accessToken":"{token}"}},"source":"parked"}}"#))
+        .collect();
+    let mut world = World::with_vault();
+    world
+        .vault
+        .as_ref()
+        .unwrap()
+        .left(&[&format!("[{}]", list.join(","))]);
+    for token in &pool {
+        world.server.is_of(token, "acme");
+    }
+    let asked = world.run(10 * MINUTE);
+    let times: Vec<i64> = asked.iter().map(|(at, _)| *at).collect();
+    assert_eq!(times[..3], [0, 100, 200], "{asked:?}");
+    for token in &pool {
+        assert!(asked.iter().any(|(_, it)| it == token), "{asked:?}");
+    }
+    is_clean(&world);
 }
 
 fn vault_asked(world: &World) -> Vec<&'static str> {
@@ -220,11 +265,10 @@ fn a_no_from_the_keychain_stands_until_somebody_turns_desktop_on_again() {
     assert_eq!(said.len(), 1, "{:?}", world.says);
     assert!(said[0].contains("pacer online desktop on"));
     world.restart();
-    install(&world.home, "Claude", &cache(NOW + 2 * HOUR), PASSWORD);
     world.run(10 * MINUTE);
     assert!(desktop_asked(&world).is_empty());
     assert!(world.server.asked().is_empty());
-
+    // Desktop's logins as they were: the one who turns it on again is asked all the same.
     world.desktop_since = Some(world.now());
     world.desktop.as_ref().unwrap().refuses(None);
     world.clock.set(UtcMs(world.now().0 + SECOND_MS));
@@ -243,8 +287,20 @@ fn a_dialog_that_nobody_answers_is_not_brought_up_again_until_desktop_changes() 
         .refuses(Some(PlatformError::TooSlow));
     world.round();
     assert_eq!(desktop_asked(&world), ["find", "read"]);
+    let mut said = world.says.iter().filter(|it| it.contains("too long"));
+    assert!(
+        said.next_back()
+            .unwrap()
+            .contains("pacer online desktop on")
+    );
     world.restart();
     world.run(HOUR);
+    assert!(desktop_asked(&world).is_empty());
+    // Turned on again, with nothing changed in Desktop: once, as the sentence said.
+    world.desktop_since = Some(world.now());
+    world.run(10 * MINUTE);
+    assert_eq!(desktop_asked(&world), ["find", "read"]);
+    world.run(10 * MINUTE);
     assert!(desktop_asked(&world).is_empty());
     install(&world.home, "Claude", &cache(NOW + 3 * HOUR), PASSWORD);
     world.run(MINUTE);
@@ -366,16 +422,64 @@ fn a_token_that_somebody_adds_is_asked_with_once_and_kept_only_if_it_can_tell() 
     // Taken away by the start of its id, and not asked with again.
     let mut round = Round::default();
     assert_eq!(
-        world.asking.remove("", world.now(), &mut round),
+        world.asking.remove("", None, world.now(), &mut round),
         Removed::Unknown
     );
     let id = row.id.clone();
-    let removed = world.asking.remove(&id[..6], world.now(), &mut round);
+    let removed = world.asking.remove(&id[..6], None, world.now(), &mut round);
     assert_eq!(removed, Removed::Removed(id));
     world.round();
     assert!(!vault(&world).contains(ADDED));
     assert!(world.times(HOUR).is_empty());
     assert!(world.asking.tokens(world.now()).is_empty());
+}
+
+#[test]
+fn a_token_that_somebody_added_and_the_server_signs_out_is_let_go_with_a_word() {
+    let mut world = World::with_vault();
+    answers(&world, 200, crate::logins::answer::tests::ANSWER);
+    let Checked::Answered(added) = checked(&world, ADDED) else {
+        panic!("not answered");
+    };
+    world.asking.add(added, &mut Round::default());
+    world.round();
+    let id = world.asking.tokens(world.now())[0].id.clone();
+    world.server.refuses(ADDED, 401);
+    world.run(HOUR);
+    assert!(!vault(&world).contains(ADDED));
+    let said: Vec<_> = world
+        .says
+        .iter()
+        .filter(|it| it.contains("added"))
+        .collect();
+    assert_eq!(said.len(), 1, "{:?}", world.says);
+    assert!(said[0].contains(&id[..12]) && said[0].contains("pacer tokens add"));
+    assert!(world.says.iter().all(|it| !it.contains(ADDED)));
+    world.run(HOUR);
+    assert_eq!(
+        world.says.iter().filter(|it| it.contains("added")).count(),
+        1
+    );
+}
+
+#[test]
+fn a_token_taken_away_while_limits_are_off_is_gone_from_the_vault_at_once() {
+    let mut world = World::with_vault();
+    answers(&world, 200, crate::logins::answer::tests::ANSWER);
+    let Checked::Answered(added) = checked(&world, ADDED) else {
+        panic!("not answered");
+    };
+    world.asking.add(added, &mut Round::default());
+    world.round();
+    assert!(vault(&world).contains(ADDED));
+    world.is_online = false;
+    world.run(10 * MINUTE);
+    let id = world.asking.tokens(world.now())[0].id.clone();
+    let mut round = Round::default();
+    let held = world.vault.as_ref().map(|vault| vault as &dyn Vault);
+    let removed = world.asking.remove(&id, held, world.now(), &mut round);
+    assert_eq!(removed, Removed::Removed(id));
+    assert!(!vault(&world).contains(ADDED), "{}", vault(&world));
 }
 
 #[test]
@@ -386,7 +490,7 @@ fn claude_codes_own_login_is_not_taken_away_by_pacer() {
     world.round();
     let id = world.asking.tokens(world.now())[0].id.clone();
     let mut round = Round::default();
-    let removed = world.asking.remove(&id, world.now(), &mut round);
+    let removed = world.asking.remove(&id, None, world.now(), &mut round);
     assert_eq!(removed, Removed::Elsewhere(Source::ClaudeCode));
 }
 
@@ -395,16 +499,20 @@ fn a_vault_that_cannot_be_opened_is_not_written_and_asks_nobody() {
     let mut world = World::with_vault();
     world.vault = Some(MemoryVault::default());
     let held = world.vault.as_ref().unwrap();
-    held.put(Some(r#"{"tokens":[]}"#));
+    let before = format!(r#"{{"tokens":[{{"token":"{ADDED}","source":"added","added":{NOW}}}]}}"#);
+    held.put(Some(&before));
     held.refuses(Some(PlatformError::Unavailable("it would ask")));
     world.server.is_of(TOKEN, "acme");
     world.sign_in(TOKEN, "");
     world.run(5 * MINUTE);
     assert_eq!(world.vault.as_ref().unwrap().asked(), ["open"]);
     assert_eq!(world.says.len(), 1, "{:?}", world.says);
-    assert!(world.says[0].contains("signed by another certificate"));
+    assert!(world.says[0].contains("signed otherwise"));
+    assert!(world.says[0].contains("Keychain Access"));
+    assert_eq!(vault(&world), before, "not written over");
     world.vault.as_ref().unwrap().refuses(None);
     world.run(6 * MINUTE);
     assert_eq!(world.vault.as_ref().unwrap().asked(), ["open", "keep"]);
-    assert!(vault(&world).contains(TOKEN));
+    // Nothing lost: what was there, and what came meanwhile.
+    assert!(vault(&world).contains(ADDED) && vault(&world).contains(TOKEN));
 }

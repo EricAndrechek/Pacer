@@ -83,6 +83,8 @@ pub struct Done {
     pub listed: Vec<PathBuf>,
     /// Somebody has turned off what Pacer tells its makers, and that stays.
     pub keeps_no: bool,
+    /// Where the tokens that Pacer kept are still, and why.
+    pub tokens: Option<(String, String)>,
 }
 
 impl Done {
@@ -265,11 +267,26 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             remove_if_there(&data.join(file)).map_err(cannot)?;
         }
         done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
+        // The tokens go with Pacer. When each was asked with stays, as history does.
+        done.tokens = forget_tokens(here);
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
         leave(data, only);
     }
     Ok(done)
+}
+
+#[cfg(unix)]
+fn forget_tokens(here: &Here) -> Option<(String, String)> {
+    let vault = pacer_platform_native::vault::of(&here.places);
+    let failed = vault.forget().err()?;
+    Some((vault.place(), failed.to_string()))
+}
+
+/// Pacer keeps none there yet.
+#[cfg(not(unix))]
+fn forget_tokens(_: &Here) -> Option<(String, String)> {
+    None
 }
 
 /// Ends the service, and the folder it is in goes with it if setup made that.

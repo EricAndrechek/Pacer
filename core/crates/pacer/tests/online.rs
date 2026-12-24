@@ -84,7 +84,9 @@ fn is_kept_alone(name: &str, bytes: &[u8]) -> bool {
         return is_clean(bytes);
     }
     let mode = fs::metadata(name).unwrap().permissions().mode() & 0o777;
-    mode == 0o600 && !bytes.windows(10).any(|part| part == b"MARKER-too")
+    let renews = format!("{MARKER}-too");
+    let renews = renews.as_bytes();
+    mode == 0o600 && !bytes.windows(renews.len()).any(|part| part == renews)
 }
 
 const SOON: Duration = Duration::from_secs(20);

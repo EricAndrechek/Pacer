@@ -102,7 +102,7 @@ from the facts, so it can change at any time and correct what came before.
   entries look on either ([online](online.md#claude-desktop)). Nor are the tokens Pacer keeps put
   anywhere on Windows: a file for its owner alone takes an ACL there, which `files` cannot make yet.
 - **A second account in Claude Desktop** is read only once the tokens kept of the first stop
-  working, or after `pacer online desktop on`: the key is not kept, and to ask for it brings up a
+  working, also after `pacer online desktop on`: the key is not kept, and to ask for it brings up a
   dialog. The Mac app kept the key, and its copy is used once after each start; keeping one too
   would read any account at once, at the cost of a key to Desktop's other secrets in Pacer's item.
 - **One limit of one model under two names.** The plugin hears its number and the endpoint

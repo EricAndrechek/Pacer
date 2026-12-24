@@ -54,7 +54,10 @@ impl Limits {
         for change in changes {
             match change {
                 Change::Add(added) => self.asking.add(added, &mut changed),
-                Change::Remove(id) => drop(self.asking.remove(&id, now, &mut changed)),
+                Change::Remove(id) => {
+                    let vault = self.asks.vault.as_deref();
+                    drop(self.asking.remove(&id, vault, now, &mut changed));
+                }
             }
         }
         changed.says.iter().for_each(|sentence| hub.say(sentence));

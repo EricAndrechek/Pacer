@@ -143,6 +143,10 @@ pub trait Vault: Send + Sync {
     /// Where that is, as a person reads it: `the keychain`, or a file.
     fn place(&self) -> String;
 
+    /// Deletes what it holds, as Pacer is taken away. Nothing where it holds nothing. Never
+    /// asks anybody either.
+    fn forget(&self) -> Result<(), PlatformError>;
+
     /// What an earlier Pacer kept, each in the form it wrote, where that can be read without
     /// asking anybody. Only asked for while this holds nothing.
     fn earlier(&self) -> Vec<Secret> {

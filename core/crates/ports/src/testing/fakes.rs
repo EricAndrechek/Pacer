@@ -285,7 +285,7 @@ impl MemoryVault {
         *lock(&self.refuses) = error;
     }
 
-    /// `open`, `keep`, `earlier` or `earlier key`, for each time since this was called last.
+    /// `open`, `keep`, `forget`, `earlier` or `earlier key`, for each time since this was called last.
     pub fn asked(&self) -> Vec<&'static str> {
         std::mem::take(&mut lock(&self.asked))
     }
@@ -321,6 +321,15 @@ impl Vault for MemoryVault {
 
     fn place(&self) -> String {
         "memory".to_owned()
+    }
+
+    fn forget(&self) -> Result<(), PlatformError> {
+        lock(&self.asked).push("forget");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        *lock(&self.text) = None;
+        Ok(())
     }
 
     fn earlier(&self) -> Vec<Secret> {

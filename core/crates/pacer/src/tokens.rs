@@ -202,19 +202,26 @@ fn is_fingerprint(word: &str) -> bool {
     !word.is_empty() && word.len() <= 12 && word.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The token from the input. From a terminal it is seen as it is typed, and kept nowhere.
+/// More than any token has.
+const LONGEST: u64 = 64 * 1024;
+
+/// The token from the input. From a terminal it is not shown as it is typed, and kept
+/// nowhere.
 fn said() -> Result<Secret, Failure> {
     let mut said = String::new();
     let input = io::stdin();
     let read = if input.is_terminal() {
         let _ = write!(
             io::stderr(),
-            "It goes to the daemon, and is seen here as you type it.\nToken: "
+            "It goes to the daemon, and is not shown as you type it.\nToken: "
         );
-        input.read_line(&mut said)
+        typed(&input).map(|typed| said = typed)
     } else {
-        // More than any token has.
-        input.lock().take(64 * 1024).read_to_string(&mut said)
+        input
+            .lock()
+            .take(LONGEST)
+            .read_to_string(&mut said)
+            .map(drop)
     };
     read.map_err(|error| Failure::no_answer(format!("The input cannot be read: {error}.")))?;
     let said = said.trim();
@@ -224,6 +231,20 @@ fn said() -> Result<Secret, Failure> {
         ));
     }
     Ok(Secret::new(said.to_owned()))
+}
+
+#[cfg(unix)]
+fn typed(input: &io::Stdin) -> io::Result<String> {
+    use std::os::fd::AsFd;
+    pacer_platform_native::terminal::unseen_line(input.as_fd(), &mut input.lock(), LONGEST)
+}
+
+/// Seen as it is typed, until Pacer is built for Windows.
+#[cfg(not(unix))]
+fn typed(input: &io::Stdin) -> io::Result<String> {
+    let mut typed = String::new();
+    input.lock().take(LONGEST).read_line(&mut typed)?;
+    Ok(typed)
 }
 
 #[cfg(test)]

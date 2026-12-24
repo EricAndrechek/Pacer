@@ -248,6 +248,8 @@ fn what_the_service_has_made_goes_too_and_a_no_stays() {
             "prices-looked",
             "prices-trouble.json",
             "reports/state.json",
+            // The tokens that Pacer kept.
+            "tokens.json",
         ];
         // Whose work it was, which is as good as history.
         let kept = home.path("data/limits-asked.json");

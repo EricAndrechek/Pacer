@@ -47,6 +47,9 @@ struct State {
     done: u64,
     /// When each was last asked with here, to be added.
     checked: BTreeMap<String, UtcMs>,
+    /// And by the errand, as `limits-asked.json` has it: also before a restart, and those
+    /// that were taken away.
+    asked: BTreeMap<String, UtcMs>,
 }
 
 impl Shared {
@@ -66,9 +69,11 @@ impl Shared {
             .into_iter()
             .map(|row| held(&row))
             .collect();
+        let asked = asking.asked_since(UtcMs(now.0 - APART));
         let mut state = self.state();
         state.done += done as u64;
         (state.at, state.asks, state.rows) = (Some(now), asks, rows);
+        state.asked = asked;
         drop(state);
         self.looked.notify_all();
     }
@@ -134,7 +139,9 @@ impl TokenDesk for Desk {
                 ));
             }
             state.checked.retain(|_, at| now.0 - at.0 < APART);
-            if let Some(at) = state.checked.get(&id) {
+            let last = [state.checked.get(&id), state.asked.get(&id)];
+            let last = last.into_iter().flatten().max().copied();
+            if let Some(at) = last.filter(|at| now.0 - at.0 < APART) {
                 let wait = (APART - (now.0 - at.0) + 999) / 1000;
                 return Err(Refusal::new(
                     429,

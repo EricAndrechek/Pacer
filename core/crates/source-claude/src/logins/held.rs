@@ -105,6 +105,13 @@ enum State {
     Shut(UtcMs),
 }
 
+/// Which of the places that somebody may switch off may be read now.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Allowed {
+    pub desktop: bool,
+    pub keychain: bool,
+}
+
 pub struct Holding {
     pub held: Vec<Held>,
     state: State,
@@ -318,17 +325,22 @@ impl Holding {
         of_it.into_iter().any(|held| held.is_usable(kept, now))
     }
 
-    /// Those that are asked with: Claude Desktop's only while somebody allows them to be
-    /// (`online.desktop`). The others' are kept meanwhile, so that turning it on again asks
-    /// for Desktop's key only once they stopped working.
-    fn asked_with(&self, desktop: bool) -> impl Iterator<Item = &Held> {
+    /// Those that are asked with: Claude Desktop's and those of the keychain only while
+    /// somebody allows them to be read (`online.desktop`, `online.keychain`). They are kept
+    /// meanwhile, so that turning it on again asks for Desktop's key only once they stopped
+    /// working.
+    fn asked_with(&self, allowed: Allowed) -> impl Iterator<Item = &Held> {
         let held = self.held.iter();
-        held.filter(move |held| desktop || held.source != Source::Desktop)
+        held.filter(move |held| match held.source {
+            Source::Desktop => allowed.desktop,
+            Source::Keychain => allowed.keychain,
+            _ => true,
+        })
     }
 
     /// Whether any is asked with.
-    pub fn is_asking(&self, desktop: bool) -> bool {
-        self.asked_with(desktop).next().is_some()
+    pub fn is_asking(&self, allowed: Allowed) -> bool {
+        self.asked_with(allowed).next().is_some()
     }
 
     /// `found`, and these with it: a token that is found elsewhere too has a name more.
@@ -336,9 +348,9 @@ impl Holding {
         &'a self,
         mut found: Vec<Found<'a>>,
         kept: &Kept,
-        desktop: bool,
+        allowed: Allowed,
     ) -> Vec<Found<'a>> {
-        for held in self.asked_with(desktop) {
+        for held in self.asked_with(allowed) {
             let name = Name::Held(held.source);
             if let Some(known) = found.iter_mut().find(|known| known.id == held.id()) {
                 known.names.push(name);
@@ -365,10 +377,11 @@ fn shut(vault: &dyn Vault, why: &PlatformError) -> String {
     let place = vault.place();
     match why {
         PlatformError::Unavailable(_) | PlatformError::Denied => format!(
-            "The tokens that Pacer keeps in {place} cannot be read without asking, as a build \
-             of Pacer signed by another certificate wrote them, or the keychain is locked. \
-             Nobody is asked: Pacer tries again in ten minutes, and keeps new ones until \
-             the daemon stops."
+            "The tokens that Pacer keeps in {place} cannot be read without asking: the \
+             keychain is locked, or a build of Pacer signed otherwise wrote them. Nobody is \
+             asked: Pacer tries again in ten minutes, and keeps new ones until the daemon \
+             stops. Where it stays so, delete that item in Keychain Access to begin anew, and \
+             add again what was added with `pacer tokens add`."
         ),
         why => format!(
             "The tokens that Pacer keeps in {place} cannot be read ({why}). Pacer tries again \

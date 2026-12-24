@@ -82,7 +82,8 @@ wrong one, and a new login gets no name until the server's answer shows the same
 brings up no dialog (below), and nothing else here asks the server with that token: the Mac app
 asks the daemon. Until 0.10 the Mac app asked the server itself, and the server refuses for half an
 hour a token that is asked with more than once in about five minutes, so this was off then. On
-another system nothing is said of it.
+another system nothing is said of it. **While it is off,** what Pacer kept of that item's
+logins is not asked with either. It stays kept, as Desktop's does.
 
 - **Through `/usr/bin/security` only,** as the Mac app did (`KeychainOAuth.swift` says why): Claude
   Code writes its item with that program, so the keychain gives it to that program without asking.
@@ -137,6 +138,9 @@ only when both hold:
   ([below](#the-tokens-pacer-keeps)), so a restart brings up no dialog, and Desktop's tokens last
   for months.
 
+Somebody who turns `online.desktop` on (also where it is on) is asked once more where that second
+condition holds, even though Desktop's logins are the same, whatever came of the last question.
+
 **The Mac app's copy of the key comes first.** Until 0.10 the app kept one in an item of its own
 (`com.ericandrechek.pacer.desktop.safestorage.key`). The first time that the daemon would ask,
 after each start, it reads that item instead, in the same way as the app's tokens
@@ -173,20 +177,27 @@ a login: Pacer renews none.
 
 | Where | What |
 | --- | --- |
-| a Mac | an item of the daemon's own in the login keychain: `Pacer tokens`, with the account's name. Only for a daemon whose data folder is the usual one; a test, or a second daemon with `PACER_DATA_DIR`, keeps them in the file below |
+| a Mac | an item of the daemon's own in the login keychain: `Pacer tokens`, with the account's name. Only for a daemon whose data folder is the usual one, as no variable moves it: there is one item, so one folder has it. A test, or a second daemon with `PACER_DATA_DIR` or `XDG_DATA_HOME`, keeps them in the file below |
 | Linux | `tokens.json` in the data folder, for its owner alone (0600), written whole or not at all |
 | Windows | nowhere yet: one that somebody adds is asked with until the daemon stops |
 
 **Never in the folder of settings:** people keep that in a repository.
 
 **On a Mac the item brings up no dialog.** The keychain gives an item to the program that made
-it without asking, by its signature: the daemon of a release, and the next release signed with
-the same Developer ID, read it without a word. A daemon signed otherwise (built here, or with
-another certificate) would make the keychain ask. It never does: the daemon has the keychain
-answer no instead of asking (`SecKeychainSetUserInteractionAllowed`), says once in the log that
-it cannot read them, and keeps what it holds in memory without writing over the item, so the
-first one's are not lost. It tries again every ten minutes. Only the daemon reads the item: a
+it without asking, by its signature: its identifier and the team that signed it, not the team
+alone. The daemon of a release, and the next release signed with the same identifier by the
+same team, read it without a word. A daemon signed otherwise (built here, with another
+certificate, or under another identifier) would make the keychain ask. It never does: the daemon
+has the keychain answer no instead of asking (`SecKeychainSetUserInteractionAllowed`), and where
+that cannot be set it does not touch the keychain at all. It says once in the log that it cannot
+read them, and what to do where that stays so (delete the item in Keychain Access, and add again
+what was added by hand). It keeps what it holds in memory without writing over the item, so the
+first one's are not lost, and tries again every ten minutes. Only the daemon reads the item: a
 command would be another program to the keychain.
+
+**They go with Pacer:** `pacer setup --remove` deletes the item, or `tokens.json`. When each was
+asked with stays in `limits-asked.json`, as history does. Where the keychain would have to ask,
+the item is left, and setup says where it is.
 
 **The Mac app's from before 0.10** are in its own items (`com.ericandrechek.pacer.oauth.pool`
 and `….oauth.held`). The daemon reads them once, while it keeps nothing itself, in the same way:
@@ -195,7 +206,9 @@ when it ends and the plan; its Desktop tokens are asked with while `online.deskt
 count for every folder of Desktop's, as nobody knows which they came from.
 
 **A kept token goes** when it ends, when the server does not accept it any more (401, without a
-word in the log), or when somebody takes it away (`pacer tokens remove`). Claude Code's own and
+word in the log, as an earlier login of Claude Code's ends so; one line for a token that somebody
+added, with its fingerprint), or when somebody takes it away (`pacer tokens remove`, written at
+once, also while limits are off). Claude Code's own and
 claude-swap's are not taken away by Pacer: a copy goes when it is over.
 
 **What is shown** (`pacer tokens`, `/v1/tokens`) is each token by its fingerprint, twelve hex
@@ -207,8 +220,10 @@ Never the token itself.
 with it, at once. It is kept only if that answered for an account. One from `claude setup-token`
 is for requests only: the server refuses it the limits (403, the scope `user:profile`), so it
 cannot give readings, and nothing is kept. One token is asked with once in five minutes at most
-here too, however often it is added. The token comes from the input and never from the command
-line, which every program on this computer can see and the shell keeps.
+here too, however often it is added, and also after a restart or once it was taken away: the
+daemon goes by `limits-asked.json` as well. The token comes from the input and never from the
+command line, which every program on this computer can see and the shell keeps. Typed at a
+terminal it is not shown (its echo is off until the end of the line).
 
 ## How often
 
@@ -224,7 +239,10 @@ set to now once, and kept, so nobody waits longer than the rule says.
 whatever each token would allow, so tokens that came due together (after a restart, or a
 refusal that ended for all of them) are spread out from the next question on. The Mac's
 lanes once came due together, seven or eight readings within a minute and then none for
-five (#350).
+five (#350). A token that has not answered for any account yet takes turns with those from the
+same place (Claude Desktop keeps two of each login, the Mac app's list several of each account):
+with the account that one of them answered for, else with each other. On its own, each would
+be asked at once, a few seconds after the last.
 
 **As often while nobody works here.** Somebody may work on another computer, or wait for a
 limit to be reset, and is to hear of that at once. Asking every ten minutes when nobody had

@@ -25,12 +25,13 @@ const READING: &str = "reading the tokens Pacer keeps";
 const WRITING: &str = "writing the tokens Pacer keeps";
 
 /// The one for the daemon that keeps its data in `here`. The keychain only where that is the
-/// usual folder of whoever runs it: a test, or a second daemon beside the first, has a data
-/// folder of its own and must not take the first one's tokens, nor write into the keychain of
-/// whoever runs the test.
+/// usual folder of whoever runs it, as no variable moves it: a test, or a second daemon beside
+/// the first, has a data folder of its own (`PACER_DATA_DIR`, or `XDG_DATA_HOME`) and must not
+/// take the first one's tokens, nor write into the keychain of whoever runs the test. There is
+/// one item, so one folder may have it.
 pub fn of(here: &Locations) -> Box<dyn Vault> {
     #[cfg(target_os = "macos")]
-    if here.data == here.usual_data
+    if here.data == crate::Locations::default_data(&here.home)
         && let Ok(keychain) = crate::keychain::LoginKeychain::of(&here.home)
     {
         return Box::new(mac::InKeychain::new(keychain.account().to_owned()));
@@ -92,6 +93,16 @@ impl Vault for InFile {
     fn place(&self) -> String {
         self.path.display().to_string()
     }
+
+    fn forget(&self) -> Result<(), PlatformError> {
+        match fs::remove_file(&self.path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(PlatformError::Failed {
+                what: "deleting the tokens Pacer keeps",
+                code: error.raw_os_error(),
+            }),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -100,7 +111,8 @@ mod mac {
     use security_framework::base::Error;
     use security_framework::os::macos::keychain::SecKeychain;
     use security_framework::passwords::{
-        PasswordOptions, generic_password, set_generic_password_options,
+        PasswordOptions, delete_generic_password_options, generic_password,
+        set_generic_password_options,
     };
 
     /// What the item is called. Its account is that of whoever runs the daemon.
@@ -130,9 +142,21 @@ mod mac {
     /// The system's interface would bring up a dialog where the item is not this program's:
     /// whoever asks in the meantime gets a no instead, and nothing is shown. The item is
     /// this program's when this program made it: the system trusts whoever made an item,
-    /// by the signature, so the next version of the same program reads it without a word.
+    /// by the signature (its identifier, and the team that signed it), so the next version
+    /// of the same program reads it without a word.
     fn quietly<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, PlatformError> {
-        let quiet = SecKeychain::disable_user_interaction().map_err(|error| failed(&error));
+        quietly_with(SecKeychain::disable_user_interaction, work)
+    }
+
+    /// Where the dialogs cannot be turned off, the keychain is not touched at all: it could
+    /// ask somebody.
+    fn quietly_with<Q, T>(
+        quiet: impl FnOnce() -> Result<Q, Error>,
+        work: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, PlatformError> {
+        let quiet = quiet().map_err(|_| {
+            PlatformError::Unavailable("the keychain's dialogs cannot be turned off")
+        })?;
         let done = work();
         drop(quiet);
         done.map_err(|error| failed(&error))
@@ -173,6 +197,13 @@ mod mac {
             format!("the keychain (“{SERVICE}”)")
         }
 
+        fn forget(&self) -> Result<(), PlatformError> {
+            quietly(|| match delete_generic_password_options(self.options()) {
+                Err(error) if error.code() == NOT_FOUND => Ok(()),
+                done => done,
+            })
+        }
+
         /// The Mac app's before 0.10, in items of its own. The system trusts the program that
         /// made an item, so these are read here only where the daemon counts as that program
         /// to it; else the system would ask somebody, and they are left where they are.
@@ -205,6 +236,27 @@ mod mac {
         "com.ericandrechek.pacer.oauth.held",
     ];
     const EARLIER_ACCOUNT: &str = "primary";
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_keychain_is_not_touched_where_its_dialogs_cannot_be_turned_off() {
+            let mut is_touched = false;
+            let done = quietly_with(
+                || Err::<(), _>(Error::from_code(-25291)),
+                || {
+                    is_touched = true;
+                    Ok(())
+                },
+            );
+            assert!(matches!(done, Err(PlatformError::Unavailable(_))));
+            assert!(!is_touched);
+            let done = quietly_with(|| Ok(()), || Ok(5));
+            assert!(matches!(done, Ok(5)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -212,6 +264,21 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+
+    #[test]
+    fn only_the_usual_data_folder_keeps_its_tokens_in_the_keychain() {
+        let scratch = std::env::temp_dir().join(format!("pacer-vault-xdg-{}", std::process::id()));
+        for name in ["XDG_DATA_HOME", "PACER_DATA_DIR"] {
+            let here =
+                Locations::by(|asked| (asked == name).then(|| scratch.clone().into_os_string()))
+                    .unwrap();
+            let vault = of(&here);
+            assert!(
+                vault.place().starts_with(&*scratch.to_string_lossy()),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn a_file_is_for_its_owner_alone_and_nothing_where_there_is_none() {
@@ -235,6 +302,12 @@ mod tests {
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(folder.join("elsewhere"), &path).unwrap();
         assert!(vault.open().is_err());
+        // Taken away with Pacer, and nothing where there is nothing.
+        fs::remove_file(&path).unwrap();
+        vault.keep(&Secret::new("{}".to_owned())).unwrap();
+        vault.forget().unwrap();
+        assert!(!path.exists());
+        vault.forget().unwrap();
         let _ = fs::remove_dir_all(&folder);
     }
 }
