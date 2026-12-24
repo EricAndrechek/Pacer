@@ -1,9 +1,11 @@
 //! Requests as rows, and rows as the requests they were.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use pacer_domain::{ProviderId, Request, RequestId, Tokens, TurnId, UtcMs, settle};
+use pacer_domain::{Extras, ProviderId, Request, RequestId, Tokens, TurnId, UtcMs, settle};
+use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, params, params_from_iter};
+use serde_json::Value;
 
 use crate::error::{Result, UNREADABLE};
 use crate::pack::{Packed, Unpacked};
@@ -209,10 +211,26 @@ fn repeating(request: &Request, key: &mut Vec<u8>) -> Result<bool> {
 
 /// The id that the two columns make.
 fn id_of(request: Option<&str>, message: Option<&str>) -> RequestId {
+    id_from(request.map(str::to_owned), message.map(str::to_owned))
+}
+
+/// The same, of texts that become the id's own: a row is read into them, and no second copy
+/// is made of either.
+fn id_from(request: Option<String>, message: Option<String>) -> RequestId {
     match request {
-        Some(request) => RequestId::new(request, message.map(str::to_owned)),
+        Some(request) => RequestId::new(request, message),
         None => RequestId::known_as(message.unwrap_or_default()),
     }
+}
+
+/// What `rest` holds, if all of it is numbers that a provider added: [`Lists::say`] puts those
+/// there, and the fields of [`VARIES`], which have no dot in their names.
+fn added(rest: &str) -> Option<Extras> {
+    let fields: BTreeMap<String, Value> = serde_json::from_str(rest).ok()?;
+    let only = fields
+        .iter()
+        .all(|(name, value)| name.contains('.') && value.is_number());
+    only.then(|| fields.into_iter().collect())
 }
 
 /// Reads requests, and remembers what the last ones said.
@@ -291,19 +309,32 @@ impl Reader {
             let text: Option<Unpacked> = row.get(column)?;
             Ok(text.map(|Unpacked(text)| text))
         };
-        let id = id_of(text(5)?.as_deref(), text(6)?.as_deref());
-        let rest: Option<String> = row.get(15)?;
-        let mut request = match rest {
-            None => {
+        let id = id_from(text(5)?, text(6)?);
+        let rest = match row.get_ref(15)? {
+            ValueRef::Null => None,
+            text => Some(text.as_str().map_err(|_| UNREADABLE)?),
+        };
+        let mut request = match (rest, rest.and_then(added)) {
+            (None, _) => {
                 let mut request = self.said(db, said)?;
                 request.id = id;
                 request
             }
-            Some(rest) => {
+            // Nothing but numbers that a provider added, as most are that have any: they go
+            // beside what the request says besides, which is remembered. Read as JSON with
+            // all of that, each took fifty allocations and a look in the store for each
+            // field, and a seventh of a real history are such.
+            (Some(_), Some(mut added)) => {
+                let mut request = self.said(db, said)?;
+                request.id = id;
+                request.extras.append(&mut added);
+                request
+            }
+            (Some(rest), None) => {
                 // Its id may have a part, which only the JSON can give it.
                 let id = serde_json::to_string(&id)?;
                 let id = id.trim_start_matches('{').trim_end_matches('}');
-                said::read(db, said, Some(&rest), &format!(",\"at\":0,{id}"))?
+                said::read(db, said, Some(rest), &format!(",\"at\":0,{id}"))?
             }
         };
         let count = |column| -> Result<Option<u64>> {
@@ -334,7 +365,10 @@ impl Reader {
         if let Some(request) = self.said.get(&said) {
             return Ok(request.clone());
         }
-        let request: Request = said::read(db, said, None, ",\"at\":0,\"known_as\":\"-\"")?;
+        let mut request: Request = said::read(db, said, None, ",\"at\":0,\"known_as\":\"-\"")?;
+        // Whoever takes a copy gives it its own id: one of no text is copied without asking
+        // for memory.
+        request.id = id_from(None, None);
         if self.said.len() >= REMEMBERED_FACTS {
             self.said.clear();
         }

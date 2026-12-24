@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::progress::Shown;
 use crate::usage::zone;
-use crate::{Failure, prices, reports};
+use crate::{Failure, prices, reports, settings_file};
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
 pub const INBOX: &str = "inbox";
@@ -133,6 +133,9 @@ pub fn find_places() -> Result<Locations, Failure> {
         Unclear::RelativeDataDir => Failure::misused(
             "PACER_DATA_DIR is not a whole path. Set it to one that starts with /, or unset it.",
         ),
+        Unclear::RelativeConfigDir => Failure::misused(
+            "PACER_CONFIG_DIR is not a whole path. Set it to one that starts with /, or unset it.",
+        ),
     })
 }
 
@@ -146,11 +149,13 @@ pub struct Pacer {
     pub inbox: Arc<Inbox>,
     /// The same as one of the sources above, for what only it can say.
     pub transcripts: Arc<Transcripts>,
-    rules: Arc<Rules>,
+    /// The price list and the rules that count by it, read when something is first counted
+    /// or asked of them. Who only asks about limits beside a daemon never does, in every
+    /// session and every few seconds: the list is a few thousand prices to read, and to keep.
+    priced: OnceLock<(prices::Saved, Arc<Rules>)>,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
     host: ThisHost,
-    pub prices: prices::Saved,
 }
 
 /// What Pacer runs for, and so what it reads.
@@ -220,18 +225,16 @@ impl Pacer {
             sources,
             pushed: vec![Arc::new(Telemetry::new(store.id().clone()))],
         };
-        let (prices, rules) = prices::Saved::read(&here.data);
         Ok(Self {
             data: here.data,
             store,
             agents: vec![claude],
             inbox,
             transcripts,
-            rules: Arc::new(rules),
+            priced: OnceLock::new(),
             clock,
             folders: GitFolders::default(),
             host: ThisHost::new(VERSION),
-            prices,
         })
     }
 
@@ -243,13 +246,26 @@ impl Pacer {
     /// Counts by the newest prices that are here. Whoever goes on for long calls it before
     /// each time that something is taken in.
     pub fn renew_prices(&self) {
-        self.prices.look_again(&self.rules);
+        let (prices, rules) = self.priced();
+        prices.look_again(rules);
+    }
+
+    fn priced(&self) -> &(prices::Saved, Arc<Rules>) {
+        self.priced.get_or_init(|| {
+            let (prices, rules) = prices::Saved::read(&self.data);
+            (prices, Arc::new(rules))
+        })
+    }
+
+    /// What is known of the price list that is here.
+    pub fn prices(&self) -> &prices::Saved {
+        &self.priced().0
     }
 
     pub fn engine(&self) -> Engine<'_> {
         Engine::new(
             self.store.as_ref(),
-            &*self.rules,
+            self.rules(),
             self.clock.as_ref(),
             &self.folders,
         )
@@ -298,18 +314,18 @@ impl Pacer {
             }
             tries += 1;
         };
-        while ledger.rederive(&*self.rules, usize::MAX)? == Rederive::More {}
+        while ledger.rederive(self.rules(), usize::MAX)? == Rederive::More {}
         Ok(ledger)
     }
 
     /// What the totals follow.
     pub fn rules(&self) -> &Rules {
-        &self.rules
+        &self.priced().1
     }
 
     /// The same, to be read by another thread.
     pub fn shared_rules(&self) -> Arc<Rules> {
-        Arc::clone(&self.rules)
+        Arc::clone(&self.priced().1)
     }
 
     /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one
@@ -319,10 +335,7 @@ impl Pacer {
         let value = value.map(|value| name.settle(value)).transpose();
         let value =
             value.map_err(|why| Failure::misused(format!("Nothing was changed: {why}.")))?;
-        // One that is only busy would not hear of what was written beside it.
-        let daemon = pacer_client::any_daemon(&self.data);
-        let is_ours = |it: About| it.version == VERSION && it.store == self.store.id().as_str();
-        if daemon.is_some_and(is_ours) {
+        if self.has_own_daemon() {
             let text = value.as_ref().map(Value::to_string);
             let answer =
                 pacer_client::change(&self.data, name.word(), &name.about(), text.as_deref());
@@ -335,11 +348,25 @@ impl Pacer {
                 )),
             };
         }
+        // What was changed in the file before counts as earlier, and this is the latest.
+        settings_file::keep(self);
         let engine = self.engine();
         let role = WriterRole::Command;
         let done = engine.change(name, value.as_ref(), role, PATIENCE_TO_SET, &NEVER);
-        done.map(drop)
-            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))
+        let done = done
+            .map(drop)
+            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")));
+        settings_file::keep(self);
+        done
+    }
+
+    /// Whether a daemon of this version runs for this store, which keeps the settings file
+    /// and through which settings are changed. One that is only busy would not hear of what
+    /// was written beside it.
+    pub fn has_own_daemon(&self) -> bool {
+        let daemon = pacer_client::any_daemon(&self.data);
+        let is_ours = |it: About| it.version == VERSION && it.store == self.store.id().as_str();
+        daemon.is_some_and(is_ours)
     }
 
     /// What the API says of this store, found out here.
@@ -357,6 +384,7 @@ impl Pacer {
             version: VERSION,
             // No command that asks here lists the accounts.
             switcher: &Switcher::default,
+            logins: None,
         });
         answer.map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")))
     }

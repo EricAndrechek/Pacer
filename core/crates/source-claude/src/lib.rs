@@ -14,7 +14,8 @@ mod transcript;
 use pacer_domain::ProviderId;
 
 pub use logins::{
-    Around, Asking, Hindrance, Last, LoginSeen, LoginState, NoLogin, Outcome, Place, Round,
+    Added, Around, Asking, Checked, DESKTOP_KEY, DesktopKey, Hindrance, Last, LoginSeen,
+    LoginState, NoLogin, Outcome, Place, Removed, Round, TokenRow, TokenSource, check, id_of_token,
     keychain_item, logins, mac, signed_in_at, switcher_now,
 };
 pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};

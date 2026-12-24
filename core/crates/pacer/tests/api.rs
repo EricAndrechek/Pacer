@@ -39,6 +39,7 @@ fn every_question_is_answered_as_the_app_answers_it() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
         zone: &Zone::utc(),
         now: ms(&history.now),
     };

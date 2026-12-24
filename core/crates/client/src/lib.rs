@@ -120,6 +120,18 @@ fn each_read(answer: &Value) -> Vec<LastRead> {
 /// Has the daemon write down a setting, or take back with `None` what was said of it, so that
 /// whoever shows it hears of that at once. The status and the text of its answer. Without one
 /// nobody knows whether it was done.
+/// The settings file as the daemon that answers in `folder` keeps it, where it says (`GET
+/// /v1/settings`): in a Mac app the daemon is started with other variables than a shell has,
+/// and it is the one that keeps it.
+pub fn settings_file(folder: &Path) -> Option<pacer_api::SettingsFile> {
+    let asked = request("GET", "/v1/settings", "");
+    let (status, answer) = exchange(&folder.join(SOCKET), asked, PATIENCE)?;
+    let mut answer: Value = serde_json::from_str(&answer)
+        .ok()
+        .filter(|_| status == 200)?;
+    serde_json::from_value(answer.get_mut("file")?.take()).ok()
+}
+
 pub fn change(
     folder: &Path,
     name: &str,
@@ -132,6 +144,19 @@ pub fn change(
         None => request("DELETE", &path, ""),
     };
     exchange(&folder.join(SOCKET), asked, PATIENCE_TO_CHANGE)
+}
+
+/// Longer than the daemon takes to ask Anthropic once with a token, and to keep it.
+const PATIENCE_TO_ADD: Duration = Duration::from_secs(90);
+
+/// Asks the daemon at its socket, with time for one question to a server. The status and the
+/// text of its answer. `body` is for a POST, and is sent nowhere else.
+pub fn tokens(folder: &Path, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    exchange(
+        &folder.join(SOCKET),
+        request(method, path, body),
+        PATIENCE_TO_ADD,
+    )
 }
 
 fn about(folder: &Path, path: String, patience: Duration) -> Option<About> {

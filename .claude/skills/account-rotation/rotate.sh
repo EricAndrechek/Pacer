@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [LOGIN_LEAD]=3600)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [LOGIN_LEAD]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -473,7 +473,7 @@ gap_warn_due() {
   [ $(( $1 - missing_since )) -ge "$GAP_WARN_SECS" ] && [ $(( $1 - gap_said )) -ge 600 ] || return 1
   gap_said=$1
 }
-last_status=0; hold_since=0; hold_said=0; hold_burn=0; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
+last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
 declare -A REPAIR_STOPPED=()
 # cswap's own word for a live credential that is not the marked account's.
 foreign_credential() { cswap status 2>/dev/null | grep -q 'live credential belongs to another account'; }
@@ -791,6 +791,13 @@ while :; do
   if [ "$hold_said" = 1 ] && [ "$hold_burn" -gt "$burn" ]; then burn=$hold_burn; burn_src="since the hold began"; fi
   burn7=${B7[$actid]:-}; burn7_src=pacer
   if [ "$DRY" = 1 ] && [ -n "${BURN7_OVERRIDE:-}" ]; then burn7=$BURN7_OVERRIDE; burn7_src=override; fi
+  # The same floor for the weekly burn: it too falls while a hold pauses the
+  # sessions, and n7 with it, until a sliver of a week passes as room
+  # (2026-12-24 14:42Z: onto 97% of a week, 13 minutes into a hold at 36%/h).
+  if [ "$hold_said" = 1 ] && [ -n "$hold_burn7" ] \
+     && awk -v h="$hold_burn7" -v b="${burn7:-0}" 'BEGIN { exit !(h > b) }'; then
+    burn7=$hold_burn7; burn7_src="since the hold began"
+  fi
   [ -n "$burn7" ] || burn7_src=unknown
   # The active's 7d in tenths against its decimal limit, when Pacer's estimate
   # is usable (live7_lim); a whole reading above it (cswap's can be fresher)
@@ -869,6 +876,7 @@ while :; do
     # Every target choice goes through one filter (EXCLUDE, status ok, both
     # readings present, 7d below its ceiling, `need` points of 5h room, not
     # the slot just left) and one ranking (rank_key).
+    edf=""; edfkey=""
     best=""; bestkey=""; idle=""; idlekey=""; exp=""; expkey=""; others=""; qual=""
     myl7=$(left7 "$actid"); [ "$myl7" = - ] && myl7=604800
     for s in "${SLOTS[@]}"; do
@@ -902,6 +910,11 @@ while :; do
       qual+="$sid "
       k=$(rank_key "$sid" "$room")
       if [ -z "$best" ] || [ "$k" -lt "$bestkey" ]; then best=$s; bestkey=$k; bestv=$v; bestroom=$room; fi
+      # Moving early (nobody is at a limit) costs every session its prompt
+      # cache, so the week must have EDF_MIN_ROOM points left to be worth it.
+      if [ $(( $(wkmax "$s") - w )) -ge "$EDF_MIN_ROOM" ] && { [ -z "$edf" ] || [ "$k" -lt "$edfkey" ]; }; then
+        edf=$s; edfkey=$k
+      fi
       if [ "$v" = 0 ] && [ "$l5" = - ] && [ -z "$thin" ]; then
         k2=$(idle_key "$sid" "$room")
         if [ -z "$idle" ] || [ "$k2" -lt "$idlekey" ]; then idle=$s; idlekey=$k2; fi
@@ -1010,9 +1023,9 @@ while :; do
     # when its week resets more than EDF_MARGIN before the active's. That is at
     # most one switch per reset: once on the earliest, nothing ranks ahead of
     # it until it resets or fills.
-    elif [ "${WEEK_EDF:-0}" = 1 ] && [ -n "$best" ] && [ "$(left7 "${ID[$best]}")" != - ] \
-         && [ $(( $(left7 "${ID[$best]}") + EDF_MARGIN )) -lt "$myl7" ]; then
-      switch_to "$best" "earliest reset: $best's week resets in $(fmt_left "$(left7 "${ID[$best]}")") (7d $(eff7 "${ID[$best]}")%), $act's in $(fmt_left "$myl7") (7d ${mywk}%)"
+    elif [ "${WEEK_EDF:-0}" = 1 ] && [ -n "$edf" ] && [ "$(left7 "${ID[$edf]}")" != - ] \
+         && [ $(( $(left7 "${ID[$edf]}") + EDF_MARGIN )) -lt "$myl7" ]; then
+      switch_to "$edf" "earliest reset: $edf's week resets in $(fmt_left "$(left7 "${ID[$edf]}")") (7d $(eff7 "${ID[$edf]}")%), $act's in $(fmt_left "$myl7") (7d ${mywk}%)"
     elif [ -n "$exp" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ] && edf_ok "$exp"; then
       switch_to "$exp" "expiring: $exp has ${exproom} points of room (at ${expv}%) that reset in $(fmt_left "$expleft"); $act at ${mine}% resets in $(fmt_left "$myleft")"
     elif [ -n "$idle" ] && [ "$myleft" != - ] && [ "$myleft" -le "$STAGGER" ] && [ "$myexp" = 0 ] && [ "$on_pref" = 0 ] && edf_ok "$idle"; then
@@ -1035,7 +1048,7 @@ while :; do
       # every 30 min so a long hold is still visible in the log.
       if [ "$hold_said" = 0 ]; then
         say "HOLD $act at ${mine}% (switch point ${at}%, 7d ${mywk_show}, 5h resets in $(fmt_left "$myleft")); nowhere with ${need}+ points of room (${BRIDGE_MIN_MINUTES} min at ${burn}%/h, $burn_src) ($others)"
-        hold_said=1; hold_since=$now; hold_burn=$burn; note_hold start
+        hold_said=1; hold_since=$now; hold_burn=$burn; hold_burn7=$burn7; note_hold start
       elif [ $(( now - hold_since )) -ge 1800 ]; then
         say "holding: $act at ${mine}%, 7d ${mywk_show}, resets in $(fmt_left "$myleft") ($others)"
         hold_since=$now
@@ -1045,7 +1058,7 @@ while :; do
       [ "$myexp" = 1 ] && note="; $act's own $(( at - mine )) points of room are lost at its reset first, so it stays"
       say "no switch: $act at ${mine}% < switch point ${at}% (5h resets in $(fmt_left "$myleft"), 7d ${mywk}%), best target ${best:-none}${best:+ at ${bestv}% (room ${bestroom}, $(win_desc "${ID[$best]}"))}$note"
     fi
-    if [ "$held" = 0 ] && [ "$hold_said" = 1 ]; then say "hold over: on $(active_slot)"; hold_said=0; hold_burn=0; note_hold end; fi
+    if [ "$held" = 0 ] && [ "$hold_said" = 1 ]; then say "hold over: on $(active_slot)"; hold_said=0; hold_burn=0; hold_burn7=""; note_hold end; fi
   fi
   # Stale login (2026-10-26): after a /login the default login moved to another
   # account, but running sessions kept the token they started with and went on

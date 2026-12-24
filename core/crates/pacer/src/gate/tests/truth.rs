@@ -273,6 +273,7 @@ impl World {
             data: self.home.join("data"),
             usual_data: self.home.join("data"),
             config: self.home.join(".config"),
+            settings: self.home.join("data/settings.toml"),
         };
         let pacer = Pacer::for_limits_at(here, self.clock.clone());
         FromStore::new(self.clock.clone(), self.env(""), pacer.ok())

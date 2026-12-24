@@ -8,6 +8,7 @@ mod api;
 mod collections;
 mod desktop;
 pub(crate) mod fields;
+mod menubar;
 mod name;
 mod projects;
 
@@ -18,7 +19,8 @@ pub use alerts::{
 pub use api::ApiPort;
 pub use collections::{Collection, CollectionFolders, is_in};
 pub use desktop::DesktopFolders;
-pub use name::{ONE_OF_EACH, SettingName};
+pub use menubar::{Chip, MenuBar, USED};
+pub use name::{ONE_OF_EACH, SettingName, words};
 pub use projects::{COLOR_SEED, ProjectBudget, ProjectColor};
 
 use serde::Serialize;

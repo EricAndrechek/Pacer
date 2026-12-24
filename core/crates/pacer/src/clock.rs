@@ -15,11 +15,22 @@ use pacer_ports::Clock;
 const GIVEN: &str = "PACER_TEST_CLOCK";
 
 pub fn clock() -> Arc<dyn Clock> {
-    let is_for_tests = cfg!(any(debug_assertions, pacer_trial));
-    match std::env::var_os(GIVEN).filter(|path| !path.is_empty()) {
-        Some(path) if is_for_tests => Arc::new(Given(path.into())),
-        _ => Arc::new(SystemClock),
+    match given() {
+        Some(path) => Arc::new(Given(path)),
+        None => Arc::new(SystemClock),
     }
+}
+
+/// Whether a test gives the time. What it then waits for comes at the moment the test says,
+/// and nothing may move that by a share of this process's own.
+pub fn is_given() -> bool {
+    given().is_some()
+}
+
+fn given() -> Option<PathBuf> {
+    let is_for_tests = cfg!(any(debug_assertions, pacer_trial));
+    let path = std::env::var_os(GIVEN).filter(|path| !path.is_empty());
+    path.filter(|_| is_for_tests).map(PathBuf::from)
 }
 
 /// The milliseconds in a file. Who sleeps asks in a file beside it for a later time, and

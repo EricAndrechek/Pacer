@@ -132,8 +132,7 @@ impl Answers<'_> {
             };
             // A little lower is the same level from before the last answer was counted.
             let lower_by = window.percent - percent(said.amount.used_fraction().unwrap_or(-1.0));
-            let by_at_most = percent(said.step.unwrap_or(0.0) + said.low_by.unwrap_or(0.0));
-            let is_level = (0.0..=by_at_most).contains(&lower_by);
+            let is_level = (0.0..=said.by_at_most()).contains(&lower_by);
             (said.at <= self.now && said.at > reading.at)
                 && (is_this && is_the_logins && is_open && is_level)
         };
@@ -309,6 +308,7 @@ mod tests {
             said_again,
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let all = answers.all_limits().unwrap();
         let [one] = &all.accounts[..] else {
