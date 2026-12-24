@@ -219,7 +219,7 @@ struct TokensCard: View {
             Toggle("Read Claude Code's login from the keychain", isOn: switched(.onlineKeychain, settings))
             // An engine that has no such setting (an older one) lists none: then there is nothing to turn.
             if settings == nil || settings?[.onlineDesktop] != nil {
-          VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 3) {
                     Toggle("Read Claude Desktop's logins", isOn: switched(.onlineDesktop, settings))
                     Text("The keychain asks you each time Pacer reads Claude Desktop's key, so Pacer reads it only when Desktop has new logins and none it kept still works.")
                         .font(.caption)
@@ -227,7 +227,7 @@ struct TokensCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                         // Below the words of the switch, and not its box.
                         .padding(.leading, 20)
-          }
+                }
             }
             TroubleLine(text: edits.trouble(of: "online.keychain", "online.desktop"))
         }
