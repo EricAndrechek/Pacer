@@ -64,6 +64,14 @@ impl Mac {
 
     /// What is answered at the engine's socket, which has to be there, as JSON.
     fn ask(&self, method: &str, path: &str, body: &str) -> Value {
+        let answer = self.answer(method, path, body);
+        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{path}: {answer}");
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// The whole answer, whatever it is.
+    fn answer(&self, method: &str, path: &str, body: &str) -> String {
         let mut line = UnixStream::connect(self.home.data().join("pacer.sock")).unwrap();
         let length = body.len();
         let request = format!(
@@ -72,9 +80,7 @@ impl Mac {
         line.write_all(request.as_bytes()).unwrap();
         let mut answer = String::new();
         let _ = line.read_to_string(&mut answer);
-        assert!(answer.starts_with("HTTP/1.1 200 OK"), "{path}: {answer}");
-        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
-        serde_json::from_str(body).unwrap()
+        answer
     }
 
     /// What the app does when one of its switches is turned, or once to carry an older app's.
@@ -107,6 +113,19 @@ impl Mac {
 
     fn kept(&self, file: &str) -> String {
         fs::read_to_string(self.home.data().join("reports").join(file)).unwrap_or_default()
+    }
+
+    /// What waits to be sent, by kind (`crash`, `usage`, …).
+    fn waiting(&self) -> Vec<String> {
+        let state: Value = serde_json::from_str(&self.kept("state.json")).unwrap_or_default();
+        let waiting = state["waiting"].as_array().cloned().unwrap_or_default();
+        let kinds = waiting.iter().filter_map(|it| it["message"].as_object());
+        kinds.flat_map(|it| it.keys().cloned()).collect()
+    }
+
+    /// The settings file, which is in the data folder here.
+    fn settings_file(&self) -> PathBuf {
+        self.home.data().join("settings.toml")
     }
 
     /// As long as several looks for something to send take.
@@ -233,6 +252,105 @@ fn turned_off_what_waits_is_gone_and_nothing_follows() {
     mac.app_turns("usage", true);
     wait_for("another id", || who().is_string());
     assert_ne!(who(), before);
+}
+
+/// "Off" in the app while the store cannot be written, as one that somebody else holds for
+/// longer than the engine waits: the engine says so, and sends nothing under it all the same.
+/// What waited under it is gone, and at its next start the "no" is stored, though the "yes"
+/// it was told before is.
+#[test]
+fn an_off_that_the_store_refuses_holds_all_the_same() {
+    let mac = Mac::new(Makers::who_say(|| Reply::head("503 Service Unavailable")));
+    let engine = mac.engine();
+    mac.app_turns("usage", true);
+    mac.app_carried();
+    // Sent and not taken, so that it waits.
+    wait_for("a day waiting", || {
+        !mac.makers.days().is_empty() && mac.waiting().contains(&"usage".to_owned())
+    });
+
+    // Whoever holds it, as the engine does while it writes.
+    let writer = fs::File::options()
+        .create(true)
+        .append(true)
+        .open(mac.home.data().join("writer.lock"))
+        .unwrap();
+    writer.lock().unwrap();
+    let days = mac.makers.days().len();
+    let answer = mac.answer("PUT", "/v1/settings/telemetry.usage", "false");
+    assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+    assert_eq!(
+        mac.kept("switches.json"),
+        r#"{"crashes":true,"usage":false}"#
+    );
+    assert!(
+        !mac.waiting().contains(&"usage".to_owned()),
+        "{:?}",
+        mac.waiting()
+    );
+    mac.is_silent();
+    assert_eq!(mac.makers.days().len(), days);
+    drop(writer);
+    drop(engine);
+
+    let _engine = mac.engine();
+    wait_for("the no in the store", || {
+        mac.typed("config get telemetry.usage").1 == "false\n"
+    });
+    let usage = mac.ask("GET", "/v1/settings/telemetry.usage", "");
+    assert_eq!(usage["value"], json!(false), "{usage}");
+    assert_eq!(
+        mac.kept("switches.json"),
+        r#"{"crashes":true,"usage":false}"#
+    );
+}
+
+/// Every install of an app before this one has the copy beside the store, both on, and somebody
+/// may have dotfiles that say yes. Until the app has carried its own, both are off all the same,
+/// and nothing is sent: the app may know of a "no". It does, of usage data, and that holds, in
+/// the file too.
+#[test]
+fn a_copy_and_a_file_that_say_yes_wait_for_the_app() {
+    let mac = Mac::new(Makers::new());
+    let reports = mac.home.data().join("reports");
+    fs::create_dir_all(&reports).unwrap();
+    fs::write(
+        reports.join("switches.json"),
+        r#"{"crashes":true,"usage":true}"#,
+    )
+    .unwrap();
+    fs::write(mac.settings_file(), "[telemetry]\nusage = true\n").unwrap();
+    let _engine = mac.engine();
+    // Once the engine has looked at the file, which it has when it says where it is.
+    wait_for("a look at the file", || {
+        mac.ask("GET", "/v1/settings", "")["file"]["path"].is_string()
+    });
+    for name in ["crashes", "usage"] {
+        let setting = mac.ask("GET", &format!("/v1/settings/telemetry.{name}"), "");
+        assert_eq!(setting["value"], json!(false), "{setting}");
+        let (_, said) = mac.typed(&format!("config get telemetry.{name}"));
+        assert_eq!(said, "false\n", "{name}");
+    }
+    mac.crash();
+    mac.is_silent();
+    assert_eq!(mac.makers.count(), 0);
+
+    // The app had a "no" to usage data.
+    mac.app_turns("usage", false);
+    mac.app_carried();
+    mac.crash();
+    wait_for("the crash", || !mac.makers.crashes().is_empty());
+    mac.is_silent();
+    assert!(mac.makers.days().is_empty());
+    assert_eq!(
+        mac.kept("switches.json"),
+        r#"{"crashes":true,"usage":false}"#
+    );
+    wait_for("the no in the file", || {
+        fs::read_to_string(mac.settings_file()).is_ok_and(|text| text.contains("usage = false"))
+    });
+    let text = fs::read_to_string(mac.settings_file()).unwrap();
+    assert!(!text.contains("usage = true"), "{text}");
 }
 
 /// They are settings, which the app follows: what is turned at a terminal is turned there.

@@ -595,7 +595,9 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
         beats_pace,
         kept: rule == "chosen-by-record",
     };
-    let rules = |missed: [Option<f64>; 8]| {
+    // And 0.9's curve fits, but for `diurnal-rate`, which had nothing to say: a rule with no
+    // answer is not given.
+    let rules = |missed: [Option<f64>; 14]| {
         vec![
             rule("stays", 41.0, None, missed[0], false),
             rule("average-pace", 70.0, Some((60.0, 85.0)), missed[1], false),
@@ -623,6 +625,12 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
                 missed[7],
                 true,
             ),
+            rule("linear-recent", 96.5, None, missed[8], true),
+            rule("recent-rate", 93.0, Some((84.0, 100.0)), missed[9], true),
+            rule("recency-weighted", 91.75, None, missed[10], true),
+            rule("saturating", 74.0, None, missed[11], true),
+            rule("damped-acceleration", 98.0, None, missed[12], true),
+            rule("kalman-trend", 89.5, None, missed[13], true),
         ]
     };
     let said = |withheld, rules| {
@@ -641,7 +649,10 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
             },
         })
     };
-    let missed = [30.2, 12.0, 9.5, 6.25, 4.12, 7.8, 4.4, 4.0].map(Some);
+    let missed = [
+        30.2, 12.0, 9.5, 6.25, 4.12, 7.8, 4.4, 4.0, 8.1, 7.6, 8.4, 9.9, 8.3, 9.0,
+    ]
+    .map(Some);
     set.set(
         "agent-a|week",
         Some("maker/acme"),
@@ -669,8 +680,14 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
         "past-recent-pace",
         "picked-by-likeness",
         "past-moments",
+        "recent-rate",
         "past-self-scaled",
+        "linear-recent",
+        "damped-acceleration",
+        "recency-weighted",
+        "kalman-trend",
         "last-eight",
+        "saturating",
         "average-pace",
         "stays",
     ];
@@ -708,7 +725,7 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
     );
     let answer = compared("/v1/limits/forecast/compare?account=acme&window=week");
     let rules_of = |answer: &Value| answer["rules"].as_array().unwrap().clone();
-    let last: Vec<Value> = rules_of(&answer)[6..].to_vec();
+    let last: Vec<Value> = rules_of(&answer)[12..].to_vec();
     assert_eq!(last[0]["rule"], "average-pace");
     assert_eq!(last[1]["rule"], "past-moments");
     assert!(last.iter().all(|it| it.get("typicalMissPercent").is_none()));
@@ -718,7 +735,7 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
     set.set("agent-a|week", Some("maker/acme"), withheld);
     let answer = compared("/v1/limits/forecast/compare?account=acme&window=week");
     assert_eq!(answer["why"], "noBetterThanPace");
-    assert_eq!(rules_of(&answer).len(), 8);
+    assert_eq!(rules_of(&answer).len(), 14);
     assert!(rules_of(&answer).iter().all(|it| it["shown"] == false));
 
     // Nothing worked out yet: why, and no rule.

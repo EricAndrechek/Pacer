@@ -406,11 +406,11 @@ daemon's tests (the app has no such route). Of it, in short:
 | `account`, `window`, `usedPercent`, `resetsAt`, `why` | As of this limit in `/v1/limits/forecast`. |
 | `chosen` | Which rule `chosen-by-record` took now, of `past-recent-pace`, `past-moments`, `last-eight`, `stays` and `average-pace`: the `rule` of `/v1/limits/forecast`. Absent, with `ownWindows`, `otherWindows` and every rule, where nothing is worked out: `why` is `building`, `notRead`, `early`, `noReset`, `firstWindow` or `failed`. |
 | `ownWindows`, `otherWindows` | How many windows of this limit were over, and of the same limit of the person's other accounts: what the rules go by. |
-| `rules[]` | Every rule there is, those with a record first, the least `typicalMissPercent` first; those with none after them. `chosen-by-record` is the one `/v1/limits/forecast` gives: what `picked-by-likeness` says where that did better than `past-recent-pace` at this share of a window, and `past-recent-pace` elsewhere. There can be new ones. |
+| `rules[]` | Every rule that has anything to say now, those with a record first, the least `typicalMissPercent` first; those with none after them. Pacer 0.9's curve fits are among them, by 0.9's names (`linear-recent`, `recent-rate`, `recency-weighted`, `saturating`, `diurnal-rate`, `damped-acceleration`, `kalman-trend`), where they have readings enough to go by. `chosen-by-record` is the one `/v1/limits/forecast` gives: what `picked-by-likeness` says where that did better than `past-recent-pace` at this share of a window, and `past-recent-pace` elsewhere. There can be new ones. |
 | `rules[].rule` | As `rule` of `/v1/limits/forecast`. |
 | `rules[].atResetPercent`, `lowPercent`, `highPercent` | What it says, rounded as `/v1/limits/forecast` rounds them, also where that withholds it; its range where it has one. |
-| `rules[].typicalMissPercent` | How far what it said was from where the window ended, in points of the limit, on average: over the moments of this limit's own windows that are over, at the shares of a window within a quarter of a window of now's (twelve moments to a window), each counting half as much for every 24 windows of the limit that ended after it. Moments before the limit was given back early are not counted. To a tenth; absent until one of those moments is over. |
-| `rules[].beatsPace` | Over those same moments, it missed less than `average-pace` by a tenth of what that missed, with at least two windows' worth of them: what `/v1/limits/forecast` asks of `chosen-by-record` before it gives a point. Never `average-pace`. |
+| `rules[].typicalMissPercent` | How far what it said was from where the window ended, in points of the limit, on average: over the moments of this limit's own windows that are over, at the shares of a window within a quarter of a window of now's (twelve moments to a window), each counting half as much for every 24 windows of the limit that ended after it. Moments before the limit was given back early are not counted, nor those at which it had nothing to say. To a tenth; absent until one of those moments is over. |
+| `rules[].beatsPace` | Over those same moments, it missed less than `average-pace` did at them by a tenth of what that missed, with at least two windows' worth of them: what `/v1/limits/forecast` asks of `chosen-by-record` before it gives a point. Never `average-pace`. |
 | `rules[].shown` | It is what `/v1/limits/forecast` gives of this limit: `chosen-by-record`, and its numbers are those. `false` of every rule where that gives none, with its `why`. |
 
 ### `/v1/usage/compared?account=`
@@ -511,8 +511,10 @@ they say where things are on this computer, and change what Pacer does.
 `GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
 `DELETE` it to take back what was said. A change is one request and one setting. **200 means that
 it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
-anything else nothing was changed. While a long history is read for the first time, the daemon
-lets go of that for a change.
+anything else nothing was changed, but for one thing: a `PUT` of `false` to `telemetry.crashes` or
+`telemetry.usage` holds at once, also when the store cannot take it and the answer is 503. Nothing
+more is sent under it from then on, and its next start stores it ([reports.md](reports.md)). While
+a long history is read for the first time, the daemon lets go of that for a change.
 
 Each part of what a setting is about is one part of the path, with what is special in a URL
 written as `%2F`:
@@ -581,8 +583,9 @@ bytes gets 400, with a sentence that does not repeat it.
 
 For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
 switches of what Pacer tells its makers into the settings. Until it has, the program in the app
-sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off where nobody turned
-them. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
+sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off, here and at
+`/v1/settings`, also where somebody turned one on: a no that only the app knows may be the later
+word. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
 that it has: once each switch that was off in the app is stored, or there was none. Outside an
 app it is always so.
 

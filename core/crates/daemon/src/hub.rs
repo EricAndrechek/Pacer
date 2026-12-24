@@ -319,10 +319,17 @@ impl Hub {
         let _ = self.reports.set(reports);
     }
 
-    /// A switch was changed in the store.
-    pub(crate) fn reports_changed(&self) {
+    /// A switch is to be turned off, before that is stored.
+    pub(crate) fn reports_turning_off(&self, name: &SettingName) {
         if let Some(reports) = self.reports.get() {
-            reports.changed();
+            reports.turning_off(name);
+        }
+    }
+
+    /// A switch was changed in the store.
+    pub(crate) fn reports_changed(&self, name: &SettingName) {
+        if let Some(reports) = self.reports.get() {
+            reports.changed(name);
         }
     }
 

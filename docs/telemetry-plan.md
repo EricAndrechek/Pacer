@@ -174,9 +174,20 @@ Mac's names and defaults, and a release without addresses sends nothing. `pacer 
 prints the real messages. Nothing else of this document is about Linux.
 
 In the Mac app the two toggles are the engine's settings, and the program sends nothing until the
-app has said once what they are. Its messages are told from the app's by `$lib` (`pacer-core`, not `pacer-macos`)
+app has said once what they are: until then both are off, also one that was turned on at a terminal
+or in the settings file. Its messages are told from the app's by `$lib` (`pacer-core`, not `pacer-macos`)
 and the release (`pacer-core@…`), from a Linux machine's by `distribution` (`macos`), and have a
 random id of their own: the same Mac is another one to each of the two.
+
+**When a toggle is on.** They are settings, `telemetry.crashes` and `telemetry.usage`, kept in the
+settings file too ([`core/docs/settings.md`](../core/docs/settings.md#telemetrycrashes-and-telemetryusage)).
+One that nobody turned is on. One is turned on only by somebody who turns it: the app's toggle,
+`pacer telemetry … on`, a `PUT` of `true`, or a `true` typed into a settings file that Pacer saw say
+otherwise. Where nobody can say which came first, the no wins: a `true` in a file that Pacer has no
+record of (another computer's dotfiles) is not taken in, a line missing from the file changes
+nothing, and a no in `switches.json` that is later than the store's yes (an older Pacer's, or one
+the store could not take) is stored at the next start. An "off" stops what is sent, and deletes
+what waits under it, before it is answered, also when the store cannot take it then.
 
 **Every message** says of the computer: version, distribution and its version (`debian` `13`; a
 name that is not among the common ones is `other`), processor (`x86_64`, `arm64`), C library

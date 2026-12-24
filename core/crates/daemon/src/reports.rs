@@ -18,10 +18,15 @@ pub const METHODS: &str = "GET, PUT";
 
 /// Given by whoever runs the daemon, where there is code that sends.
 pub trait Reports: Send + Sync {
+    /// A switch is to be turned off, before that is stored. Nothing more may be sent under it,
+    /// and what waits under it must be gone, when this returns, also when the store does not
+    /// take the change then: an "off" holds at once, whatever becomes of it.
+    fn turning_off(&self, name: &SettingName);
+
     /// A switch was changed in the store. What is off now must send nothing from here on, and
     /// what waits under it must be gone, when this returns: whoever changed it hears that it is
     /// done only then.
-    fn changed(&self);
+    fn changed(&self, name: &SettingName);
 
     /// Whether the switches hold here yet. The program in the Mac app sends nothing until the
     /// app has carried its own; everywhere else they hold from the start.
@@ -39,13 +44,13 @@ pub(crate) fn is_switch(name: &SettingName) -> bool {
     )
 }
 
-/// What holds while the switches do not hold yet is that nothing is sent: a switch that nobody
-/// turned is off until then, and not on as it is afterwards.
+/// What holds while the switches do not hold yet is that nothing is sent: both are off until
+/// then, also one that somebody turned on, as a no that only the app knows may be later.
 pub fn switch_as_done(setting: &mut pacer_api::Setting, is_carried: bool) {
     let is_switch = [SettingName::TelemetryCrashes, SettingName::TelemetryUsage]
         .iter()
         .any(|it| it.word() == setting.name);
-    if is_switch && !is_carried && setting.said_at.is_none() {
+    if is_switch && !is_carried {
         setting.value = Some(Value::Bool(false));
     }
 }

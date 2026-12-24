@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
+/// What the review of the file's rules found: how it is kept when it is replaced, stale, half
+/// written or another store's, and the switches of reports.
+mod kept;
+
 const HERE: &str = "Acme laptop";
 
 /// A home of its own, with a store whose settings of this computer are those of `w1`, as on
@@ -59,7 +63,9 @@ impl Place {
 
     fn keeping(&self) -> Keeping {
         let store = Arc::clone(&self.store) as Arc<dyn Store>;
-        Keeping::new(self.here(), store).called(HERE)
+        Keeping::new(self.here(), store)
+            .called(HERE)
+            .meanwhile(|| {})
     }
 
     /// One look, and how many times it stored something.
@@ -230,13 +236,15 @@ fn every_setting_on_the_page_is_written_and_read_back_as_it_was() {
     assert_eq!(shown.problems, vec![]);
     assert_eq!(shown.trouble, None);
     assert_eq!(place.text(), ALL);
-    // Into a store that has none of them yet, as on a new computer with somebody's dotfiles.
+    // Into a store that has none of them yet, as on a new computer with somebody's dotfiles:
+    // all but a yes to telling Pacer's makers, which only an edit of a file that Pacer saw
+    // says. It holds as nothing said does, which is on, and stays in the file.
     let new = Place::new();
     new.write(ALL);
     let (shown, times) = new.look(&mut new.keeping());
     assert_eq!((shown.problems, times), (vec![], 1));
     let mut all = place.said();
-    all.retain(|key, _| !key.starts_with("alerts.muted_until"));
+    all.retain(|key, _| !key.starts_with("alerts.muted_until") && key != "telemetry.crashes");
     assert_eq!(new.said(), all);
     assert_eq!(new.text(), ALL);
     // Each value letter for letter as it was stored.
@@ -389,8 +397,10 @@ port = 0
     assert!(!place.text().contains("#000000"), "{}", place.text());
 }
 
+/// A line that is missing changes nothing: what the store has is written there again. Only
+/// `pacer config unset`, the app or the API take a setting back.
 #[test]
-fn a_line_that_is_taken_out_takes_the_setting_back() {
+fn a_line_that_is_taken_out_is_written_again() {
     let place = Place::new();
     let mut keeping = place.keeping();
     place.set(reset(), Some(json!({ "on": false })));
@@ -401,17 +411,20 @@ fn a_line_that_is_taken_out_takes_the_setting_back() {
     assert_ne!(without, text);
     place.write(&without);
     let (_, times) = place.look(&mut keeping);
-    assert_eq!(times, 1);
-    assert!(!place.said().contains_key("alert.reset"));
-    assert!(place.said().contains_key("alerts.on"));
-    // And another Pacer that never saw the line takes back nothing.
-    place.set(reset(), Some(json!({ "on": true })));
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["alert.reset"], json!({ "on": false }));
+    assert!(place.text().contains("[alert.reset]\non = false\n"));
+    // Also by another Pacer, which never saw the line.
     let _ = fs::remove_file(place.here().data.join(LAST));
     place.write(&without);
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(times, 0);
-    assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
-    assert!(place.text().contains("[alert.reset]\non = true\n"));
+    assert_eq!(place.said()["alert.reset"], json!({ "on": false }));
+    assert!(place.text().contains("[alert.reset]\non = false\n"));
+    // Taken back elsewhere, as by `pacer config unset`, it is taken out.
+    place.set(reset(), None);
+    place.look(&mut keeping);
+    assert!(!place.text().contains("[alert.reset]"), "{}", place.text());
 }
 
 #[test]
@@ -629,7 +642,17 @@ on = false
     place.set(SettingName::AlertsOn, Some(json!(true)));
     let mut keeping = place.keeping();
     let (shown, times) = place.look(&mut keeping);
-    assert_eq!((shown.problems, times), (vec![], 0));
+    assert_eq!(times, 0);
+    // Which is said, as somebody looking for this computer's settings finds another's there.
+    assert_eq!(shown.problems.len(), 1, "{:?}", shown.problems);
+    assert_eq!(shown.problems[0].line, 1);
+    assert!(
+        shown.problems[0]
+            .problem
+            .contains("under [computer.\"Acme laptop (w1)\"]"),
+        "{:?}",
+        shown.problems
+    );
     assert_eq!(place.said()["alerts.on"], json!(true));
     let text = place.text();
     assert!(text.starts_with(theirs), "{text}");
@@ -693,16 +716,21 @@ fn a_file_without_this_computers_table_takes_none_of_its_settings_back() {
         text.contains("[computer.\"Acme laptop\".online]\nprices = false\n"),
         "{text}"
     );
-    // One line of it taken out takes that one back.
+    // Nor one line of it that is taken out.
     place.write(&text.replace("[computer.\"Acme laptop\".online]\nprices = false\n", ""));
     let (_, times) = place.look(&mut keeping);
-    assert_eq!(times, 1);
-    assert!(!place.said().contains_key("online.prices"));
-    assert_eq!(place.said()["alerts.on"], json!(false));
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["online.prices"], json!(false));
+    assert!(
+        place
+            .text()
+            .contains("[computer.\"Acme laptop\".online]\nprices = false\n")
+    );
 }
 
 /// A link made or pointed elsewhere, as Stow or a new dotfiles repository does: another file,
-/// which takes nothing back that it lacks. A "no" that is not in it stays a "no".
+/// of which Pacer has no record, so it only fills what the store has no word of. A "no" that is
+/// not in it stays a "no".
 #[test]
 fn a_file_that_a_link_leads_to_now_takes_nothing_back() {
     let place = Place::new();
@@ -725,23 +753,29 @@ fn a_file_that_a_link_leads_to_now_takes_nothing_back() {
     assert_eq!(said["alert.day_cost"], json!({ "on": true, "usd": 50.0 }));
     let written = fs::read_to_string(&one).unwrap();
     assert!(written.contains("usage = false") && written.contains("[alert.reset]"));
-    // Pointed at another, by a Pacer that starts then too.
+    // Pointed at another, by a Pacer that starts then too: what the store said holds, as nobody
+    // can say which is the later.
     let other = dotfiles.join("other.toml");
     fs::write(&other, "[alert.reset]\non = true\n").unwrap();
     fs::remove_file(place.file()).unwrap();
     symlink(&other, place.file()).unwrap();
     let (_, times) = place.look(&mut place.keeping());
-    assert_eq!(times, 1);
+    assert_eq!(times, 0);
     let said = place.said();
-    assert_eq!(said["alert.reset"], json!({ "on": true }));
+    assert_eq!(said["alert.reset"], json!({ "on": false }));
     assert_eq!(said["telemetry.usage"], json!(false));
     assert!(said.contains_key("alert.day_cost"));
-    // That one Pacer has seen now: a line taken out of it takes the setting back.
     let text = fs::read_to_string(&other).unwrap();
-    fs::write(&other, text.replace("[alert.reset]\non = true\n", "")).unwrap();
+    assert!(text.contains("[alert.reset]\non = false\n"), "{text}");
+    // That one Pacer has seen now: what is changed in it is taken in.
+    fs::write(
+        &other,
+        text.replace("[alert.reset]\non = false\n", "[alert.reset]\non = true\n"),
+    )
+    .unwrap();
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(times, 1);
-    assert!(!place.said().contains_key("alert.reset"));
+    assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
 }
 
 /// One that was in its own place and is moved to the wrong one is not taken back, nor written
@@ -837,33 +871,6 @@ fn the_switches_beside_the_store_follow_the_store() {
     assert_eq!(copy(), r#"{"crashes":false,"usage":true}"#);
 }
 
-// The copy beside the store is kept only where there is code that sends.
-#[cfg(feature = "online")]
-#[test]
-fn a_no_that_an_earlier_pacer_kept_beside_the_store_is_carried_into_it() {
-    let place = Place::new();
-    let folder = place.here().data.join("reports");
-    fs::create_dir_all(&folder).unwrap();
-    fs::write(
-        folder.join("switches.json"),
-        r#"{"crashes":true,"usage":false}"#,
-    )
-    .unwrap();
-    let (_, times) = place.look(&mut place.keeping());
-    assert_eq!(times, 1);
-    assert_eq!(place.said()["telemetry.usage"], json!(false));
-    // What nobody turned is not said, and does not go to the next computer as if it were.
-    assert!(!place.said().contains_key("telemetry.crashes"));
-    assert!(place.text().ends_with("[telemetry]\nusage = false\n"));
-    // Nor where nobody turned either.
-    let place = Place::new();
-    fs::create_dir_all(place.here().data.join("reports")).unwrap();
-    let switches = place.here().data.join("reports/switches.json");
-    fs::write(&switches, r#"{"crashes":true,"usage":true}"#).unwrap();
-    let (_, times) = place.look(&mut place.keeping());
-    assert_eq!(times, 0);
-}
-
 /// `pacer telemetry off` turns the copy and then one setting after the other: a look between the
 /// two does not turn the second back on.
 #[cfg(feature = "online")]
@@ -887,26 +894,6 @@ fn a_switch_that_did_not_change_in_the_store_is_not_turned_back_on() {
     place.set(SettingName::TelemetryUsage, Some(json!(true)));
     place.look(&mut keeping);
     assert_eq!(copy(), r#"{"crashes":false,"usage":true}"#);
-}
-
-/// What the daemon does after a switch was changed at its API, before it answers: only what is
-/// off in the store is turned off beside it.
-#[cfg(feature = "online")]
-#[test]
-fn what_is_off_in_the_store_is_off_beside_it_at_once() {
-    let place = Place::new();
-    let folder = place.here().data.join("reports");
-    let copy = || fs::read_to_string(folder.join("switches.json")).unwrap_or_default();
-    lower_switches(&place.here(), place.store.as_ref());
-    assert_eq!(copy(), "");
-    place.set(SettingName::TelemetryUsage, Some(json!(false)));
-    lower_switches(&place.here(), place.store.as_ref());
-    assert_eq!(copy(), r#"{"crashes":true,"usage":false}"#);
-    place.set(SettingName::TelemetryUsage, Some(json!(true)));
-    lower_switches(&place.here(), place.store.as_ref());
-    assert_eq!(copy(), r#"{"crashes":true,"usage":false}"#);
-    place.look(&mut place.keeping());
-    assert_eq!(copy(), r#"{"crashes":true,"usage":true}"#);
 }
 
 /// The page's example of the file is one that Pacer reads whole.

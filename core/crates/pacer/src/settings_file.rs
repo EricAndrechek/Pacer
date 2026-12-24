@@ -3,16 +3,23 @@
 //! change there taken in. [`form`] is what it looks like; here is how it and the store are
 //! kept saying the same.
 //!
-//! The rule that everything else follows: no state that the file can be in, short of
-//! somebody taking lines out of a file that can be read, takes back a setting. So a file that
-//! is not there, is empty, cannot be read or is being written changes nothing, and a line that
-//! cannot be used is left as it is.
+//! The rules that everything else follows:
+//!
+//! - **No state that the file can be in takes back a setting.** A line that is missing,
+//!   because somebody took it out, a tool put another file there, or it is not written yet, is
+//!   written again from the store. Only `pacer config unset`, the app and the API take one back.
+//!   A file that is not there, is empty, cannot be read or is being written changes nothing,
+//!   and a line that cannot be used is left as it is.
+//! - **Where nobody can say which is the later, the store's holds.** What a file says that
+//!   Pacer has no record of fills only what the store has no word of.
+//! - **And a no to telling Pacer's makers wins** wherever the order is unknown: a yes to it is
+//!   taken in only as an edit of a file that Pacer saw say otherwise.
 
 mod form;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::os::unix::fs::MetadataExt;
@@ -24,9 +31,9 @@ use pacer_api::{FileProblem, SettingsFile};
 use pacer_daemon::Set;
 use pacer_domain::settings::SettingName;
 use pacer_engine::{NEVER, settings_here};
-use pacer_platform_native::Locations;
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder, put};
-use pacer_ports::{Store, StoreResult, WriterRole};
+use pacer_platform_native::{Locations, SystemClock};
+use pacer_ports::{Clock, Store, StoreResult, WriterRole};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::DocumentMut;
@@ -34,9 +41,18 @@ use toml_edit::DocumentMut;
 use crate::open::{Pacer, locations, trial};
 use crate::reports::{self, Told};
 
-/// In Pacer's data folder: the file as Pacer last read or wrote it. What is different in it
-/// now somebody else changed.
+/// In Pacer's data folder: each file as Pacer last read or wrote it, by where it is. What is
+/// different in one now somebody else changed. Read again at each look, as every program that
+/// changes a setting keeps the file where no daemon of its version does.
 const LAST: &str = "settings-file.json";
+
+/// Files that are remembered, the last first: one for each place that a daemon or a shell with
+/// other variables named.
+const KEPT_FILES: usize = 16;
+
+/// What is being written in parts, as by an editor or a tool that writes it bit by bit, is not
+/// taken in until it has stayed the same this long.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// Held while one program compares the two, and turns the switches of reports.
 const LOCK: &str = "settings-file.lock";
@@ -54,25 +70,30 @@ const NOT_TEXT: &str = "It is not text in UTF-8, so nothing in it is taken in.";
 pub struct Keeping {
     here: Locations,
     store: Arc<dyn Store>,
-    /// As it was when it was read last.
-    last: Option<Last>,
-    /// Whether that was read from the disk yet.
-    has_read_last: bool,
     /// What was said of the file the last time, for a look that finds nothing new.
     shown: Option<SettingsFile>,
     told: Told,
     /// Of this computer, where a test says it.
     named: Option<String>,
+    settle: Duration,
+    /// Done between the two reads of a file that is to be taken in, where a test says it.
+    #[cfg(test)]
+    meanwhile: Option<Box<dyn FnMut() + Send>>,
+}
+
+/// Of every file that Pacer has a record of.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Records {
+    files: Vec<Last>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Last {
-    /// As the file is named, which may be a link.
-    path: PathBuf,
-    /// Where that led, and the disk it is on: a link that leads elsewhere now, or a disk that
-    /// is another one, has another file, and nothing that it lacks says anything.
-    #[serde(default)]
-    real: Option<PathBuf>,
+    /// Where the file is, after every link, which is what a record is of: a link that leads
+    /// elsewhere now has another file, and nothing that it lacks or has says anything of this
+    /// one.
+    real: PathBuf,
+    /// The disk it is on, which can be another one at the same place.
     #[serde(default)]
     device: Option<u64>,
     /// The name of this computer's table in it.
@@ -85,17 +106,33 @@ impl Keeping {
         Self {
             here,
             store,
-            last: None,
-            has_read_last: false,
             shown: None,
             told: Told::default(),
             named: None,
+            settle: SETTLE,
+            #[cfg(test)]
+            meanwhile: None,
         }
+    }
+
+    /// With what else in this process turns the copy of the switches of reports: the
+    /// daemon's API.
+    pub fn sharing(mut self, told: Told) -> Self {
+        self.told = told;
+        self
     }
 
     #[cfg(test)]
     fn called(mut self, name: &str) -> Self {
         self.named = Some(name.to_owned());
+        self
+    }
+
+    /// Without waiting for a file to stay as it is, but doing `meanwhile` between the two reads.
+    #[cfg(test)]
+    fn meanwhile(mut self, meanwhile: impl FnMut() + Send + 'static) -> Self {
+        self.settle = Duration::ZERO;
+        self.meanwhile = Some(Box::new(meanwhile));
         self
     }
 
@@ -111,9 +148,9 @@ impl Keeping {
         let lock = lock(&self.here.data);
         // Before, for what an earlier Pacer said that is to be written, and after, for what
         // was changed in the file.
-        reports::follow_store(&self.here, self.store.as_ref(), &mut self.told, &mut *set);
+        reports::follow_store(&self.here, self.store.as_ref(), &self.told, &mut *set);
         let shown = self.follow(said, &mut *set);
-        reports::follow_store(&self.here, self.store.as_ref(), &mut self.told, set);
+        reports::follow_store(&self.here, self.store.as_ref(), &self.told, set);
         drop(lock);
         self.shown = Some(shown.clone());
         shown
@@ -128,6 +165,11 @@ impl Keeping {
         named.unwrap_or_else(|| self.store.id().to_string())
     }
 
+    /// What makes a table of the file this computer's ([`form::ID`]).
+    fn id(&self) -> String {
+        table_id(self.store.as_ref())
+    }
+
     fn shown(&self) -> SettingsFile {
         SettingsFile {
             path: self.here.settings.display().to_string(),
@@ -135,32 +177,51 @@ impl Keeping {
         }
     }
 
-    fn last(&mut self) -> Option<Last> {
-        if !self.has_read_last {
-            let text = fs::read(self.here.data.join(LAST)).ok();
-            self.last = text.and_then(|text| serde_json::from_slice(&text).ok());
-            self.has_read_last = true;
-        }
-        self.last
-            .clone()
-            .filter(|last| last.path == self.here.settings)
+    /// As they are on the disk now. One that cannot be read is none: then the file only fills
+    /// what the store has no word of.
+    fn records(&self) -> Records {
+        let text = fs::read(self.here.data.join(LAST)).ok();
+        let records = text.and_then(|text| serde_json::from_slice(&text).ok());
+        records.unwrap_or_default()
     }
 
-    fn remember(&mut self, last: Last) {
-        if self.last.as_ref() == Some(&last) {
+    /// The record of the file at `place`, which is on `disk`.
+    fn last(&self, place: &OwnPlace, disk: Option<u64>) -> Option<Last> {
+        let mut all = self.records().files.into_iter();
+        all.find(|last| last.real == place.path && (place.text.is_none() || last.device == disk))
+    }
+
+    fn remember(&self, last: Last) {
+        let mut records = self.records();
+        if records.files.first() == Some(&last) {
             return;
         }
-        if let Ok(text) = serde_json::to_vec(&last) {
+        records.files.retain(|it| it.real != last.real);
+        records.files.insert(0, last);
+        records.files.truncate(KEPT_FILES);
+        if let Ok(text) = serde_json::to_vec(&records) {
             // Not written, the next look takes in again what it took in now, which changes
             // nothing that was not changed since.
             let _ = put(&self.here.data.join(LAST), &text, 0o600);
         }
-        self.last = Some(last);
+    }
+
+    /// Whether the file is still as it was read, a moment later. Each look that takes in
+    /// something waits for that, as a tool that is writing it may have stopped half way, and
+    /// what is not there yet would seem to be taken out.
+    fn is_settled(&mut self, place: &OwnPlace) -> bool {
+        SystemClock.sleep(self.settle);
+        #[cfg(test)]
+        if let Some(meanwhile) = self.meanwhile.as_mut() {
+            meanwhile();
+        }
+        let again = OwnPlace::of(&self.here.settings);
+        again.is_ok_and(|again| again.path == place.path && again.text == place.text)
     }
 
     fn follow(&mut self, said: bool, set: Set<'_>) -> SettingsFile {
         let mut shown = self.shown();
-        let (computer, id) = (self.computer(), self.store.id().to_string());
+        let (computer, id) = (self.computer(), self.id());
         let place = match OwnPlace::of(&self.here.settings) {
             Ok(place) => place,
             Err(why) => {
@@ -176,14 +237,27 @@ impl Keeping {
                 return shown;
             }
         };
-        // Only of the same file can a line that is gone have been taken out. One that a link
-        // leads to now, or one on another disk, is another file, as one from another computer
-        // with somebody's dotfiles: what is in it is taken in, and nothing is taken back.
+        // Only of the same file is it known what was changed in it since. One that a link leads
+        // to now, or one on another disk, is another file, as one from another computer with
+        // somebody's dotfiles: it has no record.
         let disk = device(&place.path);
-        let last = self.last().filter(|last| {
-            last.real.as_ref() == Some(&place.path) && (place.text.is_none() || last.device == disk)
-        });
-        let mine = form::mine(text.as_deref().unwrap_or_default(), &id, &computer);
+        let last = self.last(&place, disk);
+        let stored = match stored(self.store.as_ref()) {
+            Ok(stored) => stored,
+            Err(error) => {
+                shown.trouble = Some(format!("The store could not be read: {error}."));
+                return shown;
+            }
+        };
+        // A store that has nothing of this computer yet, as one that was made anew, may take
+        // the table of this computer's name as its own, whoever's store it was.
+        let may_adopt = !stored.has_own;
+        let mine = form::mine(
+            text.as_deref().unwrap_or_default(),
+            &id,
+            &computer,
+            may_adopt,
+        );
         let is_as_last = last
             .as_ref()
             .is_some_and(|last| Some(&last.text) == text.as_ref() && last.computer == mine.called);
@@ -206,25 +280,23 @@ impl Keeping {
                 }
             },
         };
-        let stored = match stored(self.store.as_ref()) {
-            Ok(stored) => stored,
-            Err(error) => {
-                shown.trouble = Some(format!("The store could not be read: {error}."));
-                return shown;
-            }
-        };
         let is_changed = last.as_ref().is_none_or(|last| last.text != text);
         if is_changed && found.says_anything {
             let before = last.as_ref().map(|last| before(last, &id, &mine));
-            let changes = changes(&found, before.as_ref(), &stored, &read_as);
-            if !changes.is_empty()
-                && let Err(error) = set(changes)
-            {
-                shown.problems = found.problems;
-                shown.trouble = Some(format!(
-                    "What was changed in it could not be stored: {error}. It is tried again."
-                ));
-                return shown;
+            let changes = changes(&found, before.as_ref(), &stored);
+            if !changes.is_empty() {
+                // What is written meanwhile is read at the next look.
+                if !self.is_settled(&place) {
+                    shown.problems = found.problems;
+                    return shown;
+                }
+                if let Err(error) = set(changes) {
+                    shown.problems = found.problems;
+                    shown.trouble = Some(format!(
+                        "What was changed in it could not be stored: {error}. It is tried again."
+                    ));
+                    return shown;
+                }
             }
         }
         let stored = match self::stored(self.store.as_ref()) {
@@ -250,7 +322,7 @@ impl Keeping {
             form::rename(&mut document, &mine.name, &mine.called);
         }
         write(&mut document, &found, &stored, &read_as, &mine.called);
-        form::claim(&mut document, &mine.called, &id);
+        form::claim(&mut document, &mine.called, &id, mine.adopts);
         let new = match &start {
             Some(_) if document.is_empty() && !is_new => text.clone(),
             Some(_) if document.is_empty() => form::HEADER.to_owned(),
@@ -270,13 +342,15 @@ impl Keeping {
                 }
             },
         };
+        shown
+            .problems
+            .extend(form::taken(&kept, &id, &computer, &mine.called));
         // Where it is now that it is there: a folder that was made for it, or one that the name
         // only leads to, is named as the next look names it.
         let real = fs::canonicalize(&place.path).unwrap_or(place.path);
         self.remember(Last {
-            path: self.here.settings.clone(),
             device: device(&real),
-            real: Some(real),
+            real,
             computer: mine.called,
             text: kept,
         });
@@ -360,21 +434,56 @@ fn lock(data: &Path) -> Option<File> {
     Some(file)
 }
 
-/// What the store says of those that are in the file, by name.
-fn stored(store: &dyn Store) -> StoreResult<BTreeMap<String, form::Said>> {
-    let all = settings_here(store)?.into_iter();
-    let said = all.filter_map(|(name, change)| {
-        let value = change.value?;
-        form::is_in_file(&name).then(|| (name.key(), form::Said { name, value }))
-    });
-    Ok(said.collect())
+/// What the store says of those that are in the file.
+struct Stored {
+    /// What holds that somebody said, by name.
+    values: BTreeMap<String, form::Said>,
+    /// Every name of which there is a word, also one that took it back.
+    words: BTreeSet<String>,
+    /// Whether there is a word of one of this computer alone.
+    has_own: bool,
+}
+
+fn stored(store: &dyn Store) -> StoreResult<Stored> {
+    let mut stored = Stored {
+        values: BTreeMap::new(),
+        words: BTreeSet::new(),
+        has_own: false,
+    };
+    for (name, change) in settings_here(store)? {
+        if !form::is_in_file(&name) {
+            continue;
+        }
+        stored.has_own |= name.is_of_this_computer();
+        stored.words.insert(name.key());
+        if let Some(value) = change.value {
+            stored.values.insert(name.key(), form::Said { name, value });
+        }
+    }
+    Ok(stored)
+}
+
+/// What makes a table of the file a computer's: the id of its store, and which file that
+/// store is in. A store that was copied keeps its id, and the copy is another computer's
+/// (`core/docs/record-format.md`, `machine`), so the file tells them apart as the store's
+/// records do.
+fn table_id(store: &dyn Store) -> String {
+    let file = store.file();
+    let made = file
+        .as_ref()
+        .and_then(|file| file.made)
+        .map(|made| made.0.to_string());
+    let inode = file
+        .and_then(|file| file.inode)
+        .map(|inode| inode.to_string());
+    let parts = [Some(store.id().to_string()), made, inode];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(".")
 }
 
 /// What the file said the last time. Of a table that is not this computer's now, or was not
-/// then, what was in it says nothing about what is in this one's; and where this computer has
-/// no table now, as in a file from another computer, nothing of it alone is taken back.
+/// then, what was in it says nothing about what is in this one's.
 fn before(last: &Last, id: &str, now: &form::Mine) -> BTreeMap<String, form::Said> {
-    let was = form::mine(&last.text, id, &last.computer);
+    let was = form::mine(&last.text, id, &last.computer, false);
     let Ok(found) = form::read(&last.text, &was.name) else {
         return BTreeMap::new();
     };
@@ -391,44 +500,55 @@ fn device(path: &Path) -> Option<u64> {
     fs::metadata(path).ok().map(|found| found.dev())
 }
 
-/// What to store of what is in the file. Only what is different from the last time counts,
-/// and only a line taken out of a file that can be read takes a setting back. Without a last
-/// time nothing is taken back.
+/// What to store of what is in the file: what is in it that the store says otherwise, and
+///
+/// - **with a record** of the file (`before`), only what is different from the last time,
+///   which somebody changed or added since;
+/// - **without one,** only what the store has no word of, as nobody can say which is the
+///   later: the store's holds. But a no to telling Pacer's makers wins, also over a yes in the
+///   store.
+///
+/// A yes to that is taken in only with a record, where the file said otherwise. And nothing
+/// that is not there takes anything back: a line that is gone is written again.
 fn changes(
     found: &form::Found,
     before: Option<&BTreeMap<String, form::Said>>,
-    stored: &BTreeMap<String, form::Said>,
-    read_as: &str,
+    stored: &Stored,
 ) -> Vec<(SettingName, Option<Value>)> {
     let mut changes = vec![];
     for (key, said) in &found.values {
-        let was = before.and_then(|before| before.get(key));
-        let is_new = was.is_none_or(|was| !form::same(&was.value, &said.value));
         let is_other = stored
+            .values
             .get(key)
             .is_none_or(|now| !form::same(&now.value, &said.value));
-        if is_new && is_other {
+        let is_switch = matches!(
+            said.name,
+            SettingName::TelemetryCrashes | SettingName::TelemetryUsage
+        );
+        let is_new = match before {
+            Some(before) => before
+                .get(key)
+                .is_none_or(|was| !form::same(&was.value, &said.value)),
+            None if is_switch => said.value != Value::Bool(true),
+            None => !stored.words.contains(key),
+        };
+        if is_other && is_new {
             changes.push((said.name.clone(), Some(said.value.clone())));
-        }
-    }
-    for (key, was) in before.into_iter().flatten() {
-        let place = form::place(&was.name, read_as);
-        let is_blocked = place.is_none_or(|place| found.is_blocked(&place));
-        if !found.values.contains_key(key) && !is_blocked && stored.contains_key(key) {
-            changes.push((was.name.clone(), None));
         }
     }
     changes
 }
 
-/// Writes what the store says where the file says something else, as little as can be.
+/// Writes what the store says where the file says something else, as little as can be. What
+/// the store has no word of at all, as a yes that was not taken in, is left as it is.
 fn write(
     document: &mut DocumentMut,
     found: &form::Found,
-    stored: &BTreeMap<String, form::Said>,
+    stored: &Stored,
     read_as: &str,
     computer: &str,
 ) {
+    let (words, stored) = (&stored.words, &stored.values);
     let mut names: Vec<_> = stored.values().chain(found.values.values()).collect();
     // Those of every computer first, as a new file has them.
     names.sort_by_key(|said| (said.name.is_of_this_computer(), said.name.key()));
@@ -447,8 +567,8 @@ fn write(
         match (stored.get(&key), found.values.get(&key)) {
             (Some(now), Some(there)) if form::same(&now.value, &there.value) => {}
             (Some(now), _) => form::put(document, &path, &now.value),
-            (None, Some(_)) => form::take(document, &path),
-            (None, None) => {}
+            (None, Some(_)) if words.contains(&key) => form::take(document, &path),
+            (None, _) => {}
         }
     }
 }
@@ -515,8 +635,8 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
         shown.trouble = Some(NOT_TEXT.to_owned());
         return shown;
     };
-    let id = keeping.store.id().to_string();
-    let mine = form::mine(text, &id, &keeping.computer());
+    let id = keeping.id();
+    let mine = form::mine(text, &id, &keeping.computer(), false);
     match form::read(text, &mine.name) {
         Ok(found) => shown.problems = found.problems,
         Err(problem) => shown.problems = vec![problem],
@@ -527,13 +647,21 @@ fn looked_at(pacer: &Pacer) -> SettingsFile {
     shown
 }
 
-/// For the daemon, after a switch of reports was changed at its API: what is off in the store
-/// is off in the copy beside it before that is answered, whatever the thread that keeps the
-/// file is doing. Under the lock, or a look that read the store before the change could turn
-/// the copy back on after.
-pub fn lower_switches(here: &Locations, store: &dyn Store) {
+/// For the daemon, before a switch of reports is turned off at its API: it is off in the copy
+/// beside the store when this returns, whatever becomes of the change and whatever the thread
+/// that keeps the file is doing. Under the lock, or a look that read the copy before could
+/// write it back on after.
+pub fn turning_off(here: &Locations, name: &SettingName) {
     let lock = lock(&here.data);
-    reports::lower_to_store(here, store);
+    reports::lower(here, name);
+    drop(lock);
+}
+
+/// For the daemon, after a switch of reports was changed at its API: the copy of that one is
+/// what the store says before that is answered, off or on.
+pub fn switch_changed(here: &Locations, store: &dyn Store, told: &Told, name: &SettingName) {
+    let lock = lock(&here.data);
+    reports::follow_switch(here, store, told, name);
     drop(lock);
 }
 
@@ -542,12 +670,7 @@ pub fn lower_switches(here: &Locations, store: &dyn Store) {
 pub fn follow_switches(pacer: &Pacer, here: &Locations) {
     let lock = lock(&here.data);
     let mut nothing = |_: Vec<(SettingName, Option<Value>)>| Ok(());
-    reports::follow_store(
-        here,
-        pacer.store.as_ref(),
-        &mut Told::default(),
-        &mut nothing,
-    );
+    reports::follow_store(here, pacer.store.as_ref(), &Told::default(), &mut nothing);
     drop(lock);
 }
 

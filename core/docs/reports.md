@@ -23,9 +23,19 @@ person's, so they are in [the settings file](settings.md#the-file) too: a no in 
 holds on the next computer from its first start. `pacer telemetry off` and the app's switches
 change them, and so does a line of the file. What is said there is also kept in `switches.json`
 beside the store (below), as it must be readable when the store is not, and before anything else in
-the daemon is: the daemon and every command that changes a setting keep the two the same. A Pacer
-that has a copy from before the switches were settings takes it into the store at its first start,
-so an earlier no stays.
+the daemon is: the daemon and every command that changes a setting keep the two the same.
+
+**Where nobody can say which came first, a no wins**
+([settings.md](settings.md#telemetrycrashes-and-telemetryusage)). A switch is turned on only by
+somebody who does that: the app's switch, `pacer telemetry … on`, a `PUT` of `true`, or a `true`
+typed into a settings file that Pacer saw say otherwise. A `true` in a file that Pacer has no
+record of is not taken in; a `false` is, over a yes in the store too. And at the first look of a
+daemon or a command, a no in the copy that the store has not heard is stored: where the store has
+no word of that switch, as with a copy from before the switches were settings, or where the copy
+was written after the store's yes, as by an older Pacer after a downgrade or when the store could
+not take an "off". Later in the same daemon it hears every change of the store, so a no in the copy
+against a yes that did not change is left off until the store says something new of that switch,
+and stored at the next start.
 
 **A variable is true for one process, and the switches for all.** Only the service sends, and
 nobody's shell decides what that has. So `pacer setup` turns both switches off when it sees one of
@@ -57,13 +67,16 @@ the app's first start of a build that keeps them in the settings has written eac
 turned there into the settings, or found that there was none, and then said so
 (`PUT /v1/reports/carried`, at the socket alone; a file `carried` in `reports/` keeps that). Only
 what somebody turned in the older app is carried: where it has no word, nothing is. A crash from
-before that moment is not told later either. Meanwhile `pacer telemetry`, `pacer config` and `/v1/settings`
-say both are off, as that is what is done.
+before that moment is not told later either. Meanwhile both are off, also one that somebody turned
+on, as a no that only the app knows may be the later word, and `pacer telemetry`, `pacer config`
+and `/v1/settings` say so.
 
 **An "off" holds at once.** The daemon turns the copy beside the store off, and drops what waits
 under it, before it answers the one who turned it, whichever door that was, also while it is busy
-with the settings file. The app keeps its own copy off from the click on, and sends nothing that
-the engine says is on until the engine has heard its "off".
+with the settings file, and also when the store cannot take the change then, as when somebody else
+holds it for longer than the daemon waits: it answers 503 then, the copy stays off, and its next
+start stores the no (above). The app keeps its own copy off from the click on, and sends nothing
+that the engine says is on until the engine has heard its "off".
 
 At a terminal `pacer telemetry` says what is so, and `pacer telemetry off` turns them off in the app
 too. `pacer setup` turns them off where it sees `DO_NOT_TRACK`, as on Linux.

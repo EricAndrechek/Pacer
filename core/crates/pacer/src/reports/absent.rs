@@ -67,18 +67,26 @@ pub fn carry(_here: &Locations) -> io::Result<()> {
 
 /// The settings say what they say, and nothing reads them here. Not a unit struct, so that it is
 /// made as the other one is (`Told::default()`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Told(());
 
 pub fn follow_store(
     _here: &Locations,
     _store: &dyn pacer_ports::Store,
-    _told: &mut Told,
+    _told: &Told,
     _set: pacer_daemon::Set<'_>,
 ) {
 }
 
-pub fn lower_to_store(_here: &Locations, _store: &dyn pacer_ports::Store) {}
+pub fn lower(_here: &Locations, _name: &pacer_domain::settings::SettingName) {}
+
+pub fn follow_switch(
+    _here: &Locations,
+    _store: &dyn pacer_ports::Store,
+    _told: &Told,
+    _name: &pacer_domain::settings::SettingName,
+) {
+}
 
 /// What another build has left is not known here.
 pub fn forget(_here: &Locations) -> io::Result<bool> {

@@ -236,12 +236,16 @@ bar and its two privacy switches too (`menubar`, `telemetry.crashes`,
 stay in the app. **And they can be kept in a person's dotfiles:** the engine
 writes every setting that was said to `~/.config/pacer/settings.toml` (XDG, on
 macOS too) after each change, and takes in what is changed there, as a change
-said then. The store stays the truth: no state of the file short of somebody
-taking lines out of it changes a setting, and a line that cannot be used is
-said by its line and left alone. The settings of one computer go under a table
-of its name, so one file serves every computer. This is not sync: the file
-carries what a person chose, never history. `core/docs/settings.md`, "The
-file", has the rules.
+said then. The store stays the truth: a line missing from the file never
+changes a setting (Pacer writes it back; `pacer config unset`, the app and the
+API take one back), what a file that Pacer has no record of says fills only
+what the store has no word of, and a line that cannot be used is said by its
+line and left alone. Where nobody can say which came first, a no to telling
+Pacer's makers wins: a switch turns on only by somebody who turns it. The
+settings of one computer go under a table of its name, made that computer's by
+the id of its store's file, so one file serves every computer and a copied
+store has a table of its own. This is not sync: the file carries what a person
+chose, never history. `core/docs/settings.md`, "The file", has the rules.
 
 ### One record format, and sync later
 

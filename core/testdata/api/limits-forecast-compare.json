@@ -44,11 +44,48 @@
       "typicalMissPercent" : 6.3
     },
     {
+      "atResetPercent" : 93,
+      "beatsPace" : true,
+      "highPercent" : 100,
+      "lowPercent" : 84,
+      "rule" : "recent-rate",
+      "shown" : false,
+      "typicalMissPercent" : 7.6
+    },
+    {
       "atResetPercent" : 90,
       "beatsPace" : true,
       "rule" : "past-self-scaled",
       "shown" : false,
       "typicalMissPercent" : 7.8
+    },
+    {
+      "atResetPercent" : 96.5,
+      "beatsPace" : true,
+      "rule" : "linear-recent",
+      "shown" : false,
+      "typicalMissPercent" : 8.1
+    },
+    {
+      "atResetPercent" : 98,
+      "beatsPace" : true,
+      "rule" : "damped-acceleration",
+      "shown" : false,
+      "typicalMissPercent" : 8.3
+    },
+    {
+      "atResetPercent" : 91.8,
+      "beatsPace" : true,
+      "rule" : "recency-weighted",
+      "shown" : false,
+      "typicalMissPercent" : 8.4
+    },
+    {
+      "atResetPercent" : 89.5,
+      "beatsPace" : true,
+      "rule" : "kalman-trend",
+      "shown" : false,
+      "typicalMissPercent" : 9
     },
     {
       "atResetPercent" : 80,
@@ -58,6 +95,13 @@
       "rule" : "last-eight",
       "shown" : false,
       "typicalMissPercent" : 9.5
+    },
+    {
+      "atResetPercent" : 74,
+      "beatsPace" : true,
+      "rule" : "saturating",
+      "shown" : false,
+      "typicalMissPercent" : 9.9
     },
     {
       "atResetPercent" : 70,
