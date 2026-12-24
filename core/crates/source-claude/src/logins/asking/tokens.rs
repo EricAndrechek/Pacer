@@ -54,6 +54,9 @@ pub struct TokenRow {
     /// When it is asked with next. `None` when not again: it is for requests only, ended, or
     /// not accepted.
     pub next: Option<UtcMs>,
+    /// When an account switcher last got an answer with it: Pacer yields to it, so this can be
+    /// later than `last`.
+    pub switcher_answered: Option<UtcMs>,
 }
 
 /// A token that somebody added, which the server answered for.
@@ -444,6 +447,7 @@ impl Asking {
                 may_ask: false,
                 last: token.and_then(|token| token.last),
                 next: None,
+                switcher_answered: None,
             }
         };
         let held = self
@@ -510,6 +514,7 @@ impl Asking {
                     may_ask: it.login.may_ask,
                     last: token.and_then(|token| token.last),
                     next: next.get(it.id).copied(),
+                    switcher_answered: it.lane.other.and_then(|other| other.answered),
                 }
             })
             .collect();

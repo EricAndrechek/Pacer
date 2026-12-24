@@ -725,6 +725,7 @@ socket.
 | `endsAt` | When it ends, where that is known. |
 | `lastAnswer` | What came of the last question with it: `answered`, `refused`, `too-often`, `signed-out`, `no-network` or `not-understood`. With `lastAskedAt`. Absent before the first. |
 | `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only; and while it is not asked with now: limits are off, its place may not be read, or it is `unknown`. In the past where it is due. |
+| `switcherAnsweredAt` | When an account switcher (claude-swap) last got an answer with this same token, where it says so. Pacer leaves a token to it while it is being answered, so this can be later than `lastAskedAt`. Absent where there is none. |
 
 `POST /v1/tokens` with `{"token": "sk-ant-oat01-…"}` asks the server once with it, at once, and keeps
 it if that answered for an account. It takes up to about half a minute.
