@@ -313,10 +313,10 @@ impl Engine<'_> {
         news: &mut News,
     ) -> StoreResult<bool> {
         while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
+            progress(Progress::CountingAnew);
             if stopping.load(Ordering::Relaxed) {
                 return Ok(false);
             }
-            progress(Progress::CountingAnew);
         }
         if self.store.revision()? != news.from {
             // All of it may be about other money and other projects now.
@@ -385,6 +385,10 @@ impl Engine<'_> {
                         }
                     });
                     progress(Progress::Reading { requests, files });
+                    // Whoever hears how far it is may stop it there.
+                    if work.is_stopping() {
+                        return Err(Stop);
+                    }
                     let mut put = |(batch, reach): (Batch, Reach)| {
                         let put = self.put(ledger, batch, reach, &mut fresh.news);
                         put.map_err(|error| {

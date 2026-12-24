@@ -674,7 +674,10 @@ fn what_a_daemon_takes_in_waits_in_the_log() {
     let store = SqliteStore::open(folder.path()).unwrap();
     let log = folder.path().join("store.sqlite-wal");
     // A page of 4 kB and what SQLite writes before it, after a header of 32 bytes.
-    let pages = || log.metadata().map_or(0, |log| log.len().saturating_sub(32) / 4120);
+    let pages = || {
+        log.metadata()
+            .map_or(0, |log| log.len().saturating_sub(32) / 4120)
+    };
     let mut ledger = store.writer(WriterRole::Daemon).unwrap();
     let mut n = 0;
     let mut take_in = |ledger: &mut Box<dyn Ledger + '_>| {

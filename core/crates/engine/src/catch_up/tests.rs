@@ -343,7 +343,10 @@ fn history(machine: &Machine, batches: usize, size: usize) -> Vec<Batch> {
 fn stopped_at(machine: &Machine) -> Option<String> {
     let ledger = machine.store.writer(WriterRole::Command).unwrap();
     let found = ledger.checkpoints(&SourceId::new("ends"), None).unwrap();
-    found.first().and_then(|it| it.state.clone()).map(|it| String::from_utf8(it).unwrap())
+    found
+        .first()
+        .and_then(|it| it.state.clone())
+        .map(|it| String::from_utf8(it).unwrap())
 }
 
 /// Each commit of a long history writes every page it changes, and requests are filed by their
@@ -352,7 +355,10 @@ fn stopped_at(machine: &Machine) -> Option<String> {
 fn a_long_history_is_stored_in_few_commits() {
     let mut machine = Machine::new();
     let wait = TOGETHER / PART_OF_MUCH;
-    let source = Ends(history(&machine, wait + 3, PART_OF_MUCH), Ok(Pass::default()));
+    let source = Ends(
+        history(&machine, wait + 3, PART_OF_MUCH),
+        Ok(Pass::default()),
+    );
     machine.agents[0].sources = vec![Arc::new(source)];
     let mut stored = Vec::new();
     let fresh = machine.engine().catch_up(&machine.work(), &mut |progress| {
@@ -368,7 +374,10 @@ fn a_long_history_is_stored_in_few_commits() {
     assert!(stored[wait] > first);
     assert_eq!(requests(&machine), ((wait + 3) * PART_OF_MUCH) as u64);
     // Of two places where one file stopped, the later one counts, as it did one commit later.
-    assert_eq!(stopped_at(&machine).as_deref(), Some(&*(wait + 2).to_string()));
+    assert_eq!(
+        stopped_at(&machine).as_deref(),
+        Some(&*(wait + 2).to_string())
+    );
     assert_eq!(fresh.news.oldest, Some(UtcMs(NOON)));
 }
 
@@ -402,7 +411,10 @@ fn what_is_new_and_what_is_the_only_copy_never_wait() {
 fn what_was_read_when_it_stops_is_stored() {
     let mut machine = Machine::new();
     let wait = TOGETHER / PART_OF_MUCH;
-    let source = Ends(history(&machine, wait + 3, PART_OF_MUCH), Ok(Pass::default()));
+    let source = Ends(
+        history(&machine, wait + 3, PART_OF_MUCH),
+        Ok(Pass::default()),
+    );
     machine.agents[0].sources = vec![Arc::new(source)];
     let stopping = AtomicBool::new(false);
     let work = Work {
@@ -417,14 +429,17 @@ fn what_was_read_when_it_stops_is_stored() {
         }
     });
     assert_eq!(fresh.state, State::Stopped);
-    // Not the one that came after it was told to stop.
-    assert_eq!(requests(&machine), ((wait + 2) * PART_OF_MUCH) as u64);
-    assert_eq!(stopped_at(&machine).as_deref(), Some(&*(wait + 1).to_string()));
+    // Not the one it was stopped at.
+    assert_eq!(requests(&machine), ((wait + 1) * PART_OF_MUCH) as u64);
+    assert_eq!(stopped_at(&machine).as_deref(), Some(&*wait.to_string()));
 
     let fresh = machine.catch_up();
     assert_eq!(fresh.state, State::CaughtUp);
     assert_eq!(requests(&machine), ((wait + 3) * PART_OF_MUCH) as u64);
-    assert_eq!(stopped_at(&machine).as_deref(), Some(&*(wait + 2).to_string()));
+    assert_eq!(
+        stopped_at(&machine).as_deref(),
+        Some(&*(wait + 2).to_string())
+    );
 }
 
 /// A source that fails may have read much before: that is stored, as it would be batch by
