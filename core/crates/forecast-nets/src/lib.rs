@@ -5,10 +5,12 @@
 //! (`fm-timestral-5m-meter` in 0.9's arena). Its code is a translation of 0.9's Swift
 //! (`PacerCore/Sources/PacerCore/Forecast/Arena/Kit/FM/`), itself a translation of Mistral AI's
 //! Python, step for step, so that its numbers are 0.9's: within 1e-3 of PyTorch's on the
-//! fixtures of `core/testdata/forecast/0.9/nets/`.
+//! fixtures of `testdata/` beside this crate's `src/`.
 //!
-//! - [`safetensors`] reads the weights where they lie, from `&[u8]`. Mapping a file is
-//!   `pacer-platform-native`'s; this crate never opens one.
+//! - [`safetensors`] reads the weights where they lie, from `&[u8]`; [`safetensors::AlignedBytes`]
+//!   is the heap copy they are read into, aligned so that no second copy is made. This crate
+//!   never opens a file, and nothing maps one: a mapping that is cut short or written in place
+//!   ends the process or changes what a `&[u8]` promised would not change.
 //! - [`tensor`] has the few operations a network is made of: a product of matrices, norms,
 //!   softmax, activations.
 //! - [`timestral`] is the network, its scaler and the forecaster around it.
@@ -45,7 +47,8 @@ pub enum Error {
     Dtype,
     /// The config is not one this port runs.
     Config,
-    /// The series is empty or ragged, or nothing is asked for.
+    /// The series is empty or ragged, or nothing is asked for, or it asks for what is not
+    /// ported (several variates, a reset beyond a window, a window with no reading).
     Input,
     /// The network said NaN: what it was given is degenerate.
     Unstable,

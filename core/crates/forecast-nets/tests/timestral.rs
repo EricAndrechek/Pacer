@@ -1,4 +1,4 @@
-//! Timestral 5M against PyTorch, on 0.9's fixtures (`testdata/forecast/0.9/nets/`): the
+//! Timestral 5M against PyTorch, on 0.9's fixtures (`testdata/` beside this crate): the
 //! network's own quantiles on each case's context within 1e-3 of `max(1, |x|)`, the meter's
 //! quantiles from PyTorch's within 1e-6, and the meter end to end within 0.02 points, as 0.9's
 //! Swift was held to.
@@ -6,7 +6,8 @@
 //! The weights are not in the repository. Tests that need them look in `PACER_TIMESTRAL_5M`
 //! (a folder with `config.json` and `model.safetensors`), then in the Hugging Face cache at the
 //! pinned revision, and say on the terminal that they were skipped when the weights are in
-//! neither.
+//! neither. **When `PACER_TIMESTRAL_5M` is set they must be there and be the pinned files:** CI
+//! sets it, and a failed download then fails the tests and does not skip them.
 
 #![allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)] // in what the tests share
 
@@ -17,6 +18,7 @@ use std::sync::OnceLock;
 use pacer_domain::UtcMs;
 use pacer_forecast_nets::meter::{self, Reading};
 use pacer_forecast_nets::pins::{File, TIMESTRAL_5M};
+use pacer_forecast_nets::safetensors::AlignedBytes;
 use pacer_forecast_nets::timestral::Timestral;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -91,28 +93,47 @@ impl Case {
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../testdata/forecast/0.9/nets/timestral-5m.json"
-        );
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/timestral-5m.json");
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
     })
 }
 
 /// The pinned config and weights, when they are on this machine.
-fn files() -> Option<&'static (Vec<u8>, Vec<u8>)> {
-    static FILES: OnceLock<Option<(Vec<u8>, Vec<u8>)>> = OnceLock::new();
+fn files() -> Option<&'static (Vec<u8>, AlignedBytes)> {
+    static FILES: OnceLock<Option<(Vec<u8>, AlignedBytes)>> = OnceLock::new();
     FILES
         .get_or_init(|| {
-            let folder = folder()?;
+            // Told where they are, they must be: a failed download is a failed test.
+            let required = std::env::var_os("PACER_TIMESTRAL_5M").is_some();
+            let Some(folder) = folder() else {
+                assert!(!required, "PACER_TIMESTRAL_5M is set and names no folder");
+                return None;
+            };
             let read = |file: &File| {
-                let bytes = std::fs::read(folder.join(file.name)).ok()?;
+                let bytes = std::fs::read(folder.join(file.name)).ok();
+                let Some(bytes) = bytes else {
+                    assert!(
+                        !required,
+                        "PACER_TIMESTRAL_5M is set but {} is not in {}",
+                        file.name,
+                        folder.display()
+                    );
+                    return None;
+                };
                 let sum = Sha256::digest(&bytes);
                 let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
                 assert_eq!(hex, file.sha256, "{} is not the pinned file", file.name);
+                assert_eq!(
+                    bytes.len() as u64,
+                    file.bytes,
+                    "{} is not its size",
+                    file.name
+                );
                 Some(bytes)
             };
-            Some((read(&TIMESTRAL_5M.config)?, read(&TIMESTRAL_5M.model)?))
+            let config = read(&TIMESTRAL_5M.config)?;
+            let model = read(&TIMESTRAL_5M.model)?;
+            Some((config, AlignedBytes::copy_of(&model)))
         })
         .as_ref()
 }
@@ -144,7 +165,7 @@ fn network(test: &str) -> Option<Timestral<'static>> {
         );
         return None;
     };
-    Some(Timestral::load(config, model).unwrap())
+    Some(Timestral::load(config, model.as_bytes()).unwrap())
 }
 
 #[test]
@@ -236,6 +257,18 @@ fn the_pinned_weights_load() {
     assert_eq!(net.config().d_model, 192);
     assert_eq!(net.config().block_schedule.len(), 8);
     assert_eq!(net.config().quantiles(), 21);
+}
+
+/// Several variates are not held to PyTorch's numbers by any fixture, so they are refused.
+#[test]
+fn several_variates_are_not_offered() {
+    let Some(net) = network("several_variates_are_not_offered") else {
+        return;
+    };
+    let context = vec![1.0f32; 64];
+    assert!(net.forecast(&context, 1, 2, 4).is_err());
+    assert!(net.forecast(&context, 2, 1, 4).is_ok());
+    assert!(net.forecast(&context, 1, 0, 4).is_err());
 }
 
 /// The network's quantiles of each context, against PyTorch's: 1e-3 of `max(1, |x|)`.

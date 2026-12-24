@@ -2,9 +2,10 @@
 //! of that length (`{name: {dtype, shape, data_offsets: [begin, end]}}`, and `__metadata__`),
 //! then the tensors' bytes, little-endian, at those offsets after the header.
 //!
-//! A float32 tensor is read where it lies, so the weights of a mapped file stay pages of that
-//! file, which the system can drop and read again, and not a copy in memory. Float16 and
-//! bfloat16 tensors, and a float32 one that is not aligned, are widened into a copy.
+//! A float32 tensor is read where it lies: borrowed from the bytes, with no second copy of the
+//! weights. For that the bytes must start aligned to four, which [`AlignedBytes`] makes sure of
+//! (a file read into a `Vec<u8>` may not be). Float16 and bfloat16 tensors, and a float32 one
+//! that is not aligned, are widened into a copy.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -42,6 +43,40 @@ impl Dtype {
     }
 }
 
+/// A copy of some bytes in memory that starts aligned to four, so that float32 tensors of a file
+/// read into it are borrowed from it and not copied again. The weights are read into the heap
+/// whole, never mapped: a mapped file that is cut short or written in place while it is in use
+/// ends the process or changes bytes a `&[u8]` promised would not change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlignedBytes {
+    words: Vec<u32>,
+    len: usize,
+}
+
+impl AlignedBytes {
+    /// `bytes`, copied into a buffer of 32-bit words.
+    #[must_use]
+    pub fn copy_of(bytes: &[u8]) -> Self {
+        let mut words = vec![0u32; bytes.len().div_ceil(4)];
+        bytemuck::cast_slice_mut::<u32, u8>(&mut words)[..bytes.len()].copy_from_slice(bytes);
+        Self {
+            words,
+            len: bytes.len(),
+        }
+    }
+
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        &bytemuck::cast_slice::<u32, u8>(&self.words)[..self.len]
+    }
+}
+
+impl AsRef<[u8]> for AlignedBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.as_bytes()
+    }
+}
+
 /// One tensor of the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -54,9 +89,14 @@ pub struct Entry {
 
 impl Entry {
     /// How many numbers it holds.
-    #[must_use]
-    pub fn count(&self) -> usize {
-        self.shape.iter().product()
+    ///
+    /// # Errors
+    /// [`Error::Header`] when the shape's product does not fit a `usize`.
+    pub fn count(&self) -> Result<usize, Error> {
+        self.shape
+            .iter()
+            .try_fold(1usize, |count, side| count.checked_mul(*side))
+            .ok_or(Error::Header)
     }
 }
 
@@ -100,9 +140,13 @@ impl<'a> SafeTensors<'a> {
     }
 
     /// How many numbers all its tensors hold.
-    #[must_use]
-    pub fn parameters(&self) -> usize {
-        self.entries.values().map(Entry::count).sum()
+    ///
+    /// # Errors
+    /// [`Error::Header`] when a count or their sum does not fit a `usize`.
+    pub fn parameters(&self) -> Result<usize, Error> {
+        self.entries.values().try_fold(0usize, |sum, entry| {
+            sum.checked_add(entry.count()?).ok_or(Error::Header)
+        })
     }
 
     /// The tensor `name` as float32, which must be of `shape`.
@@ -239,7 +283,7 @@ mod tests {
             &le(&[1.0, -2.0, 3.5, 0.25, 1e-7, -0.0, 42.0]),
         );
         let file = SafeTensors::parse(&bytes).unwrap();
-        assert_eq!(file.parameters(), 7);
+        assert_eq!(file.parameters(), Ok(7));
         let w = file.floats("w", &[2, 3]).unwrap();
         assert_eq!(&*w, &[1.0, -2.0, 3.5, 0.25, 1e-7, -0.0]);
         assert!(matches!(w, Cow::Borrowed(_)));
@@ -260,6 +304,56 @@ mod tests {
         assert_eq!(&*w, &[1.5, -3.0]);
         assert!(matches!(w, Cow::Owned(_)));
         assert_eq!(file.floats("x", &[1]), Err(Error::Dtype));
+    }
+
+    #[test]
+    fn a_shifted_buffer_is_copied_aligned_and_read_in_place() {
+        let bytes = file(
+            r#"{"w":{"dtype":"F32","shape":[3],"data_offsets":[0,12]}}"#,
+            &le(&[1.0, 2.0, 3.0]),
+        );
+        // The same bytes one byte into a buffer: the data cannot be aligned there.
+        let mut shifted = vec![0u8];
+        shifted.extend(&bytes);
+        let at_odd = SafeTensors::parse(&shifted[1..]).unwrap();
+        let w = at_odd.floats("w", &[3]).unwrap();
+        assert_eq!(&*w, &[1.0, 2.0, 3.0]);
+        // Whether the data of this one is aligned depends on the allocator: either way it reads.
+        // After a copy into aligned words it is borrowed, at any offset the header leaves.
+        let copy = AlignedBytes::copy_of(&shifted[1..]);
+        assert_eq!(copy.as_bytes(), bytes.as_slice());
+        assert_eq!(copy.as_bytes().as_ptr().align_offset(4), 0);
+        let again = SafeTensors::parse(copy.as_bytes()).unwrap();
+        let w = again.floats("w", &[3]).unwrap();
+        assert_eq!(&*w, &[1.0, 2.0, 3.0]);
+        assert!(matches!(w, Cow::Borrowed(_)));
+        assert!(AlignedBytes::copy_of(&[]).as_bytes().is_empty());
+        assert_eq!(AlignedBytes::copy_of(&[1, 2, 3]).as_bytes(), &[1, 2, 3]);
+    }
+
+    #[test]
+    fn counts_that_do_not_fit_are_an_error_and_not_a_wrap() {
+        let big = Entry {
+            dtype: Dtype::Other,
+            shape: vec![usize::MAX, 2],
+            begin: 0,
+            end: 0,
+        };
+        assert_eq!(big.count(), Err(Error::Header));
+        let mut entries = BTreeMap::new();
+        for name in ["a", "b"] {
+            entries.insert(
+                name.to_string(),
+                Entry {
+                    dtype: Dtype::Other,
+                    shape: vec![usize::MAX],
+                    begin: 0,
+                    end: 0,
+                },
+            );
+        }
+        let file = SafeTensors { data: &[], entries };
+        assert_eq!(file.parameters(), Err(Error::Header));
     }
 
     #[test]

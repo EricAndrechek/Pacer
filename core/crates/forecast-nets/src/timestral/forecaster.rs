@@ -51,6 +51,11 @@ impl Timestral<'_> {
         variates: usize,
         steps: usize,
     ) -> Result<Quantiles, Error> {
+        // Several variates (which the network attends across) are not held to PyTorch's numbers
+        // by any fixture yet, so they are not offered.
+        if variates != 1 {
+            return Err(Error::Input);
+        }
         let rows = series * variates;
         if steps == 0 || rows == 0 || context.is_empty() || !context.len().is_multiple_of(rows) {
             return Err(Error::Input);

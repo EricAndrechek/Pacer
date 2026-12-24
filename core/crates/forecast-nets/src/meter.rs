@@ -14,6 +14,15 @@
 //!
 //! Without a reading in the last [`Shape::stale_ms`] there is nothing to continue, and the
 //! forecast is the meter now, flat.
+//!
+//! **Where this differs from 0.9, on purpose.** 0.9 cut a limit's history at `now` rounded down
+//! to five minutes (`ArenaCut`) and read the projection at the real `now`. Here one `now` does
+//! both: a caller that wants 0.9's cut passes it as `now` and shifts its times by the rest. No
+//! second input: the readings of those last minutes are the freshest the network gets, the
+//! context's last step is `now` itself either way, and the numbers they change are inside the
+//! network's own spread. History is cut at [`HISTORY_DEPTH_MS`] before `now`, as 0.9's was
+//! (`ArenaHistoryBuilder.depthDays`). A forecast is asked of one window only: a reset farther
+//! ahead than the window is long (plus a little slack) is an input error, not a long answer.
 
 use pacer_domain::UtcMs;
 use pacer_domain::early::is_of_days;
@@ -22,6 +31,18 @@ use crate::Error;
 use crate::timestral::Timestral;
 
 const MINUTE_MS: i64 = 60_000;
+
+/// 0.9's `ArenaHistoryBuilder.depthDays`: 120 days of readings, the deepest any port reads.
+pub const HISTORY_DEPTH_MS: i64 = 120 * 24 * 60 * MINUTE_MS;
+
+/// Whether `end` is no farther after `now` than a window of `length_ms` lasts, with 5% over.
+/// Overflow is not within it.
+fn within_a_window(length_ms: i64, now: UtcMs, end: UtcMs) -> bool {
+    let Some(ahead) = end.0.checked_sub(now.0) else {
+        return false;
+    };
+    length_ms > 0 && ahead <= length_ms.saturating_add(length_ms / 20)
+}
 
 /// One reading of a limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -83,18 +104,28 @@ impl Series {
     /// long.
     #[must_use]
     pub fn of(readings: &[Reading], length_ms: i64, now: UtcMs) -> Self {
+        let since = now.0.saturating_sub(HISTORY_DEPTH_MS);
+        // A percent that is not a number (NaN, or infinite) says nothing: left out, as one not
+        // said is. Older than the history's depth is left out too.
         let mut rows: Vec<Reading> = readings
             .iter()
-            .filter(|r| r.known <= now && r.at <= now)
+            .filter(|r| {
+                r.known <= now
+                    && r.at <= now
+                    && r.at.0 >= since
+                    && r.percent.is_some_and(f64::is_finite)
+            })
             .copied()
             .collect();
-        // In the order they happened, then were known; the given order on a tie.
-        if rows
-            .windows(2)
-            .any(|pair| (pair[0].at, pair[0].known) > (pair[1].at, pair[1].known))
-        {
-            rows.sort_by_key(|r| (r.at, r.known));
-        }
+        // In the order they happened, then were known, then by percent (0.9's store order was
+        // `(t_event, util)`); the given order on a full tie (the sort is stable).
+        rows.sort_by(|a, b| {
+            a.at.cmp(&b.at).then(a.known.cmp(&b.known)).then_with(|| {
+                a.percent
+                    .unwrap_or(0.0)
+                    .total_cmp(&b.percent.unwrap_or(0.0))
+            })
+        });
         let half = length_ms as f64 / 2.0;
         let mut series = Self {
             times: Vec::with_capacity(rows.len()),
@@ -109,7 +140,7 @@ impl Series {
         let mut previous: Option<usize> = None;
         let mut running = 0.0;
         for row in rows {
-            let Some(percent) = row.percent.filter(|p| !p.is_nan()) else {
+            let Some(percent) = row.percent else {
                 continue;
             };
             let active = row.active && row.resets.is_some();
@@ -205,7 +236,7 @@ pub fn regular_grid(now: UtcMs, step_ms: i64, steps: usize) -> Vec<UtcMs> {
 /// one every step, and the reset. `None` when the reset is not ahead.
 #[must_use]
 pub fn reset_grid(length_ms: i64, now: UtcMs, resets: UtcMs) -> Option<Vec<UtcMs>> {
-    if resets <= now {
+    if resets <= now || !within_a_window(length_ms, now, resets) {
         return None;
     }
     let second = 1_000;
@@ -217,11 +248,14 @@ pub fn reset_grid(length_ms: i64, now: UtcMs, resets: UtcMs) -> Option<Vec<UtcMs
             5 * MINUTE_MS,
         )
     };
-    let mut grid: Vec<UtcMs> = head.iter().map(|lead| UtcMs(now.0 + lead)).collect();
-    let mut at = now.0 + step;
+    let mut grid: Vec<UtcMs> = head
+        .iter()
+        .map(|lead| now.0.checked_add(*lead).map(UtcMs))
+        .collect::<Option<_>>()?;
+    let mut at = now.0.checked_add(step)?;
     while at < resets.0 {
         grid.push(UtcMs(at));
-        at += step;
+        at = at.checked_add(step)?;
     }
     grid.retain(|at| *at < resets);
     grid.push(resets);
@@ -299,16 +333,20 @@ pub fn interp(x: f64, xs: &[f64], ys: &[f64]) -> f64 {
 /// How far ahead to forecast: `max(1, ceil((last - now) / step))` steps.
 #[must_use]
 pub fn horizon_steps(now: UtcMs, last: UtcMs, step_ms: i64) -> usize {
-    usize::try_from((last.0 - now.0 + step_ms - 1) / step_ms)
-        .unwrap_or(0)
-        .max(1)
+    let step = step_ms.max(1);
+    let ahead = last.0.saturating_sub(now.0).saturating_add(step - 1);
+    usize::try_from(ahead / step).unwrap_or(0).max(1)
 }
 
 /// What a forecast of a limit starts from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
-    /// The meter now: the latest reading of the window, else the latest active reading, else 0.
+    /// The meter now: the latest reading of the window that resets at the given reset; with no
+    /// reset given, the latest active reading; else 0.
     pub used: f64,
+    /// Whether `used` is a reading of the window asked about: a reset was given and a reading of
+    /// that window exists (0.9's `cycleAt`). Without one, a forecast is not made.
+    pub in_cycle: bool,
     /// What the network reads: burn on `shape`'s grid to now, `None` in a gap.
     pub context: Vec<Option<f64>>,
     pub shape: Shape,
@@ -320,16 +358,40 @@ pub struct Start {
 pub fn start(readings: &[Reading], length_ms: i64, now: UtcMs, resets: Option<UtcMs>) -> Start {
     let shape = Shape::of_window(length_ms);
     let series = Series::of(readings, length_ms, now);
-    let used = resets
-        .and_then(|r| series.used_now(r))
-        .or_else(|| series.last_active())
+    // With a reset given, only a reading of that window is the meter now: the level of the one
+    // before it must never carry into a new window (0.9's `cycleAt` stops that earlier).
+    let of_window = resets.map(|r| series.used_now(r));
+    let in_cycle = of_window.is_some_and(|used| used.is_some());
+    let used = of_window
+        .unwrap_or_else(|| series.last_active())
         .unwrap_or(0.0);
     let times = regular_grid(now, shape.step_ms, shape.steps);
     Start {
         used,
+        in_cycle,
         context: resample_last(&series.times, &series.burn, &times, shape.stale_ms),
         shape,
     }
+}
+
+/// What a forecast asks before it runs the network: that something is asked, that it lies
+/// within one window of now, and that a reset, when given, is of a cycle with a reading.
+fn plan(
+    readings: &[Reading],
+    length_ms: i64,
+    now: UtcMs,
+    resets: Option<UtcMs>,
+    grid: &[UtcMs],
+) -> Result<(Start, UtcMs), Error> {
+    let end = grid.iter().copied().max().ok_or(Error::Input)?;
+    if !within_a_window(length_ms, now, end) {
+        return Err(Error::Input);
+    }
+    let start = start(readings, length_ms, now, resets);
+    if resets.is_some() && !start.in_cycle {
+        return Err(Error::Input);
+    }
+    Ok((start, end))
 }
 
 /// The forecast of one limit, as 0.9's meter model made it: its readings known at `now`, of a
@@ -342,11 +404,13 @@ pub fn forecast(
     resets: Option<UtcMs>,
     grid: &[UtcMs],
 ) -> Result<MeterForecast, Error> {
+    let (start, end) = plan(readings, length_ms, now, resets, grid)?;
     let Start {
         used,
         context,
         shape,
-    } = start(readings, length_ms, now, resets);
+        ..
+    } = start;
     let flat = |context: Vec<Option<f64>>| MeterForecast {
         used,
         levels: None,
@@ -356,7 +420,7 @@ pub fn forecast(
         horizon: 0,
         raw: None,
     };
-    let (Some(Some(last)), Some(end)) = (context.last().copied(), grid.last().copied()) else {
+    let Some(Some(last)) = context.last().copied() else {
         return Ok(flat(context));
     };
     if !last.is_finite() || used >= 100.0 {
@@ -393,6 +457,7 @@ pub fn at_reset(
     now: UtcMs,
     resets: UtcMs,
 ) -> Result<AtReset, Error> {
+    // A reset not ahead, or a window's length and more ahead, is no question this answers.
     let grid = reset_grid(length_ms, now, resets).ok_or(Error::Input)?;
     let forecast = forecast(net, readings, length_ms, now, Some(resets), &grid)?;
     let median = forecast.median();
@@ -883,6 +948,127 @@ mod tests {
         assert_eq!(
             interp_times(&[0.0, 2.0], &[1.0, 5.0], &v),
             [vec![1.0, 2.0], vec![2.0, 3.0]]
+        );
+    }
+
+    #[test]
+    fn a_reset_too_far_ahead_is_no_question() {
+        let week = 7 * 24 * HOUR;
+        let now = UtcMs(10 * week);
+        let readings = [reading(10 * week - HOUR, 30.0, 10 * week + WINDOW)];
+        let ask = |end: i64| {
+            plan(
+                &readings,
+                WINDOW,
+                now,
+                Some(UtcMs(10 * week + WINDOW)),
+                &[UtcMs(end)],
+            )
+            .map(|_| ())
+        };
+        // At the reset, and a little beyond (5%), it is a question; a year ahead is not.
+        assert_eq!(ask(now.0 + WINDOW), Ok(()));
+        assert_eq!(ask(now.0 + WINDOW + WINDOW / 20), Ok(()));
+        assert_eq!(ask(now.0 + WINDOW + WINDOW / 10), Err(Error::Input));
+        assert_eq!(ask(now.0 + 365 * 24 * HOUR), Err(Error::Input));
+        assert_eq!(ask(i64::MAX), Err(Error::Input));
+        assert_eq!(ask(i64::MIN), Err(Error::Input));
+        // Behind now is not a long one.
+        assert_eq!(ask(now.0 - HOUR), Ok(()));
+        assert_eq!(
+            reset_grid(WINDOW, now, UtcMs(now.0 + 365 * 24 * HOUR)),
+            None
+        );
+        assert_eq!(reset_grid(WINDOW, now, UtcMs(i64::MAX)), None);
+        // Near the end of time, and a clock that overflows with it.
+        assert_eq!(
+            reset_grid(WINDOW, UtcMs(i64::MAX - 1), UtcMs(i64::MAX)),
+            None
+        );
+        assert_eq!(reset_grid(WINDOW, UtcMs(i64::MIN), UtcMs(i64::MAX)), None);
+        assert_eq!(reset_grid(0, now, UtcMs(now.0 + 1)), None);
+        assert_eq!(reset_grid(-5, now, UtcMs(now.0 + 1)), None);
+        assert!(horizon_steps(UtcMs(i64::MIN), UtcMs(i64::MAX), 5) >= 1);
+        assert_eq!(horizon_steps(UtcMs(0), UtcMs(10), 0), 10);
+        // An empty grid asks nothing.
+        assert_eq!(
+            plan(&readings, WINDOW, now, Some(UtcMs(10 * week + WINDOW)), &[]).map(|_| ()),
+            Err(Error::Input)
+        );
+    }
+
+    #[test]
+    fn a_window_that_just_reset_with_no_reading_of_it_is_no_question() {
+        // 89% in the last window, which reset a minute ago; the new one has no reading yet.
+        let now = UtcMs(5 * HOUR + 60_000);
+        let old = [reading(5 * HOUR - 60_000, 89.0, 5 * HOUR)];
+        let new_reset = UtcMs(10 * HOUR);
+        let grid = reset_grid(WINDOW, now, new_reset).unwrap();
+        assert_eq!(
+            plan(&old, WINDOW, now, Some(new_reset), &grid).map(|_| ()),
+            Err(Error::Input)
+        );
+        // The old window's level is not carried into the new one.
+        let start = start(&old, WINDOW, now, Some(new_reset));
+        assert!(!start.in_cycle);
+        assert_eq!(start.used, 0.0);
+        // With a reading of the new window it is a question, from that reading.
+        let both = [old[0], reading(now.0 - 1_000, 3.0, 10 * HOUR)];
+        let (start, _) = plan(&both, WINDOW, now, Some(new_reset), &grid).unwrap();
+        assert!(start.in_cycle);
+        assert_eq!(start.used, 3.0);
+        // With no reset given, the latest active reading is the meter now, as before.
+        assert_eq!(super::start(&old, WINDOW, now, None).used, 89.0);
+    }
+
+    #[test]
+    fn what_is_not_a_number_is_not_a_reading() {
+        let mut readings = [
+            reading(0, 10.0, WINDOW),
+            reading(HOUR, 20.0, WINDOW),
+            reading(2 * HOUR, 30.0, WINDOW),
+            reading(3 * HOUR, 40.0, WINDOW),
+        ];
+        readings[1].percent = Some(f64::INFINITY);
+        readings[2].percent = Some(f64::NEG_INFINITY);
+        readings[3].percent = Some(f64::NAN);
+        let series = Series::of(&readings, WINDOW, UtcMs(4 * HOUR));
+        assert_eq!(series.times, [UtcMs(0)]);
+        assert_eq!(series.burn, [10.0]);
+    }
+
+    #[test]
+    fn readings_tied_in_time_are_put_in_order_of_percent() {
+        let readings = [
+            reading(HOUR, 30.0, WINDOW),
+            reading(HOUR, 20.0, WINDOW),
+            reading(HOUR, 25.0, WINDOW),
+        ];
+        let series = Series::of(&readings, WINDOW, UtcMs(2 * HOUR));
+        assert_eq!(series.percent, [20.0, 25.0, 30.0]);
+        // Any order given is the same series.
+        let mut turned = readings;
+        turned.reverse();
+        assert_eq!(Series::of(&turned, WINDOW, UtcMs(2 * HOUR)), series);
+    }
+
+    #[test]
+    fn history_is_cut_at_a_depth_before_now() {
+        let now = UtcMs(200 * 24 * HOUR);
+        let edge = now.0 - HISTORY_DEPTH_MS;
+        let readings = [
+            reading(edge - 1, 10.0, WINDOW),
+            reading(edge, 20.0, WINDOW),
+            reading(now.0 - HOUR, 30.0, WINDOW),
+        ];
+        let series = Series::of(&readings, WINDOW, now);
+        assert_eq!(series.times, [UtcMs(edge), UtcMs(now.0 - HOUR)]);
+        assert_eq!(HISTORY_DEPTH_MS, 120 * 24 * HOUR);
+        // Near the start of time it saturates and cuts nothing.
+        assert!(
+            Series::of(&readings, WINDOW, UtcMs(i64::MIN))
+                .times
+                .is_empty()
         );
     }
 

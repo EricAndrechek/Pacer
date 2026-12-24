@@ -137,7 +137,7 @@ impl<'w> Timestral<'w> {
             out_norm: file.floats("transformer.out_norm.scale", &[d])?,
             head: residual("head.projection", d, 4 * d, ps * config.quantiles(), false)?,
             inv_freq,
-            parameters: file.parameters(),
+            parameters: file.parameters()?,
             config,
         })
     }

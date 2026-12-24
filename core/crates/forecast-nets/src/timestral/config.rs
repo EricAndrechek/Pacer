@@ -40,6 +40,14 @@ pub struct Config {
     pub attend_missing_patches: bool,
     #[serde(default = "quantile_width_factor")]
     pub quantile_width_factor: f64,
+    /// Covariates are not ported: the network runs on its target series alone. The 5M config
+    /// says `true` (its weights have the layers), which is the same network when no covariate
+    /// is given, as none is here.
+    #[serde(default)]
+    pub covariate_enabled: bool,
+    /// Whether the context and the horizon attend apart. This port has only the split one.
+    #[serde(default = "yes")]
+    pub split_context_horizon_attn: bool,
 }
 
 /// A layer of the schedule: which attention it runs before its MLP, in order.
@@ -107,6 +115,12 @@ impl Config {
     fn check(&self) -> Result<(), Error> {
         let fine = self.patch_size > 0
             && self.d_model > 0
+            && self.mlp_hidden_dim > 0
+            && !self.block_schedule.is_empty()
+            && self.rope_theta > 0.0
+            && self.minimum_scale > 0.0
+            // The one attention this port has (config.py's default).
+            && self.split_context_horizon_attn
             && self.num_heads > 0
             && self.d_model.is_multiple_of(self.num_heads)
             && self.rope_dim() > 0
@@ -176,6 +190,18 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_schedule_is_refused() {
+        let start = FIVE_M.find(r#""block_schedule": ["#).unwrap();
+        let end = FIVE_M[start..].find(']').unwrap() + start + 1;
+        let changed = format!(
+            "{}\"block_schedule\": []{}",
+            &FIVE_M[..start],
+            &FIVE_M[end..]
+        );
+        assert_eq!(Config::parse(changed.as_bytes()), Err(Error::Config));
+    }
+
+    #[test]
     fn a_config_this_port_does_not_run_is_refused() {
         for (from, to) in [
             (r#""num_heads": 3"#, r#""num_heads": 5"#),
@@ -188,6 +214,15 @@ mod tests {
                 r#""time_attn_gate": "softmax_gate""#,
             ),
             (r#""time_variate", "time""#, r#""time_variate", "space""#),
+            (r#""mlp_hidden_dim": 512"#, r#""mlp_hidden_dim": 0"#),
+            (r#""d_model": 192"#, r#""d_model": 0"#),
+            (r#""block_size": 32"#, r#""block_size": 0"#),
+            (r#""patch_size": 32"#, r#""patch_size": 0"#),
+            (r#""context_length": 32768"#, r#""context_length": 16"#),
+            (
+                r#""split_context_horizon_attn": true"#,
+                r#""split_context_horizon_attn": false"#,
+            ),
             (r#"0.45, 0.5, 0.55"#, r#"0.45, 0.55"#),
             (r#"0.01, 0.05"#, r#"0.05, 0.01"#),
             (
