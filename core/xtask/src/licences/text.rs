@@ -58,7 +58,11 @@ pub fn licences_in(text: &str) -> BTreeSet<&'static str> {
     let has = |words: &str| text.contains(words);
     let mut found = BTreeSet::new();
     let granted = has("permission is hereby granted, free of charge");
-    if granted && has("copyright notice and this permission notice shall be included") {
+    // bytemuck's LICENSE-MIT is MIT with "(including the next paragraph)" after "notice".
+    if granted
+        && has("copyright notice and this permission notice")
+        && has("shall be included in all copies")
+    {
         found.insert("MIT");
     } else if granted {
         found.insert("MIT-0");
@@ -142,6 +146,12 @@ mod tests {
             licences_in("PERMISSION is hereby granted, free of charge, to anyone, to deal."),
             BTreeSet::from(["MIT-0"])
         );
+    }
+
+    #[test]
+    fn mit_with_a_parenthesis_after_notice_is_still_mit() {
+        let text = "Permission is hereby granted, free of charge, to any person.\n\nThe above copyright notice and this permission notice (including the next paragraph) shall be included in all copies or substantial portions of the Software.";
+        assert_eq!(licences_in(text), BTreeSet::from(["MIT"]));
     }
 
     #[test]
