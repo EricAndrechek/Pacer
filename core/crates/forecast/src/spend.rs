@@ -5,7 +5,9 @@
 //! it cost, which is not nothing (`core/README.md`, "Rules to keep in mind"). It still says
 //! that something was used then.
 
-use pacer_domain::{Day, Slot, Zone};
+use std::collections::BTreeMap;
+
+use pacer_domain::{AccountId, Day, Slot, Zone};
 
 /// The model families a limit of one model counts, as 0.9 had them (`KitSpend.families`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -42,30 +44,33 @@ pub struct Spent {
     pub dollars: Option<f64>,
 }
 
-/// Of each limit, in the order of the series a [`crate::History`] is of: what its account
-/// spent. A limit with none, or past the end, spent nothing that is known.
+/// Of each account: what it spent. An account with none spent nothing that is known.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Spend {
-    by_series: Vec<Vec<Spent>>,
+    by_account: BTreeMap<AccountId, Vec<Spent>>,
 }
 
 impl Spend {
     /// Nothing known of anybody's.
     pub const NONE: Self = Self {
-        by_series: Vec::new(),
+        by_account: BTreeMap::new(),
     };
 
-    /// In the order of the series; each in any order.
-    pub fn new(mut by_series: Vec<Vec<Spent>>) -> Self {
-        for spent in &mut by_series {
+    /// Of each account, in any order.
+    pub fn new(by_account: impl IntoIterator<Item = (AccountId, Vec<Spent>)>) -> Self {
+        let mut spend = Self::NONE;
+        for (account, spent) in by_account {
+            spend.by_account.entry(account).or_default().extend(spent);
+        }
+        for spent in spend.by_account.values_mut() {
             spent.sort_by_key(|it| (it.slot, it.family));
         }
-        Self { by_series }
+        spend
     }
 
-    /// Of the series at `place`, the oldest first.
-    pub fn of(&self, place: usize) -> &[Spent] {
-        self.by_series.get(place).map_or(&[], Vec::as_slice)
+    /// Of `account`, the oldest first.
+    pub fn of(&self, account: &AccountId) -> &[Spent] {
+        self.by_account.get(account).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -77,13 +82,16 @@ pub(crate) fn weekday(day: Day) -> usize {
     (day.0 + 4).rem_euclid(7) as usize
 }
 
-/// Of one account: in which hours of the clock on the wall of each day anything was used.
+/// Of one account: in which hours of the clock on the wall of each day anything was used, as
+/// running counts, so that what it says of any day is read in one go of the week's hours and
+/// not of every day before it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Activity {
     /// The first day anything was.
     first: Day,
-    /// From `first` on, day by day: bit `h` where something was used in hour `h`.
-    hours: Vec<u32>,
+    /// From `first` on, day by day, up to the last day anything was: of each hour, on how many
+    /// days of the same weekday up to and with this one something was used then.
+    upto: Vec<[u16; 24]>,
 }
 
 impl Activity {
@@ -102,7 +110,18 @@ impl Activity {
         for (day, hour) in found {
             hours[(day.0 - first.0) as usize] |= hour;
         }
-        Some(Self { first, hours })
+        let mut upto: Vec<[u16; 24]> = Vec::with_capacity(hours.len());
+        for (nth, used) in hours.iter().enumerate() {
+            let mut counts = nth.checked_sub(7).map_or([0; 24], |before| upto[before]);
+            for (hour, count) in counts.iter_mut().enumerate() {
+                if used & (1 << hour) != 0 {
+                    // A weekday counted more than 65,535 times is 1,256 years of them.
+                    *count = count.saturating_add(1);
+                }
+            }
+            upto.push(counts);
+        }
+        Some(Self { first, upto })
     }
 
     /// How often anything was used at each weekday and hour, over the days from the first up
@@ -114,25 +133,29 @@ impl Activity {
         if days == 0 {
             return None;
         }
-        let mut count = [0.0; 7];
         let mut active: Grid = [[0.0; 24]; 7];
-        for nth in 0..days {
+        // The last day of each weekday before today: how many there were of it, and on how
+        // many of them each hour was used.
+        for back in 0..days.min(7) {
+            let nth = days - 1 - back;
             let day = weekday(Day(self.first.0 + nth as i64));
-            count[day] += 1.0;
-            let hours = self.hours.get(nth).copied().unwrap_or(0);
-            for (hour, cell) in active[day].iter_mut().enumerate() {
-                if hours & (1 << hour) != 0 {
-                    *cell += 1.0;
-                }
-            }
-        }
-        for (row, count) in active.iter_mut().zip(count) {
-            if count > 0.0 {
-                for cell in row.iter_mut() {
-                    *cell /= count;
-                }
+            let count = (nth / 7 + 1) as f64;
+            // Past the last day anything was used, the last of the same weekday before it.
+            let stored = match nth.checked_sub(self.upto.len()) {
+                None => Some(nth),
+                Some(past) => nth.checked_sub((past / 7 + 1) * 7),
+            };
+            let Some(counts) = stored.map(|stored| self.upto[stored]) else {
+                continue;
+            };
+            for (cell, used) in active[day].iter_mut().zip(counts) {
+                *cell = f64::from(used) / count;
             }
         }
         Some(active)
+    }
+
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>() + self.upto.capacity() * size_of::<[u16; 24]>()
     }
 }

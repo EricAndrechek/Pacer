@@ -19,7 +19,8 @@ const HOUR_S: f64 = 3_600.0;
 /// between them a poll is put back every so often, at the level then, but none where nobody
 /// read the window ([`crate::windows::UNREAD_MS`]), which 0.9 had no readings of either. On the
 /// owner's history (2026-12-23, `core/docs/forecast-roster.md`) a poll a minute came no closer
-/// to what 0.9 said, but for `diurnal-rate`, with five times the points to fit.
+/// to what 0.9 said. `diurnal-rate` learns from the same polls, each counted as the minutes of
+/// 0.9's it stands for ([`crate::diurnal::Cells::learn`]).
 pub(crate) const POLL_MS: i64 = 5 * 60_000;
 
 /// `linear-recent`: the line is fitted through this share of the window, the newest.

@@ -13,10 +13,10 @@ use pacer_domain::{UtcMs, Zone};
 use crate::claims::Tally;
 use crate::diurnal::Cells;
 use crate::rules::{self, Answer, Now, Rule};
-use crate::spend::{Activity, Grid};
+use crate::spend::Grid;
 use crate::windows::{Series, Window};
 use crate::{
-    Besides, DAY_MS, GRID, HALF_LIFE, LAST, LOOKED_AT, MOST_MISSES, RANGE_GAIN, RANGE_HOLDS, RECENT,
+    By, DAY_MS, GRID, HALF_LIFE, LAST, LOOKED_AT, MOST_MISSES, RANGE_GAIN, RANGE_HOLDS, RECENT,
 };
 
 /// One finished window.
@@ -403,14 +403,8 @@ impl Walk {
     /// On to `until`, with it: every moment of every window of the table's length, and every
     /// end. Gives the moments of the windows that ended meanwhile, in the order they ended.
     /// `series` are those it was walked with so far, with whatever was read since.
-    pub fn to(
-        &mut self,
-        series: &[&Series],
-        zone: &Zone,
-        until: i64,
-        besides: &Besides,
-    ) -> Vec<Moment> {
-        self.probing(series, zone, until, besides, &[]).0
+    pub fn to(&mut self, series: &[&Series], zone: &Zone, until: i64, by: &By) -> Vec<Moment> {
+        self.probing(series, zone, until, by, &[]).0
     }
 
     /// [`Self::to`], and asked besides at each share of `shares` of every window, without
@@ -420,7 +414,7 @@ impl Walk {
         series: &[&Series],
         zone: &Zone,
         until: i64,
-        besides: &Besides,
+        by: &By,
         shares: &[f64],
     ) -> (Vec<Moment>, Vec<Moment>) {
         let from = self.until;
@@ -464,9 +458,6 @@ impl Walk {
             }
         }
         events.sort_unstable();
-        let activity: Vec<Option<Activity>> = (0..series.len())
-            .map(|place| Activity::of(besides.spend.of(place), zone))
-            .collect();
         let mut priors: HashMap<(usize, i64), Option<Grid>> = HashMap::new();
         let mut probes: HashMap<(usize, usize), Vec<Waiting>> = HashMap::new();
         let (mut moments, mut probed) = (vec![], vec![]);
@@ -480,7 +471,7 @@ impl Walk {
                 let today = zone.day_of(UtcMs(at));
                 let prior = priors
                     .entry((place, today.0))
-                    .or_insert_with(|| activity[place].as_ref().and_then(|it| it.grid(today)));
+                    .or_insert_with(|| by.prior(place, today));
                 let graded = (kind == MOMENT).then_some(grid);
                 let given = rules::given(
                     &self.table,
@@ -488,7 +479,7 @@ impl Walk {
                     window,
                     &now,
                     zone,
-                    besides,
+                    by,
                     prior.as_ref(),
                     graded,
                 );

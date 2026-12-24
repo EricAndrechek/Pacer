@@ -227,7 +227,10 @@ fn learnt_from_a_window_as_0_9_learnt_from_its_polls() {
         let ((was, polls), (is, counted)) = (old[hour], new[hour]);
         assert!((is / was - 1.0).abs() < 0.1, "{hour}: {is} {was}");
         // As many of 0.9's polls, so that the prior counts as much against them.
-        assert!((counted / polls - 1.0).abs() < 0.05, "{hour}: {counted} {polls}");
+        assert!(
+            (counted / polls - 1.0).abs() < 0.05,
+            "{hour}: {counted} {polls}"
+        );
     }
     assert!(new[1].0 < 0.1 * new[2].0, "{:?}", new[1]);
     // The first hour against the third, 1.4 by the pace.
@@ -262,7 +265,11 @@ fn a_window_given_back_early_is_learnt_whole() {
     cells.learn(&window, &zone);
     let learnt = hours(&cells, weekday(zone.day_of(UtcMs(start))));
     for hour in [0, 1] {
-        assert!((learnt[hour].0 - 12.0).abs() < 0.5, "{hour}: {:?}", learnt[hour]);
+        assert!(
+            (learnt[hour].0 - 12.0).abs() < 0.5,
+            "{hour}: {:?}",
+            learnt[hour]
+        );
     }
     assert!((learnt[3].0 - 6.0).abs() < 0.5, "{:?}", learnt[3]);
     // Read every five minutes, and counted as 0.9's polls a minute apart.

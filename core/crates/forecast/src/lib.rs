@@ -49,7 +49,7 @@ mod tests;
 
 use std::sync::Arc;
 
-use pacer_domain::{UtcMs, Zone};
+use pacer_domain::{AccountId, Day, UtcMs, Zone};
 
 pub use claims::{MARGIN, Said, Score, Withheld};
 pub use foreign::{Foreign, Value};
@@ -58,7 +58,7 @@ pub use spend::{Family, Spend, Spent};
 pub use table::Moment;
 pub use windows::Series;
 
-use crate::spend::Activity;
+use crate::spend::{Activity, Grid};
 use crate::table::Walk;
 use crate::windows::Mark;
 
@@ -127,20 +127,77 @@ const RANGE_GAIN: f64 = 0.01;
 /// What [`forecast`] answers with.
 pub const KEPT: Rule = Rule::Chosen;
 
-/// What the rules go by besides the readings, of the same series in the same order: what each
-/// limit's account spent, and what rules worked out elsewhere said.
+/// What the rules go by besides the readings: whose each series is, in their order, and what
+/// each account spent and rules worked out elsewhere said of it.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Besides {
+    /// Of each series, in their order: none past the end.
+    pub accounts: Vec<Option<AccountId>>,
     pub spend: Spend,
-    pub foreign: Foreign,
+    pub foreign: Arc<Foreign>,
 }
 
-impl Besides {
-    /// Nothing.
-    pub const NONE: Self = Self {
-        spend: Spend::NONE,
-        foreign: Foreign::NONE,
-    };
+/// [`Besides`], as the rules read it: made once, in the zone of the walk. Of what was spent,
+/// only when anything was ([`Activity`]): that is all a rule reads of it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct By {
+    /// Of each series, in their order: none past the end.
+    accounts: Arc<[Option<AccountId>]>,
+    /// Of each series' account.
+    activity: Arc<[Option<Activity>]>,
+    foreign: Arc<Foreign>,
+}
+
+impl By {
+    pub fn of(besides: &Besides, zone: &Zone) -> Self {
+        let accounts: Arc<[Option<AccountId>]> = besides.accounts.clone().into();
+        Self {
+            activity: Self::activity(&accounts, &besides.spend, zone),
+            accounts,
+            foreign: besides.foreign.clone(),
+        }
+    }
+
+    fn activity(
+        accounts: &[Option<AccountId>],
+        spend: &Spend,
+        zone: &Zone,
+    ) -> Arc<[Option<Activity>]> {
+        let of = |account: &Option<AccountId>| Activity::of(spend.of(account.as_ref()?), zone);
+        accounts.iter().map(of).collect()
+    }
+
+    /// Whose the series at `place` is.
+    pub fn account(&self, place: usize) -> Option<&AccountId> {
+        self.accounts.get(place)?.as_ref()
+    }
+
+    /// How often its account used anything at each weekday and hour before `today`.
+    pub fn prior(&self, place: usize, today: Day) -> Option<Grid> {
+        self.activity.get(place)?.as_ref()?.grid(today)
+    }
+
+    pub fn foreign(&self) -> &Foreign {
+        &self.foreign
+    }
+
+    pub fn bytes(&self) -> usize {
+        let accounts = self.accounts.len() * size_of::<Option<AccountId>>()
+            + self
+                .accounts
+                .iter()
+                .flatten()
+                .map(|it| it.as_str().len())
+                .sum::<usize>();
+        let activity = self
+            .activity
+            .iter()
+            .flatten()
+            .map(Activity::bytes)
+            .sum::<usize>()
+            + self.activity.len() * size_of::<Option<Activity>>();
+        accounts + activity + self.foreign.bytes()
+    }
 }
 
 /// Where a limit will stand at its reset.
@@ -210,7 +267,7 @@ pub struct History {
     /// Made of series that forgot nothing: else it answers nothing.
     of_all: bool,
     /// What it goes by besides, as it walks on and answers.
-    besides: Arc<Besides>,
+    by: By,
 }
 
 impl History {
@@ -218,7 +275,7 @@ impl History {
     /// out. Of a series that [forgot](Series::forget) windows, one that answers nothing, as
     /// what it forgot is what this is made of.
     pub fn new(series: &[&Series], length_ms: i64, zone: &Zone, now: UtcMs) -> Self {
-        Self::new_with(series, length_ms, zone, now, Arc::default())
+        Self::new_with(series, length_ms, zone, now, &Besides::default())
     }
 
     /// [`Self::new`], going by `besides` as well.
@@ -227,25 +284,32 @@ impl History {
         length_ms: i64,
         zone: &Zone,
         now: UtcMs,
-        besides: Arc<Besides>,
+        besides: &Besides,
     ) -> Self {
         let of_all = !series.iter().any(|one| one.forgot_any());
+        let by = By::of(besides, zone);
         let mut walk = Walk::new(series.len(), length_ms);
         if of_all {
-            walk.to(series, zone, now.0, &besides);
+            walk.to(series, zone, now.0, &by);
         }
         Self {
             marks: marks(series, walk.until()),
             walk,
             of_all,
-            besides,
+            by,
         }
     }
 
-    /// From now on it goes by `besides`: what is known of what was spent, and what was handed
-    /// in, as it is now. What it walked past stays as it was.
-    pub fn go_by(&mut self, besides: Arc<Besides>) {
-        self.besides = besides;
+    /// From now on it goes by `spend`, what is known of what was spent as it is now: of the
+    /// same accounts, and with what was handed in as it was. What it walked past stays as it
+    /// was.
+    pub fn spent(&mut self, spend: &Spend, zone: &Zone) {
+        self.by.activity = By::activity(&self.by.accounts, spend, zone);
+    }
+
+    /// What it was handed in of rules worked out elsewhere: to hand on to one made anew.
+    pub fn foreign(&self) -> &Arc<Foreign> {
+        &self.by.foreign
     }
 
     /// When it is of: when it was made, or the last time it was taken on to. The series it is
@@ -279,7 +343,7 @@ impl History {
         if now.0 < self.walk.until() || !self.of_all || !self.is_of(series) {
             return false;
         }
-        self.walk.to(series, zone, now.0, &self.besides);
+        self.walk.to(series, zone, now.0, &self.by);
         self.marks = marks(series, self.walk.until());
         true
     }
@@ -310,8 +374,7 @@ impl History {
             return None;
         }
         let state = rules::Now::of(window, now.0, length_ms, zone)?;
-        let activity = Activity::of(self.besides.spend.of(asked), zone);
-        let prior = activity.and_then(|it| it.grid(zone.day_of(now)));
+        let prior = self.by.prior(asked, zone.day_of(now));
         let table = &self.walk.table;
         let given = rules::given(
             table,
@@ -319,7 +382,7 @@ impl History {
             window,
             &state,
             zone,
-            &self.besides,
+            &self.by,
             prior.as_ref(),
             None,
         );
@@ -341,9 +404,9 @@ impl History {
         })
     }
 
-    /// What it takes, in bytes.
+    /// What it takes, in bytes: what it walked, and what it goes by besides.
     pub fn bytes(&self) -> usize {
-        self.walk.table.bytes()
+        self.walk.table.bytes() + self.by.bytes()
     }
 }
 
@@ -357,7 +420,7 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
     let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
     let mut walk = Walk::new(all.len(), series[0].length_ms());
-    walk.to(&all, zone, until.unwrap_or(i64::MIN), &Besides::NONE);
+    walk.to(&all, zone, until.unwrap_or(i64::MIN), &By::default());
     walk.table.weighed.0.get()
 }
 
@@ -366,7 +429,7 @@ pub(crate) fn weighed(series: &[Series], zone: &Zone) -> usize {
 /// of the first are left out. Also what the windows and the table took in the end, in bytes.
 /// Nothing of series that [forgot](Series::forget) any window.
 pub fn replay(series: &[Series], zone: &Zone) -> (Vec<Moment>, usize) {
-    replay_with(series, zone, &Besides::NONE)
+    replay_with(series, zone, &Besides::default())
 }
 
 /// [`replay`], going by `besides` as well.
@@ -397,8 +460,9 @@ fn walked(
     }
     let all: Vec<&Series> = series.iter().collect();
     let until = all.iter().filter_map(|one| one.last_heard()).max();
+    let by = By::of(besides, zone);
     let mut walk = Walk::new(all.len(), length_ms);
-    let (moments, probed) = walk.probing(&all, zone, until.unwrap_or(i64::MIN), besides, shares);
+    let (moments, probed) = walk.probing(&all, zone, until.unwrap_or(i64::MIN), &by, shares);
     let windows: usize = all.iter().map(|one| one.bytes()).sum();
-    (moments, probed, walk.table.bytes() + windows)
+    (moments, probed, walk.table.bytes() + by.bytes() + windows)
 }

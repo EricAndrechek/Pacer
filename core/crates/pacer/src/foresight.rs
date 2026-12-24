@@ -49,7 +49,7 @@ use std::time::Duration;
 
 use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
 use pacer_forecast::{
-    Besides, Family, Forecast, History, KEPT, Rule, Series, Spend, Spent, Withheld,
+    Besides, Family, Forecast, Foreign, History, KEPT, Rule, Series, Spend, Spent, Withheld,
 };
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
@@ -61,12 +61,14 @@ use pacer_ports::{
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
 pub type Page = Box<dyn Fn(&LimitId, Range<UtcMs>, usize) -> StoreResult<Readings> + Send + Sync>;
 
-/// What each of these accounts spent ([`spend`]), in their order.
+/// What each of these accounts spent ([`spend`]).
 pub type Spending = Box<dyn Fn(&[Option<AccountId>]) -> StoreResult<Spend> + Send + Sync>;
 
-/// What each of `accounts` spent, by quarter hour and model family, in their order: what the
-/// forecasts go by besides the readings. Nothing of an account that is not known. A quarter
-/// hour with a request that has no price has no amount, as nothing is known of what it cost.
+/// What each of `accounts` spent, by quarter hour and model family: what the forecasts go by
+/// besides the readings. Nothing of an account that is not known. A quarter hour with a request
+/// that has no price has no amount, as nothing is known of what it cost; nor has one with usage
+/// that said no number of requests, as a total that does not say how many it was has no price
+/// either. Never `<synthetic>`, which is not a model (correctness rule 2).
 pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<Spend> {
     let known: BTreeSet<AccountId> = accounts.iter().flatten().cloned().collect();
     if known.is_empty() {
@@ -74,7 +76,7 @@ pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<S
     }
     let query = UsageQuery {
         filter: Filter {
-            accounts: Some(known),
+            accounts: Some(known.clone()),
             ..Filter::default()
         },
         grain: Grain::Slot,
@@ -86,25 +88,35 @@ pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<S
         let (Bucket::Slot(slot), [Some(account), model]) = (row.bucket, row.by.as_slice()) else {
             continue;
         };
+        if model.as_deref() == Some(SYNTHETIC) {
+            continue;
+        }
+        let usage = &row.usage;
+        // Nothing was used: what is left of a total that was taken away again.
+        if usage.requests == 0 && usage.tokens.all() == 0 {
+            continue;
+        }
         let family = model.as_deref().map_or(Family::Other, Family::of);
-        let dollars = (row.usage.unpriced == 0).then(|| row.usage.cost.all().0 as f64 / 1e9);
+        let priced = usage.requests > 0 && usage.unpriced == 0;
+        let dollars = priced.then(|| usage.cost.all().0 as f64 / 1e9);
         let spent = by.entry(account.clone()).or_default();
         let sum = spent.entry((slot, family)).or_insert(Some(0.0));
         *sum = sum.zip(dollars).map(|(sum, more)| sum + more);
     }
-    let of = |account: &Option<AccountId>| -> Vec<Spent> {
-        let spent = account.as_ref().and_then(|it| by.get(it.as_str()));
-        let spent = spent.into_iter().flatten();
-        spent
-            .map(|((slot, family), dollars)| Spent {
-                slot: *slot,
-                family: *family,
-                dollars: *dollars,
-            })
-            .collect()
-    };
-    Ok(Spend::new(accounts.iter().map(of).collect()))
+    let spent = known.into_iter().map(|account| {
+        let spent = by.remove(account.as_str()).unwrap_or_default();
+        let spent = spent.into_iter().map(|((slot, family), dollars)| Spent {
+            slot,
+            family,
+            dollars,
+        });
+        (account, spent.collect())
+    });
+    Ok(Spend::new(spent))
 }
+
+/// Not a model, and never counted as one.
+const SYNTHETIC: &str = "<synthetic>";
 
 /// The thread's name. What goes wrong in it ends nothing but what it was working out
 /// (`crate::parts`).
@@ -868,9 +880,14 @@ fn take_in(
         }
     }
     // All of it, a page at a time. What was kept is not taken on: what it walked past may be
-    // otherwise now, or nobody can tell.
+    // otherwise now, or nobody can tell. What was handed in is of accounts, and goes on.
     let settled = settled_at(now);
-    let Ok(whole) = paged(shared, job, settled) else {
+    let foreign = model
+        .as_deref()
+        .and_then(|it| it.history.as_ref())
+        .map(|history| history.foreign().clone())
+        .unwrap_or_default();
+    let Ok(whole) = paged(shared, job, settled, &foreign) else {
         return Err(model);
     };
     if whole.history.is_some() {
@@ -921,7 +938,7 @@ fn heard_last(holding: &[Holding]) -> Option<i64> {
 /// which series there are: so each is read that far first, and may be ahead of the others. And
 /// only at the end is it known how long the windows of the series heard last are, which the
 /// history is of: where that was not as at first, it is all read again. That is seldom.
-fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
+fn paged(shared: &Shared, job: &Job, settled: i64, foreign: &Arc<Foreign>) -> StoreResult<Whole> {
     let mut length = None;
     // Three times at most: what is stored meanwhile could have it read again and again.
     for _ in 0..3 {
@@ -947,8 +964,13 @@ fn paged(shared: &Shared, job: &Job, settled: i64) -> StoreResult<Whole> {
         // Walked from the beginning as what it is of is read.
         let refs: Vec<&Series> = holding.iter().filter_map(|it| it.series.as_ref()).collect();
         let had = holding.iter().map(|it| it.series.is_some());
-        let besides = besides(shared, job, had)?;
-        let made = History::new_with(&refs, of, &job.zone, UtcMs(i64::MIN), besides);
+        let accounts = accounts_of(job, had);
+        let besides = Besides {
+            spend: spent(shared, &accounts)?,
+            accounts,
+            foreign: foreign.clone(),
+        };
+        let made = History::new_with(&refs, of, &job.zone, UtcMs(i64::MIN), &besides);
         drop(refs);
         let Some(history) = walk_on(shared, job, &mut holding, made, settled)? else {
             // What was read does not go together: something was stored meanwhile.
@@ -1085,9 +1107,10 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
     let today = job.zone.day_of(now).0;
     let history = match model.history.clone() {
         Some(mut history) => {
+            // Of the same accounts, and with what was handed in as it was.
             if model.besides_of != today {
                 let have = model.series.iter().map(Option::is_some);
-                history.go_by(besides(shared, job, have)?);
+                history.spent(&spent(shared, &accounts_of(job, have))?, &job.zone);
             }
             let Some(history) = walk_on(shared, job, &mut holding, history, settled)? else {
                 return Ok(None);
@@ -1122,28 +1145,25 @@ fn taken_on(shared: &Shared, job: &Job, model: &Model, now: UtcMs) -> StoreResul
     }))
 }
 
-/// What a history of `job`'s kind goes by besides the readings: what the accounts of the holders
-/// that `have` a series spent, in their order.
-fn besides(
-    shared: &Shared,
-    job: &Job,
-    have: impl Iterator<Item = bool>,
-) -> StoreResult<Arc<Besides>> {
-    let Some(spending) = &shared.spending else {
-        return Ok(Arc::default());
-    };
-    let accounts: Vec<Option<AccountId>> = job
-        .kind
+/// The accounts of the holders of `job`'s kind that `have` a series, in their order: whose the
+/// series of a history are.
+fn accounts_of(job: &Job, have: impl Iterator<Item = bool>) -> Vec<Option<AccountId>> {
+    job.kind
         .accounts
         .iter()
         .zip(have)
         .filter(|(_, has)| *has)
         .map(|(holder, _)| holder.account.clone())
-        .collect();
-    Ok(Arc::new(Besides {
-        spend: spending(&accounts)?,
-        ..Besides::NONE
-    }))
+        .collect()
+}
+
+/// What `accounts` spent, which a history goes by besides the readings: nothing where nothing
+/// says.
+fn spent(shared: &Shared, accounts: &[Option<AccountId>]) -> StoreResult<Spend> {
+    match &shared.spending {
+        Some(spending) => spending(accounts),
+        None => Ok(Spend::NONE),
+    }
 }
 
 /// An hour ago, from the beginning of its minute: of one minute, the store keeps the last copy

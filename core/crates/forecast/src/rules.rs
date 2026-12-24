@@ -4,7 +4,7 @@ use std::cmp::Reverse;
 
 use pacer_domain::{UtcMs, Zone};
 
-use crate::Besides;
+use crate::By;
 use crate::claims::{self, Said};
 use crate::diurnal;
 use crate::fits::{self, Seen};
@@ -240,12 +240,12 @@ pub(crate) fn given(
     window: &Window,
     now: &Now,
     zone: &Zone,
-    besides: &Besides,
+    by: &By,
     prior: Option<&Grid>,
     nth: Option<usize>,
 ) -> Given {
     let mut given: Given = [None; Rule::ALL.len()];
-    let foreign = &besides.foreign;
+    let foreign = by.foreign();
     let seen = Seen::of(window, now.at);
     for rule in Rule::FITS
         .into_iter()
@@ -265,11 +265,12 @@ pub(crate) fn given(
         });
         given[rule.index()] = Some(said);
     }
+    let length_ms = table.length_ms();
     for &rule in foreign.rules() {
-        let value = match nth {
-            Some(nth) => foreign.graded(rule, place, window.resets, nth),
-            None => foreign.live(rule, place, window.resets, now.at, table.length_ms()),
-        };
+        let value = by.account(place).and_then(|account| match nth {
+            Some(nth) => foreign.graded(rule, account, window.resets, length_ms, nth),
+            None => foreign.live(rule, account, window.resets, length_ms, now.at, window.fell),
+        });
         let percent = value.map(|it| it.percent).filter(|it| it.is_finite());
         given[rule.index()] = Some(percent);
     }
@@ -456,7 +457,7 @@ fn scaled(table: &Table, series: usize, now: &Now, past: f64) -> f64 {
 ///
 /// A rule that has nothing to say now is not picked, nor one with too few moments of its own
 /// among them: each is weighed by its own moments, those at which it had an answer.
-fn pick(table: &Table, now: &Now, had: &[bool; Rule::ALL.len()]) -> Rule {
+pub(crate) fn pick(table: &Table, now: &Now, had: &[bool; Rule::ALL.len()]) -> Rule {
     let mut misses = [0.0; Rule::ALL.len()];
     let mut masses = [0.0; Rule::ALL.len()];
     let mut counts = [0; Rule::ALL.len()];
@@ -476,15 +477,23 @@ fn pick(table: &Table, now: &Now, had: &[bool; Rule::ALL.len()]) -> Rule {
             }
         }
     }
+    // Never one that has nothing to say now, whose value is only the pace put in its place.
+    // None of them is handed in ([`crate::Foreign::of`]), so that is [`Rule::PastAndRecent`].
+    let first = CHOSEN_FROM.into_iter().find(|rule| had[rule.index()]);
+    let first = first.unwrap_or(Rule::Pace);
     if mass < PICK_MASS || count < RECORD {
-        return Rule::PastAndRecent;
+        return first;
     }
-    let mut best = CHOSEN_FROM[0];
+    let mut best: Option<Rule> = None;
     for rule in CHOSEN_FROM {
-        let (one, other) = (rule.index(), best.index());
+        let one = rule.index();
         if !had[one] || masses[one] < PICK_MASS || counts[one] < RECORD {
             continue;
         }
+        let Some(other) = best.map(Rule::index) else {
+            best = Some(rule);
+            continue;
+        };
         // Of as many moments, by what they missed in all, as it always was: a mean can differ
         // from it in the last bit.
         let better = if masses[one].to_bits() == masses[other].to_bits() {
@@ -493,10 +502,10 @@ fn pick(table: &Table, now: &Now, had: &[bool; Rule::ALL.len()]) -> Rule {
             misses[one] / masses[one] < misses[other] / masses[other]
         };
         if better {
-            best = rule;
+            best = Some(rule);
         }
     }
-    best
+    best.unwrap_or(first)
 }
 
 /// `picked` where, near this share of the window and over every limit of this length, what

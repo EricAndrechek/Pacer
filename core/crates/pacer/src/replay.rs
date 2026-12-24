@@ -112,7 +112,8 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     {
         let besides = Besides {
             spend: foresight::spend(&store, &accounts).map_err(cannot)?,
-            ..Besides::NONE
+            accounts,
+            ..Besides::default()
         };
         let watch = Stopwatch::start();
         let (moments, bytes) = replay_with(&series, &zone, &besides);
@@ -273,7 +274,8 @@ fn at_cuts(
     for kind in kinds {
         let besides = Besides {
             spend: foresight::spend(store, &kind.accounts)?,
-            ..Besides::NONE
+            accounts: kind.accounts.clone(),
+            ..Besides::default()
         };
         for moment in replay_at(&kind.series, zone, cuts, &besides) {
             let account = kind.accounts[moment.series].as_ref();
