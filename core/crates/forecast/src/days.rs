@@ -145,10 +145,9 @@ impl SpentDay {
         self.by[whole] + part * (self.by[whole + 1] - self.by[whole])
     }
 
-    /// Whether the clock's day it is of is a Saturday or a Sunday. The first day of 1970 was a
-    /// Thursday.
+    /// Whether the clock's day it is of is a Saturday or a Sunday.
     pub fn is_weekend(&self) -> bool {
-        (self.day.0 + 3).rem_euclid(7) >= 5
+        is_weekend(self.day)
     }
 
     /// Whether what it cost tells what such a day costs: something was, and everything has a
@@ -157,9 +156,32 @@ impl SpentDay {
         !self.unpriced && self.total() > 0.0
     }
 
-    fn bytes(&self) -> usize {
+    pub(crate) fn bytes(&self) -> usize {
         size_of::<Self>() + size_of::<[f64; QUARTERS + 1]>()
     }
+
+    /// A day on which nothing was spent.
+    pub(crate) fn nothing(day: Day) -> Self {
+        Self::of(day, &[0.0; QUARTERS], false)
+    }
+
+    /// Of it, what was spent by `share` of it: as if a forecast was asked then.
+    pub(crate) fn until(&self, share: f64) -> Self {
+        let mut quarters = [0.0; QUARTERS];
+        for (nth, spent) in quarters.iter_mut().enumerate() {
+            let (from, to) = (
+                nth as f64 / QUARTERS as f64,
+                (nth + 1) as f64 / QUARTERS as f64,
+            );
+            *spent = (self.by(to.min(share)) - self.by(from.min(share))).max(0.0);
+        }
+        Self::of(self.day, &quarters, self.unpriced)
+    }
+}
+
+/// Whether `day` is a Saturday or a Sunday. The first day of 1970 was a Thursday.
+pub(crate) fn is_weekend(day: Day) -> bool {
+    (day.0 + 3).rem_euclid(7) >= 5
 }
 
 /// Where today's spend will stand at midnight.

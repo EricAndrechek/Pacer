@@ -38,12 +38,18 @@
 //! **Pacer 0.9's curve fits** are asked too, each through the readings of the open window so
 //! far ([`Rule::FITS`]), and so are rules worked out elsewhere and handed in ([`Foreign`]). A
 //! rule with nothing to say at a moment is not scored there ([`Answer::had`]).
+//!
+//! **A month's spend** ([`MonthHistory`]) is said as a day's is, where it beat the pace of the
+//! month so far near this share of a month, by a fifth and at two in three of the moments: what
+//! was spent so far, and what is left of the month at what such days cost lately. It learns from
+//! every thirty days in a row, as a person has had too few calendar months to learn from.
 
 mod claims;
 mod days;
 mod diurnal;
 mod fits;
 mod foreign;
+mod months;
 pub mod now;
 mod rules;
 mod spend;
@@ -63,6 +69,10 @@ pub use days::{
     DayRule, QUARTERS, Silent, SpentDay, day_replay,
 };
 pub use foreign::{Foreign, Value};
+pub use months::{
+    AtMonthEnd, MONTH_CHOSEN_FROM, MONTHS_FROZEN, MonthAnswer, MonthForecast, MonthHistory,
+    MonthMoment, MonthRule, MonthSilent, month_replay,
+};
 pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use spend::{Family, Spend, Spent};
 pub use table::Moment;

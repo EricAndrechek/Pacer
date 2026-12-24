@@ -58,27 +58,27 @@ fn is_asked(moment: &DayMoment, asked: &Asked) -> bool {
 }
 
 #[derive(Default, Clone, Copy)]
-struct Sum {
+pub(super) struct Sum {
     count: usize,
     missed: f64,
     signed: f64,
 }
 
 impl Sum {
-    fn add(&mut self, said: f64, truth: f64) {
+    pub(super) fn add(&mut self, said: f64, truth: f64) {
         self.count += 1;
         self.missed += (said - truth).abs() / truth;
         self.signed += (said - truth) / truth;
     }
 
-    fn mean(&self) -> String {
+    pub(super) fn mean(&self) -> String {
         match self.count {
             0 => "-".to_owned(),
             count => format!("{:.0}%", 100.0 * self.missed / count as f64),
         }
     }
 
-    fn signed(&self) -> String {
+    pub(super) fn signed(&self) -> String {
         match self.count {
             0 => "-".to_owned(),
             count => format!("{:+.0}%", 100.0 * self.signed / count as f64),
@@ -234,7 +234,7 @@ fn short(rule: DayRule) -> &'static str {
     }
 }
 
-fn share(part: usize, of: usize) -> String {
+pub(super) fn share(part: usize, of: usize) -> String {
     match of {
         0 => "-".to_owned(),
         of => format!("{:.0}%", 100.0 * part as f64 / of as f64),

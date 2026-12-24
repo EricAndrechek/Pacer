@@ -57,8 +57,8 @@ pub use tokens::{HeldToken, TOKENS, TokenAdded, TokenRemoved, Tokens};
 pub use trouble::{Trouble, Why};
 pub use understood::{NotUnderstood, Understood};
 pub use usage::{
-    Compared, DailyUsage, DayRow, ModelRow, ModelUsage, SpendForecast, TodayCompared,
-    YesterdayCompared, cents,
+    Compared, DailyUsage, DayRow, ModelRow, ModelUsage, MonthSpendForecast, SpendForecast,
+    TodayCompared, YesterdayCompared, cents,
 };
 pub use widgets::{
     WIDGET_POINTS, WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject,
