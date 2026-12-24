@@ -7,6 +7,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# What tests of other crates count of the allocator (`memory::counted`, `core/docs/cost.md`).
+testing = []
+
 [dependencies]
 pacer-domain.workspace = true
 pacer-ports.workspace = true

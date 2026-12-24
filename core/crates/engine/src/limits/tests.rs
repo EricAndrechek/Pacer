@@ -118,13 +118,20 @@ impl World {
 
     fn ask<T>(&self, question: impl Fn(Asked) -> StoreResult<T>) -> T {
         let store = &self.0.store;
+        let owners = Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap();
+        // Whoever asks only which login the machine is on reads nothing of the limits, and
+        // hears the same, whatever this test is about.
+        let links = store.account_links().unwrap().value;
+        let logins = Owners::of_logins(&links, &[], &agent(), UtcMs(NOON));
+        let here = store.id();
+        assert_eq!(logins.default_login(here), owners.default_login(here));
         question(Asked {
             views: store,
             agent: &agent(),
-            here: store.id(),
+            here,
             now: UtcMs(NOON),
             switched_to: None,
-            owners: &Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap(),
+            owners: &owners,
             began: None,
         })
         .unwrap()
@@ -633,6 +640,15 @@ fn a_login_has_the_plan_and_the_folder_that_were_said_last() {
     let of_folder = |folder| world.ask(|asked| Ok(asked.login_of_folder(folder)));
     assert_eq!(of_folder("/w/two").as_deref(), Some("two"));
     assert_eq!(of_folder("/w/three"), None);
+    // The links alone say it.
+    let store = &world.0.store;
+    let links = store.account_links().unwrap().value;
+    let logins = Owners::of_logins(&links, &[], &agent(), UtcMs(NOON));
+    assert_eq!(
+        logins.of_folder(store.id(), "/w/two").as_deref(),
+        Some("two")
+    );
+    assert_eq!(logins.of_folder(store.id(), "/w/three"), None);
 }
 
 #[test]

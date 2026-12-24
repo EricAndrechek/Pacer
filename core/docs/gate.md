@@ -263,10 +263,22 @@ suite fails on any difference.
   now counts for nothing, and it asks again at once.
 - **A computer that sleeps during a wait** (no vector): `wait` sleeps 2 s at a time at most, each
   measured against the clock on the wall, as a sleep of the system does not count while the
-  computer sleeps. So it looks again within 2 s of anything new that the store or the inbox has,
-  every `--interval`, at the reset it waits for, and within 2 s of waking. A reset that came
+  computer sleeps. So it looks again within 2 s of news about the limits, every `--interval`, at
+  the reset it waits for, and within 2 s of waking. A reset that came
   between a look and the rest after it is not rested for: it looks again at once. A look judges
   its limits at the moment they were read, not at a later one.
+- **What is news to a wait** (no vector): a reading of a limit or a word on who is signed in
+  that the store has since the last look, and without a daemon whatever came to the
+  [inbox](inbox.md). Not a request: nearly all that is ever stored is requests, several a second
+  while agents work, and a wait in every session that read all limits again for each was most of
+  what Pacer cost (30 of them took 17% of a core). So what only a transcript tells (the model for
+  `--model auto`) reaches a wait at its next `--interval`. With a daemon the inbox is not looked
+  at between two looks: the daemon takes what comes within seconds and stores what says something
+  new, and most messages say again what was said. A daemon that stops is found at the next
+  `--interval`, and each look reads what waits in the inbox all the same.
+- **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
+  three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
+  So the waits of thirty sessions do not all look, and all go on, in the same instant.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

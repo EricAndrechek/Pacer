@@ -2628,3 +2628,62 @@ fn what_was_spent_is_read_from_the_store_by_the_accounts_of_the_limits() {
     let none = spend(&store, &[None, None]).unwrap();
     assert_eq!(none, Spend::NONE);
 }
+
+/// All that was ever spent is read a page of days at a time, and is what one read of all of it
+/// gives: every quarter hour of it once, also the first and the last and those where one page
+/// ends and the next begins.
+#[test]
+fn what_was_spent_over_many_pages_of_days_is_all_there_once() {
+    use pacer_domain::{AccountLink, Evidence, Extras, ModelId, RequestId, SessionId};
+    use pacer_ports::testing::request;
+
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let acme = limit("acme").account.unwrap();
+    let first = (NOW - 200 * DAY).div_euclid(DAY) * DAY;
+    let link = AccountLink {
+        provider: request(0, RequestId::new("r0", None), 0).provider,
+        writer: WriterId::new("w1"),
+        at: UtcMs(first - DAY),
+        account: Some(acme.clone()),
+        session: Some(SessionId::new("s-acme")),
+        login: None,
+        evidence: Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    };
+    let mut facts = vec![Fact::from(link)];
+    // A request at each midnight and one a minute before it, for 200 days: whichever days a
+    // page ends with, a quarter hour is on each side of where it does.
+    let mut made = 0;
+    for day in 0..200 {
+        for at in [first + day * DAY, first + (day + 1) * DAY - MINUTE] {
+            made += 1;
+            let mut one = request(at, RequestId::new(format!("r{made}"), None), 100);
+            one.session = Some(SessionId::new("s-acme"));
+            one.model = Some(ModelId::new("model-a"));
+            facts.push(Fact::from(one));
+        }
+    }
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+
+    let spent = spend(&store, &[Some(acme.clone())]).unwrap();
+    let spent = spent.of(&acme);
+    assert_eq!(spent.len(), 400);
+    let request = 110.0 * 3.0 / 1e9;
+    for (nth, one) in spent.iter().enumerate() {
+        let day = i64::try_from(nth / 2).unwrap();
+        let at = match nth % 2 {
+            0 => first + day * DAY,
+            _ => first + (day + 1) * DAY - 15 * MINUTE,
+        };
+        assert_eq!(one.slot.start().0, at, "{nth}");
+        assert!((one.dollars.unwrap() - request).abs() < 1e-15, "{nth}");
+    }
+}
