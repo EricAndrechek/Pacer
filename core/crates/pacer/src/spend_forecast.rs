@@ -3,20 +3,28 @@
 //!
 //! What it goes by, every earlier day and what each rule said at its moments, is read and worked
 //! out on a thread of its own, which makes way for everything else, and nobody waits for it.
-//! The first time that takes about 2.1 s for two years of an account (`what_a_night_costs`, on
+//! The first time that takes about 1.8 s for two years of an account (`what_a_night_costs`, on
 //! a Mac, the engine and the store optimized). Until it is there the answer is "building", and
 //! whoever heard that is told once it is, with a change of usage. Each ask after that takes a
 //! millisecond: today so far, against what was worked out.
 //!
-//! What it says depends only on what the store holds and the time asked, never on when anybody
-//! asked before. The days before yesterday are kept as they were worked out, and so is what
-//! they and yesterday make. At midnight only yesterday is read and added: 4 ms for two years.
-//! In the first hour of a day every request is news of yesterday, as a copy of one of its
-//! requests can still come: yesterday is read again, 0.24 ms, and added again only if it
-//! changed, 4 ms. Everything is read again only where the daemon heard that something before
-//! yesterday changed, or whose it was (`Keep::days_from`): a transcript read late, a price
-//! found, an account told apart. Meanwhile what was worked out for the same day is answered, as
-//! the limits' forecasts do.
+//! What it says is what working it out anew from every day the store holds would say, as far
+//! as the daemon heard what changed. The days before yesterday are kept as they were worked
+//! out, and so is what they and yesterday make. At midnight the days before yesterday are read
+//! again, about 85 ms for two years, and held against what they were made of; where they are as
+//! they were, only yesterday is added: 90 ms in all. In the first hour of a day every request is
+//! news of yesterday, as a copy of one of its requests can still come: yesterday is read again,
+//! 0.16 ms, and added again only if it changed, 4 ms.
+//!
+//! Everything is read again and worked out where the daemon heard that something before
+//! yesterday changed, or whose it was (`Keep::days_from`: a transcript read late, other prices,
+//! an account told apart), or that another process wrote; where the days before yesterday read
+//! at midnight were not what they were made of, which is how a change nobody heard of is found
+//! the night after (a copy that wins over one of another day more than an hour later); and
+//! where there is nothing to go on from: the first time, after the zone changed, after two
+//! midnights with nobody asking, or with the clock set back over midnight. A zone read further
+//! ahead is the same zone to the days before ([`as_far_as`]). Meanwhile what was worked out for
+//! the same day is answered, as the limits' forecasts do.
 //!
 //! What goes wrong in here, a panic too, touches nothing else: the thread is one of
 //! [`FORECASTS`], and a panic is told of as a problem ([`crate::foresight::catching`]). A store
@@ -24,6 +32,7 @@
 //! makes that one "failed" until the days change. A same-day model answers meanwhile.
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -101,13 +110,34 @@ fn ever_until(until: Slot) -> SlotSpan {
     }
 }
 
-/// Of `whose`, what every day of `span`, which begins at a midnight, cost.
+/// What some days were, in a number: the same where each of them was, to the quarter of an hour
+/// and the nano-dollar. Of the days before yesterday, to tell at midnight whether they are
+/// still as they were read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Digest(u64);
+
+impl Digest {
+    /// With these days after those it is of, in their order: of days read a part at a time,
+    /// the same as of all of them read at once.
+    fn and<'a>(self, days: impl IntoIterator<Item = (&'a Day, &'a Quarters)>) -> Self {
+        days.into_iter()
+            .fold(self, |Self(digest), (day, quarters)| {
+                let mut hasher = DefaultHasher::new();
+                (digest, day.0, quarters.nano, quarters.unpriced).hash(&mut hasher);
+                Self(hasher.finish())
+            })
+    }
+}
+
+/// Of `whose`, what every day of `span`, which begins at a midnight, cost; and `after` taken on
+/// by those days, where `after` is of the days before them.
 fn spent_days_of(
     read: Read<'_>,
     zone: &Zone,
     span: SlotSpan,
     whose: &Spender,
-) -> StoreResult<Vec<SpentDay>> {
+    after: Digest,
+) -> StoreResult<(Vec<SpentDay>, Digest)> {
     let mut asked = UsageQuery::default();
     match whose {
         Spender::Everybody => {}
@@ -128,7 +158,8 @@ fn spent_days_of(
         row.by.clear();
         take(&mut all, zone, row);
     })?;
-    Ok(all.values().flat_map(as_spent).collect())
+    let digest = after.and(all.values().flatten());
+    Ok((all.values().flat_map(as_spent).collect(), digest))
 }
 
 /// Every row of `asked`, by quarter of an hour, of the days of `span`: so many days of them at
@@ -240,6 +271,8 @@ enum Work {
 
 struct Shared {
     read: Reader,
+    /// [`crate::reports::trial_panic`], but in tests.
+    trial: Box<dyn Fn(&str) + Send + Sync>,
     /// Called when somebody heard "building" or "failed" of what is there now.
     told: Box<dyn Fn() + Send + Sync>,
     say: Box<dyn Fn(&str) + Send + Sync>,
@@ -278,6 +311,13 @@ struct Key {
     days: DaysFrom,
 }
 
+/// Of `zone`, as far as the days before `until` and `until` itself go. The daemon reads its zone
+/// two days ahead, and anew every minute: two days before the clocks change it is another zone,
+/// but to the days a forecast reads it is the same.
+fn as_far_as(zone: &Zone, until: Day) -> Zone {
+    zone.until(zone.slots_of(until).to.start())
+}
+
 impl Key {
     /// The days before today.
     fn now(&self) -> Of {
@@ -290,9 +330,10 @@ impl Key {
 
     /// Those before yesterday.
     fn before(&self) -> Of {
+        let until = Day(self.today.0 - 1);
         Of {
-            until: Day(self.today.0 - 1),
-            zone: self.zone.clone(),
+            until,
+            zone: as_far_as(&self.zone, until),
             of: self.days.before_yesterday,
         }
     }
@@ -306,10 +347,11 @@ struct Of {
     of: Revision,
 }
 
-/// What some days say.
+/// What some days say, and those days in a number.
 struct Made {
     of: Of,
     history: Arc<DayHistory>,
+    digest: Digest,
 }
 
 struct Model {
@@ -350,6 +392,7 @@ impl SpendSight {
         Self {
             shared: Arc::new(Shared {
                 read,
+                trial: Box::new(crate::reports::trial_panic),
                 told,
                 say,
                 kept: Mutex::default(),
@@ -408,43 +451,51 @@ impl SpendSight {
         if asked.unpriced > 0 {
             return SpendOutlook::Unsaid(SpendUnsaid::Unpriced);
         }
-        crate::reports::trial_panic("spend outlook");
         let key = Key {
             today: asked.today,
-            zone: zone.clone(),
+            zone: as_far_as(zone, asked.today),
             days,
         };
-        let mut all = lock(&self.shared.kept);
-        let kept = all.entry(asked.whose.clone()).or_default();
-        // The days changed since: tried again.
-        if kept.failed.as_ref().is_some_and(|it| it.key != key) {
-            kept.failed = None;
-        }
-        let model = kept.model.clone();
-        // Of the same day, it is answered while what changed is worked out, and also where that
-        // went wrong: what was read late of the days before seldom changes what they say of
-        // today.
-        let said = model
-            .as_deref()
-            .filter(|model| model.now.of.until == key.today && model.now.of.zone == key.zone)
-            .map(|model| say(&model.now.history, asked, zone, now));
-        let is_current = model
-            .as_ref()
-            .is_some_and(|model| model.now.of == key.now());
-        let again = kept.failed.as_ref().map(|it| it.again);
-        let works = again.is_none() && (is_current || self.queue(kept, &asked.whose, &key));
-        match (said, works, again) {
-            (Some(said), _, _) => said,
-            (None, true, _) => {
-                kept.promised = true;
-                SpendOutlook::Unsaid(SpendUnsaid::Building)
+        let model = {
+            let mut all = lock(&self.shared.kept);
+            let kept = all.entry(asked.whose.clone()).or_default();
+            // The days changed since: tried again.
+            if kept.failed.as_ref().is_some_and(|it| it.key != key) {
+                kept.failed = None;
             }
-            // Told again once it works.
-            (None, false, Some(true)) => {
-                kept.promised = true;
-                SpendOutlook::Unsaid(SpendUnsaid::Failed)
+            let model = kept.model.clone();
+            let is_current = model
+                .as_ref()
+                .is_some_and(|model| model.now.of == key.now());
+            let again = kept.failed.as_ref().map(|it| it.again);
+            let works = again.is_none() && (is_current || self.queue(kept, &asked.whose, &key));
+            // Of the same day, it is answered while what changed is worked out, and also where
+            // that went wrong: what was read late of the days before seldom changes what they
+            // say of today.
+            let same_day = model
+                .filter(|model| model.now.of.until == key.today && model.now.of.zone == key.zone);
+            match (same_day, works, again) {
+                (Some(model), _, _) => Ok(model),
+                (None, true, _) => {
+                    kept.promised = true;
+                    Err(SpendUnsaid::Building)
+                }
+                // Told again once it works.
+                (None, false, Some(true)) => {
+                    kept.promised = true;
+                    Err(SpendUnsaid::Failed)
+                }
+                (None, false, _) => Err(SpendUnsaid::Failed),
             }
-            (None, false, _) => SpendOutlook::Unsaid(SpendUnsaid::Failed),
+        };
+        // Last, and with nothing held: what goes wrong in saying it leaves what it was asked
+        // to work out queued.
+        match model {
+            Ok(model) => {
+                (self.shared.trial)("spend outlook");
+                say(&model.now.history, asked, zone, now)
+            }
+            Err(unsaid) => SpendOutlook::Unsaid(unsaid),
         }
     }
 }
@@ -509,6 +560,8 @@ impl Shared {
         let mut all = lock(&self.kept);
         let kept = all.entry(whose.clone()).or_default();
         let say = !std::mem::replace(&mut kept.said_asked_wrong, true);
+        // It heard "failed": it is told once what it asked for is worked out.
+        kept.promised |= kept.sent.is_some();
         drop(all);
         if say {
             (self.say)(ASKED_WRONG);
@@ -625,7 +678,7 @@ fn work_on(shared: &Shared, job: &Job) -> Done {
         model.and_then(|model| Start::of(&model, &job.key.before()))
     };
     let worked = caught(Catching::Work, || {
-        crate::reports::trial_panic("spend forecast");
+        (shared.trial)("spend forecast");
         make(shared, job, start)
     });
     let model = match worked {
@@ -661,6 +714,8 @@ struct Start {
     before: Made,
     /// What they made with yesterday as it was, where that is known.
     with: Option<(Vec<SpentDay>, Arc<DayHistory>)>,
+    /// They are what was before today when it was made: whether they still are is to be read.
+    check: bool,
 }
 
 impl Start {
@@ -670,17 +725,20 @@ impl Start {
         let reuse = |made: &Made| Made {
             of: made.of.clone(),
             history: Arc::clone(&made.history),
+            digest: made.digest,
         };
         if model.before.of == *before {
             let with = (model.yesterday.clone(), Arc::clone(&model.now.history));
             return Some(Self {
                 before: reuse(&model.before),
                 with: Some(with),
+                check: false,
             });
         }
         (model.now.of == *before).then(|| Self {
             before: reuse(&model.now),
             with: None,
+            check: true,
         })
     }
 }
@@ -690,19 +748,39 @@ impl Start {
 fn make(shared: &Shared, job: &Job, start: Option<Start>) -> StoreResult<Model> {
     let zone = &job.key.zone;
     let yesterday = zone.slots_of(Day(job.key.today.0 - 1));
-    let Start { before, with } = match start {
-        Some(start) => start,
-        None => {
-            let days = spent_days_of(&*shared.read, zone, ever_until(yesterday.from), &job.whose)?;
-            let history = Arc::new(DayHistory::of(&days));
-            let before = Made {
-                of: job.key.before(),
-                history,
-            };
-            Start { before, with: None }
-        }
+    let read_before = || {
+        let until = ever_until(yesterday.from);
+        spent_days_of(&*shared.read, zone, until, &job.whose, Digest::default())
     };
-    let days = spent_days_of(&*shared.read, zone, yesterday, &job.whose)?;
+    let made = |(days, digest): (Vec<SpentDay>, Digest)| Made {
+        of: job.key.before(),
+        history: Arc::new(DayHistory::of(&days)),
+        digest,
+    };
+    let Start { before, with, .. } = match start {
+        // At midnight the days before yesterday are read again, a tenth of a second for two
+        // years, and held against what the days before today were made of: news can miss a
+        // change of an older day, as a copy that wins over one of another day hours later.
+        // Only where one of them changed is everything worked out again.
+        Some(start) if start.check => {
+            let read = read_before()?;
+            match read.1 == start.before.digest {
+                true => start,
+                false => Start {
+                    before: made(read),
+                    with: None,
+                    check: false,
+                },
+            }
+        }
+        Some(start) => start,
+        None => Start {
+            before: made(read_before()?),
+            with: None,
+            check: false,
+        },
+    };
+    let (days, digest) = spent_days_of(&*shared.read, zone, yesterday, &job.whose, before.digest)?;
     let history = match with {
         // In the first hour of a day each request is news of yesterday, and seldom changes it.
         Some((was, history)) if was == days => history,
@@ -719,6 +797,7 @@ fn make(shared: &Shared, job: &Job, start: Option<Start>) -> StoreResult<Model> 
         now: Made {
             of: job.key.now(),
             history,
+            digest,
         },
         yesterday: days,
         before,

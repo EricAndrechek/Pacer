@@ -125,3 +125,20 @@ pub trait SpendForecasts: Send + Sync {
     /// What it holds, in bytes, as far as it knows.
     fn bytes(&self) -> usize;
 }
+
+/// One that is shared: whoever gave it away can still look at it.
+impl<T: SpendForecasts + ?Sized> SpendForecasts for std::sync::Arc<T> {
+    fn at_midnight(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        zone: &Zone,
+        now: UtcMs,
+    ) -> SpendOutlook {
+        (**self).at_midnight(asked, days, zone, now)
+    }
+
+    fn bytes(&self) -> usize {
+        (**self).bytes()
+    }
+}
