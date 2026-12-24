@@ -10,6 +10,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::process::Command;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -449,6 +450,80 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
     let mut answer = String::new();
     let _ = silent[0].read_to_string(&mut answer);
     assert_eq!(status(&answer).unwrap(), "408");
+}
+
+/// What a daemon that answered them may have in memory on Linux, where the system says it of
+/// another process: a test build, with its allocator's arenas (glibc's) given back.
+const RESIDENT_KB: u64 = 100_000;
+
+/// How many threads the daemon has, as the system says.
+fn threads(daemon: &Daemon) -> usize {
+    let process = daemon.process.id().to_string();
+    if cfg!(target_os = "linux") {
+        let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Threads:"));
+        return line.unwrap().trim().parse().unwrap();
+    }
+    // A line for each thread, under one line of headings.
+    let listed = Command::new("ps").args(["-M", "-p", &process]).output();
+    String::from_utf8(listed.unwrap().stdout)
+        .unwrap()
+        .lines()
+        .count()
+        - 1
+}
+
+/// Eight at a time: each is answered on one of a few threads, those made for the burst end once
+/// they have had nothing to do for a while, and what they took is given back.
+#[test]
+fn ten_thousand_requests_leave_neither_threads_nor_memory_behind() {
+    let home = Home::new();
+    home.transcript("acme/s1.jsonl", &many(0..2_000));
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let before = threads(&daemon);
+    let paths = [
+        "/",
+        "/healthz",
+        "/v1/snapshot",
+        "/v1/limits",
+        "/v1/sessions",
+        "/v1/usage?grain=day&by=model",
+        "/v1/usage/daily",
+        "/metrics",
+    ];
+    thread::scope(|scope| {
+        for client in 0..8 {
+            let daemon = &daemon;
+            scope.spawn(move || {
+                for n in 0..1_250 {
+                    daemon.get(paths[(n + client) % paths.len()]);
+                }
+            });
+        }
+    });
+    let socket = daemon.json("/")["requests"]["socket"].clone();
+    let asked: u64 = socket
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(Value::as_u64)
+        .sum();
+    assert!(asked > 10_000, "{socket}");
+    // Four stay.
+    wait_for("the threads of the burst to end", || {
+        threads(&daemon) <= before + 4
+    });
+    if cfg!(target_os = "linux") {
+        let process = daemon.process.id();
+        let status = fs::read_to_string(format!("/proc/{process}/status")).unwrap();
+        let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+        let line = line.unwrap().trim().strip_suffix(" kB").unwrap();
+        let resident: u64 = line.parse().unwrap();
+        assert!(resident < RESIDENT_KB, "{resident} kB");
+    }
 }
 
 /// The app's script compiles one in: two engines of one version are told apart by it.

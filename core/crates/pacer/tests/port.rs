@@ -348,6 +348,10 @@ fn a_token_is_asked_for_from_the_moment_there_is_one() {
         assert_eq!(status("/healthz", ""), 200);
         let about: Value = serde_json::from_str(&get(port, "/", "").1).unwrap();
         assert_eq!(about["port"]["asksForToken"], true);
+        // Who asks what is for who has it.
+        assert!(about.get("requests").is_none(), "{about}");
+        let about: Value = serde_json::from_str(&get(port, "/", &with(right)).1).unwrap();
+        assert!(about["requests"]["port"]["/v1/snapshot"].as_u64() > Some(0));
     };
     is_open(TOKEN);
     let file = home.data().join("api-token");

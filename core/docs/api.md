@@ -80,6 +80,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `notices` | New: where [alerts](settings.md#alerts) are on, whether the system shows them, as the daemon last found it: `shown`, `refused`, `not_asked` (only `pacer setup --alerts` and the app ask) or `nowhere`. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
+| `requests` | New: how many requests were read whole since the daemon started, by door (`socket`, `port`, `telemetry`) and then by route: a path of `endpoints`, `/`, `/v1/settings/` for every setting, `/v1/logs` at the door for telemetry, and `other` for any other path, whatever its question. A connection that said no whole request, or was turned away as every place was taken, is not one. Doors and routes that nobody came to are left out. At a port with a token, only for whoever has it. |
 
 ### `/v1/snapshot?account=`
 
