@@ -30,7 +30,7 @@ public struct DashboardRemarks: Equatable, Sendable {
         let compared = try await daemon.compared(account: account)
         remarks = [
             compared?.yesterday.flatMap(Self.rank),
-            compared?.today.flatMap { Self.pace($0, day: PaceLadder.day(now, calendar), set: PaceLadder.set(now, calendar)) },
+            compared?.today.flatMap { Self.pace($0, set: PaceLadder.set(now, calendar)) },
             Self.premium(today, week: week), Self.cache(today),
         ].compactMap(\.self)
     }
@@ -39,7 +39,7 @@ public struct DashboardRemarks: Equatable, Sendable {
     /// above the usual by the Today tile's measure too, which would otherwise say "on your usual
     /// pace" beside it of a week whose days were all alike. It says the share of days it is busier
     /// than, where the engine compared with ten or more; 0.9's two phrases otherwise.
-    static func pace(_ today: UsageCompared.Today, day: String, set: PaceLadder.DaySet) -> Remark? {
+    static func pace(_ today: UsageCompared.Today, set: PaceLadder.DaySet) -> Remark? {
         guard let percentile = today.percentile, PaceLadder.step(percentile) >= 3, today.ratio >= 1.3
         else { return nil }
         let sheet = PaceLadder.help(percentile, set: set)
@@ -116,17 +116,17 @@ public struct TodaysPace: Equatable, Sendable {
 
     public init(_ daemon: PacerClient, account: String?, now: Date = PacerClock.now,
                 calendar: Calendar = .current) async throws {
-        let (day, set) = (PaceLadder.day(now, calendar), PaceLadder.set(now, calendar))
-        remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, on: day, set: set) }
+        let set = PaceLadder.set(now, calendar)
+        remark = try await daemon.compared(account: account)?.today.flatMap { Self.remark($0, set: set) }
     }
 
     /// Beside the usual spend by now, as 0.9 put it first; where nothing was spent yet, where
     /// today stands on 0.9's ladder.
-    private static func remark(_ today: UsageCompared.Today, on day: String, set: PaceLadder.DaySet) -> Remark? {
+    private static func remark(_ today: UsageCompared.Today, set: PaceLadder.DaySet) -> Remark? {
         guard today.ratio > 0 else {
             guard let percentile = today.percentile else { return nil }
             return Remark(
-                text: PaceLadder.words(step: PaceLadder.step(percentile), day: day), symbol: "waveform.path.ecg",
+                text: PaceLadder.words(step: PaceLadder.step(percentile), set: set), symbol: "waveform.path.ecg",
                 tint: .secondary, help: PaceLadder.help(percentile, set: set))
         }
         let isLess = today.ratio <= 0.7 && today.costUSD > 1

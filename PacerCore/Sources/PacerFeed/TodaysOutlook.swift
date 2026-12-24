@@ -18,19 +18,14 @@ public enum PaceLadder {
     }
 
     /// Safe at any hour: they speak of the pace, not of the whole day.
-    public static func words(step: Int, day: String) -> String {
+    public static func words(step: Int, set: DaySet) -> String {
         switch step {
-        case ...0: "a quiet \(day) so far"
-        case 1: "tracking a typical \(day)"
-        case 2: "ahead of your usual \(day)"
+        case ...0: "a quiet \(set.singular) so far"
+        case 1: "tracking a typical \(set.singular)"
+        case 2: "ahead of your usual \(set.singular)"
         case 3: "one of your heavier days"
         default: "your heaviest pace in weeks"
         }
-    }
-
-    /// "Thursday", of the calendar that the day is counted in.
-    static func day(_ now: Date, _ calendar: Calendar) -> String {
-        now.formatted(Date.FormatStyle(timeZone: calendar.timeZone).weekday(.wide))
     }
 
     /// The days the engine compares today with: weekend days beside a weekend day, otherwise the
@@ -212,15 +207,15 @@ public struct TodaysOutlook: Equatable, Sendable {
             return
         }
         let today = try await daemon.compared(account: question.account)?.today
-        self = Self.said(today, day: PaceLadder.day(now, calendar), set: PaceLadder.set(now, calendar))
+        self = Self.said(today, set: PaceLadder.set(now, calendar))
     }
 
     /// Where today stands, where there is no forecast.
-    static func said(_ today: UsageCompared.Today?, day: String, set: PaceLadder.DaySet) -> TodaysOutlook {
+    static func said(_ today: UsageCompared.Today?, set: PaceLadder.DaySet) -> TodaysOutlook {
         guard let percentile = today?.percentile, percentile.isFinite else { return .unknown }
         let help = PaceLadder.help(percentile, set: set)
         if let place = PaceLadder.Place(today, set: set) { return TodaysOutlook(value: place.words, help: help) }
-        return TodaysOutlook(value: PaceLadder.words(step: PaceLadder.step(percentile), day: day), help: help)
+        return TodaysOutlook(value: PaceLadder.words(step: PaceLadder.step(percentile), set: set), help: help)
     }
 }
 

@@ -144,7 +144,6 @@ import Testing
     }
 
     @Test func todayIsSaidBesideTheSameDaysBefore() async throws {
-        let day = Self.now.formatted(Date.FormatStyle(timeZone: Say.calendar.timeZone).weekday(.wide))
         let day0 = "weekday"
         func said(_ ratio: Double, cost: Double = 489.1) async throws -> String? {
             try await pace(Self.today(ratio, cost: cost)).map { "\($0.symbol) \($0.text)" }
@@ -159,7 +158,7 @@ import Testing
         #expect(try await said(0) == nil)
         // Where nothing was spent yet, the ladder says it, as 0.9 did.
         let quiet = try await pace(Self.today(0, cost: 0, percentile: 0))
-        #expect(quiet.map { "\($0.symbol) \($0.text)" } == "waveform.path.ecg a quiet \(day) so far")
+        #expect(quiet.map { "\($0.symbol) \($0.text)" } == "waveform.path.ecg a quiet weekday so far")
         #expect(quiet?.help == "Today's spend so far sits at the 0th percentile of your weekdays by this hour.")
         // A ratio says it first.
         #expect(try await pace(Self.today(1.6, percentile: 0.97))?.text == "1.6× usual \(day0) spend")
