@@ -1,0 +1,397 @@
+//! The file that paused sessions wait on (`core/docs/gate.md`, "A wait with no process"): for
+//! each login, which of its limits work waits for, how much of each is used and until when. The
+//! plugin for agents reads it inside Claude Code every few seconds, and asks `pacer gate` only
+//! where it says that there may be room. So a paused session waits with no process of its own:
+//! thirty of them were thirty `pacer wait`s, 15 to 18 MB each, that looked at the store together
+//! whenever a limit was read.
+//!
+//! A window is held from the first time the gate's rules find it full until it is used less than
+//! the lowest limit it was full at since, it resets, or a reading of another cycle says it did:
+//! as a wait holds a pause (T2, T3). A limit that rises because everyone stopped is not room.
+//!
+//! It is written whole, beside and renamed, only when a line changes, with a revision one
+//! higher; never with the time alone, so a daemon with nothing to do writes nothing.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use pacer_api::Changed;
+use pacer_domain::UtcMs;
+use pacer_domain::gate::{Anchor, Bar, Counts, Stop, Why, full};
+use pacer_ports::Revision;
+use serde::{Deserialize, Serialize};
+
+use crate::answers::Judged;
+use crate::hub::{Hub, Times};
+use crate::widgets::Put;
+
+/// Its name in the data folder.
+pub const ROOM_FILE: &str = "room.json";
+
+/// What the file holds now, if there is one: from this daemon, or the one before it.
+pub type Seen = Box<dyn Fn() -> Option<Vec<u8>> + Send>;
+
+/// The name of its thread.
+pub const ROOM: &str = "room";
+
+const VERSION: u32 = 1;
+
+/// News comes in bursts, as thirty sessions answer at once: one look for all that came within
+/// this, which is as long as the limits are kept as they were (`keep.rs`).
+const GAP: Duration = Duration::from_secs(1);
+
+/// While a window that is not held is this near its limit, a live estimate can make it full
+/// without a reading (L5): it is looked at again for requests, at most every few seconds.
+const NEAR_POINTS: f64 = 5.0;
+const ESTIMATES_EVERY_MS: i64 = 5_000;
+
+/// Looked at this often when nothing changes, as somebody may have taken the file away.
+const AT_LEAST_EVERY_MS: i64 = 60 * 60 * 1000;
+const AT_LEAST_EVERY: Duration = Duration::from_millis(AT_LEAST_EVERY_MS.unsigned_abs());
+
+/// While a window is held, looked at at least this often.
+const AWAKE: Duration = Duration::from_secs(60);
+
+/// A reset is looked at this long after it: the clocks of the server and of this computer
+/// differ by a little.
+const PAST_RESET_MS: i64 = 500;
+
+/// The file, as the plugin reads it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomFile {
+    pub version: u32,
+    /// One higher each time a line changes.
+    pub rev: u64,
+    pub logins: Vec<Line>,
+}
+
+/// One login: `room` when work on it waits for none of its limits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Line {
+    /// As the gate names it in `tripAccount`: empty for the login that nobody named.
+    pub account: String,
+    /// The machine is signed in with it.
+    pub active: bool,
+    pub room: bool,
+    pub full: Vec<Held>,
+}
+
+/// A window that work waits for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    /// As the gate names it in `tripIdentity`.
+    pub window: String,
+    pub label: String,
+    /// Whose work it stops (W3): `all`, the models it counts, or `unknown` when nobody has
+    /// told which model a limit of one model is of; that stops no model by name.
+    pub models: Models,
+    /// The lowest limit it was full at since: it is held until it is used less than that.
+    pub limit: f64,
+    /// How much of it is used, as the gate judges that: cut to a tenth. A pause that began at a
+    /// higher limit has room under that (T2), and asks the gate when this is under it.
+    pub percent: f64,
+    /// The server refuses requests, whatever the level.
+    pub refusing: bool,
+    /// When it resets, in milliseconds since 1970. `None` when nobody said.
+    pub until: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Models {
+    These(Vec<String>),
+    Word(String),
+}
+
+const ALL: &str = "all";
+const UNKNOWN: &str = "unknown";
+
+impl Models {
+    fn of(counts: &Counts) -> Self {
+        match counts {
+            Counts::Everything => Self::Word(ALL.to_owned()),
+            Counts::Models(models) => Self::These(models.clone()),
+            Counts::SomeModel => Self::Word(UNKNOWN.to_owned()),
+        }
+    }
+
+    fn counts(&self) -> Counts {
+        match self {
+            Self::These(models) => Counts::Models(models.clone()),
+            Self::Word(word) if word == ALL => Counts::Everything,
+            Self::Word(_) => Counts::SomeModel,
+        }
+    }
+}
+
+/// Which windows are held, and what the file says.
+#[derive(Debug, Default)]
+pub(crate) struct Rooms {
+    held: BTreeMap<(String, String), Hold>,
+    rev: u64,
+    lines: Option<Vec<Line>>,
+    /// Some window that is not held was near its limit at the last look.
+    is_near: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Hold {
+    anchor: Anchor,
+    counts: Counts,
+    /// As it was judged last.
+    percent: f64,
+    refusing: bool,
+}
+
+impl Rooms {
+    /// Goes on from what the file says, so that a daemon that starts again holds what the one
+    /// before held: at the limit of then, as no limit is lower once everyone has stopped.
+    pub(crate) fn from_file(text: Option<&[u8]>, now: UtcMs) -> Self {
+        let Some(file) = text.and_then(|text| serde_json::from_slice::<RoomFile>(text).ok()) else {
+            return Self::default();
+        };
+        let mut rooms = Self {
+            rev: file.rev,
+            ..Self::default()
+        };
+        if file.version != VERSION {
+            return rooms;
+        }
+        for line in &file.logins {
+            for held in &line.full {
+                let resets = held.until.map(UtcMs);
+                let stop = Stop {
+                    account: line.account.clone(),
+                    id: held.window.clone(),
+                    label: held.label.clone(),
+                    percent: held.limit,
+                    resets_in: resets.map(|resets| (resets.0 - now.0).div_euclid(1000)),
+                    why: Why::Limit,
+                    limit: held.limit,
+                    safe: held.limit as i64,
+                    from_safe: true,
+                    others_undated: false,
+                };
+                let hold = Hold {
+                    anchor: Anchor { stop, resets },
+                    counts: held.models.counts(),
+                    percent: held.percent,
+                    refusing: held.refusing,
+                };
+                rooms.held.insert(key(&hold.anchor.stop), hold);
+            }
+        }
+        rooms.lines = Some(file.logins);
+        rooms
+    }
+
+    /// Judges `judged` as the gate would, and says whether a line is different now.
+    pub(crate) fn judge(&mut self, judged: &Judged, now: UtcMs) -> bool {
+        let windows = &judged.windows;
+        // What lets a held window go (T3). One that nobody tells of any more holds until its
+        // reset, and without one it says nothing.
+        self.held.retain(|(account, id), hold| {
+            let is_there = windows.iter().any(|window| window.is(account, id));
+            let goes = hold.anchor.release(windows, now).is_some();
+            !goes && (is_there || hold.anchor.resets.is_some())
+        });
+        // What is full now is held from now on, at the lowest limit it was full at.
+        let bar = Bar::default();
+        for stop in full(windows, bar) {
+            match self.held.get_mut(&key(&stop)) {
+                Some(hold) if stop.limit < hold.anchor.stop.limit => {
+                    hold.anchor.stop.limit = stop.limit;
+                    hold.anchor.stop.safe = stop.safe;
+                }
+                Some(_) => {}
+                None => {
+                    let hold = Hold {
+                        counts: Counts::default(),
+                        percent: stop.percent,
+                        refusing: false,
+                        anchor: Anchor::new(stop, now),
+                    };
+                    self.held.insert(key(&hold.anchor.stop), hold);
+                }
+            }
+        }
+        for ((account, id), hold) in &mut self.held {
+            if let Some(window) = windows.iter().find(|window| window.is(account, id)) {
+                hold.counts = window.counts.clone();
+                hold.percent = window.percent;
+                hold.refusing = window.refusing;
+            }
+        }
+        self.is_near = windows.iter().any(|window| {
+            let is_held = self
+                .held
+                .contains_key(&(window.account.clone(), window.id.clone()));
+            !is_held && !window.is_due() && window.percent + NEAR_POINTS >= window.limit(bar)
+        });
+        let lines = self.lines_now(judged);
+        if self.lines.as_ref() == Some(&lines) {
+            return false;
+        }
+        self.lines = Some(lines);
+        self.rev += 1;
+        true
+    }
+
+    fn lines_now(&self, judged: &Judged) -> Vec<Line> {
+        let mut accounts: BTreeSet<&str> = judged.windows.iter().map(|w| &*w.account).collect();
+        accounts.extend(judged.active.as_deref());
+        accounts.extend(self.held.keys().map(|(account, _)| account.as_str()));
+        let lines = accounts.into_iter().map(|account| {
+            let held = self
+                .held
+                .values()
+                .filter(|hold| hold.anchor.stop.account == account);
+            let full: Vec<Held> = held
+                .map(|hold| Held {
+                    window: hold.anchor.stop.id.clone(),
+                    label: hold.anchor.stop.label.clone(),
+                    models: Models::of(&hold.counts),
+                    limit: hold.anchor.stop.limit,
+                    percent: (hold.percent * 10.0).floor() / 10.0,
+                    refusing: hold.refusing,
+                    until: hold.anchor.resets.map(|resets| resets.0),
+                })
+                .collect();
+            Line {
+                account: account.to_owned(),
+                active: judged.active.as_deref() == Some(account),
+                room: full.is_empty(),
+                full,
+            }
+        });
+        lines.collect()
+    }
+
+    /// The file as it is to be written.
+    pub(crate) fn text(&self) -> Vec<u8> {
+        let file = RoomFile {
+            version: VERSION,
+            rev: self.rev,
+            logins: self.lines.clone().unwrap_or_default(),
+        };
+        let mut text = serde_json::to_vec_pretty(&file).unwrap_or_default();
+        text.push(b'\n');
+        text
+    }
+
+    /// The first of the held windows to reset, which lets it go without anything stored.
+    fn next_reset(&self) -> Option<UtcMs> {
+        let resets = self.held.values().filter_map(|hold| hold.anchor.resets);
+        resets.min()
+    }
+}
+
+fn key(stop: &Stop) -> (String, String) {
+    (stop.account.clone(), stop.id.clone())
+}
+
+/// Keeps the file on a thread of its own for as long as the process runs: `put` writes it where
+/// it belongs when it is not the same already, and `seen` reads what is there.
+pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
+    let hub = Arc::clone(hub);
+    let thread = thread::Builder::new().name(ROOM.to_owned());
+    thread.spawn(move || {
+        let mut rooms = Rooms::from_file(seen().as_deref(), hub.clock().now());
+        let mut said = None;
+        let mut last: Option<Judging> = None;
+        while !hub.bell.is_stopping() {
+            // Before looking: what comes while it looks is for the next time.
+            let times = hub.times();
+            let changes = hub.changes_since(last.map(|last| last.revision));
+            let now = hub.clock().now();
+            let due = last.map_or(Due::Now, |last| {
+                due(&rooms, last, times, now, &changes.topics)
+            });
+            if due == Due::Now {
+                if let Ok((judged, now)) = hub.ask(|answers| Ok((answers.judged()?, answers.now))) {
+                    rooms.judge(&judged, now);
+                    // Also when nothing changed: it is put again where somebody took it away,
+                    // and is not written where it is the same.
+                    let error = put(&rooms.text()).err().map(|error| error.to_string());
+                    if let Some(error) = error.as_ref().filter(|_| error != said) {
+                        hub.say(&format!(
+                            "The file of paused sessions cannot be written: {error}."
+                        ));
+                    }
+                    said = error;
+                }
+                last = Some(Judging {
+                    revision: Revision(changes.revision),
+                    forecasts: times.forecasts,
+                    at: now,
+                });
+                hub.bell.pause(GAP);
+                continue;
+            }
+            let now = hub.clock().now();
+            let reset = rooms.next_reset().map(|resets| {
+                let left = (resets.0 + PAST_RESET_MS - now.0).max(0);
+                Duration::from_millis(left.unsigned_abs())
+            });
+            // A wait of the system does not count while the computer sleeps: a reset is looked
+            // at within a minute of waking.
+            let mut most = reset.map_or(AT_LEAST_EVERY, |left| left.min(AWAKE));
+            if let Due::In(left) = due {
+                most = most.min(left);
+            }
+            let is_near = rooms.is_near;
+            hub.wait_while(most, |later| {
+                later.news == times.news && (!is_near || later.forecasts == times.forecasts)
+            });
+        }
+    })?;
+    Ok(())
+}
+
+/// What was looked at last, and when.
+#[derive(Debug, Clone, Copy)]
+struct Judging {
+    revision: Revision,
+    forecasts: u64,
+    at: UtcMs,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Due {
+    Now,
+    /// An estimate may have moved, and it is looked at no more often than every few seconds.
+    In(Duration),
+    /// Until there is news.
+    Later,
+}
+
+/// Whether to look again: what came since the last look is of the limits or of who is signed
+/// in, a held window is due to reset, or it was not looked at for an hour. Requests, nearly all
+/// that is ever stored, change nothing here, but where a window is near its limit and not held:
+/// an estimate of it moves with them, and with what forecasts go by.
+fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed]) -> Due {
+    let is_told = topics
+        .iter()
+        .any(|topic| matches!(topic, Changed::Limits | Changed::Accounts));
+    let is_reset = rooms
+        .next_reset()
+        .is_some_and(|resets| now.0 >= resets.0 + PAST_RESET_MS);
+    let since = now.0 - last.at.0;
+    if is_told || is_reset || !(0..AT_LEAST_EVERY_MS).contains(&since) {
+        return Due::Now;
+    }
+    let has_moved = topics.contains(&Changed::Usage) || times.forecasts != last.forecasts;
+    if !(rooms.is_near && has_moved) {
+        return Due::Later;
+    }
+    match ESTIMATES_EVERY_MS - since {
+        ..=0 => Due::Now,
+        left => Due::In(Duration::from_millis(left.unsigned_abs())),
+    }
+}
+
+#[cfg(test)]
+mod tests;
