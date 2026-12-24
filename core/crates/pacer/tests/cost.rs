@@ -1473,6 +1473,11 @@ impl Calls {
                     .and_then(|rest| rest.split_once('>'))
                     .map(|(path, _)| path.to_owned())
             };
+            // The last thing a call was given. A call in two lines has a space before its `)`.
+            let last = |arguments: &str| {
+                let all = arguments.trim_end().trim_end_matches(')').trim_end();
+                all.rsplit(", ").next().unwrap_or_default().to_owned()
+            };
             match name {
                 "statx" | "newfstatat" | "faccessat" | "faccessat2" => calls.looked += 1,
                 "openat" => {
@@ -1480,7 +1485,7 @@ impl Calls {
                     // Or the call as it was written, so that one that fails says what it was.
                     let named = named.filter(|name| !name.is_empty());
                     let named = named.or_else(|| path(result).filter(|name| !name.is_empty()));
-                    if named.is_none() && arguments.ends_with(", O_RDONLY|O_CLOEXEC)") {
+                    if named.is_none() && last(arguments) == "O_RDONLY|O_CLOEXEC" {
                         unnamed.insert((thread, bytes), calls.opened.len());
                     }
                     calls.opened.push(named.unwrap_or_else(|| call.clone()));
@@ -1495,7 +1500,7 @@ impl Calls {
                     let opened = file.and_then(|file: u64| unnamed.remove(&(thread, file)));
                     if let Some(place) = opened
                         && name == "read"
-                        && arguments.ends_with(", 1)")
+                        && last(arguments) == "1"
                         && bytes == 1
                     {
                         calls.opened.remove(place);
