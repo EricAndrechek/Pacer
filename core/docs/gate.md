@@ -319,8 +319,8 @@ suite fails on any difference.
   estimate stops counting, 15 minutes after its reading (L5): it is looked at then. At rest it is
   not written. It stays when the daemon stops, and the next one goes on from it, so that an update
   wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said
-  once in the log; and a fault in the thread that keeps it starts the keeping again from what the
-  file says.
+  once in the log; a fault in the thread that keeps it starts the keeping again from what the file
+  says; and the look of every hour puts back a file that somebody took away.
 
   The plugin finds it beside the folder that Pacer put it in (`plugins/pacer-agents-…`). It uses it
   for a pause only where it holds that pause as its wait would (the window of the gate's

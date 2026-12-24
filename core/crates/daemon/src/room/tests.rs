@@ -366,6 +366,7 @@ fn a_window_that_an_estimate_holds_is_looked_at_as_that_stops_counting() {
 
 struct World {
     store: Arc<MemoryStore>,
+    clock: Arc<ManualClock>,
     hub: Arc<Hub>,
     said: Arc<Mutex<Vec<String>>>,
 }
@@ -378,7 +379,7 @@ impl World {
         let says = Arc::clone(&said);
         let hub = Hub::new(Parts {
             store: store.clone(),
-            clock,
+            clock: clock.clone(),
             zone: Box::new(|_| Zone::utc()),
             names: testing::names(),
             about: About::new("0", "w1".to_owned(), &[]),
@@ -386,7 +387,12 @@ impl World {
             switcher: Box::new(Switcher::default),
             say: Box::new(move |sentence| says.lock().unwrap().push(sentence.to_owned())),
         });
-        Self { store, hub, said }
+        Self {
+            store,
+            clock,
+            hub,
+            said,
+        }
     }
 
     /// What the daemon said that has `word` in it.
@@ -469,6 +475,11 @@ impl Written {
         let written = Self::default();
         *written.2.lock().unwrap() = times;
         written
+    }
+
+    /// As when somebody takes the file away.
+    fn take_away(&self) {
+        self.0.lock().unwrap().clear();
     }
 
     fn put(&self) -> Put {
@@ -590,6 +601,23 @@ fn a_fault_starts_the_keeping_again() {
     assert_eq!(written.until(1).len(), 1);
     assert_eq!(*calls.lock().unwrap(), 2);
     assert_eq!(world.said("after a fault").len(), 1);
+    world.hub.stop();
+}
+
+/// Somebody took the file away: the look of every hour puts it back, though nothing changed.
+#[test]
+fn a_file_that_was_taken_away_is_put_back_within_the_hour() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::default();
+    world.keep(&written, look(|_| None).0);
+    assert_eq!(written.until(1).len(), 1);
+    written.take_away();
+    // Requests only, which change nothing here, and wake the thread up.
+    world.clock.set(UtcMs(NOW + HOUR + MINUTE));
+    let request = testing::request(&WriterId::new("w1"), "r1", NOW + HOUR, None);
+    world.store(vec![request.into()]);
+    assert_eq!(written.until(1).len(), 1);
     world.hub.stop();
 }
 

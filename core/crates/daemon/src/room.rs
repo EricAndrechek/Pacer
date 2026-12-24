@@ -54,7 +54,7 @@ const GAP: Duration = Duration::from_secs(1);
 const NEAR_POINTS: f64 = 5.0;
 const ESTIMATES_EVERY_MS: i64 = 5_000;
 
-/// Looked at this often when nothing changes, as somebody may have taken the file away.
+/// Looked at this often when nothing changes, and put back if somebody took it away.
 const AT_LEAST_EVERY_MS: i64 = 60 * 60 * 1000;
 const AT_LEAST_EVERY: Duration = Duration::from_millis(AT_LEAST_EVERY_MS.unsigned_abs());
 
@@ -384,6 +384,7 @@ fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &m
             _ => Due::Now,
         };
         if due == Due::Now {
+            let is_hourly = last.is_some_and(|last| !is_within_the_hour(last, now));
             let (judged, at) = match look(hub) {
                 Ok(judged) => judged,
                 Err(error) => {
@@ -401,10 +402,11 @@ fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &m
             };
             looking.over();
             faults.over();
-            // Only when a line changed, and once after the start, where it may be missing or
-            // of another version: a look that changes nothing opens no file.
+            // Only when a line changed, once after the start, where it may be missing or of
+            // another version, and every hour, where somebody may have taken it away: a look
+            // that changes nothing opens no file.
             let mut wait = GAP;
-            if rooms.judge(&judged, at) || !is_put {
+            if rooms.judge(&judged, at) || !is_put || is_hourly {
                 match put(&rooms.text()) {
                     Ok(_) => {
                         is_put = true;
