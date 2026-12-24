@@ -6,7 +6,10 @@
 //! Whoever asks more often is refused for half an hour. Three rules follow:
 //!
 //! - no token is asked with twice within [`EACH_TOKEN`], whoever asks;
-//! - several tokens of one account take turns, so that its readings come more often;
+//! - several tokens of one account take turns, evenly, so that its readings come every
+//!   [`EACH_TOKEN`] divided by their number. The Mac's lanes came due together, seven or
+//!   eight readings within a minute and then none for five (#350): here an account's
+//!   questions are kept that far apart whatever each of its tokens would allow;
 //! - where an account switcher asks with the same token, its questions count like ours, and
 //!   we keep out of the way of its next one. But not for ever: one that asks all the time
 //!   and is never answered would leave an account without any reading.
@@ -15,12 +18,9 @@ use pacer_domain::UtcMs;
 
 const MINUTE: i64 = 60_000;
 
-/// From one question with a token to the next.
+/// From one question with a token to the next. As often while nobody works here: a person
+/// works elsewhere, or waits for a limit to be reset, and is to hear of that at once.
 pub const EACH_TOKEN: i64 = 5 * MINUTE;
-/// From one question about an account to the next while nobody works.
-pub const IDLE: i64 = 10 * MINUTE;
-/// Somebody works for this long after the last request.
-pub const ACTIVE: i64 = 15 * MINUTE;
 /// For this long another program may have the token to itself without a single answer.
 const YIELD: i64 = 15 * MINUTE;
 
