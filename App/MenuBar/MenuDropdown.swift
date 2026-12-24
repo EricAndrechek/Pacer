@@ -108,9 +108,10 @@ struct MenuBlocksPicture: View {
 
     var body: some View {
         let labels = BarLabel.all(of: blocks)
+        let besides = blocks.flatMap(\.windows).compactMap { $0.fuelRow(now: now).readout?.readBeside }
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
-                BlockRows(block: block, labels: labels, now: now).padding(.top, index == 0 ? 0 : 12)
+                BlockRows(block: block, labels: labels, besides: besides, now: now).padding(.top, index == 0 ? 0 : 12)
             }
         }
         .padding(.horizontal, 14)
