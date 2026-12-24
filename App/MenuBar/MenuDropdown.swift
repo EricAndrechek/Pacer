@@ -66,7 +66,8 @@ struct MenuDropdown: View {
                atMostEvery: isOpen ? .seconds(1) : .seconds(60)) {
             try await MenuBlock.read($0, $1)
         }
-        .reads($today, on: isOpen ? [.usage] : [], for: TodaysUse.Question(account: account, opening: menu.count)) {
+        .reads($today, on: isOpen ? [.usage] : [], for: TodaysUse.Question(account: account, opening: menu.count),
+               atMostEvery: .seconds(1)) {
             try await TodaysUse($0, $1)
         }
     }
