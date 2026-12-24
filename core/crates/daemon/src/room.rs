@@ -10,7 +10,9 @@
 //! as a wait holds a pause (T2, T3). A limit that rises because everyone stopped is not room.
 //!
 //! It is written whole, beside and renamed, only when a line changes, with a revision one
-//! higher; never with the time alone, so a daemon with nothing to do writes nothing.
+//! higher. With the time alone a line changes only at a held window's reset, or where a live
+//! estimate holds one, as that estimate stops counting (L5): a daemon with nothing to do writes
+//! nothing.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -20,7 +22,7 @@ use std::time::Duration;
 
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{Anchor, Bar, Counts, Stop, Why, full};
+use pacer_domain::gate::{Anchor, Bar, Counts, LIVE_MOST_READ_AGO, Stop, Why, full};
 use pacer_ports::Revision;
 use serde::{Deserialize, Serialize};
 
@@ -56,7 +58,7 @@ const AT_LEAST_EVERY: Duration = Duration::from_millis(AT_LEAST_EVERY_MS.unsigne
 const AWAKE: Duration = Duration::from_secs(60);
 
 /// A reset is looked at this long after it: the clocks of the server and of this computer
-/// differ by a little.
+/// differ by a little. So is the end of an estimate, whose reading's age is in whole seconds.
 const PAST_RESET_MS: i64 = 500;
 
 /// The file, as the plugin reads it.
@@ -135,6 +137,9 @@ pub(crate) struct Rooms {
     lines: Option<Vec<Line>>,
     /// Some window that is not held was near its limit at the last look.
     is_near: bool,
+    /// When the first live estimate that holds a window stops counting (L5), as of the last
+    /// look: then its reading is judged, which can be under the limit.
+    estimates_end: Option<UtcMs>,
 }
 
 #[derive(Debug, Clone)]
@@ -231,6 +236,19 @@ impl Rooms {
                 .contains_key(&(window.account.clone(), window.id.clone()));
             !is_held && !window.is_due() && window.percent + NEAR_POINTS >= window.limit(bar)
         });
+        // A window is judged on its estimate only while the reading is recent enough. Each
+        // reading after this one is news, and moves this with it.
+        let ends = windows.iter().filter_map(|window| {
+            let is_held = self
+                .held
+                .contains_key(&(window.account.clone(), window.id.clone()));
+            let ago = window
+                .read_ago
+                .filter(|_| is_held && window.live.is_some())?;
+            let left = (LIVE_MOST_READ_AGO + 1 - ago).max(0);
+            Some(UtcMs(now.0 + left * 1000 + PAST_RESET_MS))
+        });
+        self.estimates_end = ends.min();
         let lines = self.lines_now(judged);
         if self.lines.as_ref() == Some(&lines) {
             return false;
@@ -335,13 +353,17 @@ pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
                 continue;
             }
             let now = hub.clock().now();
-            let reset = rooms.next_reset().map(|resets| {
-                let left = (resets.0 + PAST_RESET_MS - now.0).max(0);
+            let reset = rooms
+                .next_reset()
+                .map(|resets| UtcMs(resets.0 + PAST_RESET_MS));
+            let next = [reset, rooms.estimates_end].into_iter().flatten();
+            let next = next.min().map(|at| {
+                let left = (at.0 - now.0).max(0);
                 Duration::from_millis(left.unsigned_abs())
             });
             // A wait of the system does not count while the computer sleeps: a reset is looked
             // at within a minute of waking.
-            let mut most = reset.map_or(AT_LEAST_EVERY, |left| left.min(AWAKE));
+            let mut most = next.map_or(AT_LEAST_EVERY, |left| left.min(AWAKE));
             if let Due::In(left) = due {
                 most = most.min(left);
             }
@@ -372,9 +394,10 @@ enum Due {
 }
 
 /// Whether to look again: what came since the last look is of the limits or of who is signed
-/// in, a held window is due to reset, or it was not looked at for an hour. Requests, nearly all
-/// that is ever stored, change nothing here, but where a window is near its limit and not held:
-/// an estimate of it moves with them, and with what forecasts go by.
+/// in, a held window is due to reset, the estimate that holds one stops counting, or it was not
+/// looked at for an hour. Requests, nearly all that is ever stored, change nothing here, but
+/// where a window is near its limit and not held: an estimate of it moves with them, and with
+/// what forecasts go by.
 fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed]) -> Due {
     let is_told = topics
         .iter()
@@ -382,8 +405,9 @@ fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed
     let is_reset = rooms
         .next_reset()
         .is_some_and(|resets| now.0 >= resets.0 + PAST_RESET_MS);
+    let has_ended = rooms.estimates_end.is_some_and(|ends| now >= ends);
     let since = now.0 - last.at.0;
-    if is_told || is_reset || !(0..AT_LEAST_EVERY_MS).contains(&since) {
+    if is_told || is_reset || has_ended || !(0..AT_LEAST_EVERY_MS).contains(&since) {
         return Due::Now;
     }
     let has_moved = topics.contains(&Changed::Usage) || times.forecasts != last.forecasts;

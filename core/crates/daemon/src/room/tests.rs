@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use pacer_api::About;
-use pacer_domain::gate::Window;
+use pacer_domain::gate::{Live, Window};
 use pacer_domain::{Fact, Switcher, WriterId, Zone};
 use pacer_engine::News;
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
@@ -328,6 +328,40 @@ fn only_news_of_limits_or_logins_is_looked_at() {
         Due::Later
     );
     assert_eq!(due(&rooms, last, times, reset, &[]), Due::Now);
+}
+
+/// L5: a live estimate counts only while its reading is recent. Past that the reading is judged,
+/// which can be under the limit that the estimate held the window at: room that comes with the
+/// time alone, and looked at then.
+#[test]
+fn a_window_that_an_estimate_holds_is_looked_at_as_that_stops_counting() {
+    // Read a minute ago at 90, and an estimate of 96 holds it: at 60%/h a live limit is 96.
+    let live = Live {
+        reading: 90.0,
+        estimate: Some(96.0),
+        basis: Some("own".to_owned()),
+        age: 0,
+    };
+    let estimated = Window {
+        live: Some(live),
+        ..window("acme", "5h", 96.0, Some(60.0))
+    };
+    let mut rooms = Rooms::default();
+    rooms.judge(&judged(vec![estimated]), UtcMs(NOW));
+    assert_eq!(line(&file(&rooms), "acme").full.len(), 1);
+    let last = Judging {
+        revision: Revision(1),
+        forecasts: 0,
+        at: UtcMs(NOW),
+    };
+    let times = Times::default();
+    let ends = UtcMs(NOW + (900 + 1 - 60) * 1000 + PAST_RESET_MS);
+    assert_eq!(due(&rooms, last, times, UtcMs(ends.0 - 1), &[]), Due::Later);
+    assert_eq!(due(&rooms, last, times, ends, &[]), Due::Now);
+    // Judged on its reading, nothing ends with the time but the reset.
+    let mut rooms = Rooms::default();
+    rooms.judge(&judged(vec![window("acme", "5h", 99.0, None)]), UtcMs(NOW));
+    assert_eq!(due(&rooms, last, times, ends, &[]), Due::Later);
 }
 
 struct World {

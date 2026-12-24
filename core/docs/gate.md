@@ -314,9 +314,11 @@ suite fails on any difference.
   first time it is full until it is used less than the lowest limit it was full at since, it
   resets, or a reading of another cycle says it did; one that nobody tells of any more holds until
   its reset. `percent` is how much of it is used, cut to a tenth, so that a pause that began at a
-  higher limit than `limit` sees its own room. `rev` goes up by one with each change. Nothing in it
-  changes with the time alone: at rest it is not written. It stays when the daemon stops, and the
-  next one goes on from it, so that an update wakes nobody.
+  higher limit than `limit` sees its own room. `rev` goes up by one with each change. With the time
+  alone it changes only at a held window's reset and, where a live estimate holds one, as that
+  estimate stops counting, 15 minutes after its reading (L5): it is looked at then. At rest it is
+  not written. It stays when the daemon stops, and the next one goes on from it, so that an update
+  wakes nobody.
 
   The plugin finds it beside the folder that Pacer put it in (`plugins/pacer-agents-…`). It uses it
   for a pause only where it holds that pause as its wait would (the window of the gate's
