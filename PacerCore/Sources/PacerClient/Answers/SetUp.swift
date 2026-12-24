@@ -34,6 +34,8 @@ public struct SettingName: Hashable, Sendable {
     public static let alertReset = Self("alert.reset")
     public static let alertEarlyReset = Self("alert.early_reset")
     public static let alertDaySummary = Self("alert.day_summary")
+    /// The notices of every account whose login ends within a day, or that was signed out.
+    public static let alertLogin = Self("alert.login")
     /// Whether this computer says any alert.
     public static let alertsOn = Self("alerts.on")
     /// `account` is nil where nobody knows whose the limit is.

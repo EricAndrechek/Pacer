@@ -21,6 +21,7 @@ struct AlertCards: View {
             VStack(alignment: .leading, spacing: PacerDesign.sectionSpacing) {
                 DailyCostAlertCard(alerts: alerts, edits: edits)
                 ResetAlertCard(alerts: alerts, edits: edits)
+                LoginAlertCard(settings: alerts?.settings, edits: edits)
                 CustomAlertsCard(alerts: alerts, edits: edits)
                 DailySummaryCard(alerts: alerts, edits: edits)
             }
@@ -49,7 +50,8 @@ extension SettingEdits {
     private static let telemetryNames = [
         "alerts.on": "notifications", "alert.day_cost": "notifications_daily_cost",
         "alert.reset": "notifications_reset", "alert.early_reset": "notifications_global_reset",
-        "alert.day_summary": "notifications_daily_summary", "api.port": "api_server",
+        "alert.day_summary": "notifications_daily_summary", "alert.login": "notifications_login",
+        "api.port": "api_server",
         "online.limits": "online_limits", "online.keychain": "online_keychain", "online.prices": "online_prices",
         "online.desktop": "online_desktop",
     ]
@@ -112,6 +114,31 @@ private struct ResetAlertCard: View {
             Text("The first fires on a normal rollover — the 5-hour or 7-day window rolling over on schedule. The second fires when a limit is reset ahead of schedule, and says whether that seems to be Anthropic's doing or your own. Pacer waits for the drop to hold across a few minutes of polling, so a transient blip won't trigger it.")
         })
         .disabled(settings == nil)
+    }
+}
+
+// MARK: - Logins
+
+/// A login lasts about a month and only signing in again renews it, so the daemon tells of every
+/// account's, also of those not in use. Settings shows it beside the other notices.
+struct LoginAlertCard: View {
+    let settings: SaidSettings?
+    let edits: SettingEdits
+
+    var body: some View {
+        // An engine that has no such notices lists no such setting: then there is nothing to turn.
+        if settings == nil || settings?[.alertLogin] != nil {
+            PacerCard("Login notifications", content: {
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle("Login ending or signed out", isOn: Binding(
+                        get: { edits.isOn(.alertLogin, in: settings) }, set: { edits.turn(.alertLogin, $0, in: settings) }))
+                    TroubleLine(text: edits.trouble(of: "alert.login"))
+                }
+            }, footer: {
+                Text("For every account, the ones not in use too: a day before its login ends, and when it is signed out.")
+            })
+            .disabled(settings == nil)
+        }
     }
 }
 

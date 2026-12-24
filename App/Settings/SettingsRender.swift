@@ -21,6 +21,7 @@ struct SettingsRender: View {
         case question(SetupChanges, yes: String?, isNew: Bool)
         case tokens(TokensCard.Sample)
         case login(Accounts)
+        case loginAlert(SaidSettings)
     }
 
     private let shown: Shown
@@ -35,6 +36,7 @@ struct SettingsRender: View {
             + claudeCode.flatMap { both("claude-" + $0.name, .claudeCode($0.lines)) }
             + questions.flatMap { both("claude-asks-" + $0.name, width: 420, .question($0.changes, yes: $0.yes, isNew: $0.isNew)) }
             + logins.flatMap { both("login-" + $0.name, .login($0.accounts)) }
+            + loginAlerts.flatMap { both("alert-login-" + $0.name, .loginAlert($0.settings)) }
     }
 
     var body: some View {
@@ -76,10 +78,22 @@ struct SettingsRender: View {
             }
             .padding(20)
             .background(Color(nsColor: .windowBackgroundColor))
+        case .loginAlert(let settings):
+            LoginAlertCard(settings: settings, edits: .ofTheApp())
+                .padding(20)
+                .background(Color(nsColor: .windowBackgroundColor))
         }
     }
 
     // MARK: - Logins that end
+
+    /// The switch of the notices of logins, on (as where nothing was said) and off.
+    private static var loginAlerts: [(name: String, settings: SaidSettings)] {
+        func said(_ on: Bool) -> SaidSettings {
+            made(#"{"revision":1,"settings":[{"name":"alert.login","here":false,"value":{"on":\#(on)}}]}"#)
+        }
+        return [("on", said(true)), ("off", said(false))]
+    }
 
     /// Acme's login ends in two days (claude-swap's account 1), in five hours (Claude Code's), it
     /// is signed out, or nothing is near. Globex's ends in three weeks, which nothing says.
