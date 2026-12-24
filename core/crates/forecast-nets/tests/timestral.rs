@@ -23,6 +23,9 @@ use pacer_forecast_nets::timestral::Timestral;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+/// What `extend_fixture.py` added to the 20 cases 0.9 had.
+const ADDED: usize = 12;
+
 #[derive(Deserialize)]
 struct Fixture {
     weights: String,
@@ -175,7 +178,7 @@ fn the_fixture_is_of_the_pinned_weights() {
         fixture.weights,
         format!("{}@{}", TIMESTRAL_5M.repo, TIMESTRAL_5M.revision)
     );
-    assert_eq!(fixture.cases.len(), 20);
+    assert_eq!(fixture.cases.len(), 20 + ADDED);
 }
 
 /// The meter now and the context the network reads, from the readings (no network).
@@ -234,6 +237,8 @@ fn the_meter_from_pytorchs_quantiles() {
                 let got = meter::interp(*level, &got_levels, row);
                 let want = case.quantiles[l][j];
                 worst = worst.max((got - want).abs());
+                // The fixture's raw outputs are rounded to 6 decimals, and the tails carried out
+                // from them multiply that by a few, to under 1e-6.
                 assert!(
                     (got - want).abs() <= 1e-6,
                     "{} {level} {j}: {got} vs {want}",
@@ -243,8 +248,8 @@ fn the_meter_from_pytorchs_quantiles() {
         }
         checked += 1;
     }
-    // PyTorch's quantiles are kept for the windows of hours only (one of them is flat).
-    assert_eq!(checked, 9);
+    // PyTorch's quantiles are kept for every case that is not flat.
+    assert_eq!(checked, fixture.cases.iter().filter(|c| !c.flat).count());
     eprintln!("the meter from PyTorch's quantiles: worst {worst:e} points");
 }
 
@@ -271,7 +276,8 @@ fn several_variates_are_not_offered() {
     assert!(net.forecast(&context, 1, 0, 4).is_err());
 }
 
-/// The network's quantiles of each context, against PyTorch's: 1e-3 of `max(1, |x|)`.
+/// The network's quantiles of each context, against PyTorch's: 1e-3 of `max(1, |x|)` (2e-3 past
+/// two blocks of decoding).
 #[test]
 fn the_network_answers_as_pytorch() {
     let Some(net) = network("the_network_answers_as_pytorch") else {
@@ -288,18 +294,29 @@ fn the_network_answers_as_pytorch() {
         let got = net.forecast(&context, 1, 1, case.horizon_steps).unwrap();
         let rows: Vec<Vec<f32>> = got.curve(0, 0).map(<[f32]>::to_vec).collect();
         assert_eq!(rows.len(), want.len(), "{}", case.case);
-        for (row, want) in rows.into_iter().zip(want) {
+        let mut mine = 0.0f64;
+        // 1e-3 for what 0.9's fixture held (up to two blocks of decoding, 64 steps); beyond that
+        // the median is fed back more times and float32 sums that differ in the last bit drift
+        // apart (weekly cases run to 7 blocks; the worst is 1.5e-3, at the 1% level of one).
+        let bound = if case.horizon_steps <= 64 { 1e-3 } else { 2e-3 };
+        for (step, (row, want)) in rows.into_iter().zip(want).enumerate() {
             let mut row = row;
             row.sort_by(f32::total_cmp);
-            for (got, want) in row.iter().zip(want) {
+            for (level, (got, want)) in row.iter().zip(want).enumerate() {
                 let error = (f64::from(*got) - want).abs() / want.abs().max(1.0);
-                worst = worst.max(error);
-                assert!(error <= 1e-3, "{}: {got} vs {want}", case.case);
+                mine = mine.max(error);
+                assert!(
+                    error <= bound,
+                    "{} step {step} level {level}: {got} vs {want}",
+                    case.case
+                );
             }
         }
+        worst = worst.max(mine);
+        let _ = writeln!(std::io::stderr(), "  {}: worst {mine:e}", case.case);
         checked += 1;
     }
-    assert_eq!(checked, 9);
+    assert_eq!(checked, fixture().cases.iter().filter(|c| !c.flat).count());
     let _ = writeln!(
         std::io::stderr(),
         "the network against PyTorch: {checked} cases, worst {worst:e} of max(1, |x|)"
@@ -351,7 +368,7 @@ fn the_meter_answers_as_pytorch() {
         return;
     };
     let fixture = fixture();
-    let mut worst = 0.0f64;
+    let (mut worst, mut worst_ratio) = (0.0f64, 0.0f64);
     for case in &fixture.cases {
         let forecast = meter::forecast(
             &net,
@@ -366,10 +383,17 @@ fn the_meter_answers_as_pytorch() {
         for (l, level) in fixture.levels.iter().enumerate() {
             for (j, got) in forecast.quantile(*level).iter().enumerate() {
                 let want = case.quantiles[l][j];
-                worst = worst.max((got - want).abs());
+                let error = (got - want).abs();
+                worst = worst.max(error);
+                // The network is held to 1e-3 of the burn it speaks of (the case's context
+                // ends at `last`), which is points here; 0.02 points is 0.9's bound for the
+                // windows of hours, whose burn is small.
+                let last = case.context.iter().flatten().copied().last().unwrap_or(0.0);
+                let bound = 0.02f64.max(3e-4 * last);
+                worst_ratio = worst_ratio.max(error / bound);
                 assert!(
-                    (got - want).abs() <= 0.02,
-                    "{} {level} {j}: {got} vs {want}",
+                    error <= bound,
+                    "{} {level} {j}: {got} vs {want} (bound {bound})",
                     case.case
                 );
             }
@@ -377,7 +401,7 @@ fn the_meter_answers_as_pytorch() {
     }
     let _ = writeln!(
         std::io::stderr(),
-        "the meter against PyTorch: {} cases, worst {worst:e} points",
+        "the meter against PyTorch: {} cases, worst {worst:e} points ({worst_ratio:.2} of its bound)",
         fixture.cases.len()
     );
 }
