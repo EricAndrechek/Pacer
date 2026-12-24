@@ -62,8 +62,8 @@ impl Mac {
         Daemon::answering(self.of(&self.pacerd, "daemon"))
     }
 
-    /// What is answered at the engine's socket, which has to be there.
-    fn ask(&self, method: &str, path: &str, body: &str) -> String {
+    /// What is answered at the engine's socket, which has to be there, as JSON.
+    fn ask(&self, method: &str, path: &str, body: &str) -> Value {
         let mut line = UnixStream::connect(self.home.data().join("pacer.sock")).unwrap();
         let length = body.len();
         let request = format!(
@@ -73,7 +73,8 @@ impl Mac {
         let mut answer = String::new();
         let _ = line.read_to_string(&mut answer);
         assert!(answer.starts_with("HTTP/1.1 200 OK"), "{path}: {answer}");
-        answer
+        let (_, body) = answer.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
     }
 
     /// What the app does when one of its switches is turned, or once to carry an older app's.
@@ -88,10 +89,7 @@ impl Mac {
     /// What the app says once it has carried its own, or found that it had none.
     fn app_carried(&self) {
         let answer = self.ask("PUT", "/v1/reports/carried", "");
-        assert!(
-            answer.ends_with(r#"{"schemaVersion":1,"carried":true}"#),
-            "{answer}"
-        );
+        assert_eq!(answer, json!({ "schemaVersion": 1, "carried": true }));
     }
 
     /// A command that somebody typed goes wrong.
@@ -142,7 +140,7 @@ fn until_the_app_has_carried_its_switches_nothing_is_sent_or_kept() {
     );
     assert_eq!(mac.typed("config get telemetry.usage").1, "false\n");
     let settings = mac.ask("GET", "/v1/settings/telemetry.crashes", "");
-    assert!(settings.contains(r#""value":false"#), "{settings}");
+    assert_eq!(settings["value"], json!(false), "{settings}");
 
     // Nothing to carry: what nobody turned is on, and is not written as if somebody had.
     mac.app_carried();
@@ -154,7 +152,7 @@ fn until_the_app_has_carried_its_switches_nothing_is_sent_or_kept() {
     assert_eq!(mac.typed("config get telemetry.usage").1, "true\n");
     assert_eq!(mac.kept("switches.json"), "");
     let usage = mac.ask("GET", "/v1/settings/telemetry.usage", "");
-    assert!(!usage.contains("saidAt"), "{usage}");
+    assert!(usage["saidAt"].is_null(), "{usage}");
 
     // Whose it is.
     let day = &mac.makers.days()[0]["batch"][0]["properties"];
