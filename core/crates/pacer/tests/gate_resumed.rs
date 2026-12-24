@@ -235,5 +235,9 @@ fn a_wait_goes_on_once_the_login_is_known() {
 /// All of the above beside a daemon, both ways: it answers each look, or the store is read.
 #[test]
 fn everything_here_comes_out_the_same_beside_a_daemon() {
-    common::limits::beside_a_daemon(&[]);
+    common::limits::beside_a_daemon(&[
+        // It writes what a daemon saw of the login file and when, for three cases. A daemon
+        // that runs sees the file for itself and writes that down, at a moment of its own.
+        "a_login_that_was_renewed_since_is_the_same",
+    ]);
 }
