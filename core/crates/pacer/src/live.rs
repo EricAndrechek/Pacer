@@ -15,7 +15,7 @@
 //! The topic `limits` of `/v1/changes` is said when an estimate starts or stops or reaches a
 //! new whole point, and when only its tenth moved, at most every 15 s.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -583,6 +583,10 @@ fn feed(
     }
     let mut reads = reads.into_iter().peekable();
     let mut from = time.start;
+    // Of each model, its family and which of the limits asked about count it: worked out once
+    // for a model and not for each of its requests, which are all of a history and of few
+    // models.
+    let mut models: HashMap<String, (String, Vec<bool>)> = HashMap::new();
     loop {
         let page = (shared.counted)(from..time.end, PAGE)?;
         for one in &page.requests {
@@ -600,16 +604,19 @@ fn feed(
                 continue;
             };
             let parts = cost.parts().map(|part| part.0 as f64 / 1e9);
-            let family = now::family(model.as_str());
+            let model = model.as_str();
+            if !models.contains_key(model) {
+                let counts = keys.iter().map(|(_, asked)| {
+                    asked.models.is_empty() || asked.models.iter().any(|it| names_match(it, model))
+                });
+                models.insert(model.to_owned(), (now::family(model), counts.collect()));
+            }
+            let Some((family, counts)) = models.get(model) else {
+                continue;
+            };
             for place in places {
-                let (key, asked) = keys[*place];
-                let counts = asked.models.is_empty()
-                    || asked
-                        .models
-                        .iter()
-                        .any(|it| names_match(it, model.as_str()));
-                if counts {
-                    meters.spend(key, at, &family, &parts);
+                if counts.get(*place) == Some(&true) {
+                    meters.spend(keys[*place].0, at, family, &parts);
                 }
             }
         }
