@@ -357,7 +357,11 @@ fn a_copy_and_a_file_that_say_yes_wait_for_the_app() {
 #[test]
 fn at_a_terminal_the_switches_are_the_apps_too() {
     let mac = Mac::new(Makers::new());
-    let _engine = mac.engine();
+    // One that takes what was noted only as it starts: else it takes it every 50 ms in a test,
+    // and what is read here would be whatever was left.
+    let mut engine = mac.of(&mac.pacerd, "daemon");
+    engine.env("PACER_TEST_GLANCE_MS", "600000");
+    let _engine = Daemon::answering(engine);
     mac.app_carried();
     // What the app does is not what somebody used.
     assert_eq!(mac.kept("noted.jsonl"), "");
