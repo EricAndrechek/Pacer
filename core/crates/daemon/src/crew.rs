@@ -210,7 +210,9 @@ impl Crew {
             }
             if state.owed && state.waiting == state.members {
                 state.owed = false;
-                state.given_at = Some(Instant::now());
+                #[allow(clippy::disallowed_methods)] // how long threads wait for each other
+                let now = Instant::now();
+                state.given_at = Some(now);
                 // Not one that waits while it does that: who comes meanwhile gets another.
                 state.waiting -= 1;
                 drop(state);
