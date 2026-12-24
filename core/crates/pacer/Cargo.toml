@@ -43,6 +43,8 @@ toml_edit.workspace = true
 [dev-dependencies]
 pacer-import-mac = { workspace = true, features = ["testing"] }
 pacer-online = { workspace = true, features = ["testing"] }
+# What a thread allocates, counted (tests/cost.rs).
+pacer-platform-native = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
 # Whether the network weights a test found are the pinned ones (tests/nets.rs).
 sha2.workspace = true
