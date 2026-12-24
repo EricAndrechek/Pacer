@@ -18,9 +18,10 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,
-    FolderLooks, Gap, Gaps, Grain, Ledger, Missed, Readings, Rederive, Revision, SessionQuery,
-    SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
+    Dim, EndedLimit, Filter, FolderLooks, Gap, Gaps, Grain, Ledger, Missed, Readings, Rederive,
+    Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
+    UsageRow, Views, WriterRole,
 };
 
 pub struct MemoryStore {
@@ -83,6 +84,8 @@ struct Counted {
     /// The agent's version, if the request says it. A total is no request.
     client: Option<Option<String>>,
     usage: Usage,
+    /// As it is counted. A total is none.
+    request: Option<Request>,
 }
 
 impl Store for MemoryStore {
@@ -422,6 +425,7 @@ impl State {
                 folder: request.folder.clone(),
                 client: Some(request.client.clone()),
                 usage: Usage::of_request(request, derive.cost(request)),
+                request: Some(request.clone()),
             })
             .collect();
         for fact in self.all() {
@@ -443,6 +447,7 @@ impl State {
                 folder: None,
                 client: None,
                 usage: Usage::of_total(total, None),
+                request: None,
             });
         }
         self.counted = counted;
@@ -638,6 +643,38 @@ impl Views for MemoryStore {
             let mut history = state.readings(|at| at >= since);
             history.retain(|reading| reading.limit() == *limit);
             history
+        })
+    }
+
+    fn counted(&self, time: Range<UtcMs>, most: usize) -> StoreResult<Answer<CountedPage>> {
+        self.answer(|state| {
+            let mut requests: Vec<CountedRequest> = state
+                .counted
+                .iter()
+                .filter(|one| time.contains(&one.at))
+                .filter_map(|one| {
+                    Some(CountedRequest {
+                        account: one.account.clone(),
+                        request: one.request.clone()?,
+                    })
+                })
+                .collect();
+            requests.sort_by(|a, b| {
+                let key =
+                    |it: &CountedRequest| (it.request.at, Fact::Request(it.request.clone()).key());
+                key(a).cmp(&key(b))
+            });
+            let slot = |it: &CountedRequest| it.request.at.slot();
+            let full = requests.get(most.max(1) - 1).map(slot);
+            let end = requests
+                .iter()
+                .position(|it| full.is_some_and(|full| slot(it) > full));
+            let more_from = end.map(|end| slot(&requests[end]).start());
+            requests.truncate(end.unwrap_or(usize::MAX));
+            CountedPage {
+                requests,
+                more_from,
+            }
         })
     }
 

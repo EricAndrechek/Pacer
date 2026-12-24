@@ -72,10 +72,25 @@ impl Gate<'_> {
             String::new()
         };
         let name = format!("{whose}{:<width$}", window.label);
-        let used = percent(window.percent);
         if window.is_due() {
-            return format!("{name} {}", used_before(window.percent, window.resets_in));
+            return format!("{name} {}", used_before(window.reading(), window.resets_in));
         }
+        // An estimate as every surface writes it: its tenth, marked, and the reading it
+        // started from (O1). A reading stays `42% used`.
+        let estimate = window.live.as_ref().and_then(|live| live.estimate);
+        let shown = match estimate {
+            Some(estimate) => {
+                let ago = window
+                    .read_ago
+                    .map_or(String::new(), |ago| format!(" {} ago", human(ago)));
+                let tenths = format!("{:.1}", (estimate * 10.0 + 1e-6).floor() / 10.0);
+                format!(
+                    "{tenths:>4}% est · read {}%{ago}",
+                    percent(window.reading())
+                )
+            }
+            None => format!("{:>4}% used", percent(window.reading())),
+        };
         let mut rate = String::new();
         if let Some(burn) = window.half_hour {
             // A rate that rounds to nothing says nothing.
@@ -94,6 +109,7 @@ impl Gate<'_> {
         // How old the reading is, which is what a person can use. How long it has been
         // followed is not: nobody can tell what that means.
         let read = match window.read_ago {
+            Some(_) if estimate.is_some() => String::new(),
             Some(seconds) if seconds >= OLD_READING => format!(" · read {} ago", human(seconds)),
             _ => String::new(),
         };
@@ -109,7 +125,7 @@ impl Gate<'_> {
         };
         let left = window.resets_in.map(|seconds| seconds.max(0));
         let (left, at) = (human(left), self.clock().after(left));
-        format!("{name} {used:>4}% used{rate}{read}{refusing} · resets in {left:<7} ({at}){binds}")
+        format!("{name} {shown}{rate}{read}{refusing} · resets in {left:<7} ({at}){binds}")
     }
 
     pub fn json(&mut self) -> Result<Exit, Exit> {
@@ -167,9 +183,20 @@ impl Gate<'_> {
             Counts::Models(_) => &window.label,
             Counts::SomeModel => "unknown",
         };
+        // Beside the reading, as the Mac app wrote them.
+        let live = window.live.as_ref().map_or(String::new(), |live| {
+            format!(
+                "\"livePercent\": {}, \"liveWholePercent\": {}, \"liveIsEstimate\": {}, \
+                 \"liveAgeSeconds\": {}, ",
+                number(live.estimate.unwrap_or(live.reading)),
+                number(window.percent),
+                live.estimate.is_some(),
+                live.age
+            )
+        });
         format!(
             "    {{\"account\": \"{}\", \"identity\": \"{}\", \"label\": \"{}\", \"model\": \"{}\", \
-             \"usedPercent\": {}, {refusing}\"resetsInSeconds\": {}, \"willHitLimit\": false, \
+             \"usedPercent\": {}, {live}{refusing}\"resetsInSeconds\": {}, \"willHitLimit\": false, \
              \"hitEtaSeconds\": null, \"burnPercentPerHour\": null, \
              \"recentBurnPercentPerHour\": {}, {recent}\"sampleAgeSeconds\": {}, \
              \"safeLimit\": {}, \"binds\": {}}}",
@@ -177,7 +204,7 @@ impl Gate<'_> {
             window.id,
             window.label,
             model,
-            number(window.percent),
+            number(window.reading()),
             or_null(window.resets_in.map(|seconds| seconds.max(0))),
             rate(window.half_hour),
             or_null(window.read_ago),

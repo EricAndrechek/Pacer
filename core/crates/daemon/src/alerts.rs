@@ -17,7 +17,7 @@ use pacer_engine::settings_here;
 use pacer_ports::{Notifier, Permission, Pressed, Revision, StoreError, StoreResult, WriterRole};
 
 use crate::answers::Answers;
-use crate::hub::{Hub, TO_SET};
+use crate::hub::{Hub, TO_SET, Times};
 
 /// Whose memory it is in the store.
 const PART: &str = "alerts";
@@ -54,10 +54,15 @@ pub fn say_alerts(with: Alerting, hub: &Arc<Hub>) -> io::Result<()> {
         let mut telling = Telling::new(with, &hub);
         while !hub.bell.is_stopping() {
             // Before looking: what comes while it looks is for the next time.
-            let news = hub.news();
+            let (news, forecasts) = (hub.news(), hub.times().forecasts);
+            telling.forecasts = forecasts;
             let most = telling.look();
             hub.bell.pause(every);
-            hub.wait_while(most, |now| now.news == news);
+            // A live estimate moves between the changes of the store.
+            let estimates = telling.wants.estimates();
+            let is_old =
+                |now: Times| now.news == news && (!estimates || now.forecasts == forecasts);
+            hub.wait_while(most, is_old);
         }
     })?;
     Ok(())
@@ -78,6 +83,9 @@ struct Telling {
     is_listening: bool,
     /// What was last said in the log, so that it is said once.
     said: Option<String>,
+    /// Of [`Times::forecasts`]: what was judged last, and what is to be.
+    judged_forecasts: Option<u64>,
+    forecasts: u64,
 }
 
 /// It is over, or there is nothing to go by yet.
@@ -95,6 +103,8 @@ impl Telling {
             counted: None,
             is_listening: false,
             said: None,
+            judged_forecasts: None,
+            forecasts: 0,
         }
     }
 
@@ -143,9 +153,12 @@ impl Telling {
         if !self.hub.read_all() {
             return Err(self.again());
         }
-        let judged = self.judge(now, has_changed(LIMITS), has_changed(SPENT));
+        let estimated = self.wants.estimates() && self.judged_forecasts != Some(self.forecasts);
+        let limits = has_changed(LIMITS) || estimated;
+        let judged = self.judge(now, limits, has_changed(SPENT));
         let (say, next) = judged.map_err(|_| self.again())?;
         self.seen = Some(Revision(changes.revision));
+        self.judged_forecasts = Some(self.forecasts);
         // First, so that nothing is said twice, whatever happens next.
         self.write_down(now)?;
         let permission = self.with.notifier.permission();

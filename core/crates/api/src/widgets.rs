@@ -61,6 +61,15 @@ pub struct WidgetWindow {
     pub sampled_at: Moment,
     /// How it filled since it began, the oldest first.
     pub points: Vec<WidgetPoint>,
+    /// As in `/v1/limits`: the number to show between readings, whether it is an estimate, and
+    /// when it stops with nothing new, so that a widget can be drawn again then. All three or
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_percentage: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_is_estimate: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_until: Option<Moment>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
