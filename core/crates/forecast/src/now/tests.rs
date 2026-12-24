@@ -93,15 +93,157 @@ fn what_was_spent_since_the_reading_is_added_at_its_rate() {
 #[test]
 fn with_nothing_spent_since_it_is_the_reading() {
     let mut meters = one(None);
-    steady(&mut meters, 0, 0, 30, 0.0);
-    let live = meters
-        .estimate(&0, UtcMs(last_of(0, 30) + 2 * MIN))
-        .unwrap();
-    assert!(!live.is_estimate);
+    let level = steady(&mut meters, 0, 0, 30, 0.0);
+    // Read again two hours on: no estimate stood for it to agree with.
+    let at = last_of(0, 30) + 2 * HOUR_MS;
+    meters.read(&0, &reading(at, level.floor(), RESETS));
+    let live = meters.estimate(&0, UtcMs(at + 2 * MIN)).unwrap();
+    assert!(!live.is_estimate && !live.is_added);
     assert_eq!(
         (live.shown, live.whole, live.added),
         (live.reading, live.reading, 0.0)
     );
+}
+
+/// Ten minutes of spend after the last reading of [`steady`], and the estimate then.
+fn estimated(meters: &mut Meters<u8>, last: i64) -> Live {
+    for minute in 0..10 {
+        meters.spend(&0, UtcMs(last + minute * MIN), "claude-opus", &opus(0.1));
+    }
+    let live = meters.estimate(&0, UtcMs(last + 10 * MIN)).unwrap();
+    assert!(live.is_estimate && live.is_added, "{live:?}");
+    live
+}
+
+/// A reading that the estimate floors to does not take it off the screens: it goes on from
+/// the reading, still an estimate, and what is shown is not under what was shown before. Its
+/// whole points, which the gate and the alerts judge, are what they were without this.
+#[test]
+fn a_reading_that_agrees_with_the_estimate_does_not_replace_it() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    let before = estimated(&mut meters, last);
+    let at = last + 10 * MIN;
+    assert!(before.agrees(before.whole, 1.0));
+    meters.read(&0, &reading(at, before.whole, RESETS));
+    let after = meters.estimate(&0, UtcMs(at)).unwrap();
+    assert!(after.is_estimate, "{after:?}");
+    assert!(!after.is_added, "nothing was spent since: {after:?}");
+    assert_eq!((after.reading, after.read_at), (before.whole, UtcMs(at)));
+    assert_eq!((after.whole, after.added), (before.whole, 0.0));
+    assert!(after.shown >= before.shown, "{after:?} after {before:?}");
+    assert!(after.exact >= after.reading && after.exact < after.reading + 1.0);
+    assert_eq!(after.until, UtcMs(at + STANDS_MS));
+    // And across the next one that agrees, with a little spent between.
+    meters.spend(&0, UtcMs(at + MIN), "claude-opus", &opus(0.01));
+    let between = meters.estimate(&0, UtcMs(at + 2 * MIN)).unwrap();
+    assert!(between.is_estimate && between.is_added);
+    assert!(between.shown >= after.shown);
+    meters.read(&0, &reading(at + 2 * MIN, before.whole, RESETS));
+    let again = meters.estimate(&0, UtcMs(at + 2 * MIN)).unwrap();
+    assert!(
+        again.is_estimate && again.shown >= between.shown,
+        "{again:?}"
+    );
+}
+
+/// One that the estimate rounds up to: it goes on from that reading, never under it.
+#[test]
+fn a_reading_that_the_estimate_rounds_to_does_not_replace_it() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    let mut at = last;
+    // Spend until the estimate is past the half of its point.
+    let before = loop {
+        meters.spend(&0, UtcMs(at), "claude-opus", &opus(0.1));
+        at += MIN;
+        let live = meters.estimate(&0, UtcMs(at)).unwrap();
+        if live.said - live.whole >= 0.6 {
+            break live;
+        }
+        assert!(at < last + 50 * MIN, "{live:?}");
+    };
+    let next = before.whole + 1.0;
+    assert!(before.agrees(next, 1.0) && !before.agrees(next + 1.0, 1.0));
+    meters.read(&0, &reading(at, next, RESETS));
+    let after = meters.estimate(&0, UtcMs(at)).unwrap();
+    assert!(after.is_estimate, "{after:?}");
+    assert_eq!((after.whole, after.added), (next, 0.0));
+    assert!(after.shown >= next && after.shown < next + 1.0, "{after:?}");
+}
+
+/// One that says otherwise replaces it at once, as every reading did before.
+#[test]
+fn a_reading_that_says_otherwise_replaces_the_estimate() {
+    for off in [-1.0, 2.0] {
+        let mut meters = one(None);
+        steady(&mut meters, 0, 0, 30, 0.0);
+        let last = last_of(0, 30);
+        let before = estimated(&mut meters, last);
+        let at = last + 10 * MIN;
+        let said = before.whole + off;
+        assert!(!before.agrees(said, 1.0));
+        meters.read(&0, &reading(at, said, RESETS));
+        let after = meters.estimate(&0, UtcMs(at)).unwrap();
+        assert!(!after.is_estimate, "{after:?}");
+        assert_eq!((after.shown, after.whole), (said, said));
+    }
+}
+
+/// With nothing spent here for an hour, the next reading is the reading again: an estimate
+/// does not go on for days on a computer that does nothing.
+#[test]
+fn an_estimate_goes_on_across_readings_only_while_something_was_spent_lately() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let last = last_of(0, 30);
+    let before = estimated(&mut meters, last);
+    // The last of it was spent at `last + 9 min`. Read every 10 minutes at the same level.
+    let spent = last + 9 * MIN;
+    for tenth in 1..=8 {
+        let at = last + tenth * 10 * MIN;
+        meters.read(&0, &reading(at, before.whole, RESETS));
+        let live = meters.estimate(&0, UtcMs(at + MIN)).unwrap();
+        assert_eq!(
+            live.is_estimate,
+            at - spent <= STANDS_MS,
+            "{tenth}: {live:?}"
+        );
+        assert_eq!(live.whole, before.whole);
+    }
+    let live = meters.estimate(&0, UtcMs(last + 85 * MIN)).unwrap();
+    assert!(!live.is_estimate);
+    assert_eq!(live.shown, before.whole);
+}
+
+/// What whoever keeps the meters says where it has a newer reading than they took: the same
+/// estimate from that reading, where it agrees.
+#[test]
+fn an_estimate_goes_on_from_a_reading_the_meters_have_not_taken() {
+    let mut meters = one(None);
+    steady(&mut meters, 0, 0, 30, 0.0);
+    let before = estimated(&mut meters, last_of(0, 30));
+    let onto = before.onto(before.whole, 1.0).unwrap();
+    assert!(onto.is_estimate);
+    assert_eq!((onto.reading, onto.whole), (before.whole, before.whole));
+    assert_eq!((onto.shown, onto.added), (before.shown, 0.0));
+    assert_eq!(onto.until, before.until);
+    assert!(
+        onto.range
+            .is_none_or(|(low, high)| low >= onto.reading && low <= onto.whole && high >= low)
+    );
+    assert_eq!(before.onto(before.whole + 2.0, 1.0), None);
+    assert_eq!(before.onto(before.whole - 1.0, 1.0), None);
+    // A full limit is the reading.
+    assert_eq!(before.onto(100.0, 1.0), None);
+    // And the reading itself, with nothing spent since, is nothing to go on with.
+    let reading = Live {
+        is_estimate: false,
+        ..before
+    };
+    assert_eq!(reading.onto(before.whole, 1.0), None);
 }
 
 #[test]
