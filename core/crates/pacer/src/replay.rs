@@ -45,10 +45,10 @@ the store; it is only read.
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21
   --halve-from DAY  a test: as if from DAY on every limit filled half as fast
-  --at-cuts SHARES  instead, what every rule said at these shares of every window
-                    that is over (0.1,0.55,...), one line a moment, with its
-                    account and reset: for the owner's parity tool, and for no
-                    one else to see
+  --at-cuts SHARES  instead, what each rule said at these shares (0.1,0.55,...)
+                    of every window that is over, a line a moment, with its
+                    account and reset: for the owner's parity tool, and for
+                    nobody else to see
 
 Moments before a limit was given back early, and those of windows nobody read
 in their last tenth, are counted apart and not scored. What would be shown, and

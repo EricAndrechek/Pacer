@@ -2406,7 +2406,8 @@ fn the_rules_compared_are_of_the_same_forecasts() {
         assert_eq!(compared["ownWindows"], windows, "{compared}");
         assert_eq!(compared["otherWindows"], 14 - windows, "{compared}");
         let rules = compared["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 8, "{compared}");
+        // Every rule: each has something to say here, 0.9's fits too.
+        assert_eq!(rules.len(), Rule::ALL.len(), "{compared}");
         let missed: Vec<f64> = rules
             .iter()
             .map(|it| it["typicalMissPercent"].as_f64().unwrap())
