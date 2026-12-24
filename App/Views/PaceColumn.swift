@@ -7,19 +7,41 @@ import SwiftUI
 ///
 /// Of one that is not read any more the number stays, as it is the last that anybody knew, and what
 /// says something about now goes: when it resets, and how fast it fills.
-struct PaceColumn: View {
+///
+/// Compared (`==`), and drawn again only when what it shows is another: a new reading of one
+/// account is a new card, and every other column of it is as it was, chart and all.
+struct PaceColumn: View, Equatable {
     let limit: PaceCard.Limit
     /// Nil where it is said elsewhere, or there is only one.
     let owner: PaceCard.Account?
     /// "topped 90% in 3 of 73 cycles · hit the limit 1×".
     let past: String?
-    /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Nil, the chip
-    /// is only a chip.
-    var onForecast: (() -> Void)? = nil
+    /// A click on the forecast chip: every model beside it (0.9's "Compare models"). Without one
+    /// the chip is only a chip.
+    let opensForecast: Bool
+    /// Told the limit as this column has it when it is clicked. Nothing of the limit is kept in
+    /// it: a closure is never the same as another, so `==` cannot look into it.
+    private let onForecast: ((PaceCard.Limit) -> Void)?
     @State private var hovering = false
     @State private var sharing = false
 
     private static let chartHeight: CGFloat = 96
+
+    init(limit: PaceCard.Limit, owner: PaceCard.Account?, past: String?,
+         onForecast: ((PaceCard.Limit) -> Void)? = nil) {
+        self.limit = limit
+        self.owner = owner
+        self.past = past
+        self.opensForecast = onForecast != nil
+        self.onForecast = onForecast
+    }
+
+    /// Everything that it draws. Of the owner that is the name and the chip, and not the other
+    /// limits of the account.
+    nonisolated static func == (a: PaceColumn, b: PaceColumn) -> Bool {
+        a.limit == b.limit && a.past == b.past && a.opensForecast == b.opensForecast
+            && a.owner?.name == b.owner?.name && a.owner?.isSignedIn == b.owner?.isSignedIn
+    }
 
     var body: some View {
         // Read here, so that what it presents opens at once (AGENTS.md).
@@ -188,7 +210,7 @@ struct PaceColumn: View {
     @ViewBuilder
     private func forecastChip(_ chip: Chip, help: String) -> some View {
         if let onForecast {
-            Button(action: onForecast) { chip }
+            Button { onForecast(limit) } label: { chip }
                 .buttonStyle(.plain)
                 .fixedSize()
                 .help("\(help) Click to compare models.")
@@ -238,7 +260,7 @@ struct PaceColumn: View {
     @ViewBuilder
     private func compareButton(_ cycle: DisplayCycle?, _ now: Date) -> some View {
         if let onForecast, cycle?.isAwaiting == false, limit.chart(at: now) != nil {
-            Button(action: onForecast) {
+            Button { onForecast(limit) } label: {
                 Image(systemName: "chart.xyaxis.line")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
