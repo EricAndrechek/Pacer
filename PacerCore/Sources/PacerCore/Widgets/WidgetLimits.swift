@@ -28,6 +28,16 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
     /// The number as it is shown at `moment`, with the daemon's estimate while that holds. Nil where
     /// nothing was read.
     public let readout: LiveReadout?
+    /// The estimate, when the number shown is one: whole, and drawn as a lighter tail past
+    /// `percent`.
+    ///
+    /// Whole, where the app shows a decimal: every number on a widget is, and the daemon writes
+    /// the widgets' file again when a whole percent moves, not a tenth (`core/docs/widget-file.md`,
+    /// "When"), since each write has widgets drawn again and macOS grants few of those. A tenth on
+    /// a widget would stand still between two writes and then jump. Rounded as the daemon
+    /// compares it and as a reading is shown, to the nearest. An estimate that is the whole number
+    /// that was read is no other number: nil, and the reading is what is shown.
+    public let estimate: Double?
     /// When the estimate shown stops of itself: the moment a widget has to be drawn anew.
     let estimateEnds: Date?
 
@@ -46,7 +56,11 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         }
         let readout = LiveReadout(reading: window.usedPercent, resetsAt: window.resetsAt, live: window.live, now: moment)
         self.readout = readout
-        estimateEnds = readout.isEstimate ? window.liveUntil : nil
+        let whole = readout.estimate?.rounded()
+        // One that started anew after a reset is of another window than the reading, also where
+        // the two are the same number.
+        estimate = !readout.restarted && whole == readout.reading.rounded() ? nil : whole
+        estimateEnds = estimate == nil ? nil : window.liveUntil
     }
 
     private init(unread item: MenuBarWindowItem, at moment: Date) {
@@ -59,6 +73,7 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         self.moment = moment
         state = .unread
         readout = nil
+        estimate = nil
         estimateEnds = nil
     }
 
@@ -76,15 +91,11 @@ public struct WidgetLimit: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// The estimate, when the number shown is one: drawn with its decimal, and as a lighter tail past
-    /// `percent`.
-    public var estimate: Double? { readout?.estimate }
-
     /// The number shown, and the one its colour is of: the estimate, else `percent`.
     public var shown: Double? { estimate ?? percent }
 
     /// "read 42%" beside an estimate, as 0.9 had it; nil beside a reading.
-    public var readBeside: String? { readout?.readBeside }
+    public var readBeside: String? { estimate == nil ? nil : readout?.readBeside }
 
     public var resetsAt: Date? {
         if case .running(_, let reset, _) = state { reset } else { nil }

@@ -27,7 +27,9 @@ public struct AccountClients: Equatable, Sendable {
 
     public init(_ account: Accounts.Account) {
         used = (account.clients ?? []).compactMap { client in
-            Self.chip(client.app).map { Used(chip: $0, until: client.lastAt.map { $0 + Self.window }) }
+            // To the minute: the chips are looked at once a minute, and a program at work is
+            // used every few seconds.
+            Self.chip(client.app).map { Used(chip: $0, until: client.lastAt.map { ($0 + Self.window).toTheMinute }) }
         }
     }
 

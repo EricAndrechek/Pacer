@@ -42,9 +42,12 @@ struct ModelsView: View {
             }
         }
         .pacerModalNavigation(modalRoot, root: $modalRoot)
+        // Days of every model, of which a request moves the last one by a hair: asked every half
+        // minute while agents work, as History and Projects are (12 times a minute before). Whose
+        // the days are is there at once.
         .reads($used, on: [.usage, .accounts],
                for: ModelsUsed.Question(account: UsageScope.shared.accountId, range: range),
-               atMostEvery: .seconds(5)) {
+               atMostEvery: .seconds(30), butSoonOn: [.accounts]) {
             try await ModelsUsed($0, $1)
         }
     }

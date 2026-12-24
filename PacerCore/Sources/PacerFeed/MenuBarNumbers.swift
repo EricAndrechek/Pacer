@@ -63,17 +63,20 @@ public struct TodaysUse: Equatable, Sendable {
     public var unpricedModels: [String]
 
     public init(_ daemon: PacerClient, _ question: Question, now: Date = Date()) async throws {
-        let only: [UsageQuestion.Part: [String]] = question.account.map { [.account: [$0]] } ?? [:]
-        func models(from day: Date) async throws -> [Usage.Row] {
-            let from = When.day(DayKey.of(day))
-            return try await daemon.usage(UsageQuestion(from: from, by: [.model], only: only)).rows
-        }
-        let today = try await models(from: now)
+        let only: [UsageQuestion.Part: [String]] = .ofAccount(question.account)
+        // The question of today's three cards, to the letter (`TodaysParts`): by the hour, which
+        // this sums. So the two are put to the engine once (`AnswerMemo`), where the sum alone was
+        // a question of its own with every change, for a number that is in the other's answer.
+        let today = try await daemon.usage(UsageQuestion(
+            from: .day(DayKey.of(now)), grain: .hour, by: [.model], only: only)).rows
         costUSD = today.reduce(0) { $0 + ($1.costUSD ?? 0) }
         tokens = today.reduce(0) { $0 + $1.tokens }
         unpricedModels = today.pendingModels
         // In the morning the one of yesterday stays, until something is used.
-        let used = today.isEmpty ? try await models(from: now.addingTimeInterval(-7 * 86_400)) : today
+        let used = today.isEmpty
+            ? try await daemon.usage(UsageQuestion(
+                from: .day(DayKey.of(now.addingTimeInterval(-7 * 86_400))), by: [.model], only: only)).rows
+            : today
         latestModel = used.max { ($0.lastAt ?? .distantPast) < ($1.lastAt ?? .distantPast) }?.model
     }
 }
@@ -218,10 +221,12 @@ public extension Snapshot.Limits {
                 key: window.identity,
                 // Who told it called it “Fable”, or by the id of the model that was asked.
                 displayName: isScoped ? pacerModelDisplayName(window.label) : MenuBarWindows.name(of: window.identity),
-                usedPercentage: window.usedPercent, sampledAt: window.sampledAt, resetsAt: window.resetsAt,
+                // Its moments to the minute: all that is drawn of them is an age, and a limit that
+                // is read again with the same number is then the same item (`Date.toTheMinute`).
+                usedPercentage: window.usedPercent, sampledAt: window.sampledAt.toTheMinute, resetsAt: window.resetsAt,
                 duration: window.lengthSeconds.map(TimeInterval.init) ?? MenuBarWindows.duration(group: window.group),
                 group: window.group, isScoped: isScoped, isActive: window.isActive == true,
-                live: LiveEstimate(window))
+                live: LiveEstimate(window)?.asDrawn(resetsAt: window.resetsAt))
         }
         // Every plan has a week, so one without it was not read yet. One with a week and no
         // session has no such limit, as Ultra.

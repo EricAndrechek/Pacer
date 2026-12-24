@@ -33,8 +33,8 @@ struct TodayCostProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<TodayCostEntry>) -> Void) {
         let drawing = WidgetDrawing()
-        let changes = drawing.usage(at: drawing.now).dayChanges
-        completion(drawing.timeline(of: WidgetKinds.todayCost, context, again: 300, changes: changes) {
+        let widget = PlacedWidget(kind: WidgetKinds.todayCost, size: WidgetSize(context.family))
+        completion(drawing.timeline(of: widget, context, again: 300) {
             TodayCostEntry(drawing.usage(at: $0), at: $0)
         })
     }

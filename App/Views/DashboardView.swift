@@ -83,11 +83,13 @@ private struct LimitSourceChip: View {
                             .font(.system(size: 11))
                     }
                     .foregroundStyle(warning == nil ? .secondary : Color.yellow)
-                    .help(warning ?? pacerRelativeExact(shown.readAt))
+                    .help(warning ?? pacerMinuteExact(shown.readAt))
                 }
             }
         }
-        .reads($source, on: [.limits, .accounts], for: account, atMostEvery: .seconds(5)) {
+        // Who told and how many minutes ago, of a moment kept to the minute: every half minute
+        // while readings keep coming. Whose the limits are is `accounts`, and there at once.
+        .reads($source, on: [.limits, .accounts], for: account, atMostEvery: .seconds(30), butSoonOn: [.accounts]) {
             try await LimitSource.read($0, account: $1)
         }
     }
@@ -119,8 +121,10 @@ struct TodayCards: View {
         }
         .opacity(today.isOfAnother ? 0.5 : 1)
         .unlessRefused(today.refusal)
+        // The day so far in three cards, 13 to 15 kB of it, drawn again twelve times a minute at
+        // every 5 s: the sum above them and the Now tile say what happens right now.
         .reads($today, on: [.usage], for: Question(account: account, colors: PacerModelPaletteSignal.shared.generation),
-               atMostEvery: .seconds(5)) {
+               atMostEvery: .seconds(15)) {
             try await TodaysParts($0, account: $1.account)
         }
     }

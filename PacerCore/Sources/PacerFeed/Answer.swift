@@ -51,6 +51,9 @@ extension View {
     /// - `least` is for what need not follow every change: while an agent works there is one each
     ///   second. It may change with what the view knows (`hasData ? 3600 : 5`): the new pace holds
     ///   from then on, after one question more.
+    /// - `soon` are those of `topics` that do not wait for `least`: a page of past days asks every
+    ///   half minute while agents work, and at once when somebody changed what it shows (a
+    ///   collection, a name, two projects made one, which are all `settings`).
     /// - A view built again, as a page is when its tab comes back, draws the last answer this call
     ///   had to the same question at once, and then asks (`LastAnswers`).
     /// - `polling` is for what no topic tells of, as the tokens: it is asked again that often too,
@@ -59,12 +62,13 @@ extension View {
     /// AGENTS.md, "How a view gets its numbers", has a whole card.
     public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
         _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
-        atMostEvery least: Duration = readsUsualPace, polling: Duration? = nil, feed: CoreFeed = .shared,
+        atMostEvery least: Duration = readsUsualPace, butSoonOn soon: Set<Topic> = [], polling: Duration? = nil,
+        feed: CoreFeed = .shared,
         file: StaticString = #fileID, line: UInt = #line,
         _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
     ) -> some View {
-        modifier(Reads(answer: answer, topics: topics, question: question, least: least, polling: polling,
-                       feed: feed, place: .init(file: "\(file)", line: line), read: read))
+        modifier(Reads(answer: answer, topics: topics, question: question, least: least, soon: soon,
+                       polling: polling, feed: feed, place: .init(file: "\(file)", line: line), read: read))
     }
 }
 
@@ -139,6 +143,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
     let topics: Set<Topic>
     let question: Question
     let least: Duration
+    let soon: Set<Topic>
     let polling: Duration?
     let feed: CoreFeed
     let place: LastAnswers.Place
@@ -187,7 +192,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
             asked = question
             let reading = Reading(
                 feed: feed, topics: topics, question: question, read: read, pace: .init(least: least),
-                polling: polling)
+                soon: soon, polling: polling)
             await reading.run { result in
                 switch result {
                 case .success(let value):
@@ -216,6 +221,9 @@ struct Reading<Question: Sendable, Value: Sendable> {
     let question: Question
     let read: @Sendable (PacerClient, Question) async throws -> Value
     var pace = Pace()
+    /// Those of `topics` whose change is asked for as soon as any call's would be, whatever
+    /// `pace.least` is: what somebody did in the app, which is to be there at once.
+    var soon: Set<Topic> = []
     /// Also asked again this often, for what `/v1/changes` does not tell of. Nil: on its topics only.
     var polling: Duration?
 
@@ -224,16 +232,32 @@ struct Reading<Question: Sendable, Value: Sendable> {
         var least: Duration = readsUsualPace
         var most: Duration = .seconds(30)
         var afterTrouble: Duration = .seconds(5)
+        /// What `least` is where a call names none, and so for a topic that is not to wait.
+        var usual: Duration = readsUsualPace
 
         /// So that one question keeps the daemon busy for a tenth of the time, and no more: one
         /// over a whole history takes seconds.
         func after(_ took: Duration) -> Duration { max(min(took * 9, most), least) }
+
+        /// The same for a change that is not to wait for `least`.
+        func soonAfter(_ took: Duration) -> Duration { min(max(min(took * 9, most), usual), after(took)) }
     }
 
     @MainActor
     func run(_ tell: (Result<Value, PacerClientError>) -> Void) async {
         let (wakes, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         feed.tell(wake, of: topics)
+        // Hears of the same changes as `wakes`, which has them when the wait ends.
+        let hurry = Hurry()
+        let hurries = soon.isEmpty ? nil : Task { @MainActor [feed, soon] in
+            // Its first is at once, and no change.
+            var isFirst = true
+            for await _ in feed.changes(of: soon) {
+                if !isFirst { hurry.now() }
+                isFirst = false
+            }
+        }
+        defer { hurries?.cancel() }
         // Ends with the reading, so with the view: nothing is polled for a card that is gone. A
         // tick while an answer is on its way, or while nobody can see, is one more ask after it.
         let ticking = polling.map { every in
@@ -246,6 +270,8 @@ struct Reading<Question: Sendable, Value: Sendable> {
         }
         defer { ticking?.cancel() }
         for await _ in wakes {
+            // What came before this question is in its answer.
+            hurry.forget()
             let began = ContinuousClock.now
             let result = await ask()
             // Cancelled: the question is another one by now, or the view is gone.
@@ -257,7 +283,8 @@ struct Reading<Question: Sendable, Value: Sendable> {
                     wake.yield()
                 }
             }
-            try? await Task.sleep(for: pace.after(ContinuousClock.now - began))
+            let took = ContinuousClock.now - began
+            await hurry.wait(pace.after(took), orWhenHurried: pace.soonAfter(took))
             await feed.untilSeen()
         }
     }
@@ -272,6 +299,36 @@ struct Reading<Question: Sendable, Value: Sendable> {
             }
         }
         return await withTaskCancellationHandler { await asking.value } onCancel: { asking.cancel() }
+    }
+}
+
+/// The wait between two questions of a `Reading`, which a change that is not to wait cuts short.
+@MainActor
+private final class Hurry {
+    private var hurried = false
+    private var sleeping: Task<Void, Never>?
+
+    /// A change that is not to wait came.
+    func now() {
+        hurried = true
+        sleeping?.cancel()
+    }
+
+    func forget() { hurried = false }
+
+    /// Returns after `whole`, or `short` after it began once `now()` was called since the last
+    /// `forget()`, before or while this waits. At once when the task is cancelled.
+    func wait(_ whole: Duration, orWhenHurried short: Duration) async {
+        let began = ContinuousClock.now
+        if !hurried {
+            // Its own task, so that `now()` can end it and nothing else of the caller's.
+            let sleep = Task { _ = try? await Task.sleep(for: whole) }
+            sleeping = sleep
+            await withTaskCancellationHandler { await sleep.value } onCancel: { sleep.cancel() }
+            sleeping = nil
+            guard hurried else { return }
+        }
+        try? await Task.sleep(until: began + min(short, whole), clock: .continuous)
     }
 }
 

@@ -12,8 +12,10 @@ struct ToolbarFreshness: View {
         let account = UsageScope.shared.accountId
         let known = heard.isOfAnother ? nil : heard.value
         Pill(shows: FreshnessPill(known, now: PacerViewClock.minute.now)).equatable()
-            // It says minutes, and while an agent works there is news each second.
-            .reads($heard, on: [.usage, .limits], for: account, atMostEvery: .seconds(10)) {
+            // It says "active", "live" or minutes, of moments kept to the minute (`LastHeard`), and
+            // while an agent works there is news each second: asked every half minute then. The
+            // first news after a quiet time is asked for at once, as with every pace.
+            .reads($heard, on: [.usage, .limits], for: account, atMostEvery: .seconds(30)) {
                 try await LastHeard($0, account: $1)
             }
     }

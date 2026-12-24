@@ -55,8 +55,12 @@ if [ -n "${PACER_RENDER_STILL:-}" ]; then
   while IFS= read -r line; do still+=("$line"); done < <("$(dirname "${BASH_SOURCE[0]}")/fixed-clock.sh")
 fi
 
+# The allocator as the app has it: Launch Services starts Pacer with the `LSEnvironment` of its
+# Info.plist, and a binary started from here gets none of that. Without it the heap keeps more of
+# what it freed: after a walk of the tabs the label alone read 81 MB, and 58 MB with it.
 echo "==> Rendering scopes [$SCOPES] to $OUT"
 env ${still[@]+"${still[@]}"} \
+  MallocSpaceEfficient="${MallocSpaceEfficient:-1}" \
   PACER_SCREENSHOT_MODE=1 \
   PACER_RENDER_LIVE="$SCOPES" \
   PACER_SCREENSHOT_DIR="$OUT" \

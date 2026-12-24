@@ -67,7 +67,7 @@ struct SettingsRender: View {
                         }
                     }
                 }
-                AccountsCard(sample: AccountSettings(accounts: accounts, settings: Self.made(#"{"revision":1,"settings":[]}"#)))
+                AccountsCard(sample: AccountSettings(accounts: accounts))
                 MenuBlocksPicture(blocks: accounts.accounts.map { MenuBlock($0, windows: Self.windows(now)) }, now: now)
                     .background(Color(nsColor: .windowBackgroundColor))
                     .clipShape(.rect(cornerRadius: 10, style: .continuous))

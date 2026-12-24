@@ -24,21 +24,6 @@ enum WidgetStyle {
 /// retunes both the dashboard cards and the widget container fills.
 var widgetCardBackground: Color { PacerDesign.cardBackground }
 
-/// `0.6h` → `36m`, `6500s` → `1h 48m`. Used by elapsed/remaining
-/// captions in widgets where space rules out a long format. Stays
-/// widget-local because the dashboard doesn't have a parallel
-/// "session elapsed" line at this density.
-func formatDurationShort(_ seconds: TimeInterval) -> String {
-    let total = max(0, SafeInt.value(seconds, rounding: .toNearestOrAwayFromZero))
-    let h = total / 3600
-    let m = (total % 3600) / 60
-    // "1063h 12m" is not how a session of weeks is said.
-    if h >= 48 { return "\(h / 24)d" }
-    if h > 0 { return "\(h)h \(m)m" }
-    if m > 0 { return "\(m)m" }
-    return "\(total)s"
-}
-
 /// Standardized widget header: a small uppercase title, an optional
 /// tinted leading dot, and an optional trailing value. Every widget
 /// uses this so the typographic top edge is identical across the

@@ -36,7 +36,8 @@ struct LiveSessionProvider: TimelineProvider {
         let drawing = WidgetDrawing()
         let usage = drawing.usage(at: drawing.now)
         // It is recent and then idle some time later, without any news.
-        completion(drawing.timeline(of: WidgetKinds.liveSession, context, again: 300, changes: usage.sessionChanges) {
+        let widget = PlacedWidget(kind: WidgetKinds.liveSession, size: WidgetSize(context.family))
+        completion(drawing.timeline(of: widget, context, again: 300) {
             LiveSessionEntry(date: $0, session: usage.session)
         })
     }
@@ -156,7 +157,7 @@ struct LiveSessionWidgetView: View {
         let activity = LiveSessionActivity.from(lastSeen: s.lastActiveAt, now: entry.date)
         switch activity {
         case .active:
-            Text("\(formatDurationShort(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
+            Text("\(pacerShortDuration(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -175,7 +176,7 @@ struct LiveSessionWidgetView: View {
         HStack(spacing: 8) {
             switch activity {
             case .active:
-                Text("\(formatDurationShort(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
+                Text("\(pacerShortDuration(s.lastActiveAt.timeIntervalSince(s.firstActiveAt))) elapsed")
             case .recent, .idle:
                 Text("last seen \(PacerReadAge.widgetText(s.lastActiveAt))")
             }

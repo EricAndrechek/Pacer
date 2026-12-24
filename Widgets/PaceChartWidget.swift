@@ -268,14 +268,14 @@ struct PaceChartWidgetView: View {
         }
     }
 
-    /// "38% / 45%" — used vs theoretical pace endpoint, color-banded. An estimate has its decimal,
-    /// and `read` ("read 37%") follows it, muted, where the caller has room.
+    /// "38% / 45%" — used vs theoretical pace endpoint, color-banded. An estimate is whole too
+    /// (`WidgetLimit.estimate`), and `read` ("read 37%") follows it, muted, where the caller has room.
     @ViewBuilder
     private func paceFraction(_ limit: WidgetLimit, compact: Bool, read: String? = nil) -> some View {
         let used = limit.shown ?? 0
         let pace = limit.evenPercent
         HStack(alignment: .firstTextBaseline, spacing: 2) {
-            PacerMeterValue(used, isEstimate: limit.estimate != nil, color: PaceBand(usedPct: used, paceEndPct: pace).color)
+            PacerMeterValue(used, isEstimate: false, color: PaceBand(usedPct: used, paceEndPct: pace).color)
                 .font(.system(size: compact ? 16 : 22, weight: .semibold, design: .rounded))
             Text("/")
                 .font(.system(size: compact ? 11 : 14))

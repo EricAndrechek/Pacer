@@ -49,8 +49,10 @@ struct HistoryView: View {
             $history, on: [.usage, .accounts, .projects, .settings],
             for: History.Question(
                 account: UsageScope.shared.accountId, range: range, collection: filter.isEmpty ? nil : filter),
-            // Nobody sees a year move from one second to the next.
-            atMostEvery: .seconds(5)
+            // Nobody sees a year move from one second to the next: a request moves the last day
+            // of it by a hair, and all of it is 630 kB to ask for and to draw. What somebody
+            // changed here (a collection) is a setting, and that is there at once.
+            atMostEvery: .seconds(30), butSoonOn: [.settings]
         ) { try await History($0, $1) }
     }
 }

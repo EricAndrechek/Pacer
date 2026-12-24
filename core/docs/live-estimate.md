@@ -180,8 +180,11 @@ reading replaces it; when only the tenth moved, at most every 15 s (0.9's pace f
 
 ### The widgets' file
 
-`windows[]` gets `livePercentage`, `liveIsEstimate` and `liveUntil`, as in the API, and a widget
-says `read 42%` beside the estimate from `usedPercent`, as 0.9's did. The file is written at most
+`windows[]` gets `livePercentage`, `liveIsEstimate` and `liveUntil`, as in the API. A widget shows
+the estimate as a whole percent, rounded to the nearest as its readings are (`43%` of 42.6), since
+the file is written again when a whole percent moves and not a tenth; it says `read 42%` beside it
+from `usedPercent`, as 0.9's did, and shows only the reading where the two are the same number. The
+app's own screens keep the decimal. The file is written at most
 every 15 s, so a widget draws the reading once `liveUntil` has passed, as it draws a window whose
 `resetsAt` has passed as empty: no file is written only because an estimate stopped.
 

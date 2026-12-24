@@ -123,6 +123,12 @@ public func pacerRelativeExact(_ date: Date) -> String {
     Cached.absoluteTimestamp.string(from: date)
 }
 
+/// "Dec 24, 2026 at 10:03 AM": the hover on an age whose moment is kept to the minute
+/// (`Date.toTheMinute`), which has no seconds to say.
+public func pacerMinuteExact(_ date: Date) -> String {
+    Cached.minuteTimestamp.string(from: date)
+}
+
 // MARK: - Reset caption
 
 /// "resets in 2 hr. · 9:14 PM" (5h cycle) / "resets in 4 days · Mon 3 PM"
@@ -196,6 +202,13 @@ private enum Cached {
         f.locale = .current
         f.dateStyle = .medium
         f.timeStyle = .medium
+        return f
+    }()
+    static let minuteTimestamp: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = .current
+        f.dateStyle = .medium
+        f.timeStyle = .short
         return f
     }()
     static let clockTime: DateFormatter = {

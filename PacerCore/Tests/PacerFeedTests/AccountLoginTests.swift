@@ -110,7 +110,7 @@ import Testing
             Self.account("a", endsIn: -1, renew: Self.swap, signedOut: true),
             Self.account("b", endsIn: 48, renew: Self.code, signedOut: false),
         ])
-        let settings = AccountSettings(accounts: listed, settings: Self.decoded(#"{"revision":1,"settings":[]}"#))
+        let settings = AccountSettings(accounts: listed)
         #expect(settings.accounts.map(\.isSignedIn) == [false, false])
         #expect(settings.accounts.map { $0.login?.isSignedOut } == [true, false])
         #expect(settings.accounts[1].login?.chip(at: Self.now, within: AccountLogin.cardAhead)?.kind == .ending)

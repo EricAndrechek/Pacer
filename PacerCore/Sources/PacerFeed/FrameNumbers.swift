@@ -74,9 +74,13 @@ public struct LastHeard: Equatable, Sendable {
     }
 
     /// `account` is nil for all of them together.
+    ///
+    /// Both to the minute: the pill says "active", "live" or minutes, and while an agent works both
+    /// move every few seconds. To the second it was another pill each time, in its tooltip alone,
+    /// and a toolbar's item that is drawn again has the whole toolbar laid out again.
     public init(_ daemon: PacerClient, account: String?) async throws {
         let snapshot = try await daemon.snapshot(account: account)
-        self.init(usedAt: snapshot.session?.lastActiveAt, readAt: snapshot.dataSource.lastSampleAt)
+        self.init(usedAt: snapshot.session?.lastActiveAt.toTheMinute, readAt: snapshot.dataSource.lastSampleAt?.toTheMinute)
     }
 }
 
@@ -94,7 +98,7 @@ public struct FreshnessPill: Equatable, Sendable {
         }
         if let usedAt = heard.usedAt, LiveSessionActivity.from(lastSeen: usedAt, now: now) == .active {
             (state, text) = (.live, "active")
-            help = "Claude Code active — last write \(usedAt.formatted(date: .omitted, time: .standard))"
+            help = "Claude Code active — last write \(usedAt.formatted(date: .omitted, time: .shortened))"
             return
         }
         guard let last = [heard.usedAt, heard.readAt].compactMap({ $0 }).max() else {
@@ -104,6 +108,6 @@ public struct FreshnessPill: Equatable, Sendable {
         let age = now.timeIntervalSince(last)
         state = age < 120 ? .live : age < 600 ? .recent : .stale
         text = state == .live ? "live" : PacerReadAge.string(last, now: now)
-        help = "Last activity: \(last.formatted(date: .numeric, time: .standard))"
+        help = "Last activity: \(last.formatted(date: .numeric, time: .shortened))"
     }
 }

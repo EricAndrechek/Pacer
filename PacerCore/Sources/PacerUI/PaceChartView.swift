@@ -1,6 +1,7 @@
 import SwiftUI
 import Charts
 import PacerCore
+import Synchronization
 
 /// The pace chart, rendered identically across the dashboard and the widgets. Takes points already
 /// filtered to the current cycle and sorted (`PaceChartView.Data.cycle`), so where they come from
@@ -19,7 +20,13 @@ import PacerCore
 ///
 /// `Style.detailed` adds locale-aware x-axis ticks and a left y-axis
 /// (0/50/100%); `Style.compact` hides both for tight widget canvases.
-public struct PaceChartView: View {
+///
+/// Compared (`==`), and where it is used with `.equatable()` drawn again only when what it draws is
+/// another: a column of the pace card is built again whenever its number moves, and the line under
+/// it, a few hundred marks, is then left alone. All that it draws from is `data` and `style`
+/// (`PaceChartViewTests.allThatItDrawsFromIsCompared`); the estimate between two readings is in
+/// neither.
+public struct PaceChartView: View, Equatable {
 
     /// `Sendable` so that it can be built off the main actor and handed across.
     public struct Data: Equatable, Sendable {
@@ -85,7 +92,7 @@ public struct PaceChartView: View {
         }
     }
 
-    public enum Style {
+    public enum Style: Equatable, Sendable {
         /// Dashboard / large-widget treatment: axis ticks, full label
         /// typography, line weight 2pt.
         case detailed
@@ -102,6 +109,16 @@ public struct PaceChartView: View {
         self.data = data
         self.style = style
     }
+
+    /// Of every stored field, each by the `==` that the compiler made for it. One more field here
+    /// goes in too, or the chart stops following it: the test above fails until it does.
+    public nonisolated static func == (a: PaceChartView, b: PaceChartView) -> Bool {
+        a.data == b.data && a.style == b.style
+    }
+
+    /// How often a chart was laid out anew in this process, which `make render-live HOLD=` says
+    /// beside what a page costs: a chart is the dearest thing on its card to draw.
+    public nonisolated static let bodies = Atomic<Int>(0)
 
     /// Max points plotted after downsampling. The 7-day window collects a
     /// sample every 5 min (~2,000 per cycle); plotting all of them is both
@@ -187,6 +204,7 @@ public struct PaceChartView: View {
     }
 
     public var body: some View {
+        let _ = Self.bodies.add(1, ordering: .relaxed)
         let plotted = plotRuns
         let pts = plotted.flatMap { $0 }
         let runs = bandRuns(from: plotted)

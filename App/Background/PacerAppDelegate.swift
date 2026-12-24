@@ -139,6 +139,7 @@ final class PacerAppDelegate: NSObject, NSApplicationDelegate {
         Log.write("Lifecycle", "terminating")
         FeedbackWindow.shared.flushDraft()
         CoreFeed.shared.stop()
+        widgets.stop()
         memoryLog?.cancel()
         Task {
             await Engine.agent.endChild()

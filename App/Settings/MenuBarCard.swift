@@ -19,7 +19,7 @@ struct MenuBarCard: View {
     /// that the window shows, as these are about the menu bar. And every account, for its own chips.
     @State private var choices = Answer<MenuBarChoices>()
     private var windows: [MenuBarWindowItem] { choices.value?.windows ?? MenuBarWindows.unread }
-    private var accounts: [AccountSettings.Account] { choices.value?.accounts ?? [] }
+    private var accounts: [MenuBarChoices.Account] { choices.value?.accounts ?? [] }
 
     /// What the menu bar shows: what was just chosen here, or the engine's, or until that was read
     /// what the label draws.
@@ -223,7 +223,8 @@ struct MenuBarCard: View {
         })
         .disabled(read.value == nil)
         .reads($read, on: [.settings], for: 0, atMostEvery: .seconds(2)) { daemon, _ in try await daemon.settings() }
-        .reads($choices, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(5)) { daemon, _ in
+        // What can be chosen, with how full it is in whole percent: a list to pick from.
+        .reads($choices, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(10)) { daemon, _ in
             try await MenuBarChoices(daemon)
         }
     }

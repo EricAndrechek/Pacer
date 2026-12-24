@@ -38,7 +38,7 @@ extension WidgetFile {
                 window("five_hour", "5-hour", "session", lasting: 5 * 3600, at: 32, moment,
                        estimate: estimates ? 33.4 : nil, until: until),
                 window("seven_day", "7-day", "weekly", lasting: week, at: 62, moment,
-                       estimate: estimates ? 62.0 : nil, until: until),
+                       estimate: estimates ? 62.6 : nil, until: until),
                 // One and no more, as that is what people have.
                 window("weekly_scoped|Fable|", "Fable", "weekly", lasting: week, at: 49, moment, isScoped: true),
             ],

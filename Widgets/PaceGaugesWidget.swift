@@ -156,11 +156,13 @@ struct PaceGaugesWidgetView: View {
     /// uses, identical geometry/coloring per UsageBand. No reading draws its
     /// "—" state, not a dimmed 0%: an account seen before its first reading
     /// has not used nothing (#241). An estimate draws the reading solid and
-    /// itself as a lighter tail, the label its number with the decimal.
+    /// itself as a lighter tail, the label its number, whole as every number
+    /// of a widget (`WidgetLimit.estimate`).
     private func ringGauge(for limit: WidgetLimit, lineWidth: CGFloat, labelSize: CGFloat) -> some View {
         CircularGauge(
             reading: limit.percent, estimate: limit.estimate, lineWidth: lineWidth,
-            labelFont: .system(size: labelSize, weight: .semibold, design: .rounded))
+            labelFont: .system(size: labelSize, weight: .semibold, design: .rounded),
+            estimateIsWhole: true)
     }
 
     /// "· read 42%" after a limit's name, muted, when its number is an estimate (#318). Not on the

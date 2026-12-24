@@ -23,17 +23,14 @@ public struct AccountSettings: Equatable, Sendable {
     }
 
     public let accounts: [Account]
-    /// The names among them.
-    public let settings: Settings
 
+    /// Without what was said of them (`/v1/settings`, 160 kB): that changes when somebody changes
+    /// it, and these with every reading. The card asks for the names by themselves, on `settings`.
     public init(_ daemon: PacerClient) async throws {
-        // Before the accounts: a name that comes in between is then in what is shown.
-        let settings = try await daemon.settings()
-        self.init(accounts: try await daemon.accounts(), settings: settings)
+        try await self.init(accounts: daemon.accounts())
     }
 
-    public init(accounts answer: Accounts, settings: Settings) {
-        self.settings = settings
+    public init(accounts answer: Accounts) {
         let known = answer.accounts.filter { !$0.unattributed }
         accounts = known.map { account in
             let login = AccountLogin(account)
@@ -51,14 +48,39 @@ public struct AccountSettings: Equatable, Sendable {
 }
 
 /// What there is to show in the menu bar.
+///
+/// Only what a choice is drawn from, so that a new reading is another answer, and the card drawn
+/// again, when a whole percent moved and not each time.
 public struct MenuBarChoices: Equatable, Sendable {
-    /// Of the account that is signed in.
+    /// Of the account that is signed in: which there are, what each is called, and how full it is
+    /// in whole percent, as a choice says it. Not when it was read or resets, nor the estimate
+    /// between two readings.
     public let windows: [MenuBarWindowItem]
-    public let accounts: [AccountSettings.Account]
+    public let accounts: [Account]
+
+    /// An account that a chip can be of.
+    public struct Account: Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        /// One with a week and no session has no such limit, as Ultra.
+        public let hasFiveHour: Bool
+    }
 
     public init(_ daemon: PacerClient) async throws {
         async let snapshot = daemon.snapshot(account: nil)
-        accounts = try await AccountSettings(daemon).accounts
-        windows = try await snapshot.limits.items
+        accounts = try await AccountSettings(daemon).accounts.map {
+            Account(id: $0.id, name: $0.name, hasFiveHour: $0.hasFiveHour)
+        }
+        windows = try await snapshot.limits.items.map(\.asChoice)
+    }
+}
+
+extension MenuBarWindowItem {
+    /// As a choice in Settings shows it.
+    var asChoice: MenuBarWindowItem {
+        MenuBarWindowItem(
+            key: key, displayName: displayName,
+            usedPercentage: usedPercentage.map { Double(SafeInt.value($0, rounding: .toNearestOrAwayFromZero)) },
+            resetsAt: nil, duration: duration, group: group, isScoped: isScoped)
     }
 }

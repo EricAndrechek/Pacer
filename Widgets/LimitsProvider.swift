@@ -1,5 +1,6 @@
 import AppIntents
 import PacerCore
+import PacerUI
 import SwiftUI
 import WidgetKit
 
@@ -44,11 +45,10 @@ struct LimitsProvider<Configuration: WidgetConfigurationIntent & LimitsConfigura
 
     func timeline(for configuration: Configuration, in context: Context) async -> Timeline<LimitsEntry> {
         let drawing = WidgetDrawing()
-        // As often as limits are read, and anew where a limit resets or an estimate stops of itself.
-        let limits = drawing.limits(at: drawing.now)
-        return drawing.timeline(of: kind, context, again: 300, changes: limits.resets + limits.estimateEnds) {
-            entry(drawing, configuration, $0)
-        }
+        let widget = PlacedWidget(
+            kind: kind, size: WidgetSize(context.family), left: configuration.primaryWindow?.id,
+            right: configuration.secondaryWindow?.id)
+        return drawing.timeline(of: widget, context, again: 300) { entry(drawing, configuration, $0) }
     }
 
     private func entry(_ drawing: WidgetDrawing, _ configuration: Configuration, _ date: Date) -> LimitsEntry {

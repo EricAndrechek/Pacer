@@ -30,22 +30,36 @@ public extension PaceChartView.Data {
 
     /// The window that ends at `resetsAt`. `readings` may be in any order and of other windows
     /// too; `usedPct` is where it stands.
+    ///
+    /// With `endsBy`, the line's end moves by so many seconds at a time and not with every `now`:
+    /// for a chart that is compared and left alone while what it draws is the same (the pace
+    /// card's). The end is then the last such step before `now`, or the last reading where that is
+    /// later, which then says `usedPct`.
     static func cycle(
-        of readings: [PaceReading], usedPct: Double, resetsAt: Date, duration: TimeInterval, now: Date
+        of readings: [PaceReading], usedPct: Double, resetsAt: Date, duration: TimeInterval, now: Date,
+        endsBy grain: TimeInterval? = nil
     ) -> PaceChartView.Data {
         build(
             points: readings
                 .filter { $0.isOfWindow(ending: resetsAt, lasting: duration) }
                 .map { (time: $0.at, value: $0.percent) },
-            latestUsed: usedPct, resetsAt: resetsAt, duration: duration, now: now)
+            latestUsed: usedPct, resetsAt: resetsAt, duration: duration, now: now, grain: grain)
+    }
+
+    /// `moment` at the last whole step of `grain` seconds before it.
+    private static func step(_ moment: Date, by grain: TimeInterval?) -> Date {
+        guard let grain, grain > 0 else { return moment }
+        return Date(timeIntervalSince1970: (moment.timeIntervalSince1970 / grain).rounded(.down) * grain)
     }
 
     /// The same line some time later, when nothing else was read: it goes on at its level up to
-    /// `now`, unless that is a gap away.
-    func reaching(_ now: Date) -> PaceChartView.Data {
-        let end = min(now, resetsAt)
+    /// `now`, unless that is a gap away. With `grain`, up to the last whole step of so many
+    /// seconds before `now` (`cycle(…endsBy:)`); whether that is a gap away is still asked of
+    /// `now`, so that the end is drawn apart no later than it was.
+    func reaching(_ now: Date, by grain: TimeInterval? = nil) -> PaceChartView.Data {
+        let end = min(Self.step(now, by: grain), resetsAt)
         guard let last = points.last, last.time < end else { return self }
-        let gap = ReadingCoverage.isGap(from: last.time, to: end)
+        let gap = ReadingCoverage.isGap(from: last.time, to: min(now, resetsAt))
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: durationSeconds,
             points: points + [Point(time: end, value: usedPct, gapBefore: gap)], usedPct: usedPct,
@@ -87,7 +101,7 @@ public extension PaceChartView.Data {
     /// chart's x domain.
     private static func build(
         points raw: [(time: Date, value: Double)], latestUsed: Double,
-        resetsAt: Date, duration: TimeInterval, now: Date
+        resetsAt: Date, duration: TimeInterval, now: Date, grain: TimeInterval? = nil
     ) -> PaceChartView.Data {
         let cycleStart = resetsAt.addingTimeInterval(-duration)
         var points = raw
@@ -102,7 +116,15 @@ public extension PaceChartView.Data {
         points = runs.flatMap {
             decimate($0, to: max(4, plotPointCap * $0.count / total))
         }
-        let tailTime = min(now, resetsAt)
+        var tailTime = min(now, resetsAt)
+        if grain != nil {
+            // In steps, and never back before a reading: the last one is then the end, at the
+            // level that the limit says of itself now.
+            tailTime = max(step(tailTime, by: grain), points.last?.time ?? cycleStart)
+            if let last = points.last, last.time == tailTime, last.value != latestUsed {
+                points[points.count - 1] = Point(time: last.time, value: latestUsed, gapBefore: last.gapBefore)
+            }
+        }
         if points.last?.time != tailTime {
             // The tail is where the line reaches "now". If the last reading
             // is a gap old, the tail starts a run of its own: no line is

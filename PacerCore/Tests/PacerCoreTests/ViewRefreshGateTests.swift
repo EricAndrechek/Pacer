@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import PacerCore
 
@@ -319,6 +320,291 @@ struct ViewRefreshGateTests {
             "screen locked — still holding view refreshes",
         ])
         #expect(rig.lines.count == 4)
+    }
+
+    // MARK: - The window server answers later
+
+    /// A gate whose window server answers when the test lets it: the app's asks away from the main
+    /// thread, and is answered a turn of it later (`ViewRefreshGate.askingOffMain`).
+    @MainActor
+    private final class LateRig {
+        /// What the window server's session says when it is read.
+        var locked: Bool? = false
+        var asked = 0
+        var clock = Date(timeIntervalSince1970: 1_000_000)
+        var lines: [String] = []
+        var delivered: [String] = []
+        private var waiting: [@MainActor (Bool?) -> Void] = []
+        private(set) var gate: ViewRefreshGate!
+
+        init(gap: TimeInterval = ViewRefreshGate.lockLookGap) {
+            gate = ViewRefreshGate(allDisplaysAsleep: { false },
+                                   askLock: { [unowned self] answer in asked += 1; waiting.append(answer) },
+                                   now: { [unowned self] in clock },
+                                   log: { [unowned self] in lines.append($0) },
+                                   lockLookGap: gap)
+        }
+
+        var onTheirWay: Int { waiting.count }
+
+        /// The oldest ask gets its answer: what the session says now, or what it said when it was
+        /// read, before something changed.
+        func answer(readBefore: Bool?? = nil) {
+            guard !waiting.isEmpty else {
+                Issue.record("the window server was not asked")
+                return
+            }
+            let one = waiting.removeFirst()
+            one(readBefore ?? locked)
+        }
+
+        func until(_ what: () -> Bool) async -> Bool {
+            for _ in 0..<600 where !what() { try? await Task.sleep(for: .milliseconds(10)) }
+            return what()
+        }
+
+        func offer(_ signal: ViewRefreshSignal, _ name: String) {
+            gate.offer(signal) { self.delivered.append(name) }
+        }
+
+        /// A lock that holds: the notice, and the window server's word for it.
+        func lock() {
+            locked = true
+            gate.screenLockReported(locked: true)
+            answer()
+        }
+    }
+
+    /// The notice alone holds nothing, as before: until the window server says so too, somebody
+    /// may be looking.
+    @Test func aLockHoldsOnceTheAnswerIsIn() {
+        let rig = LateRig()
+        rig.locked = true
+        rig.gate.screenLockReported(locked: true)
+        #expect(rig.asked == 1)
+        #expect(!rig.gate.isHolding)
+        rig.offer(.changes, "before")
+        #expect(rig.delivered == ["before"])
+        rig.answer()
+        #expect(rig.gate.isHoldingForLock)
+        #expect(rig.lines == ["screen locked — holding view refreshes"])
+        rig.offer(.changes, "behind")
+        #expect(rig.delivered == ["before"])
+        // The unlock notice delivers in its own turn, and asks nothing.
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.delivered == ["before", "behind"])
+        #expect(rig.asked == 1)
+    }
+
+    @Test func aLockTheAnswerDoesNotConfirmHoldsNothing() {
+        let rig = LateRig()
+        rig.gate.screenLockReported(locked: true)
+        rig.answer()
+        #expect(!rig.gate.isHolding)
+        #expect(rig.lines == ["screen reported locked, but the window server does not say so — not holding for it"])
+    }
+
+    /// The unlock notice never came. The refresh that asks is held until the answer, and
+    /// delivered by it.
+    @Test func aRefreshBehindALockIsDeliveredByTheAnswer() {
+        let rig = LateRig()
+        rig.lock()
+        rig.clock += ViewRefreshGate.lockLookGap
+        rig.locked = false
+        rig.offer(.changes, "a")
+        #expect(rig.asked == 2)
+        #expect(rig.delivered.isEmpty)
+        rig.answer()
+        #expect(rig.delivered == ["a"])
+        #expect(!rig.gate.isHolding)
+        #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, at a refresh) — delivered changes") == true)
+    }
+
+    /// However many refreshes come while the window server takes its time.
+    @Test func oneAnswerIsOnItsWayAtATime() {
+        let rig = LateRig()
+        rig.lock()
+        rig.clock += ViewRefreshGate.lockLookGap
+        for second in 0..<30 {
+            rig.clock += Double(second)
+            rig.offer(.changes, "a")
+            rig.offer(.day, "day")
+        }
+        #expect(rig.asked == 2)
+        #expect(rig.onTheirWay == 1)
+        #expect(rig.delivered.isEmpty)
+    }
+
+    /// An answer that says locked may have been read before the screen was unlocked. A refresh
+    /// that came while it was on its way is not left to the next one: the window server is asked
+    /// once more when the gap is over.
+    @Test func aRefreshThatCameWhileAnAnswerWasOnItsWayIsLookedAtAfterTheGap() async {
+        let rig = LateRig(gap: 0.05)
+        rig.lock()
+        rig.clock += 1
+        rig.offer(.changes, "a")
+        // Read now, while it is locked; then it is unlocked, with no notice, and a refresh comes.
+        rig.locked = false
+        rig.offer(.day, "day")
+        #expect(rig.asked == 2)
+        rig.answer(readBefore: true)
+        #expect(rig.gate.isHolding)
+        #expect(rig.delivered.isEmpty)
+        #expect(await rig.until { rig.onTheirWay == 1 })
+        #expect(rig.asked == 3)
+        rig.answer()
+        #expect(rig.delivered == ["a", "day"])
+        #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, after a refresh) — delivered changes, day") == true)
+    }
+
+    /// With no refresh meanwhile, a "locked" is the end of it until the next refresh.
+    @Test func anAnswerOfLockedAsksNothingMoreByItself() async {
+        let rig = LateRig(gap: 0.05)
+        rig.lock()
+        rig.clock += 1
+        rig.offer(.changes, "a")
+        rig.answer()
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(rig.asked == 2)
+        #expect(rig.onTheirWay == 0)
+        #expect(rig.gate.isHolding)
+    }
+
+    /// Pacer turns visible while an answer is on its way that was read before the unlock: the
+    /// window server is asked again as soon as it is in, and not when a gap is over.
+    @Test func somebodyBackWhileAnAnswerIsOnItsWayAsksAgainAtOnce() {
+        let rig = LateRig()
+        rig.lock()
+        rig.clock += ViewRefreshGate.lockLookGap
+        rig.offer(.changes, "a")
+        rig.locked = false
+        rig.gate.screenMayBeUnlocked("app visible")
+        rig.gate.screenMayBeUnlocked("window key")
+        #expect(rig.asked == 2)
+        rig.answer(readBefore: true)
+        #expect(rig.gate.isHolding)
+        #expect(rig.asked == 3)
+        rig.answer()
+        #expect(rig.delivered == ["a"])
+        #expect(rig.lines.last?.hasPrefix("screen unlocked (window server, window key) — delivered changes") == true)
+        #expect(rig.onTheirWay == 0)
+    }
+
+    /// An answer asked for before a notice is of a screen as it was: the notice stands.
+    @Test func anAnswerFromBeforeAnUnlockNoticeIsDropped() {
+        // Of the lock notice's own question.
+        let early = LateRig()
+        early.locked = true
+        early.gate.screenLockReported(locked: true)
+        early.gate.screenLockReported(locked: false)
+        early.answer(readBefore: true)
+        #expect(!early.gate.isHolding)
+        #expect(early.lines.isEmpty)
+
+        // Of a refresh behind a lock that held.
+        let rig = LateRig()
+        rig.lock()
+        rig.clock += ViewRefreshGate.lockLookGap
+        rig.offer(.changes, "a")
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.delivered == ["a"])
+        rig.answer(readBefore: true)
+        #expect(!rig.gate.isHolding)
+        rig.offer(.changes, "b")
+        #expect(rig.delivered == ["a", "b"])
+        #expect(rig.onTheirWay == 0)
+    }
+
+    /// Locked, unlocked and locked again while the first question is on its way: the lock holds
+    /// by the answer to its own question, and not by the one to the first.
+    @Test func aNewLockNoticeIsConfirmedByItsOwnAnswer() {
+        let rig = LateRig()
+        rig.locked = true
+        rig.gate.screenLockReported(locked: true)
+        rig.gate.screenLockReported(locked: false)
+        rig.gate.screenLockReported(locked: true)
+        #expect(rig.asked == 1)
+        rig.answer(readBefore: true)
+        #expect(!rig.gate.isHolding)
+        #expect(rig.asked == 2)
+        rig.answer()
+        #expect(rig.gate.isHoldingForLock)
+    }
+
+    /// Nobody opens the menu behind a lock, whatever an answer on its way says.
+    @Test func theMenuOpeningStandsAgainstAnAnswerOnItsWay() {
+        let rig = LateRig()
+        rig.lock()
+        rig.clock += ViewRefreshGate.lockLookGap
+        rig.offer(.changes, "a")
+        rig.gate.someoneIsLooking()
+        #expect(rig.delivered == ["a"])
+        rig.answer(readBefore: true)
+        #expect(!rig.gate.isHolding)
+        #expect(rig.onTheirWay == 0)
+    }
+
+    /// A launch behind a locked screen gets no notice of its own.
+    @Test func theLaunchHoldsWhenTheWindowServerSaysLocked() {
+        let rig = LateRig()
+        rig.locked = true
+        rig.gate.seedScreenLock()
+        #expect(!rig.gate.isHolding)
+        rig.answer()
+        #expect(rig.gate.isHoldingForLock)
+        #expect(rig.lines == ["screen locked — holding view refreshes"])
+        rig.offer(.changes, "a")
+        rig.locked = false
+        rig.gate.screenLockReported(locked: false)
+        #expect(rig.delivered == ["a"])
+
+        // Unlocked, or no session to read: nothing is held, and nothing said.
+        for said in [false, nil] as [Bool?] {
+            let open = LateRig()
+            open.locked = said
+            open.gate.seedScreenLock()
+            open.answer()
+            #expect(!open.gate.isHolding)
+            #expect(open.lines.isEmpty)
+        }
+
+        // A notice that came before the answer stands.
+        let noticed = LateRig()
+        noticed.locked = true
+        noticed.gate.seedScreenLock()
+        noticed.gate.screenLockReported(locked: false)
+        noticed.answer(readBefore: true)
+        #expect(!noticed.gate.isHolding)
+    }
+
+    /// The app's own way of asking: the session is read away from the main thread, where the
+    /// round trip to the window server hung it behind a lock, and the answer comes back to it.
+    @Test func theWindowServerIsAskedAwayFromTheMainThread() async {
+        let readOnMain = Mutex<[Bool]>([])
+        let locked = Mutex<Bool?>(true)
+        var lines: [String] = []
+        let gate = ViewRefreshGate(
+            allDisplaysAsleep: { false },
+            askLock: ViewRefreshGate.askingOffMain {
+                readOnMain.withLock { $0.append(Thread.isMainThread) }
+                return locked.withLock { $0 }
+            },
+            log: { lines.append($0) }, lockLookGap: 0)
+        gate.screenLockReported(locked: true)
+        // Not in this turn: the answer is not in yet.
+        #expect(!gate.isHolding)
+        for _ in 0..<600 where !gate.isHolding { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(gate.isHoldingForLock)
+        var delivered = 0
+        locked.withLock { $0 = false }
+        gate.offer(.changes) { delivered += 1 }
+        #expect(delivered == 0)
+        for _ in 0..<600 where delivered == 0 { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(delivered == 1)
+        #expect(!gate.isHolding)
+        #expect(readOnMain.withLock { $0 } == [false, false])
     }
 
     // MARK: - A view's clock

@@ -243,7 +243,9 @@ struct PaceColumn: View, Equatable {
         if cycle?.isAwaiting == true {
             instead("Awaiting first sample of new cycle", "Pacer will plot the new cycle once a fresh sample arrives.")
         } else if let line {
-            PaceChartView(data: line, style: .detailed).frame(height: Self.chartHeight)
+            // Compared: this column is built again when its number moves, as the estimate between
+            // two readings does every few seconds, and the line is of readings only.
+            PaceChartView(data: line, style: .detailed).equatable().frame(height: Self.chartHeight)
         } else if limit.used != nil, limit.resetsAt == nil {
             instead("No usage in this window yet", "The window starts when you next use Claude.")
         } else {

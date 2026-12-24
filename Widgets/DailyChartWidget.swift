@@ -40,8 +40,9 @@ struct DailyChartProvider: AppIntentTimelineProvider {
 
     func timeline(for configuration: DailyChartConfigurationIntent, in context: Context) async -> Timeline<DailyChartEntry> {
         let drawing = WidgetDrawing()
-        let changes = drawing.usage(at: drawing.now).dayChanges
-        return drawing.timeline(of: WidgetKinds.dailyChart, context, again: 900, changes: changes) {
+        let widget = PlacedWidget(
+            kind: WidgetKinds.dailyChart, size: WidgetSize(context.family), days: configuration.range.days)
+        return drawing.timeline(of: widget, context, again: 900) {
             DailyChartEntry(drawing.usage(at: $0), range: configuration.range, at: $0)
         }
     }

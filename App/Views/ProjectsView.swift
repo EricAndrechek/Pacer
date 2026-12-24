@@ -60,8 +60,13 @@ struct ProjectsView: View {
             }
             .opacity(isOfAnother ? 0.5 : 1)
         }
+        // Months of every project, 500 kB of them with their names and collections, of which a
+        // request moves one row by a hair: asked every half minute while agents work. A name, a
+        // colour, a budget, a collection and two projects made one are settings, and those are
+        // there at once.
         .reads($tab, on: [.usage, .projects, .settings],
-               for: ProjectsTab.Question(account: account, range: range)) {
+               for: ProjectsTab.Question(account: account, range: range),
+               atMostEvery: .seconds(30), butSoonOn: [.settings]) {
             try await ProjectsTab($0, $1)
         }
         // The search field of macOS, in the bar of the window while this tab is open.
