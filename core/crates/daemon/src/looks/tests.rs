@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use pacer_api::About;
 use pacer_domain::{Switcher, WriterId, Zone};
+use pacer_ports::Clock;
 use pacer_ports::testing::{ManualClock, MemoryStore};
 
 use super::*;
@@ -64,6 +65,10 @@ impl Line for Asking {
 struct Marked {
     mark: Arc<Mutex<String>>,
     answered: Arc<AtomicUsize>,
+    /// Each answer takes 7 ms by this clock, where there is one.
+    takes: Option<Arc<ManualClock>>,
+    /// The number that each answer was asked for with.
+    together: Arc<Mutex<Vec<Option<u64>>>>,
 }
 
 impl Looks for Marked {
@@ -71,8 +76,17 @@ impl Looks for Marked {
         Some(self.mark.lock().unwrap().clone())
     }
 
-    fn answer(&self, answers: &Answers<'_>, asked: &[(String, String)]) -> StoreResult<String> {
+    fn answer(
+        &self,
+        answers: &Answers<'_>,
+        asked: &[(String, String)],
+        together: Option<u64>,
+    ) -> StoreResult<String> {
         self.answered.fetch_add(1, Ordering::SeqCst);
+        self.together.lock().unwrap().push(together);
+        if let Some(clock) = &self.takes {
+            clock.set(UtcMs(clock.now().0 + 7));
+        }
         let mark = self.mark.lock().unwrap().clone();
         let session = given(asked, "session").unwrap_or_default();
         Ok(format!("{mark} at {} for {session}", answers.now.0))
@@ -97,23 +111,33 @@ struct World {
     clock: Arc<ManualClock>,
     mark: Arc<Mutex<String>>,
     answered: Arc<AtomicUsize>,
+    together: Arc<Mutex<Vec<Option<u64>>>>,
 }
 
 impl World {
     fn new() -> Self {
+        Self::with(false)
+    }
+
+    /// Where each answer takes 7 ms by the clock, if `takes_time`.
+    fn with(takes_time: bool) -> Self {
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let hub = hub_at(clock.clone());
         let mark = Arc::new(Mutex::new("a".to_owned()));
         let answered = Arc::new(AtomicUsize::new(0));
+        let together = Arc::new(Mutex::new(vec![]));
         hub.look_with(Box::new(Marked {
             mark: Arc::clone(&mark),
             answered: Arc::clone(&answered),
+            takes: takes_time.then(|| clock.clone()),
+            together: Arc::clone(&together),
         }));
         Self {
             hub,
             clock,
             mark,
             answered,
+            together,
         }
     }
 
@@ -239,6 +263,39 @@ fn who_saw_what_there_is_waits_until_there_is_news() {
     assert_eq!(told(&second, SOON), Some(format!("b at {now} for s2")));
     assert_eq!(world.answered.load(Ordering::SeqCst), 2);
     assert!(world.is_empty());
+}
+
+/// News of a limit comes to all who wait at once, one in every session. They are answered
+/// one after the other, and each about the instant at which the news was found: what a look
+/// says of the limits is then the same for all of them, and whoever answers works it out once.
+#[test]
+fn all_who_wait_for_the_same_news_are_answered_about_one_instant() {
+    let world = World::with(true);
+    let ask = |nth: i32| world.ask(&format!("since=a&for=60000&session=s{nth}"));
+    let waits: Vec<_> = (0..5).map(ask).collect();
+    assert_eq!(world.waiting(), 5);
+    world.clock.set(UtcMs(NOW + 7_000));
+    world.mark.lock().unwrap().replace_range(.., "b");
+    world.hub.has_read_all();
+    let now = NOW + 7_000;
+    for (nth, wait) in waits.iter().enumerate() {
+        assert_eq!(told(wait, SOON), Some(format!("b at {now} for s{nth}")));
+    }
+    assert!(world.is_empty());
+    // With a number that is theirs alone.
+    let theirs = std::mem::take(&mut *world.together.lock().unwrap());
+    assert!(theirs[0].is_some() && theirs.iter().all(|one| *one == theirs[0]));
+
+    // Who comes next is answered with another, here or by itself.
+    let later = world.ask("since=b&for=60000&session=later");
+    let alone = world.ask("now=0&session=alone");
+    assert!(told(&alone, SOON).is_some());
+    world.mark.lock().unwrap().replace_range(.., "c");
+    world.hub.has_read_all();
+    assert!(told(&later, SOON).is_some());
+    let next = std::mem::take(&mut *world.together.lock().unwrap());
+    assert_eq!(next[0], None);
+    assert!(next[1].is_some() && next[1] != theirs[0], "{next:?}");
 }
 
 /// What another program stored nobody tells the daemon: it looks every 2 s.

@@ -1359,11 +1359,11 @@ fn what_a_gate_costs() {
 }
 
 /// Workstream 4: a gate reads only the links it needs, so that its cost does not grow with
-/// them. On 2026-12-24 it read every link of the store, and with a daemon so did the daemon
-/// for it: 492,957 steps in all with 33,336 links, and 59,388 with a tenth of them; without a
+/// them. On 2026-12-24 it read every link of the store, or beside a daemon the daemon did
+/// for it: 258,997 steps with 33,336 links, and 11,436 with a tenth of them; without a
 /// daemon 246,692 and 30,505.
 #[test]
-#[ignore = "workstream 4 (a gate reads its own links): 492,957 steps with a daemon today"]
+#[ignore = "workstream 4 (a gate reads its own links): 258,997 steps with a daemon today"]
 fn a_gate_reads_as_much_of_many_links_as_of_few() {
     for ((what, _, _), ((long, long_daemon), (short, short_daemon))) in GATE
         .into_iter()
@@ -1570,6 +1570,106 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
     assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
     assert_eq!(of_its_own(&file).statements, 0, "it read a store");
     wait.0.kill().unwrap();
+}
+
+/// How many wait in [`news_of_a_limit_is_worked_out_once_for_all_who_wait`].
+const WAITS: u64 = 30;
+
+/// What the daemon's thread for all who wait may ask its store to tell [`WAITS`] of them of
+/// one limit that was stored: one look for all of them, and for each what is its own, its
+/// session. 1,083 to 1,098 statements and 24,140 steps on 2026-12-24, where a whole look for
+/// each was 7,656 statements.
+const NEWS_FOR_ALL: Budget = Budget {
+    statements: 2_200,
+    steps: 48_000,
+};
+
+/// News of a limit comes to every wait at once, one in each session, and each is answered
+/// with a look. What a look says of the limits and of who is signed in where is the same for
+/// all of them, so the daemon works that out once, and for each only what its session is.
+#[test]
+fn news_of_a_limit_is_worked_out_once_for_all_who_wait() {
+    let mut engine = Engine::with_inbox(HEAVY);
+    let sessions = &made(HEAVY).sessions;
+    let asked = |engine: &Engine| {
+        let asked = &engine.daemon.json("/")["requests"]["socket"]["/v1/look"];
+        asked.as_u64().unwrap_or(0)
+    };
+    // Sessions that the store knows, as those of people are. Only what is new makes them
+    // look again here: the interval is an hour.
+    let waits: Vec<_> = (0..WAITS)
+        .map(|nth| {
+            let mut command = engine
+                .home
+                .command("wait --through-next-pause --model opus --interval 3600");
+            scratch(&mut command, &engine.home);
+            let session = &sessions[usize::try_from(nth).unwrap() * 7].id;
+            command.env("CLAUDE_CODE_SESSION_ID", session);
+            let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+            Ended(quiet.spawn().unwrap())
+        })
+        .collect();
+    // Each asks for its look and then for the news after it, and then nothing.
+    common::wait_for("all of them to rest", || asked(&engine) >= 2 * WAITS);
+    let mut resting = asked(&engine);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = asked(&engine);
+        if now == resting {
+            break;
+        }
+        resting = now;
+    }
+    engine.since(|_| true);
+
+    // A limit that one of the sessions was just told of, as most news is: of an account and
+    // a session that the store knows, so that the readings are all that is new. The daemon
+    // stores them, and answers each of those who wait with a look.
+    let told = &sessions[0];
+    let message = plugin_message(
+        &account(told.account),
+        now_ms(),
+        &told.id,
+        MODELS[told.model].0,
+    );
+    let inbox = engine.home.data().join("inbox");
+    fs::write(inbox.join("plugin-1-told.json"), message).unwrap();
+    // Each one that was answered asks for the news after that. On a busy machine an answer
+    // can be a second old before its wait takes it: that one asks for a look of its own
+    // then, which a guest's thread answers. Until nobody asks any more.
+    common::wait_for("all of them to be told", || {
+        asked(&engine) >= resting + WAITS
+    });
+    let mut again = asked(&engine);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = asked(&engine);
+        if now == again {
+            break;
+        }
+        again = now;
+    }
+    let told = engine.since(|thread| thread == pacer_daemon::LOOKS);
+    let asks = again - resting;
+    println!("cost: {WAITS} waits were told of a limit, and asked {asks} times after it");
+    for wait in &waits {
+        let pid = wait.0.id().to_string();
+        let lives = Command::new("kill").args(["-0", &pid]).status().unwrap();
+        assert!(lives.success(), "a wait ended");
+    }
+    let why = || told.dearest(6);
+    within(
+        "all who wait told of a limit: the daemon's statements for them",
+        told.statements,
+        NEWS_FOR_ALL.statements,
+        why,
+    );
+    within(
+        "all who wait told of a limit: the daemon's steps for them",
+        told.all.steps,
+        NEWS_FOR_ALL.steps,
+        why,
+    );
 }
 
 /// A process of a test, which ends with it however the test ends.

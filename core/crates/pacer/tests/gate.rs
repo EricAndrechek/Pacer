@@ -571,6 +571,85 @@ fn a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none() {
     assert_eq!(asked, expected);
 }
 
+/// All who wait for the same news are answered together, and what is the same for all of them
+/// is read once (`news_of_a_limit_is_worked_out_once_for_all_who_wait` counts it). Each is
+/// told what it would be told alone: the limits, the logins and the mark as the daemon tells
+/// anybody about that moment, and its own session.
+#[test]
+fn who_is_answered_with_others_is_told_what_it_would_be_told_alone() {
+    const NINE: i64 = common::limits::NINE;
+    const HOUR: i64 = common::limits::HOUR;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 40, NINE + 2 * HOUR, &json!({}));
+    world.answer("s2", "globex", 50, NINE + 3 * HOUR, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    // How full the shorter window of each account is.
+    let percents = |look: &Value| {
+        let windows = look["limits"]["windows"].as_array().unwrap().iter();
+        let short = windows.filter(|window| window["lengthMs"] == 5 * HOUR);
+        let percents = short.map(|window| window["percent"].as_f64().unwrap());
+        percents.collect::<Vec<_>>()
+    };
+    // Stored, so that the daemon's storing them is not the news.
+    wait_for("the first readings", || {
+        percents(&daemon.json("/v1/look")) == [40.0, 50.0]
+    });
+    // And whatever else it stores of them, as whose they are: its clock stands, so that
+    // nothing comes after.
+    let mark_now = || daemon.json("/v1/look?only=mark")["mark"].clone();
+    let mut mark = mark_now();
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        let next = mark_now();
+        if std::mem::replace(&mut mark, next.clone()) == next {
+            break;
+        }
+    }
+    let mark = mark.as_str().unwrap().to_owned();
+    let before = looks(&daemon);
+    let sessions = ["s1", "s2", "s3", "s1"];
+    let told = thread::scope(|scope| {
+        let wait = |session| {
+            let path = format!("/v1/look?since={mark}&for=600000&session={session}");
+            let daemon = &daemon;
+            scope.spawn(move || daemon.json(&path))
+        };
+        let waits = sessions.map(wait);
+        wait_for("all of them to wait", || looks(&daemon) >= before + 4);
+        // Not answered at once, as one that saw something else is.
+        thread::sleep(Duration::from_millis(300));
+        assert!(waits.iter().all(|wait| !wait.is_finished()));
+        world.pass(5_000);
+        world.answer("s2", "globex", 61, NINE + 3 * HOUR, &json!({}));
+        waits.map(|wait| wait.join().unwrap())
+    });
+    for (session, told) in sessions.iter().zip(&told) {
+        assert_eq!(told["at"], NINE + 5_000, "{told:#}");
+        assert_ne!(told["mark"], json!(mark), "{told:#}");
+        assert_eq!(percents(told), [40.0, 61.0], "not the news: {told:#}");
+        let alone = daemon.json(&format!("/v1/look?now={}&session={session}", told["at"]));
+        assert_eq!(*told, alone, "{session}");
+    }
+    // Each its own session, on its own login, and one that nothing is known of.
+    assert_ne!(told[0]["session"], told[1]["session"], "{:#}", told[0]);
+    assert_eq!(told[0]["session"], told[3]["session"]);
+    assert_eq!(told[0]["limits"], told[1]["limits"]);
+    assert_eq!(told[0]["limits"], told[2]["limits"]);
+    assert!(!told[0]["session"].is_null() && !told[1]["session"].is_null());
+
+    // Who waited and asks a little later, with what it saw before the news, is told the
+    // same about the same moment: nothing was stored since. Later than that, about its own.
+    let late = format!("/v1/look?since={mark}&for=600000&session=s2");
+    world.pass(249);
+    assert_eq!(daemon.json(&late), told[1]);
+    world.pass(1);
+    let later = daemon.json(&late);
+    assert_eq!(later["at"], NINE + 5_250);
+    assert_eq!(later, daemon.json("/v1/look?session=s2"));
+}
+
 #[test]
 fn a_daemon_that_reads_a_long_history_keeps_no_gate_waiting() {
     let home = home();

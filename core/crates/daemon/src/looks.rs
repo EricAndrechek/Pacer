@@ -27,7 +27,19 @@ pub trait Looks: Send + Sync {
     fn mark(&self, now: UtcMs) -> Option<String>;
 
     /// The answer to a look that was asked with `asked`, as JSON.
-    fn answer(&self, answers: &Answers<'_>, asked: &[(String, String)]) -> StoreResult<String>;
+    ///
+    /// All who waited for the same news are answered together: one after the other, about
+    /// one instant (`answers.now`), and with a number in `together` that is theirs and nobody
+    /// else's. What a look says to everybody may be read once for them, with the mark that
+    /// was read before it: what is stored meanwhile is news past that mark. Who waited and
+    /// is answered by itself has a number of its own, and `None` is a command that asks about
+    /// a moment of its own.
+    fn answer(
+        &self,
+        answers: &Answers<'_>,
+        asked: &[(String, String)],
+        together: Option<u64>,
+    ) -> StoreResult<String>;
 }
 
 /// The moment that who asks means, in milliseconds: its own clock's, which is this
@@ -65,6 +77,16 @@ pub(crate) struct Room(Mutex<Waiting>);
 struct Waiting {
     all: Vec<One>,
     is_kept: bool,
+    /// How often some of them were answered together, or one by itself.
+    answered: u64,
+}
+
+impl Waiting {
+    /// The number of those who are answered together next.
+    fn next(&mut self) -> u64 {
+        self.answered += 1;
+        self.answered
+    }
 }
 
 struct One {
@@ -107,12 +129,12 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<
             };
             return match keep(hub, one) {
                 Ok(()) => Ok(()),
-                Err(one) => http::write(line, &hub.look(looks, &one.asked, false)),
+                Err(one) => http::write(line, &hub.look_at_once(looks, &one.asked)),
             };
         }
-        return http::write(line, &hub.look(looks, &asked, false));
+        return http::write(line, &hub.look_at_once(looks, &asked));
     }
-    http::write(line, &hub.look(looks, &asked, true))
+    http::write(line, &hub.look(looks, &asked))
 }
 
 /// Has `one` wait, unless too many do or nothing can keep them.
@@ -148,7 +170,7 @@ fn keep_room(hub: &Hub) {
         let mark = hub
             .looks()
             .and_then(|looks| hub.in_its_turn(|| looks.mark(now)));
-        let (due, next) = {
+        let (due, next, together) = {
             let mut waiting = hub.room().waiting();
             let is_due = |one: &One| {
                 is_over || one.until <= now || mark.as_deref() != Some(one.since.as_str())
@@ -161,14 +183,17 @@ fn keep_room(hub: &Hub) {
                 waiting.is_kept = false;
                 return;
             }
-            (due, next)
+            (due, next, waiting.next())
         };
         for mut one in due {
             // At the end nobody gets an answer: they see that the connection is closed, and
             // look for themselves. Who went away meanwhile needs none.
             let looks = hub.looks().filter(|_| !is_over);
             let Some(looks) = looks else { continue };
-            let reply = hub.look(looks, &one.asked, false);
+            // All of them about the one instant at which they were found due: news of a
+            // limit comes to every session at once, and what a look says of the limits is
+            // then the same for each, so that who answers can work it out once.
+            let reply = hub.look_at(looks, &one.asked, now, Some(together));
             let _ = one.line.patience(TO_WRITE);
             let _ = http::write(one.line.as_mut(), &reply);
         }
@@ -185,20 +210,31 @@ fn keep_room(hub: &Hub) {
 }
 
 impl Hub {
-    /// One look, as [`Looks::answer`] says it. About the moment that was asked about
-    /// (`its_time`), or about now for one that waited since.
-    pub(crate) fn look(
+    /// One look, as [`Looks::answer`] says it, about the moment that was asked about.
+    pub(crate) fn look(&self, looks: &dyn Looks, asked: &[(String, String)]) -> Reply {
+        let here = self.clock().now();
+        let theirs = given(asked, NOW).and_then(|now| now.parse::<i64>().ok());
+        let theirs = theirs.filter(|now| (now - here.0).abs() <= NEAR_MS);
+        self.look_at(looks, asked, theirs.map_or(here, UtcMs), None)
+    }
+
+    /// One look about now, for one that would wait and is not kept: it has seen something
+    /// else than there is, as when news came in two parts and it asks after the second, or
+    /// too many wait. Answered by itself, and as one that waited.
+    fn look_at_once(&self, looks: &dyn Looks, asked: &[(String, String)]) -> Reply {
+        let alone = self.room().waiting().next();
+        self.look_at(looks, asked, self.clock().now(), Some(alone))
+    }
+
+    /// One look about `now`, with the number of those who are answered `together` with it.
+    fn look_at(
         &self,
         looks: &dyn Looks,
         asked: &[(String, String)],
-        its_time: bool,
+        now: UtcMs,
+        together: Option<u64>,
     ) -> Reply {
-        let here = self.clock().now();
-        let theirs = given(asked, NOW).filter(|_| its_time);
-        let theirs = theirs.and_then(|now| now.parse::<i64>().ok());
-        let theirs = theirs.filter(|now| (now - here.0).abs() <= NEAR_MS);
-        let now = theirs.map_or(here, UtcMs);
-        match self.in_turn_at(now, |answers| looks.answer(answers, asked)) {
+        match self.in_turn_at(now, |answers| looks.answer(answers, asked, together)) {
             Ok(body) => Reply {
                 status: 200,
                 kind: JSON,

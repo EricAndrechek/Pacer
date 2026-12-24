@@ -299,6 +299,9 @@ pub struct Answerer {
     /// Whose the limits are, as it was last read: most of the work of a look, and the same
     /// for everybody who asks about one moment while nothing was stored.
     kept: Mutex<Option<Kept>>,
+    /// What the last look for some who waited said to all of them, and their number
+    /// (`Looks::answer`).
+    same: Mutex<Option<(u64, Same)>>,
 }
 
 struct Kept {
@@ -307,6 +310,39 @@ struct Kept {
     waiting: Vec<Fact>,
     owners: Arc<Owners>,
 }
+
+/// What a look says to everybody whom the daemon answers together: every limit, who is signed
+/// in where, and the mark that was read before any of it. News of a limit comes to all who
+/// wait for it at once, one in every session, and the daemon answers them one after the other
+/// about one instant (`pacer_daemon::looks`): worked out for each, it was thirty times the
+/// same hundreds of questions to the store. What is each one's own is its session, and that
+/// is asked for each.
+///
+/// Whatever is stored after it was read is news past its mark, which who is told this mark
+/// hears of when it asks again: nothing is lost by an answer that another got first. Nobody
+/// else is told it: a look that a command asks for by itself is read for that command.
+///
+/// Who waited and is due [`A_LITTLE_LATER_MS`] after that at the most, while the mark stays,
+/// is told the same about the same instant, as if its answer had been that long on its way.
+/// News in two parts, as a reading and then whose it is, answers everybody twice, and who
+/// asks again after the second part is due by itself: thirty looks more, one after the other.
+struct Same {
+    at: UtcMs,
+    mark: Option<String>,
+    complaint: Option<String>,
+    /// Whose the limits are, as the limits here were read with.
+    owners: Arc<Owners>,
+    waiting: Vec<Fact>,
+    default_login: Option<DefaultSaid>,
+    /// The login of each folder that anybody asked about.
+    profiles: Vec<(String, Option<String>)>,
+    /// For each login that a switcher was said to be going to, as far as anybody asked.
+    limits: Vec<(Option<String>, LimitsSaid)>,
+}
+
+/// See [`Same`]. A command takes an answer for its look when it is about a moment less than
+/// a second before ([`is_one_moment`]): a quarter of that.
+const A_LITTLE_LATER_MS: i64 = 250;
 
 impl Answerer {
     /// `None` where a test asks for a daemon without it, as an older one is.
@@ -322,6 +358,7 @@ impl Answerer {
             inbox,
             agent,
             kept: Mutex::new(None),
+            same: Mutex::new(None),
         };
         trial("NO_LOOK").is_none().then_some(answerer)
     }
@@ -355,7 +392,8 @@ impl Answerer {
         Ok(owners)
     }
 
-    fn look(
+    /// Who is signed in where, and nothing of the limits.
+    fn logins(
         &self,
         answers: &Answers<'_>,
         given: &dyn Fn(&str) -> Option<String>,
@@ -363,21 +401,92 @@ impl Answerer {
     ) -> StoreResult<()> {
         let (store, now) = (answers.store, answers.now);
         let here = store.id();
-        let only_logins = given("only").as_deref() == Some(LOGINS);
         // Who asks for the logins alone has not looked at what waits, unless it says so.
-        let (waiting, complaint) = match only_logins && given("with").is_none() {
-            true => (vec![], None),
-            false => waiting_in(&self.inbox, true, None),
+        let waiting = match given("with") {
+            Some(_) => waiting_in(&self.inbox, true, None).0,
+            None => vec![],
         };
         let links = answers.keep.links(store)?;
         let logins = Owners::of_logins(&links, &waiting, &self.agent, now);
         said.default_login = logins.default_login(here).map(DefaultSaid::of);
         said.profile = given("folder").and_then(|folder| logins.of_folder(here, &folder));
-        if only_logins {
-            return Ok(());
+        Ok(())
+    }
+
+    fn look(
+        &self,
+        answers: &Answers<'_>,
+        given: &dyn Fn(&str) -> Option<String>,
+        together: Option<u64>,
+        said: &mut Said,
+    ) -> StoreResult<()> {
+        let (store, now) = (answers.store, answers.now);
+        let here = store.id();
+        let logins_with = |waiting: &[Fact], at: UtcMs| -> StoreResult<Owners> {
+            let links = answers.keep.links(store)?;
+            Ok(Owners::of_logins(&links, waiting, &self.agent, at))
+        };
+        let read = |mark: Option<Option<String>>| -> StoreResult<Same> {
+            // Before reading, so that what comes meanwhile is news.
+            let mark = mark.unwrap_or_else(|| self.mark(now));
+            let (waiting, complaint) = waiting_in(&self.inbox, true, None);
+            let links = answers.keep.links(store)?;
+            let logins = Owners::of_logins(&links, &waiting, &self.agent, now);
+            let owners = self.owners(store, &links, &waiting, now)?;
+            Ok(Same {
+                at: now,
+                mark,
+                complaint,
+                owners,
+                default_login: logins.default_login(here).map(DefaultSaid::of),
+                profiles: vec![],
+                limits: vec![],
+                waiting,
+            })
+        };
+        // Answers come one after the other (`Hub::in_turn_at`), so nobody waits here.
+        let mut last = self.same.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut alone = None;
+        let same = match together {
+            // Read for this one, and kept for nobody.
+            None => alone.insert(read(None)?),
+            Some(together) => {
+                let mut mark = None;
+                let known = match last.take() {
+                    Some((with, known)) if with == together && known.at == now => Some(known),
+                    // Read for others, a little before, and nothing stored since.
+                    Some((_, known)) => {
+                        mark = Some(self.mark(now));
+                        let is_soon = (0..A_LITTLE_LATER_MS).contains(&(now.0 - known.at.0));
+                        let stays = known.mark.is_some() && Some(&known.mark) == mark.as_ref();
+                        (is_soon && stays).then_some(known)
+                    }
+                    None => None,
+                };
+                let same = match known {
+                    Some(known) => known,
+                    None => read(mark)?,
+                };
+                &mut last.insert((together, same)).1
+            }
+        };
+        // The moment that all of it is about.
+        let now = same.at;
+        said.at = now.0;
+        said.mark.clone_from(&same.mark);
+        said.complaint.clone_from(&same.complaint);
+        said.default_login.clone_from(&same.default_login);
+        if let Some(folder) = given("folder") {
+            let known = same.profiles.iter().find(|(of, _)| *of == folder);
+            said.profile = match known {
+                Some((_, login)) => login.clone(),
+                None => {
+                    let login = logins_with(&same.waiting, now)?.of_folder(here, &folder);
+                    same.profiles.push((folder, login.clone()));
+                    login
+                }
+            };
         }
-        said.complaint = complaint;
-        let owners = self.owners(store, &links, &waiting, now)?;
         let switched_to = given("switched");
         let asked = Asked {
             views: store,
@@ -385,18 +494,27 @@ impl Answerer {
             here,
             now,
             switched_to: switched_to.as_deref(),
-            owners: &owners,
+            owners: &same.owners,
             began: None,
         };
-        let mut limits = asked.limits()?;
-        // What the daemon knows and the store does not: when a limit that did not move was
-        // read last, and what it estimates since.
-        let told = serde_json::to_value(answers.all_limits()?);
-        let last_read = told.map_or(vec![], |told| each_read(&told));
-        for window in &mut limits.windows {
-            look_again(window, &last_read, now);
-        }
-        said.limits = Some((&limits).into());
+        let known = same.limits.iter().find(|(to, _)| *to == switched_to);
+        let limits = match known {
+            Some((_, limits)) => limits.clone(),
+            None => {
+                let mut limits = asked.limits()?;
+                // What the daemon knows and the store does not: when a limit that did not
+                // move was read last, and what it estimates since.
+                let told = serde_json::to_value(answers.all_limits()?);
+                let last_read = told.map_or(vec![], |told| each_read(&told));
+                for window in &mut limits.windows {
+                    look_again(window, &last_read, now);
+                }
+                let limits = LimitsSaid::from(&limits);
+                same.limits.push((switched_to.clone(), limits.clone()));
+                limits
+            }
+        };
+        said.limits = Some(limits);
         if let Some(id) = given("session") {
             let at = given("began").and_then(|at| at.parse().ok()).map(UtcMs);
             let at = at.filter(|at| (UtcMs(0)..=now).contains(at));
@@ -416,7 +534,12 @@ impl Looks for Answerer {
         Some(mark.to_string())
     }
 
-    fn answer(&self, answers: &Answers<'_>, asked: &[(String, String)]) -> StoreResult<String> {
+    fn answer(
+        &self,
+        answers: &Answers<'_>,
+        asked: &[(String, String)],
+        together: Option<u64>,
+    ) -> StoreResult<String> {
         let given = |name: &str| {
             let found = asked.iter().rev().find(|(known, _)| known == name);
             found.map(|(_, value)| value.clone())
@@ -428,13 +551,11 @@ impl Looks for Answerer {
             at: answers.now.0,
             ..Said::default()
         };
-        // Before reading, so that what comes meanwhile is news. Who asks for the logins alone
-        // waits for none.
-        if only.as_deref() != Some(LOGINS) {
-            said.mark = self.mark(answers.now);
-        }
-        if only.as_deref() != Some(MARK) {
-            self.look(answers, &given, &mut said)?;
+        match only.as_deref() {
+            Some(MARK) => said.mark = self.mark(answers.now),
+            // Who asks for the logins alone waits for no news, and is told no mark.
+            Some(LOGINS) => self.logins(answers, &given, &mut said)?,
+            _ => self.look(answers, &given, together, &mut said)?,
         }
         // Nothing in it that cannot be written. Who gets nothing reads the store itself.
         Ok(serde_json::to_string(&said).unwrap_or_default())

@@ -313,7 +313,14 @@ suite fails on any difference.
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a
-  limit all of them hear at once, from the daemon's one thread, one after the other.
+  limit all of them hear at once, from the daemon's one thread, one after the other: about one
+  instant, and what a look says to everybody (the limits, the logins, the mark that was read
+  before them) is read once for all of them. Each one's session is read for it. One that
+  waited and asks up to a quarter of a second later, having seen something older, as when
+  news came in two parts, is told the same about that instant while nothing more was stored
+  that a look is read from (`who_is_answered_with_others_is_told_what_it_would_be_told_alone`).
+  A wait takes such an answer for its next look when it is less than a second old, and asks
+  for a look of its own otherwise.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
