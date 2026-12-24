@@ -18,11 +18,12 @@ use pacer_forecast_nets::tensor::Kernels;
 use pacer_forecast_nets::timestral::Timestral;
 
 /// How many times as fast as the portable kernels the chosen ones must be, at the least, for
-/// an answer of hours and one of days. Measured (efficiency plan, section 4; this change's PR):
-/// Accelerate 2.7–4.7 times on Apple silicon, AVX2 1.7–2.05 times on a Xeon.
+/// an answer of hours and one of days, in the dev profile that CI tests in. Measured on an
+/// Apple-silicon Mac (release; dev): Accelerate 2.8 and 3.8 times (2.5–2.9 and 2.8–2.9); on a
+/// Xeon, AVX2 1.65 (release) and 2.1 (dev). The bounds leave a margin for a busy runner.
 fn at_least(kernels: &Kernels) -> Option<[f64; 2]> {
     match kernels.name {
-        "accelerate" => Some([2.0, 3.0]),
+        "accelerate" => Some([1.8, 2.2]),
         "avx2-fma" => Some([1.4, 1.4]),
         _ => None,
     }

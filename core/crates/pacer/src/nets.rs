@@ -1,9 +1,9 @@
 //! What the networks multiply their matrices with on this machine: Accelerate on a Mac, the
 //! network's own kernel compiled for AVX2 and FMA on an x86-64 that has them, and elsewhere
 //! (a 64-bit Arm with Linux, an older x86-64) the network's own as it is built for any
-//! processor of the kind. On Timestral 5M that is 3 to 4.7 times as fast on a Mac and 1.7 to 2
-//! times on x86-64 (the efficiency plan, section 4); a 64-bit Arm's own kernel was as fast as
-//! any other one tried there.
+//! processor of the kind. On Timestral 5M that is 2.8 (hours) to 3.8 (days) times as fast on an
+//! Apple-silicon Mac, one thread, and 1.65 to 1.7 times on a Xeon (release); a 64-bit Arm's own
+//! kernel was as fast as any other one tried there.
 //!
 //! The tests hold these to PyTorch's numbers (`tests/nets.rs`), and to being faster and
 //! staying on one thread (`tests/nets_speed.rs`). Both take this file in by its path, so that
