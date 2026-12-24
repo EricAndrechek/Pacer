@@ -51,7 +51,10 @@ private struct NowTile: View {
         // By what the value is about: the question changes each minute, as the hour moves on.
         .opacity(shown == nil || shown?.account == account ? 1 : 0.5)
         .unlessRefused(happening.refusal)
-        .reads($happening, on: [.usage], for: HappeningNow.Question(account: account, minute: now)) {
+        // Two questions, one over the hour's sessions, that an agent at work would have asked each
+        // second: the rate of an hour moves little in ten. The minute's own question is at once.
+        .reads($happening, on: [.usage], for: HappeningNow.Question(account: account, minute: now),
+               atMostEvery: .seconds(10)) {
             try await HappeningNow($0, $1)
         }
     }

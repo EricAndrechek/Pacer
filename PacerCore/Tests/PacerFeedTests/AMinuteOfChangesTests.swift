@@ -80,7 +80,7 @@ import Testing
             Seat("remarks", [.usage], .seconds(60)) { _ = try await DashboardRemarks($0, account: nil, now: now) },
             Seat("limit source", [.limits, .accounts], .seconds(5)) { _ = try await LimitSource.read($0, account: nil) },
             Seat("welcome", [.usage, .limits], .seconds(3600)) { _ = try await LastHeard($0, account: nil) },
-            Seat("now", [.usage], nil) { _ = try await HappeningNow($0, .init(account: nil, minute: now)) },
+            Seat("now", [.usage], .seconds(10)) { _ = try await HappeningNow($0, .init(account: nil, minute: now)) },
             Seat("today", [.usage, .settings], nil) { _ = try await TodaysSum($0, account: nil, now: now) },
             Seat("today's pace", [.usage], .seconds(30)) { _ = try await TodaysPace($0, account: nil, now: now) },
             Seat("overage", [.limits, .accounts], .seconds(10)) { _ = try await Overage($0, account: nil) },
@@ -90,7 +90,7 @@ import Testing
             Seat("past cycles", [.limits, .accounts], .seconds(300)) { _ = try await PastCycles($0, account: nil) },
             Seat("accounts used", [.usage, .accounts], .seconds(60)) { _ = try await AccountsUsed($0) },
             Seat("today's parts", [.usage], .seconds(5)) { _ = try await TodaysParts($0, account: nil, now: now) },
-            Seat("last days", [.usage], .seconds(5)) { _ = try await LastDays($0, account: nil, now: now) },
+            Seat("last days", [.usage], .seconds(30)) { _ = try await LastDays($0, account: nil, now: now) },
             // The menu bar, a chip pinned, and what drops down from it while it is closed.
             Seat("label", [.limits, .accounts], nil) {
                 _ = try await ShownLimits($0, .init(account: nil, pinned: [pinned]))

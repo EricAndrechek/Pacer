@@ -142,7 +142,9 @@ struct LastDaysCards: View {
         }
         .opacity(last.isOfAnother ? 0.5 : 1)
         .unlessRefused(last.refusal)
-        .reads($last, on: [.usage], for: account, atMostEvery: .seconds(5)) {
+        // Weeks of days, 47 kB of them, of which a request moves the last bar by a hair: three
+        // cards were drawn again twelve times a minute for it.
+        .reads($last, on: [.usage], for: account, atMostEvery: .seconds(30)) {
             try await LastDays($0, account: $1)
         }
     }
