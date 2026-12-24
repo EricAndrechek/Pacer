@@ -49,7 +49,8 @@ extension View {
     ///   colors of the models, which are in the rows that are made here. A question about the last
     ///   minutes takes `PacerViewClock.minute.now` into it.
     /// - `least` is for what need not follow every change: while an agent works there is one each
-    ///   second.
+    ///   second. It may change with what the view knows (`hasData ? 3600 : 5`): the new pace holds
+    ///   from then on, after one question more.
     /// - A view built again, as a page is when its tab comes back, draws the last answer this call
     ///   had to the same question at once, and then asks (`LastAnswers`).
     ///
@@ -150,6 +151,12 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
         let colors: UInt64
     }
 
+    /// What the task that asks is for. A change of either begins it again, with one question.
+    private struct Paced: Equatable {
+        let key: Key
+        let least: Duration
+    }
+
     func body(content: Content) -> some View {
         let key = Key(question: question, topics: topics, day: PacerToday.shared.key,
                       colors: PacerModelPaletteSignal.shared.generation)
@@ -161,7 +168,10 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
                 answer.value = last
             }
         }
-        .task(id: key) {
+        // The pace is a part of what the task is for, and not of what the answer is to: a call
+        // that names another one (the welcome banner once there is data, the menu as it closes)
+        // went on asking at the pace it began with.
+        .task(id: Paced(key: key, least: least)) {
             if let last: Value = LastAnswers.shared.value(at: place, for: key) {
                 // This very question was answered before, here or in a view before this one.
                 if answer.value != last { answer.value = last }
