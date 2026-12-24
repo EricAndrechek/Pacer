@@ -555,7 +555,54 @@ fn what_is_stored_of_hours_ago_goes_on_from_meters_kept_from_before_it() {
     assert_eq!(world.alls(), 1);
 }
 
-/// The meters that are kept from further back are few, and further apart the older they are.
+/// What was said again and is in no store is a reading to the answer only, and only while it
+/// is the newest of its limit. The meters that are kept never take it: they would still have it
+/// once something newer is stored, and answer otherwise than all of it read again does.
+#[test]
+fn what_was_said_again_is_in_none_of_the_meters_that_are_kept() {
+    // The newest reading that is stored is of six minutes before `NOW`. Another source said
+    // two points more three minutes before, and nobody stored that.
+    let said_at = NOW - 3 * MINUTE;
+    let (first, now) = (NOW + 3 * MINUTE, NOW + 4 * MINUTE);
+    let begin = |stored: bool| {
+        let mut world = World::new();
+        world.spend(NOW - 2 * MINUTE, 1.0);
+        let said = reading(said_at, world.read.1 + 2.0);
+        world.live.said_again(&[said]);
+        if stored {
+            world.reads(NOW + 3 * MINUTE + 30_000);
+        }
+        world
+    };
+    let key = (kind().name, Some(account()));
+
+    let mut world = begin(false);
+    world.clock.set(UtcMs(first));
+    world.ask();
+    let fresh = until(|| lock(&world.live.shared.state).fresh.clone());
+    let last = fresh.meters.last_read(&key).unwrap();
+    assert_eq!(last.0, UtcMs(said_at), "it is the newest: a reading");
+    // Then the level is stored again, as it was before: what was said between is no reading
+    // any more.
+    world.reads(NOW + 3 * MINUTE + 30_000);
+    world.clock.set(UtcMs(now));
+    world.live.late(UtcMs(world.read.0));
+    let late = until(|| world.ask().filter(|it| it.fed == UtcMs(now)));
+    // The estimate went on across the reading that agrees with it, with no rise of two points
+    // and no fall after it.
+    assert!(late.is_estimate, "{late:?}");
+    assert_eq!(late.whole, world.read.1);
+
+    let whole = begin(true);
+    whole.clock.set(UtcMs(now));
+    whole.ask();
+    let from_the_start = until(|| whole.ask());
+    assert_eq!(late, from_the_start);
+    assert_eq!(world.alls(), 1);
+}
+
+/// The meters that are kept from further back are few, and further apart the older they are:
+/// what is stored of some hours ago goes on from two days before at most.
 #[test]
 fn few_meters_are_kept_from_further_back() {
     let rung = |until: i64| Rung {
@@ -567,23 +614,26 @@ fn few_meters_are_kept_from_further_back() {
         rungs: vec![rung(NOW - HORIZON_MS)],
         asked: BTreeMap::new(),
     };
-    // Ten days of the hour's rung taken on a quarter of an hour at a time.
+    // Forty days of the hour's rung taken on a quarter of an hour at a time.
     let mut at = 0;
-    for step in 0..10 * 24 * 4 {
+    for step in 0..40 * 24 * 4 {
         let now = UtcMs(NOW + step * STEP_MS);
         at = settled.keep(at, now);
         settled.rungs[at].until = UtcMs(now.0 - LATE_MS);
         assert_eq!(at + 1, settled.rungs.len());
         assert!(at <= MOST_FAR, "{at} are kept");
-        let untils: Vec<i64> = settled.rungs.iter().map(|rung| rung.until.0).collect();
-        assert!(untils.is_sorted(), "{untils:?}");
+        let ages: Vec<i64> = settled.rungs.iter().map(|it| now.0 - it.until.0).collect();
+        assert!(ages.is_sorted_by(|a, b| a >= b), "{ages:?}");
+        assert!(at == 0 || ages[0] <= FAR_MOST_MS + STEP_MS, "{ages:?}");
+        // Once ten days have filled them: how long ago the meters are of that something
+        // stored of so long ago goes on from.
+        let from = |late: i64| match settled.before(now.0 - late) {
+            0 => i64::MAX,
+            holds => ages[holds - 1],
+        };
+        if step >= 10 * 24 * 4 {
+            assert!(from(2 * HOUR) <= 2 * 24 * HOUR, "{ages:?}");
+            assert!(from(6 * HOUR) <= 2 * 24 * HOUR, "{ages:?}");
+        }
     }
-    // Of an hour ago, and of some hours, of a day or so and of several days before.
-    let ages: Vec<i64> = settled
-        .rungs
-        .iter()
-        .map(|rung| (NOW + (10 * 24 * 4 - 1) * STEP_MS - rung.until.0) / HOUR)
-        .collect();
-    assert_eq!(ages.len(), MOST_FAR + 1, "{ages:?}");
-    assert!(ages[0] >= 24 && ages[1] >= 6 && ages[2] >= 1, "{ages:?}");
 }
