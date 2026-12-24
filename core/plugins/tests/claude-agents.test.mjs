@@ -725,7 +725,7 @@ const roomOf = (rev, full = [held()], { active = 'acme' } = {}) => {
   return JSON.stringify({ version: 1, rev, logins: [line('acme', full), line('globex', [])] })
 }
 // The longest rest between two looks at it, and the longest spread after news.
-const LOOK = 12_000
+const LOOK = 8_000
 const SPREAD = 2_000
 const waiting = more => session({ gate: HELD, room: roomOf(1), ...more })
 

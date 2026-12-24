@@ -44,7 +44,9 @@ const ROUNDS = 3
 // A session waits with no process of its own, on the file in which Pacer says which limits work
 // waits for (`core/docs/gate.md`, "A wait with no process"). It looks at it this often, at some
 // point in the last quarter, so that the sessions that the same news frees ask one after the other.
-const LOOK_EVERY_MS = 12_000
+// A reading is in the file some 4 s after it came: with this and the spread, room is heard of
+// within 15 s.
+const LOOK_EVERY_MS = 8_000
 // And then each asks `pacer gate` at some point in this time.
 const NEWS_SPREAD_MS = 2_000
 // Pacer writes the file within a second or two of what it is about. Until it holds a new pause,

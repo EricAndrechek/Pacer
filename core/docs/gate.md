@@ -322,7 +322,7 @@ suite fails on any difference.
   uses it for a pause only where it holds that pause as its wait would (the window of the gate's
   `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the gate's
   `tripLimit`), within six seconds of the pause, and only for a reset within the longest wait.
-  Then it rests on Claude Code's clock and reads the file every 9 to 12 seconds, by a number of its
+  Then it rests on Claude Code's clock and reads the file every 6 to 8 seconds, by a number of its
   own. At a new `rev` that may mean room (the window is not in `full` any more, `percent` is under
   `tripLimit` and the server does not refuse, `until` is another cycle's, the line is gone, or the
   computer moved from its login to another and the session goes along) it waits up to 2 s more, then asks
