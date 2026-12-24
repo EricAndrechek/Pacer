@@ -310,7 +310,7 @@ fn number(text: &str) -> f64 {
 impl Cycle {
     fn read(object: &str) -> Self {
         let numbers: Vec<f64> = field(object, "samples")
-            .split(|letter: char| matches!(letter, '[' | ']' | ','))
+            .split(['[', ']', ','])
             .filter(|it| !it.trim().is_empty())
             .map(number)
             .collect();

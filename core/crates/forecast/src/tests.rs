@@ -1243,7 +1243,7 @@ fn a_rule_that_has_no_answer_at_a_moment_is_not_scored_there_and_the_others_are_
         let (resets, grid) = (moment.resets.0, grid_of(moment));
         let value = handed_in(moment.answer.of(Rule::Last));
         every.add_graded(Rule::Last, moment.series, resets, grid, value);
-        if grid % 2 == 0 {
+        if grid.is_multiple_of(2) {
             some.add_graded(Rule::Last, moment.series, resets, grid, value);
         }
     }
@@ -1279,7 +1279,7 @@ fn a_rule_that_has_no_answer_at_a_moment_is_not_scored_there_and_the_others_are_
             before.score.missed(Rule::Pace).to_bits()
         );
         assert_eq!(score.moments.to_bits(), before.score.moments.to_bits());
-        if grid_of(other) % 2 == 0 {
+        if grid_of(other).is_multiple_of(2) {
             assert!(now.had(Rule::Last));
             assert_eq!(
                 now.of(Rule::Last).to_bits(),
