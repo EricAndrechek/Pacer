@@ -31,11 +31,16 @@
 //! misses at that share of the window, the newer counting more, once there are enough of
 //! them. How much follows how often its ranges held so far, so that four in five did.
 //!
+//! **A day's spend** ([`DayHistory`]) is the same method for where a calendar day's dollars
+//! end at midnight, with what makes that other than a limit: no cap, misses as a share of what
+//! the day cost, and a pick that is said only where it beat the pace so far on this person's
+//! own days near this hour.
 //! **Pacer 0.9's curve fits** are asked too, each through the readings of the open window so
 //! far ([`Rule::FITS`]), and so are rules worked out elsewhere and handed in ([`Foreign`]). A
 //! rule with nothing to say at a moment is not scored there ([`Answer::had`]).
 
 mod claims;
+mod days;
 mod diurnal;
 mod fits;
 mod foreign;
@@ -52,6 +57,10 @@ use std::sync::Arc;
 use pacer_domain::{AccountId, Day, UtcMs, Zone};
 
 pub use claims::{MARGIN, Said, Score, Withheld};
+pub use days::{
+    AtMidnight, DAY_CHOSEN_FROM, DAYS_FROZEN, DayAnswer, DayForecast, DayHistory, DayMoment,
+    DayRule, QUARTERS, Silent, SpentDay, day_replay,
+};
 pub use foreign::{Foreign, Value};
 pub use rules::{Answer, CHOSEN_FROM, Rule};
 pub use spend::{Family, Spend, Spent};

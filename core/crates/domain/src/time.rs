@@ -164,6 +164,17 @@ impl Zone {
         }
     }
 
+    /// The same zone as far as `at`: its changes after that are left out. A zone that was
+    /// read further ahead is then the same zone up to there.
+    #[must_use]
+    pub fn until(&self, at: UtcMs) -> Self {
+        let kept = self.changes.partition_point(|(from, _)| *from <= at);
+        Self {
+            first: self.first,
+            changes: self.changes[..kept].to_vec(),
+        }
+    }
+
     fn minutes_at(&self, at: UtcMs) -> i64 {
         let past = self.changes.partition_point(|(from, _)| *from <= at);
         past.checked_sub(1)
@@ -215,6 +226,24 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+
+    /// Cut at a moment, a zone is the same as before up to it, and the same whether it was
+    /// read further ahead or not.
+    #[test]
+    fn a_zone_until_a_moment_is_the_same_up_to_it() {
+        let (spring, autumn) = (UtcMs(1_772_953_200_000), UtcMs(1_793_512_800_000));
+        let zone = Zone::with_changes(-300, [(spring, -240), (autumn, -300)]);
+        let cut = zone.until(UtcMs(autumn.0 - 1));
+        assert_eq!(cut, Zone::with_changes(-300, [(spring, -240)]));
+        assert_eq!(zone.until(autumn), zone);
+        assert_eq!(zone.until(UtcMs(spring.0 - 1)), Zone::fixed(-300));
+        for day in (20_400..20_800).map(Day) {
+            let before = zone.slots_of(day);
+            if before.to.start() < autumn {
+                assert_eq!(cut.slots_of(day), before);
+            }
+        }
+    }
 
     #[test]
     fn days_and_months_are_calendar_ones() {

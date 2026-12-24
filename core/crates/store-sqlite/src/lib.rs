@@ -44,8 +44,8 @@ mod requests;
 mod said;
 mod subject;
 mod sums;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[cfg(test)]
 mod tests;
 mod texts;

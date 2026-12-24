@@ -366,6 +366,8 @@ pub fn empty_log(db: &Connection) {
 
 fn open(path: &std::ffi::OsStr, flags: OpenFlags) -> Result<Connection> {
     let db = Connection::open_with_flags(Path::new(path), flags)?;
+    #[cfg(feature = "testing")]
+    let db = crate::testing::cost::watched(db, Path::new(path));
     db.busy_timeout(PATIENCE)?;
     db.set_prepared_statement_cache_capacity(64);
     // Opening reads nothing, so a file that cannot be read would show only later.

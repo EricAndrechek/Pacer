@@ -45,6 +45,7 @@ pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
 # Whether the network weights a test found are the pinned ones (tests/nets.rs).
 sha2.workspace = true
+pacer-store-sqlite = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
