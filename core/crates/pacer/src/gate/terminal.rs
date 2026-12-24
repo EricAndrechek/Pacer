@@ -119,13 +119,7 @@ impl Io for Screen {
     /// it was asked to, and up to 2 s past the moment it waits for, by a share of its own.
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
         let UtcMs(began) = self.now();
-        let share = own_share();
-        let rest = seconds.saturating_mul(1000);
-        let mut until = began.saturating_add(rest - (rest / 4_000).saturating_mul(share));
-        if let Some(UtcMs(at)) = or_at {
-            let later = if at > began { GLANCE * share / 1000 } else { 0 };
-            until = until.min(at.saturating_add(later));
-        }
+        let until = rests_until(began, seconds, or_at, own_share());
         loop {
             let UtcMs(now) = self.now();
             // A clock set back must not make it longer.
@@ -141,8 +135,25 @@ impl Io for Screen {
     }
 }
 
-/// So many thousandths, by the number of this process: every wait has another.
+/// When a rest of `seconds` that began at `began` is over, with `or_at` the moment it waits
+/// for: up to a quarter sooner than asked, and up to 2 s past that moment, by so many
+/// thousandths (`share`). A moment that is past already is not waited past.
+fn rests_until(began: i64, seconds: i64, or_at: Option<UtcMs>, share: i64) -> i64 {
+    let rest = seconds.saturating_mul(1000);
+    let mut until = began.saturating_add(rest - (rest / 4_000).saturating_mul(share));
+    if let Some(UtcMs(at)) = or_at {
+        let later = if at > began { GLANCE * share / 1000 } else { 0 };
+        until = until.min(at.saturating_add(later));
+    }
+    until
+}
+
+/// So many thousandths, by the number of this process: every wait has another. None where a
+/// test gives the time: what it recorded comes at the moment it says.
 fn own_share() -> i64 {
+    if crate::clock::is_given() {
+        return 0;
+    }
     let number = u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     i64::try_from((number >> 40) % 1000).unwrap_or(0)
 }
@@ -500,5 +511,35 @@ impl Known for FromStore {
                      answer, when Pacer's plugin or statusline step is on. Proceeding ungated."
                 .to_owned(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Many waits spread out: each rests between three quarters of its interval and all of it,
+    /// and looks within 2 s after the reset it waits for, never before it. With no share, as
+    /// where a test gives the time, a rest is what was asked for to the millisecond.
+    #[test]
+    fn a_rest_is_spread_by_a_share_and_never_ends_before_a_reset() {
+        let began = 1_000_000;
+        assert_eq!(rests_until(began, 15, None, 0), began + 15_000);
+        let reset = Some(UtcMs(began + 4_000));
+        assert_eq!(rests_until(began, 15, reset, 0), began + 4_000);
+        for share in [1, 250, 500, 999] {
+            let until = rests_until(began, 15, None, share);
+            assert!((began + 11_250..began + 15_000).contains(&until), "{until}");
+            let until = rests_until(began, 15, reset, share);
+            assert!((began + 4_000..began + 6_000).contains(&until), "{until}");
+        }
+        // Two processes do not rest alike.
+        assert_ne!(
+            rests_until(began, 15, None, 250),
+            rests_until(began, 15, None, 500)
+        );
+        // A reset that is past is not waited past.
+        let past = Some(UtcMs(began - 1));
+        assert_eq!(rests_until(began, 15, past, 999), began - 1);
     }
 }
