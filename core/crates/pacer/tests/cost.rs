@@ -965,13 +965,41 @@ const ASKED: [(&str, Budget, Budget); 5] = [
     ),
 ];
 
-/// How long an answer is reused for, where that is a time and not only "until something is
-/// written": the limits' window slides, so `AS_THEY_WERE_MS` in the daemon's `keep.rs` is
-/// all they are reused for, and so for the accounts and the snapshot, which both ask them
-/// (`answers/accounts.rs`, `answers.rs`). Usage is kept by what was written.
-fn reused_for(path: &str) -> Option<Duration> {
-    matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
-        .then(|| Duration::from_millis(1000))
+/// Whether an answer is worked out anew when asked: the limits' window slides, so the daemon
+/// reuses them for `AS_THEY_WERE_MS` (1000 ms, `keep.rs`) only, and the accounts and the
+/// snapshot ask the same limits (`answers/accounts.rs`, `answers.rs`), so the three share one
+/// reuse that began when whichever of them last found it lapsed. Usage is kept by what was
+/// written, not by the time.
+struct LimitsReuse {
+    /// When the ask that last worked the limits out began.
+    worked_out: Option<Instant>,
+}
+
+impl LimitsReuse {
+    /// How long before the end of its reuse an ask is still taken to be inside it: the daemon
+    /// reads its clock a little after the test did.
+    const MARGIN: Duration = Duration::from_millis(250);
+    const REUSED_FOR: Duration = Duration::from_millis(1000);
+
+    fn uses(path: &str) -> bool {
+        matches!(path, "/v1/limits" | "/v1/accounts" | "/v1/snapshot")
+    }
+
+    /// An ask of `path` beginning now: how long since the limits were worked out, when it is
+    /// still inside the reuse, and otherwise it works them out and starts the reuse anew.
+    fn ask(&mut self, path: &str) -> Option<Duration> {
+        if !Self::uses(path) {
+            return None;
+        }
+        let now = Instant::now();
+        match self.worked_out {
+            Some(then) if now - then + Self::MARGIN < Self::REUSED_FOR => Some(now - then),
+            _ => {
+                self.worked_out = Some(now);
+                None
+            }
+        }
+    }
 }
 
 #[test]
@@ -980,10 +1008,11 @@ fn what_an_answer_costs() {
     within("/: statements", engine.ask("/").statements, 0, String::new);
     // Each route is asked again right after its own first ask, so that what is kept is asked
     // within milliseconds and not after the other routes, which on a loaded runner took more
-    // than a second (2026-12-24, Core (macOS)). And where the gap was longer than the time an
-    // answer is reused for, the ask is judged as a first one, not failed on the reuse budget.
+    // than a second (2026-12-24, Core (macOS)). Where what is kept has lapsed by the time of
+    // an ask, the ask is judged as a first one and not failed on the reuse budget.
+    let mut limits = LimitsReuse { worked_out: None };
     for (path, first, again) in ASKED {
-        let began = Instant::now();
+        limits.ask(path);
         let counts = engine.ask(path);
         // Nothing counted: the threads that answer have another name now than `GUEST`.
         assert!(counts.statements > 0, "{path}: nothing counted");
@@ -1001,19 +1030,19 @@ fn what_an_answer_costs() {
             why,
         );
 
-        let gap = began.elapsed();
-        let past = reused_for(path).is_some_and(|reused| gap >= reused);
-        let (budget, time) = if past {
-            println!(
-                "cost: {path}, again: past its reuse ({} ms), judged as a first ask",
-                gap.as_millis()
-            );
+        let inside = limits.ask(path);
+        let (budget, time) = if LimitsReuse::uses(path) && inside.is_none() {
+            println!("cost: {path}, again: past its reuse, judged as a first ask");
             (first, "first")
         } else {
-            println!(
-                "cost: {path}, again: {} ms after the first ask",
-                gap.as_millis()
-            );
+            if let Some(since) = inside {
+                println!(
+                    "cost: {path}, again: {} ms after the limits were worked out",
+                    since.as_millis()
+                );
+            } else {
+                println!("cost: {path}, again: kept by what was written, not by the time");
+            }
             (again, "again")
         };
         let counts = engine.ask(path);
