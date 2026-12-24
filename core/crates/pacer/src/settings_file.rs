@@ -354,6 +354,13 @@ impl Keeping {
             None => document.to_string(),
         };
         shown.problems = found.problems;
+        // No file, and nothing set anywhere to put in it: a run that changes nothing writes
+        // nothing, not even the comment at the top, and not the folder it would be in. The file
+        // comes with the first setting. (An empty file somebody made is another case: it is
+        // there, and gets its comment.)
+        if place.text.is_none() && document.is_empty() {
+            return shown;
+        }
         let mut is_written = false;
         let kept = match new == text && place.text.is_some() {
             true => text,
