@@ -1429,6 +1429,9 @@ impl Calls {
     fn of(text: &str) -> Self {
         let mut calls = Self::default();
         let mut waiting: BTreeMap<&str, &str> = BTreeMap::new();
+        // A file opened to read whose name `strace` could not read, by the thread and the
+        // number it got: where it is among those opened.
+        let mut unnamed: BTreeMap<(&str, u64), usize> = BTreeMap::new();
         for line in text.lines() {
             let Some((thread, call)) = line.split_once(' ') else {
                 continue;
@@ -1474,11 +1477,33 @@ impl Calls {
                 "statx" | "newfstatat" | "faccessat" | "faccessat2" => calls.looked += 1,
                 "openat" => {
                     let named = arguments.split('"').nth(1).map(str::to_owned);
-                    calls
-                        .opened
-                        .push(named.or_else(|| path(result)).unwrap_or_default());
+                    // Or the call as it was written, so that one that fails says what it was.
+                    let named = named.filter(|name| !name.is_empty());
+                    let named = named.or_else(|| path(result).filter(|name| !name.is_empty()));
+                    if named.is_none() && arguments.ends_with(", O_RDONLY|O_CLOEXEC)") {
+                        unnamed.insert((thread, bytes), calls.opened.len());
+                    }
+                    calls.opened.push(named.unwrap_or_else(|| call.clone()));
                 }
                 "read" | "pread64" | "readv" | "preadv" | "preadv2" | "recvfrom" | "recvmsg" => {
+                    // One byte of a file just opened is glibc's allocator, asking once in the
+                    // life of a program whether memory may be given back to the system
+                    // (`/proc/sys/vm/overcommit_memory`), the first time that a thread's heap
+                    // has room to give. When that falls is the allocator's: it is no file of
+                    // the answer's.
+                    let file = arguments.split(',').next().and_then(|it| it.parse().ok());
+                    let opened = file.and_then(|file: u64| unnamed.remove(&(thread, file)));
+                    if let Some(place) = opened
+                        && name == "read"
+                        && arguments.ends_with(", 1)")
+                        && bytes == 1
+                    {
+                        calls.opened.remove(place);
+                        for at in unnamed.values_mut() {
+                            *at -= usize::from(*at > place);
+                        }
+                        continue;
+                    }
                     let kind = Self::kind(&path(arguments).unwrap_or_default());
                     *calls.read.entry(kind).or_default() += bytes;
                 }
