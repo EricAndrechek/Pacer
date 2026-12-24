@@ -45,9 +45,14 @@ const CRATES: &[Crate] = &[
         "pacer-import-mac",
         &["pacer-domain", "pacer-ports", "pacer-source-claude"],
     ),
+    // The system's kernels for products of matrices, and the network's own compiled for AVX2:
+    // it calls them with `unsafe`, which pacer-forecast-nets may not use.
     Crate {
         own_lints: true,
-        ..krate("pacer-platform-native", PLAIN)
+        ..krate(
+            "pacer-platform-native",
+            &["pacer-domain", "pacer-ports", "pacer-forecast-nets"],
+        )
     },
     krate("pacer-engine", PLAIN),
     Crate {
@@ -99,6 +104,7 @@ const CRATES: &[Crate] = &[
             "pacer-platform-native",
             "pacer-engine",
             "pacer-forecast",
+            "pacer-forecast-nets",
             "pacer-api",
             "pacer-daemon",
             "pacer-client",
@@ -112,7 +118,38 @@ const CRATES: &[Crate] = &[
         own_lints: true,
         ..krate("pacer-statusline", &[])
     },
+    // The tray icon and window, of a workspace of its own (`crates/window`): it links Slint,
+    // under the GPL, and so may know nothing of the engine but its answers, and nothing of the
+    // forecasts. Checked by `cargo xtask check window`.
+    Crate {
+        outside: Some(&[
+            "serde",
+            "serde_json",
+            "chrono",
+            "slint",
+            "slint-build",
+            "ksni",
+            "tray-icon",
+            "png",
+            "zbus",
+        ]),
+        ..krate("pacer-window", &["pacer-api", "pacer-domain"])
+    },
     krate("xtask", &[]),
+];
+
+/// The window's own workspace, from `core`.
+pub const WINDOW: &str = "crates/window";
+
+/// What makes a window, which no lock file but the window's may name: the engine's builds,
+/// tests and programs never compile it, by a feature or a mistake.
+const TOOLKIT: &[&str] = &[
+    "slint",
+    "slint-build",
+    "i-slint-",
+    "ksni",
+    "tray-icon",
+    "muda",
 ];
 
 /// Outside crates that give away what only one crate may do, or one of those named here.
@@ -127,6 +164,11 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("objc2-user-notifications", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
     ("zbus", "pacer-platform-native"),
+    ("zbus", "pacer-window"), // in its tests, which stand in for a desktop's panel
+    ("slint", "pacer-window"),
+    ("slint-build", "pacer-window"),
+    ("ksni", "pacer-window"),
+    ("tray-icon", "pacer-window"),
     ("pkcs8", "pacer-sign"),
     ("httparse", "pacer-daemon"),
     ("ureq", "pacer-online"),
@@ -135,16 +177,43 @@ const ONLY_IN: &[(&str, &str)] = &[
     // A network's numbers, read from its weights where they lie, and multiplied.
     ("bytemuck", "pacer-forecast-nets"),
     ("safetensors", "pacer-forecast-nets"),
-    ("matrixmultiply", "pacer-forecast-nets"),
-    ("gemm", "pacer-forecast-nets"),
 ];
 
-#[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
+/// The walls of the engine's workspace, and that its lock file has no toolkit in it.
 pub fn check(root: &Path) -> Result<Vec<String>, String> {
+    let mut problems = check_in(root)?;
+    let lock = std::fs::read_to_string(root.join("Cargo.lock"))
+        .map_err(|error| format!("Cargo.lock: {error}"))?;
+    problems.extend(toolkit_in(&lock));
+    Ok(problems)
+}
+
+/// The walls of the window's workspace.
+pub fn check_window(root: &Path) -> Result<Vec<String>, String> {
+    check_in(&root.join(WINDOW))
+}
+
+fn toolkit_in(lock: &str) -> Vec<String> {
+    lock.lines()
+        .filter_map(|line| line.strip_prefix("name = \""))
+        .map(|name| name.trim_end_matches('"'))
+        .filter(|name| {
+            TOOLKIT
+                .iter()
+                .any(|toolkit| name == toolkit || (toolkit.ends_with('-') && name.starts_with(toolkit)))
+        })
+        .map(|name| {
+            format!("core/Cargo.lock has {name}: only {WINDOW}, a workspace of its own, may (xtask/src/edges.rs)")
+        })
+        .collect()
+}
+
+#[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
+fn check_in(workspace: &Path) -> Result<Vec<String>, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .args(["metadata", "--format-version=1", "--no-deps", "--locked"])
-        .current_dir(root)
+        .current_dir(workspace)
         .output()
         .map_err(|error| format!("cargo metadata: {error}"))?;
     if !output.status.success() {
@@ -240,6 +309,8 @@ mod tests {
         assert!(problems("pacer-import-mac", "rusqlite").is_empty());
         assert!(problems("pacer", "pacer-store-sqlite").is_empty());
         assert!(problems("pacer-forecast-nets", "bytemuck").is_empty());
+        assert!(problems("pacer-platform-native", "pacer-forecast-nets").is_empty());
+        assert!(problems("pacer", "pacer-forecast-nets").is_empty());
         for (name, dependency) in [
             ("pacer-engine", "pacer-store-sqlite"),
             ("pacer-engine", "rusqlite"),
@@ -249,8 +320,9 @@ mod tests {
             ("pacer-statusline", "serde"),
             ("pacer-something-new", "serde"),
             ("pacer-engine", "bytemuck"),
-            ("pacer-forecast", "matrixmultiply"),
+            ("pacer-forecast", "bytemuck"),
             ("pacer-forecast-nets", "pacer-ports"),
+            ("pacer-forecast-nets", "pacer-platform-native"),
             ("pacer-forecast-nets", "rayon"),
         ] {
             assert_eq!(
@@ -259,6 +331,35 @@ mod tests {
                 "{name} -> {dependency}"
             );
         }
+    }
+
+    #[test]
+    fn the_window_reads_the_engine_s_answers_and_nothing_else() {
+        assert!(problems("pacer-window", "pacer-api").is_empty());
+        assert!(problems("pacer-window", "slint").is_empty());
+        assert!(problems("pacer-window", "zbus").is_empty());
+        for (name, dependency) in [
+            ("pacer-window", "pacer-client"),
+            ("pacer-window", "pacer-forecast"),
+            ("pacer-window", "pacer-engine"),
+            ("pacer-window", "tokio"),
+            ("pacer", "slint"),
+            ("pacer-daemon", "ksni"),
+            ("pacer-platform-native", "tray-icon"),
+        ] {
+            assert_eq!(
+                problems(name, dependency).len(),
+                1,
+                "{name} -> {dependency}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_engine_s_lock_file_has_no_toolkit() {
+        let lock = "[[package]]\nname = \"serde\"\n\n[[package]]\nname = \"i-slint-core\"\n\n[[package]]\nname = \"slinte\"\n";
+        assert_eq!(toolkit_in(lock).len(), 1);
+        assert!(toolkit_in("name = \"ksni\"\nname = \"tray-icon\"\n").len() == 2);
     }
 
     #[test]

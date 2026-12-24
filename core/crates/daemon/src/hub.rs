@@ -13,12 +13,14 @@ use pacer_api::{
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
-use pacer_ports::{Clock, Forecasts, Revision, Store, StoreError, StoreResult, Topic, WriterRole};
+use pacer_ports::{
+    Clock, Forecasts, Revision, SpendForecasts, Store, StoreError, StoreResult, Topic, WriterRole,
+};
 use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
-use crate::keep::Keep;
+use crate::keep::{Keep, Midnights, Writing};
 use crate::online::LimitsOnline;
 use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
@@ -66,6 +68,8 @@ pub type LookOnDisk = Box<dyn Fn(bool) -> OnDisk + Send + Sync>;
 /// What only files say, for `/v1/store`.
 #[derive(Debug, Default)]
 pub struct OnDisk {
+    /// The data folder, where the store is.
+    pub folder: Option<String>,
     /// The store with what belongs to it.
     pub bytes: u64,
     pub transcripts: Option<Transcripts>,
@@ -103,6 +107,8 @@ pub(crate) struct Times {
     pub programs: u64,
     /// What forecasts go by was worked out, where somebody asked for one before it was.
     pub forecasts: u64,
+    /// The same of today's spend.
+    pub spend: u64,
     /// Something in the settings file's folder changed, which may be the file.
     pub touched: u64,
     /// What the settings file has that cannot be used is different, or where it is.
@@ -224,6 +230,11 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Whoever writes holds this until it told what it wrote: see [`Keep::writes`].
+    pub(crate) fn writes(&self) -> Writing<'_> {
+        self.keep.writes()
+    }
+
     /// Something was taken in, or looked for. `up_to_date` is [`About::up_to_date`].
     pub(crate) fn hear(&self, fresh: &Freshness, up_to_date: Vec<String>, folders_left: usize) {
         self.note(&fresh.news, |state| {
@@ -244,8 +255,7 @@ impl Hub {
     fn note(&self, news: &News, also: impl FnOnce(&mut State)) {
         let now = self.clock().now();
         let zone = (self.parts.zone)(now);
-        let midnight = zone.slots_of(zone.day_of(now)).from.start();
-        let by_others = self.keep.hear(news, midnight);
+        let by_others = self.keep.hear(news, Midnights::of(&zone, now));
         let programs = self.programs_if_due(news, now);
         let mut state = self.state();
         also(&mut state);
@@ -366,6 +376,28 @@ impl Hub {
         self.told.notify_all();
     }
 
+    /// Who says where today's spend will stand at midnight, made with what it calls once it has
+    /// worked out something that it had to say was being worked out. Said once, before anybody
+    /// asks: without it, `/v1/usage/forecast` says nothing of where today ends.
+    pub fn forecast_spend_with(
+        self: &Arc<Self>,
+        make: impl FnOnce(Box<dyn Fn() + Send + Sync>) -> Box<dyn SpendForecasts>,
+    ) {
+        let hub = Arc::downgrade(self);
+        let told = move || {
+            if let Some(hub) = hub.upgrade() {
+                hub.spend_forecasts_changed();
+            }
+        };
+        self.keep.forecast_spend_with(make(Box::new(told)));
+    }
+
+    /// The forecast of today's spend can be another now. No other answer is.
+    pub(crate) fn spend_forecasts_changed(&self) {
+        self.state().times.spend += 1;
+        self.told.notify_all();
+    }
+
     pub(crate) fn store_now(&self) -> StoreNow {
         let is_read = self.state().read_all;
         let on_disk = self.on_disk.get().map(|look| look(is_read));
@@ -374,6 +406,7 @@ impl Hub {
         StoreNow {
             schema_version: SCHEMA_VERSION,
             generated_at: Moment(self.clock().now()),
+            folder: on_disk.folder,
             bytes: on_disk.bytes,
             transcripts: on_disk.transcripts,
             is_read: state.read_all,

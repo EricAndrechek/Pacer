@@ -1,6 +1,6 @@
 //! What the API calls a limit.
 
-use pacer_domain::LimitReading;
+use pacer_domain::{LimitReading, LimitScope, model_display_name};
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -40,6 +40,8 @@ impl WindowNames {
     pub fn label(&self, reading: &LimitReading) -> String {
         match self.own(reading) {
             Some(own) => own.label.to_owned(),
+            // A model's limit is called what the Mac app calls the model: "Fable 5", not its id.
+            None if reading.scope == LimitScope::Model => model_display_name(&reading.name()),
             None => reading.name(),
         }
     }
@@ -105,6 +107,19 @@ mod tests {
                     "label": "large-5" }),
                 "scoped|3|",
                 "large-5",
+                "weekly",
+            ),
+            (
+                json!({ "window": "scoped", "scope": "model", "scope_of": "3", "scope_is_number": true,
+                    "label": "claude-fable-5" }),
+                "scoped|3|",
+                "Fable 5",
+                "weekly",
+            ),
+            (
+                json!({ "window": "week", "scope": "model", "scope_of": "opus", "label": "7d" }),
+                "week|opus|",
+                "Opus",
                 "weekly",
             ),
             (

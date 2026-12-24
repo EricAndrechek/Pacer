@@ -44,6 +44,12 @@ impl SqliteLedger {
         }
     }
 
+    /// To see what it did.
+    #[cfg(test)]
+    pub fn connection(&self) -> &Connection {
+        &self.db
+    }
+
     /// Whoever holds the writer for days must not keep what a fill needed.
     fn expect(&mut self, much: bool) -> StoreResult<()> {
         if self.much != much {
@@ -249,9 +255,7 @@ impl Writing<'_> {
                 }
             }
         }
-        if !links.is_empty() {
-            self.memory.owners.forget();
-        }
+        self.memory.owners.learned(&links);
         for folder in folders {
             self.find_projects(Some(&folder))?;
         }

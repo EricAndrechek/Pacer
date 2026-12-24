@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# What tests of other crates count of the store (`testing::cost`, `core/docs/cost.md`): it adds
+# SQLite's trace hook, and the SQLite that is compiled in stays the same.
+testing = ["rusqlite/trace"]
+
 [dependencies]
 pacer-domain.workspace = true
 pacer-ports.workspace = true
@@ -17,6 +22,8 @@ serde_json.workspace = true
 [dev-dependencies]
 pacer-ports = { workspace = true, features = ["testing"] }
 proptest.workspace = true
+# What each statement ran, and how far it stepped (src/tests/reads.rs). Tests only.
+rusqlite = { workspace = true, features = ["trace"] }
 
 [lints]
 workspace = true

@@ -29,7 +29,9 @@ the daemon is: the daemon and every command that changes a setting keep the two 
 ([settings.md](settings.md#telemetrycrashes-and-telemetryusage)). A switch is turned on only by
 somebody who does that: the app's switch, `pacer telemetry … on`, a `PUT` of `true`, or a `true`
 typed into a settings file that Pacer saw say otherwise. A `true` in a file that Pacer has no
-record of is not taken in; a `false` is, over a yes in the store too. And at the first look of a
+record of is not taken in; a `false` is, over a yes in the store too. Nor is a `true` that a file
+Pacer wrote had before, put back after a no, as an older copy from dotfiles or a backup would be:
+it stays off, and `pacer config` says how to turn it on. And at the first look of a
 daemon or a command, a no in the copy that the store has not heard is stored: where the store has
 no word of that switch, as with a copy from before the switches were settings, or where the copy
 was written after the store's yes, as by an older Pacer after a downgrade or when the store could

@@ -16,6 +16,7 @@ mod import;
 mod imported;
 mod memory;
 mod missing;
+mod nets;
 mod online;
 mod open;
 mod parts;
@@ -33,6 +34,7 @@ mod sessions;
 mod settings_file;
 mod setup;
 mod span;
+mod spend_forecast;
 mod update;
 mod usage;
 

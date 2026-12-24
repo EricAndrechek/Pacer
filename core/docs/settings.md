@@ -302,11 +302,19 @@ the next one, and on the one that is set up anew. A process started with `PACER_
 
 **Where nobody can say which came first, a no wins.** A switch is turned on only by somebody who
 does that: the app's switch, `pacer telemetry on` (or `crashes on`, `usage on`), a `PUT` of `true`,
-or a `true` typed into the settings file where Pacer saw it say otherwise. So:
+or a `true` typed into the settings file where Pacer saw it say otherwise, if no file that Pacer
+wrote there said yes to that switch. So:
 
 - **A `true` in a file that Pacer has no record of** (below), as in dotfiles from another computer
   or in a file that a tool put in its place, is not taken in. It stays in the file as it is, and
   what holds is what the store has. A `false` there is taken in, also over a yes in the store.
+- **A `true` that Pacer wrote in the file before, put back** after that switch was turned off, as by
+  `chezmoi apply` of an older copy, a `git checkout` or a backup, is not taken in either: nobody can
+  tell it from one that somebody typed. It stays off, `pacer config` says at its line how to turn it
+  on (`pacer telemetry usage on` or `crashes on`, or the app's switch) until the file is changed
+  again, and Pacer
+  writes the store's `false` there again. A `true` typed where no file that Pacer wrote said yes to
+  that switch is taken in, and a `false` is taken in wherever it is new, from an older copy too.
 - **A no in the copy beside the store that is later than the store's yes** is stored at the first
   look of the next daemon or command: one that an older Pacer was told, which knew only the copy,
   as after a downgrade, or one that the store could not take then.
@@ -403,8 +411,9 @@ file and comes back out as it was (a test does that).
   second time, a second later, and takes in nothing unless the two are the same: a tool that writes
   it bit by bit leaves for a moment a file that can be read and says what nobody meant, `usd = 2`
   of `usd = 250.0`. What it then says is taken in at the next look.
-- **Pacer keeps a record of each file it saw:** the text as it last read or wrote it, in
-  `settings-file.json` in its data folder, by where the file is after every link and by the disk it
+- **Pacer keeps a record of each file it saw:** the text as it last read or wrote it, and which of
+  the two switches of reports a file it wrote there ever said yes to, in `settings-file.json` in
+  its data folder, by where the file is after every link and by the disk it
   is on, for the last 16 places. It reads that again at every look, as a command keeps the file
   too where no daemon of its version runs, and a shell with other variables can name another file.
   Only against a record can Pacer tell what somebody changed.
@@ -453,5 +462,7 @@ The file is written whole beside itself and moved over it, so nothing ever reads
 Through a link, as GNU Stow and yadm make, Pacer writes the file the link leads to, and the link
 stays. A link that leads nowhere is left as it is, and said. chezmoi keeps a real file: Pacer
 writes it, `chezmoi re-add` takes in what it changed, and `chezmoi apply` brings yours from another
-computer, which Pacer then takes in. With Stow, link the file before Pacer has written one, or Stow
+computer, which Pacer then takes in. An older copy that `chezmoi apply` or a `git checkout` puts
+back is taken in as any change is, but for a yes to telling Pacer's makers that Pacer wrote there
+before: that stays off ([above](#telemetrycrashes-and-telemetryusage)). With Stow, link the file before Pacer has written one, or Stow
 finds it there and stops.

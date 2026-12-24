@@ -118,17 +118,28 @@ fn atom(tokens: &[String], at: &mut usize) -> Result<Expr, String> {
     }
 }
 
+/// What the window program may take besides [`ACCEPTED`], and only where a crate offers nothing
+/// on that list: Slint, under the GPL's terms (docs/window-design.md); and the Boost licence of
+/// the clipboard crates of Windows, which the GPL can include. Never the engine's.
+pub const WINDOW_ALSO: &[&str] = &["GPL-3.0-only", "BSL-1.0"];
+
 /// The licences whose texts have to go with a crate: for each `OR` the one that comes first
 /// in [`ACCEPTED`], and all of what an `AND` asks. `Err` names what is not accepted when no
 /// way through the expression is.
+#[cfg(test)]
 pub fn choose(expr: &Expr) -> Result<BTreeSet<String>, String> {
+    choose_from(expr, ACCEPTED)
+}
+
+/// [`choose`], from `accepted` in its order.
+pub fn choose_from(expr: &Expr, accepted: &[&str]) -> Result<BTreeSet<String>, String> {
     match expr {
-        Expr::Id(id) if ACCEPTED.contains(&id.as_str()) => Ok(BTreeSet::from([id.clone()])),
+        Expr::Id(id) if accepted.contains(&id.as_str()) => Ok(BTreeSet::from([id.clone()])),
         Expr::Id(id) => Err(id.clone()),
         Expr::And(parts) => {
             let mut all = BTreeSet::new();
             for part in parts {
-                all.extend(choose(part)?);
+                all.extend(choose_from(part, accepted)?);
             }
             Ok(all)
         }
@@ -136,8 +147,8 @@ pub fn choose(expr: &Expr) -> Result<BTreeSet<String>, String> {
             let mut options: Vec<(Vec<usize>, BTreeSet<String>)> = Vec::new();
             let mut refused = Vec::new();
             for part in parts {
-                match choose(part) {
-                    Ok(set) => options.push((ranks(&set), set)),
+                match choose_from(part, accepted) {
+                    Ok(set) => options.push((ranks(&set, accepted), set)),
                     Err(id) => refused.push(id),
                 }
             }
@@ -152,10 +163,10 @@ pub fn choose(expr: &Expr) -> Result<BTreeSet<String>, String> {
     }
 }
 
-fn ranks(set: &BTreeSet<String>) -> Vec<usize> {
+fn ranks(set: &BTreeSet<String>, accepted: &[&str]) -> Vec<usize> {
     let mut ranks: Vec<usize> = set
         .iter()
-        .filter_map(|id| ACCEPTED.iter().position(|known| known == id))
+        .filter_map(|id| accepted.iter().position(|known| known == id))
         .collect();
     ranks.sort_unstable();
     ranks
@@ -229,6 +240,21 @@ mod tests {
             chosen("Apache-2.0 WITH LLVM-exception").unwrap_err(),
             "Apache-2.0 WITH LLVM-exception"
         );
+    }
+
+    #[test]
+    fn the_window_takes_the_gpl_only_where_nothing_else_is_offered() {
+        let window: Vec<&str> = ACCEPTED.iter().chain(WINDOW_ALSO).copied().collect();
+        let from = |text: &str| {
+            choose_from(&parse(text).unwrap(), &window)
+                .map(|set| set.into_iter().collect::<Vec<_>>())
+        };
+        let slint =
+            "GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0";
+        assert_eq!(from(slint).unwrap(), ["GPL-3.0-only"]);
+        assert_eq!(from("GPL-3.0-only OR MIT").unwrap(), ["MIT"]);
+        // The engine's programs never take it.
+        assert!(chosen(slint).is_err());
     }
 
     #[test]

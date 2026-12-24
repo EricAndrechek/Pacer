@@ -10,10 +10,10 @@ use pacer_domain::{
 
 use super::lock;
 use crate::{
-    Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, Deriver, Forecasts, Keychain,
-    KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
-    PlatformError, Pressed, Revision, Secret, SourceError, Stop, Unsaid, UsageSource, Wake,
-    WatchGuard, Watcher,
+    Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
+    Keychain, KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
+    PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk, SpendForecasts, SpendOutlook,
+    SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Wake, WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -425,6 +425,44 @@ impl Forecasts for SetForecasts {
 
     fn heard(&self, read: UtcMs) {
         lock(&self.heard).push(read);
+    }
+
+    fn bytes(&self) -> usize {
+        0
+    }
+}
+
+/// What a test sets of today's spend, of each one asked about, and
+/// [`SpendUnsaid::Building`] of all others. Every ask is written down.
+#[derive(Default)]
+pub struct SetSpend {
+    said: Mutex<BTreeMap<Spender, SpendOutlook>>,
+    asked: Mutex<Vec<(SpendAsk, DaysFrom, UtcMs)>>,
+}
+
+impl SetSpend {
+    /// From now on, that is said of `whose` spend.
+    pub fn set(&self, whose: Spender, outlook: SpendOutlook) {
+        lock(&self.said).insert(whose, outlook);
+    }
+
+    /// What was asked, with the revision of the days before and the time.
+    pub fn asked(&self) -> Vec<(SpendAsk, DaysFrom, UtcMs)> {
+        lock(&self.asked).clone()
+    }
+}
+
+impl SpendForecasts for SetSpend {
+    fn at_midnight(
+        &self,
+        asked: &SpendAsk,
+        days: DaysFrom,
+        _zone: &Zone,
+        now: UtcMs,
+    ) -> SpendOutlook {
+        lock(&self.asked).push((asked.clone(), days, now));
+        let said = lock(&self.said).get(&asked.whose).cloned();
+        said.unwrap_or(SpendOutlook::Unsaid(SpendUnsaid::Building))
     }
 
     fn bytes(&self) -> usize {

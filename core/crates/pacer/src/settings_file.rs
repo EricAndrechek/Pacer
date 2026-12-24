@@ -13,7 +13,8 @@
 //! - **Where nobody can say which is the later, the store's holds.** What a file says that
 //!   Pacer has no record of fills only what the store has no word of.
 //! - **And a no to telling Pacer's makers wins** wherever the order is unknown: a yes to it is
-//!   taken in only as an edit of a file that Pacer saw say otherwise.
+//!   taken in only as an edit of a file that Pacer saw say otherwise, and never where a file
+//!   that Pacer wrote said yes before, which an older copy that was put back would say too.
 
 mod form;
 #[cfg(test)]
@@ -99,6 +100,15 @@ struct Last {
     /// The name of this computer's table in it.
     computer: String,
     text: String,
+    /// The switches of reports that a file Pacer wrote here said yes to, at any write. A yes
+    /// in the file again after a no cannot be told from an older copy of it that was put back,
+    /// as from somebody's dotfiles, so it is not taken in: they stay off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    wrote_yes: BTreeSet<String>,
+    /// Those of them that a yes was not taken in for, which is said at their lines until the
+    /// file is changed again or they are turned on.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    held_off: BTreeSet<String>,
 }
 
 impl Keeping {
@@ -281,9 +291,16 @@ impl Keeping {
             },
         };
         let is_changed = last.as_ref().is_none_or(|last| last.text != text);
+        let last_yes = last.as_ref().map(|last| last.wrote_yes.clone());
+        let mut wrote_yes = last_yes.unwrap_or_default();
+        let mut held_off = match (is_changed, &last) {
+            (false, Some(last)) => last.held_off.clone(),
+            _ => BTreeSet::new(),
+        };
         if is_changed && found.says_anything {
             let before = last.as_ref().map(|last| before(last, &id, &mine));
-            let changes = changes(&found, before.as_ref(), &stored);
+            let (changes, put_back) = changes(&found, before.as_ref(), &stored, &wrote_yes);
+            held_off = put_back;
             if !changes.is_empty() {
                 // What is written meanwhile is read at the next look.
                 if !self.is_settled(&place) {
@@ -306,6 +323,13 @@ impl Keeping {
                 return shown;
             }
         };
+        // One that somebody turned on since, as at the app's switch, is on: nothing more is said.
+        held_off.retain(|key| {
+            stored
+                .values
+                .get(key)
+                .is_some_and(|said| !is_yes(&said.value))
+        });
         // What a new file starts with, or one that has nothing but comments: those stay at
         // the top, where they are.
         let start = match (is_new, found.says_anything) {
@@ -330,10 +354,14 @@ impl Keeping {
             None => document.to_string(),
         };
         shown.problems = found.problems;
+        let mut is_written = false;
         let kept = match new == text && place.text.is_some() {
             true => text,
             false => match self.replace(&place, &new) {
-                Ok(()) => new,
+                Ok(()) => {
+                    is_written = true;
+                    new
+                }
                 // Somebody is writing it: what they wrote is read next.
                 Err(Kept::Changed) => return shown,
                 Err(why) => {
@@ -345,6 +373,21 @@ impl Keeping {
         shown
             .problems
             .extend(form::taken(&kept, &id, &computer, &mine.called));
+        let now = form::read(&kept, &mine.called).unwrap_or_default();
+        if is_written {
+            let yes = now.values.values().filter(|said| is_switch(&said.name));
+            wrote_yes.extend(
+                yes.filter(|said| is_yes(&said.value))
+                    .map(|it| it.name.key()),
+            );
+        }
+        for key in &held_off {
+            let said = stored.values.get(key).map(|said| &said.name);
+            let line = now.lines.get(key).copied().unwrap_or(1);
+            shown
+                .problems
+                .extend(said.map(|name| form::put_back(name, line)));
+        }
         // Where it is now that it is there: a folder that was made for it, or one that the name
         // only leads to, is named as the next look names it.
         let real = fs::canonicalize(&place.path).unwrap_or(place.path);
@@ -353,6 +396,8 @@ impl Keeping {
             real,
             computer: mine.called,
             text: kept,
+            wrote_yes,
+            held_off,
         });
         shown
     }
@@ -508,35 +553,53 @@ fn device(path: &Path) -> Option<u64> {
 ///   later: the store's holds. But a no to telling Pacer's makers wins, also over a yes in the
 ///   store.
 ///
-/// A yes to that is taken in only with a record, where the file said otherwise. And nothing
-/// that is not there takes anything back: a line that is gone is written again.
+/// A yes to that is taken in only with a record, where the file said otherwise, and not where
+/// the store says no and a file that Pacer wrote said yes before (`wrote_yes`): an older copy
+/// that was put back, as from dotfiles, would say that too. Those are the second of the two,
+/// and stay off. A no is taken in wherever it is new. And nothing that is not there takes
+/// anything back: a line that is gone is written again.
 fn changes(
     found: &form::Found,
     before: Option<&BTreeMap<String, form::Said>>,
     stored: &Stored,
-) -> Vec<(SettingName, Option<Value>)> {
-    let mut changes = vec![];
+    wrote_yes: &BTreeSet<String>,
+) -> (Vec<(SettingName, Option<Value>)>, BTreeSet<String>) {
+    let (mut changes, mut put_back) = (vec![], BTreeSet::new());
     for (key, said) in &found.values {
-        let is_other = stored
-            .values
-            .get(key)
-            .is_none_or(|now| !form::same(&now.value, &said.value));
-        let is_switch = matches!(
-            said.name,
-            SettingName::TelemetryCrashes | SettingName::TelemetryUsage
-        );
+        let now = stored.values.get(key);
+        let is_other = now.is_none_or(|now| !form::same(&now.value, &said.value));
+        let is_switch = is_switch(&said.name);
         let is_new = match before {
             Some(before) => before
                 .get(key)
                 .is_none_or(|was| !form::same(&was.value, &said.value)),
-            None if is_switch => said.value != Value::Bool(true),
+            None if is_switch => !is_yes(&said.value),
             None => !stored.words.contains(key),
         };
-        if is_other && is_new {
+        // Where the store has no word of it, it is on already, which a yes stored changes
+        // nothing of.
+        let is_put_back =
+            is_switch && is_yes(&said.value) && now.is_some() && wrote_yes.contains(key);
+        if is_other && is_new && is_put_back {
+            put_back.insert(key.clone());
+        } else if is_other && is_new {
             changes.push((said.name.clone(), Some(said.value.clone())));
         }
     }
-    changes
+    (changes, put_back)
+}
+
+/// One of the two switches of reports.
+fn is_switch(name: &SettingName) -> bool {
+    matches!(
+        name,
+        SettingName::TelemetryCrashes | SettingName::TelemetryUsage
+    )
+}
+
+/// What turns a switch of reports on: any other value is off.
+fn is_yes(value: &Value) -> bool {
+    *value == Value::Bool(true)
 }
 
 /// Writes what the store says where the file says something else, as little as can be. What

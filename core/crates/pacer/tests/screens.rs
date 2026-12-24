@@ -26,8 +26,8 @@ use pacer_domain::{
     Switcher, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, Zone,
 };
 use pacer_engine::Rules;
-use pacer_ports::testing::ManualClock;
-use pacer_ports::{Batch, Deriver, Store, WriterRole};
+use pacer_ports::testing::{ManualClock, SetSpend};
+use pacer_ports::{AtMidnight, Batch, Deriver, SpendOutlook, Spender, Store, WriterRole};
 use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -254,6 +254,20 @@ impl Window {
             token: TokenFile::of(&home.path("")),
             switcher: Box::new(Switcher::default),
             say: Box::new(|_| {}),
+        });
+        // What the daemon makes of what a forecaster says of the end of today, and of nothing yet:
+        // its own is `pacer`'s, which works out every earlier day.
+        hub.forecast_spend_with(|_| {
+            let set = SetSpend::default();
+            let said = AtMidnight {
+                usd: 0.612_49,
+                range: Some((0.5, 0.875_01)),
+                rule: "past-same-kind-of-day".to_owned(),
+                typical_miss: Some(0.183_49),
+                days: 16,
+            };
+            set.set(Spender::Everybody, SpendOutlook::Said(said));
+            Box::new(set)
         });
         let socket = home.path("pacer.sock");
         let door = Door::socket(&socket).unwrap();
