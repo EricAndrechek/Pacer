@@ -3,6 +3,7 @@
 //! program that was built without the feature `online` has no code that could.
 
 mod asked;
+mod desk;
 mod keychain;
 mod limits;
 mod unanswered;
@@ -14,17 +15,18 @@ mod unpriced;
 #[cfg(feature = "online")]
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::sync::Arc;
 #[cfg(feature = "online")]
 use std::sync::Mutex;
 use std::time::Duration;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
-use pacer_daemon::{AskSwitcher, Errand, Looked, NowAndThen};
+use pacer_daemon::{AskSwitcher, Errand, Hub, Looked, NowAndThen};
 use pacer_domain::settings::SettingName;
 use pacer_domain::{AccountId, Day, Slot, SlotSpan, UtcMs};
 use pacer_engine::holds;
 use pacer_platform_native::{Locations, SystemClock};
-use pacer_ports::{Clock, Keychain, Store, StoreResult, UsageQuery, Web};
+use pacer_ports::{Clock, Keychain, Store, StoreResult, UsageQuery, Vault, Web};
 use pacer_source_claude::{
     Asking, LoginSeen, LoginState, NoLogin, logins, signed_in_at, switcher_now,
 };
@@ -51,16 +53,21 @@ whether it does.
            a model that you use has none.
 
 Without options it says how things stand. No other command goes to the network
-but `pacer update`, and without a daemon nothing here happens. A login is only
-read: Pacer never renews, changes, stores or shows one.
+but `pacer update` and `pacer tokens add`, and without a daemon nothing here
+happens. Pacer keeps a copy of each login's token that it asks with, where only
+you can read it (`pacer tokens`), and never renews, changes or shows one.
 ";
 
 /// More of that on a Mac.
 const HELP_KEYCHAIN: &str = "\
-pacer online keychain on|off: whether `limits` may use the login that Claude
-Code keeps in the keychain of this Mac. Off until you turn it on: the Mac app
-asks with it too, and Anthropic refuses a login that two programs ask with. The
-daemon reads it when it changes, and not again if the keychain says no.
+pacer online keychain|desktop on|off: what `limits` may read on this Mac.
+
+  keychain  the login that Claude Code keeps in the keychain. On unless you
+            turn it off; reading it brings up no dialog.
+  desktop   Claude Desktop's logins, with its key in the keychain. Off until
+            you turn it on: the keychain asks you for that key, each time, so
+            Pacer asks for it only when Desktop has another login and none that
+            Pacer kept from it works. A no stands until you turn it on again.
 ";
 
 /// When the list of prices was last looked for.
@@ -77,12 +84,15 @@ pub enum Thing {
     Prices,
     /// Whether the login in a Mac's keychain may be read for the limits.
     Keychain,
+    /// Whether Claude Desktop's logins may be read, with its key in the keychain.
+    Desktop,
 }
 
-const THINGS: [(&str, Thing); 3] = [
+const THINGS: [(&str, Thing); 4] = [
     ("limits", Thing::Limits),
     ("prices", Thing::Prices),
     ("keychain", Thing::Keychain),
+    ("desktop", Thing::Desktop),
 ];
 
 impl Thing {
@@ -92,7 +102,20 @@ impl Thing {
             Self::Limits => SettingName::OnlineLimits,
             Self::Prices => SettingName::OnlinePrices,
             Self::Keychain => SettingName::OnlineKeychain,
+            Self::Desktop => SettingName::OnlineDesktop,
         }
+    }
+
+    /// Only on a computer with a keychain.
+    fn is_of_the_keychain(self) -> bool {
+        matches!(self, Self::Keychain | Self::Desktop)
+    }
+
+    /// When it was last turned on, where it is on.
+    fn since(self, store: &dyn Store) -> Option<UtcMs> {
+        let name = self.name();
+        let said = store.setting(&name.key(), &name.scope(store.id())).ok()??;
+        (said.value == Some(true.into())).then_some(said.at)
     }
 
     fn setting(self, store: &dyn Store) -> StoreResult<bool> {
@@ -123,19 +146,46 @@ pub fn switcher(here: &Locations) -> AskSwitcher {
     Box::new(move || switcher_now(&home, std::env::var_os("XDG_DATA_HOME").as_ref()))
 }
 
-/// What the daemon does of it.
-pub fn errands(pacer: &Pacer, here: &Locations) -> Vec<Errand> {
+/// Long enough for somebody to answer the dialog that Claude Desktop's key brings up.
+const ANSWERED: Duration = Duration::from_secs(90);
+
+/// What the daemon does of it. `/v1/tokens` is answered from what the errand that asks for
+/// limits says.
+pub fn errands(pacer: &Pacer, here: &Locations, hub: &Hub) -> Vec<Errand> {
     let asking = Asking::new(
         places(here),
         std::env::var_os("XDG_DATA_HOME").as_ref(),
         pacer.store.id().clone(),
         pacer.data.join(ASKED),
     );
+    let shared = Arc::new(desk::Shared::default());
+    hub.tokens_with(Box::new(desk::Desk {
+        shared: Arc::clone(&shared),
+        store: pacer.store.clone(),
+        web: web(),
+        writer: pacer.store.id().clone(),
+    }));
     // Without a web too: whose the logins are is in files, as far as a switcher says it.
-    let keychain = keychain::of(&here.home).ok();
-    let limits = limits::errand(pacer.store.clone(), asking, web(), keychain);
+    let asks = limits::Asks {
+        web: web(),
+        keychain: keychain::of(&here.home).ok(),
+        desktop: keychain::of(&here.home).ok().map(|it| it.within(ANSWERED)),
+        vault: vault(here),
+    };
+    let limits = limits::errand(pacer.store.clone(), asking, asks, shared);
     let prices = web().map(|web| look_for_prices(pacer, web));
     [limits].into_iter().chain(prices).collect()
+}
+
+#[cfg(unix)]
+fn vault(here: &Locations) -> Option<Box<dyn Vault>> {
+    Some(pacer_platform_native::vault::of(here))
+}
+
+/// Not yet: a file that only its owner may read is made otherwise there.
+#[cfg(not(unix))]
+fn vault(_: &Locations) -> Option<Box<dyn Vault>> {
+    None
 }
 
 fn look_for_prices(pacer: &Pacer, web: Box<dyn Web>) -> Errand {
@@ -288,6 +338,8 @@ fn show() -> Result<String, Failure> {
             false => vec![],
         },
         keychain: KeychainUse::find(&here, store),
+        desktop: keychain::is_here()
+            .then(|| store.is_some_and(|store| Thing::Desktop.is_on(store))),
         now,
         prices: prices.checked(),
         unanswered: Unanswered::read(&here.data),
@@ -300,6 +352,8 @@ struct Standing {
     daemon_runs: bool,
     logins: Vec<LoginSeen>,
     keychain: Option<KeychainUse>,
+    /// Whether Claude Desktop's logins may be read, where there is a keychain.
+    desktop: Option<bool>,
     now: UtcMs,
     prices: Option<Day>,
     unanswered: Option<Unanswered>,
@@ -339,6 +393,9 @@ fn says(now: &Standing) -> String {
     if let Some(keychain) = now.keychain {
         out += &format!("Keychain: {}\n", keychain.sentence());
     }
+    if let Some(desktop) = now.desktop {
+        out += &format!("Desktop: {}.\n", word(desktop));
+    }
     if !now.daemon_runs && now.on.contains(&true) {
         out += "The daemon asks for them, and none runs.\n";
     }
@@ -364,14 +421,14 @@ fn read(words: Vec<OsString>) -> Result<Task, Failure> {
     let is_here = keychain::is_here();
     let mut things = THINGS
         .iter()
-        .filter(|(_, it)| is_here || *it != Thing::Keychain);
+        .filter(|(_, it)| is_here || !it.is_of_the_keychain());
     let thing = things.find(|(word, _)| *word == thing);
     let on = ["off", "on"].iter().position(|word| *word == turn);
     match (thing, on) {
         (Some((_, thing)), Some(on)) => Ok(Task::Turn(*thing, on == 1)),
         _ if is_here => Err(Failure::misused(
-            "`pacer online` takes `limits`, `prices` or `keychain` and then `on` or `off`, or \
-             nothing.",
+            "`pacer online` takes `limits`, `prices`, `keychain` or `desktop` and then `on` or \
+             `off`, or nothing.",
         )),
         _ => Err(Failure::misused(
             "`pacer online` takes `limits` or `prices` and then `on` or `off`, or nothing.",

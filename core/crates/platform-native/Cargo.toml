@@ -33,6 +33,7 @@ block2.workspace = true
 objc2.workspace = true
 objc2-foundation.workspace = true
 objc2-user-notifications.workspace = true
+security-framework.workspace = true
 
 # It is about the main thread, and the usual harness gives a test any other.
 [[test]]

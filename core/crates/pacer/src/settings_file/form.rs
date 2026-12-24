@@ -71,6 +71,7 @@ pub fn is_in_file(name: &SettingName) -> bool {
         | SettingName::OnlineLimits
         | SettingName::OnlinePrices
         | SettingName::OnlineKeychain
+        | SettingName::OnlineDesktop
         | SettingName::UpdateAutomatic
         | SettingName::ApiPort
         | SettingName::DesktopFolders

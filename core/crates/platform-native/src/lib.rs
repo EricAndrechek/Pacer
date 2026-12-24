@@ -25,6 +25,10 @@ pub mod services;
 pub mod signals;
 #[cfg(unix)]
 pub mod systemd;
+#[cfg(unix)]
+pub mod terminal;
+#[cfg(unix)]
+pub mod vault;
 mod watch;
 mod zone;
 

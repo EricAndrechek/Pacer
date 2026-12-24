@@ -52,10 +52,26 @@ pub struct Token {
     pub cooling: Option<UtcMs>,
     /// The server does not know it any more, and will not again.
     pub is_over: bool,
+    /// Somebody took it away (`pacer tokens remove`): it is not kept again, and nobody asks
+    /// with it, until somebody adds it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_left: bool,
+    /// Until when that stands: as long as the token could still be good, so that it does not
+    /// come back from where it was found, as from Claude Desktop's logins read again. For good
+    /// where this is not there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left_until: Option<UtcMs>,
     /// Who the server said it belongs to.
     pub account: Option<AccountId>,
     #[serde(deserialize_with = "if_known", skip_serializing_if = "Option::is_none")]
     pub last: Option<Last>,
+}
+
+/// Claude Desktop's key was asked for at `at`, when its logins were these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopRead {
+    pub fingerprint: String,
+    pub at: UtcMs,
 }
 
 /// Nothing for what a later version wrote: the rest of the file counts all the same.
@@ -94,6 +110,16 @@ pub struct Kept {
     pub keychain: Option<InKeychain>,
     /// The latest that it ever was, as far as the clock can be believed.
     pub latest: Option<UtcMs>,
+    /// When Claude Desktop's key was read for each of its installs, and what the encrypted
+    /// logins were then. No secret: a hash of what nobody can read without the key.
+    #[serde(
+        deserialize_with = "if_known",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub desktop: BTreeMap<String, DesktopRead>,
+    /// When the keychain said no to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_no: Option<UtcMs>,
     #[serde(skip)]
     file: PathBuf,
 }
@@ -142,9 +168,12 @@ impl Kept {
     }
 
     pub fn save(&mut self, now: UtcMs) -> io::Result<()> {
+        // A token that somebody took away is kept, however long ago it was asked with, while
+        // its removal stands: a few bytes for each.
         self.tokens.retain(|_, token| {
             let last = token.asked.map_or(now.0, |at| at.0);
-            now.0 - last < FORGET_MS
+            let is_left = token.is_left && token.left_until.is_none_or(|until| until > now);
+            is_left || now.0 - last < FORGET_MS
         });
         let text = serde_json::to_vec(self)?;
         replace(&self.file, &text)
@@ -195,6 +224,36 @@ mod tests {
         assert_eq!(last("a"), (Some(UtcMs(5)), None));
         assert_eq!(last("b"), (Some(UtcMs(6)), Some(too_often)));
         assert_eq!(last("c"), (Some(UtcMs(7)), None));
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_removal_outlives_the_month_that_a_token_is_remembered_while_the_token_may_be_good() {
+        let folder = std::env::temp_dir().join(format!("pacer-left-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut kept = Kept::load(folder.join("limits-asked.json"));
+        let day = 24 * 3_600_000;
+        let left = |until: Option<i64>| Token {
+            asked: Some(UtcMs(0)),
+            is_left: true,
+            left_until: until.map(UtcMs),
+            ..Token::default()
+        };
+        kept.tokens.insert("for-good".into(), left(None));
+        kept.tokens
+            .insert("still-good".into(), left(Some(400 * day)));
+        kept.tokens.insert("ended".into(), left(Some(40 * day)));
+        kept.tokens.insert(
+            "asked".into(),
+            Token {
+                asked: Some(UtcMs(0)),
+                ..Token::default()
+            },
+        );
+        kept.save(UtcMs(100 * day)).unwrap();
+        let kept = Kept::load(folder.join("limits-asked.json"));
+        let ids: Vec<_> = kept.tokens.keys().map(String::as_str).collect();
+        assert_eq!(ids, ["for-good", "still-good"]);
         let _ = fs::remove_dir_all(&folder);
     }
 

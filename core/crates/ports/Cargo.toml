@@ -15,6 +15,7 @@ testing = ["dep:proptest"]
 [dependencies]
 pacer-domain.workspace = true
 proptest = { workspace = true, optional = true }
+zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

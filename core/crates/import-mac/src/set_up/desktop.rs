@@ -7,7 +7,7 @@ use pacer_domain::settings::SettingName;
 use serde_json::json;
 
 use super::{Left, NO_TIME, Wish, Wishes, written_out};
-use crate::preferences::{DESKTOPS, DESKTOPS_SEEN, Preferences, Word};
+use crate::preferences::{DESKTOP_LOGINS, DESKTOPS, DESKTOPS_SEEN, Preferences, Word};
 
 /// Both those that somebody named and those that the app saw running and remembered: without
 /// them what was done there would not be counted any more, and nobody would hear of it. Also
@@ -39,6 +39,15 @@ pub fn folders(said: &Preferences, home: &Path, wishes: &mut Wishes) {
     if !folders.is_empty() {
         let value = json!({"folders": folders});
         wishes.add(Wish::new(SettingName::DesktopFolders, value, NO_TIME));
+    }
+}
+
+/// Whether Claude Desktop's logins are read. The app read them where somebody turned that on,
+/// and the daemon asks the keychain for Desktop's key once more then. Off is as if nothing was
+/// said.
+pub fn logins(said: &Preferences, wishes: &mut Wishes) {
+    if said.flag(DESKTOP_LOGINS) == Some(true) {
+        wishes.add(Wish::new(SettingName::OnlineDesktop, json!(true), NO_TIME));
     }
 }
 
@@ -99,5 +108,18 @@ mod tests {
         let mut none = Wishes::default();
         folders(&Preferences::default(), home, &mut none);
         assert!(none.all.is_empty() && none.left.is_empty());
+    }
+
+    #[test]
+    fn desktops_logins_are_read_where_the_app_read_them() {
+        for (word, expected) in [(true, Some(json!(true))), (false, None)] {
+            let mut wishes = Wishes::default();
+            logins(&said([(DESKTOP_LOGINS, Word::Flag(word))]), &mut wishes);
+            let wish = wishes.all.get(&SettingName::OnlineDesktop);
+            assert_eq!(wish.map(|wish| wish.value.clone()), expected);
+        }
+        let mut none = Wishes::default();
+        logins(&Preferences::default(), &mut none);
+        assert!(none.all.is_empty());
     }
 }

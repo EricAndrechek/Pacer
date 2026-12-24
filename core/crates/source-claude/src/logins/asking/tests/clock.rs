@@ -8,7 +8,6 @@ const DAY: i64 = 24 * HOUR;
 /// Somebody works with a login that is good by any clock here.
 fn signed_in() -> World {
     let world = World::new();
-    world.used.set(Some(UtcMs(NOW + 100 * DAY)));
     let until = (NOW + 100 * DAY).to_string();
     let text = login(TOKEN, "").replace("1797600000000", &until);
     world.put(".claude/.credentials.json", &text);

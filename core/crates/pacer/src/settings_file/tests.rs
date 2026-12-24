@@ -216,7 +216,7 @@ folders = ["/w/acme", "/w/**/acme-*"]
 folders = ["/w/Claude-Acme"]
 
 [computer."Acme laptop".online]
-keychain = false
+desktop = true
 "##;
 
 /// The page's examples, in a store.
