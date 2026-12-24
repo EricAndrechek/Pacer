@@ -88,4 +88,18 @@ struct MenuBarSettingTests {
         #expect(try text(value) == #"{"chips":[{"show":"icon"},{"limit":"seven_day","show":"used"}],"icon":"gauge"}"#)
         #expect(MenuBarSetting.values(value) == had)
     }
+
+    @Test("A Mac's carry can leave out the chips of one account each")
+    func carriedWithoutAccounts() throws {
+        var had = Values.unsaid
+        had.chips = "icon,account_pct:acme|seven_day,seven_day_pct"
+        let whole = try #require(MenuBarSetting.carried(had))
+        #expect(try text(whole).contains(#""account":"acme""#))
+        let without = try #require(MenuBarSetting.carried(had, withAccounts: false))
+        #expect(try text(without) == #"{"chips":[{"show":"icon"},{"limit":"seven_day","show":"used"}]}"#)
+        // Nothing left to say where only account chips differed from what holds.
+        var only = Values.unsaid
+        only.chips = "account_pct:acme|seven_day"
+        #expect(try text(try #require(MenuBarSetting.carried(only, withAccounts: false))) == #"{"chips":[]}"#)
+    }
 }

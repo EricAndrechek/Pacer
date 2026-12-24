@@ -251,6 +251,7 @@ impl TokenDesk for Desk {
             last_answer: Some("answered"),
             last_asked_at: None,
             next_ask_at: None,
+            switcher_answered_at: None,
         };
         let signed_in = Some("aaaaaaaa-1111-4111-8111-0000000000a1");
         let other = Some("bbbbbbbb-2222-4222-8222-0000000000b2");
@@ -263,6 +264,7 @@ impl TokenDesk for Desk {
                 is_removable: false,
                 last_answer: None,
                 next_ask_at: at(0),
+                switcher_answered_at: None,
                 ..token("9e8d7c6b5a40", None, "claude-code")
             },
             // Claude Code's before its newer login, which Pacer kept.
@@ -271,12 +273,14 @@ impl TokenDesk for Desk {
                 last_answer: Some("too-often"),
                 last_asked_at: at(-3),
                 next_ask_at: at(0),
+                switcher_answered_at: None,
                 ..token("5d0e7a2c9b31", signed_in, "keychain")
             },
             HeldToken {
                 plan: Some("Max 20x".to_owned()),
                 last_asked_at: at(-2),
                 next_ask_at: at(2),
+                switcher_answered_at: None,
                 ..token("77aa00bb11cc", signed_in, "desktop")
             },
             // Claude Code's own, while it has it.
@@ -286,12 +290,14 @@ impl TokenDesk for Desk {
                 ends_at: at(300),
                 last_asked_at: at(-1),
                 next_ask_at: at(4),
+                switcher_answered_at: None,
                 ..token("3f2a9c1b04de", signed_in, "keychain")
             },
             // Kept by Pacer 0.9 without saying where from, and asked with while the keychain switch is on.
             HeldToken {
                 last_asked_at: at(-1),
                 next_ask_at: at(5),
+                switcher_answered_at: None,
                 ..token("0f9e8d7c6b5a", signed_in, "imported")
             },
             // Written by a newer Pacer with a source this one does not know: kept, listed, never asked with.
@@ -311,6 +317,7 @@ impl TokenDesk for Desk {
                 is_removable: false,
                 last_asked_at: at(-4),
                 next_ask_at: at(1),
+                switcher_answered_at: None,
                 ..token("c0ffee123456", other, "claude-swap")
             },
         ];

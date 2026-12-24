@@ -105,7 +105,8 @@ sends and notes nothing, and says both switches are off where nobody turned them
 off too: nothing leaves for somebody whose old choice was off, not for a moment. That covers the
 first launch, an update from 0.9 with a toggle off, and an engine that macOS starts before the app
 (`core/docs/reports.md`, "In the Mac app"). `PACER_TELEMETRY=off` and `DO_NOT_TRACK=1` are both off
-for the process they are set for.
+for the process they are set for. `PACER_TELEMETRY=off` stops the app's own sending and nothing more:
+the app does not write the engine's settings for it, and the engine follows its own settings.
 Only the release workflow builds an engine that has anywhere to send to (`bin/build-pacerd.sh both
 release`).
 
