@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pacer_domain::gate::names_match;
+use pacer_domain::gate::{self, names_match};
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs};
 use pacer_engine::limits::levels_after;
 use pacer_forecast::now::{self, HORIZON_MS, Live as Estimate, Meters, Reading};
@@ -519,7 +519,16 @@ fn feed(
         history.extend(again.cloned());
         history.sort_by_key(|it| it.at);
         let refs: Vec<&LimitReading> = history.iter().collect();
-        for level in levels_after(None, &refs) {
+        // Believed after what the meters believed last, as all of it in one go would be: else
+        // the first reading of each part is taken as it is, and a low one of a source that
+        // reads under another drops the level and makes a rise that never was.
+        let before = meters.last_read(keys[place].0);
+        let before = before.map(|(at, percent, resets)| gate::Reading {
+            at,
+            percent,
+            resets,
+        });
+        for level in levels_after(before, &refs) {
             let told = refs.iter().rfind(|it| it.at == level.at);
             reads.push(Read {
                 at: level.at,

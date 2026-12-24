@@ -40,6 +40,15 @@ fn resetting(at: i64, percent: f64, resets: i64) -> LimitReading {
     serde_json::from_value(reading).unwrap()
 }
 
+/// Of a source that reads in whole points and up to a point under the truth.
+fn low(at: i64, percent: f64) -> LimitReading {
+    let reading = json!({ "provider": "agent-a", "writer": "w1", "at": at, "source": "statusline",
+        "account": "maker/acme", "window": "week", "window_kind": "fixed", "length_ms": WEEK,
+        "scope": "account", "fraction": percent / 100.0, "resets": RESETS, "step": 0.01,
+        "low_by": 0.01 });
+    serde_json::from_value(reading).unwrap()
+}
+
 fn kind() -> Kind {
     Kind {
         name: "agent-a|week".to_owned(),
@@ -291,4 +300,20 @@ fn an_estimate_of_the_window_that_was_read_ends_at_its_reset() {
     assert!(world.read.0 + HOUR > resets);
     assert_eq!(live.until, UtcMs(resets));
     assert_eq!(tell(&world.live.shared), Some(resets + 1));
+}
+
+/// What a source that reads low says first of what is taken on is believed after what the
+/// meters believed last, as all of it in one go would be: no fall, and so no rise after it.
+#[test]
+fn a_low_reading_first_in_what_is_taken_on_does_not_drop_the_level() {
+    let world = World::new();
+    let level = world.read.1;
+    let at = NOW + 3 * HOUR;
+    world.clock.set(UtcMs(at));
+    lock(&world.readings).push(low(at - 10 * MINUTE, level - 1.0));
+    world.ask();
+    let fresh = until(|| lock(&world.live.shared.state).fresh.clone());
+    let key = (kind().name, Some(account()));
+    let last = fresh.meters.last_read(&key).unwrap();
+    assert_eq!((last.0, last.1), (UtcMs(at - 10 * MINUTE), level));
 }

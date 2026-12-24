@@ -1122,6 +1122,20 @@ impl<K: Ord + Clone> Meters<K> {
         })
     }
 
+    /// The newest reading it took, of any source: when, the level and its reset. What comes
+    /// next is believed after it.
+    pub fn last_read(&self, key: &K) -> Option<(UtcMs, f64, Option<UtcMs>)> {
+        let last = self.meters.get(key)?.meter.last.as_ref()?;
+        Some((last.at, last.percent, last.resets))
+    }
+
+    /// The source of the newest reading, which an estimate is built on: for the replay.
+    pub fn newest_source(&self, key: &K) -> Option<&str> {
+        let meter = &self.meters.get(key)?.meter;
+        let last = meter.last.as_ref()?;
+        Some(meter.sources.get(last.source)?.name.as_str())
+    }
+
     /// The newest reading of each source, oldest first: for the replay.
     pub fn sources(&self, key: &K) -> Vec<(&str, UtcMs)> {
         let Some(entry) = self.meters.get(key) else {
