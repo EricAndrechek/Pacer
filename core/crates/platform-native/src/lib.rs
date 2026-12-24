@@ -4,6 +4,7 @@
 
 #[cfg(unix)]
 pub mod background;
+pub mod blas;
 mod clock;
 pub mod commands;
 #[cfg(unix)]
