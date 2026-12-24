@@ -622,6 +622,44 @@ fn a_limit_given_back_early_is_believed_once_it_stays_low() {
     assert_eq!(series(&under).windows()[0].level(minutes(0)), Some(47.0));
 }
 
+/// After a fall, a session's level well above the one before it is a real climb, and a fall that
+/// sessions alone said also has its late answers left out.
+#[test]
+fn a_window_follows_a_climb_after_a_fall_and_waits_out_late_answers_of_one_sessions_said() {
+    let length = 5 * HOUR;
+    let resets = T0 + 6 * HOUR;
+    let at = |minute: i64| T0 + HOUR + minute * MINUTE;
+    let session = |minute, percent| reading("acme", at(minute), percent, Some(resets), length);
+    let poll = |minute, percent| polled("acme", at(minute), percent, Some(resets), length);
+    let mut told = vec![session(1, 64.0), poll(2, 61.0)];
+    for (minute, percent) in [(3, 62.0), (4, 63.0), (5, 64.0), (6, 66.0)] {
+        told.push(session(minute, percent));
+    }
+    for (minute, percent) in [(7, 68.0), (8, 70.0), (9, 72.0)] {
+        told.push(session(minute, percent));
+    }
+    let one = series(&told);
+    let window = &one.windows()[0];
+    assert_eq!(window.level(at(6)), Some(61.0));
+    assert_eq!(window.level(at(7)), Some(68.0));
+    assert_eq!(window.level(at(9)), Some(72.0));
+
+    let told = [
+        session(1, 98.0),
+        session(26, 98.0),
+        session(27, 30.0),
+        session(28, 98.0),
+        session(29, 30.5),
+        session(30, 31.0),
+    ];
+    let one = series(&told);
+    let window = &one.windows()[0];
+    assert_eq!(window.level(at(27)), Some(30.0));
+    assert_eq!(window.level(at(28)), Some(30.0));
+    assert_eq!(window.level(at(29)), Some(30.5));
+    assert_eq!(window.level(at(30)), Some(31.0));
+}
+
 /// The forecasts' windows have the level the gate believes, from the same readings: one rule of
 /// what is the same level, what is a fall and what came late, from `pacer_domain::gate`.
 #[test]

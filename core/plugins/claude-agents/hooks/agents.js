@@ -190,6 +190,8 @@ async function outcome($, pause) {
     if (pause.state !== 'on') return pause.state
     // The wait said there is room: a look that fails now takes nothing back of that.
     const said = await ask($, pause.model)
+    // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): not armed again.
+    if (pause.state !== 'on') return pause.state
     if (!said || said === ROOM) return 'over'
     // Filled again, by this limit or another. The work was stopped when it was.
     Object.assign(pause, { ...said, since: pause.since })

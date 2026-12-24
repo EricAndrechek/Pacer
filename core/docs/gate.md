@@ -235,9 +235,9 @@ suite fails on any difference.
   stays lower for that long. A poll says the level of its moment: lower is believed at once. A
   poll is known by its source, the usage endpoint asked with any login's token (Claude Code's,
   the Desktop app's, one added by hand) or a switcher's (`ASKING_SOURCES`), never by naming no
-  session: an old statusline names none. For ten minutes after a poll's fall, a session's level as
-  high as before it, less its rounding, is an answer from before the fall, and left out; what
-  sessions say lower than that is kept, and can raise the level again. A session's level is
+  session: an old statusline names none. For ten minutes after a poll's fall, a session's level
+  about as high as before it (within its rounding) is an answer from before the fall, and left
+  out; what sessions say lower than that is kept, and one well above it is a climb, believed. A session's level is
   believed at once too where it is lower than every level of the twenty minutes before by more
   than its rounding and 3 points: on the owner's Mac no answer that came late was more than a
   point under (1,030 of 4,025 session readings, 2026-12-20 to 24). The rounding is each

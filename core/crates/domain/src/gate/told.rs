@@ -33,10 +33,12 @@ pub struct Told<T> {
 }
 
 /// Whether what a session says, `percent` at `at`, is an answer that came late after a fall that
-/// was asked for at `fell`, from the level `from`: so soon after it, a level that high is one
-/// from before it. The gate and the forecasts' windows both go by this.
+/// was believed at `fell`, from the level `from`: so soon after it, a level about as high (within
+/// its rounding, either way) is one from before it. One well above is a real climb. The gate and
+/// the forecasts' windows both go by this.
 pub fn is_from_before_fall(fell: i64, from: f64, at: i64, percent: f64, by_at_most: f64) -> bool {
-    (0..LONGEST_ANSWER_MS).contains(&(at - fell)) && percent >= from - by_at_most
+    (0..LONGEST_ANSWER_MS).contains(&(at - fell))
+        && (from - by_at_most..=from + by_at_most).contains(&percent)
 }
 
 /// What a reading made of what is believed.
@@ -214,10 +216,13 @@ impl<T: Ord> Belief<T> {
                     let far = by_at_most + FAR_UNDER;
                     is_asked || is_past_answers(&self.levels, &reading, length_ms, far)
                 };
+                // A fall believed from sessions alone (far under every level) also has late
+                // answers of the level before it, as one that was asked for.
+                let is_fell = same && !undated && lower_by > 0.0 && fell();
                 if has_ended || is_lower && is_late && !(same && !undated && fell()) {
                     return None;
                 }
-                if is_asked && same && lower_by > 0.0 {
+                if is_fell {
                     self.fell = Some((reading.at, level.percent, resets));
                 }
             }
@@ -501,6 +506,45 @@ mod tests {
             !late
                 .iter()
                 .any(|(at, _)| at.as_str() < "14:42:00" && at.as_str() > "14:32:00")
+        );
+    }
+
+    #[test]
+    fn a_climb_well_above_the_level_before_a_fall_is_believed() {
+        // Sessions at 64, a poll says 61, then they climb. What is about as high as before the
+        // fall (62 to 66) is from before it; above that is a real climb.
+        let told = by(&[
+            ("a", 1, 64.0, 400),
+            ("p!", 2, 61.0, 400),
+            ("a", 3, 62.0, 400),
+            ("a", 4, 63.0, 400),
+            ("a", 5, 64.0, 400),
+            ("a", 6, 66.0, 400),
+            ("a", 7, 68.0, 400),
+            ("a", 8, 70.0, 400),
+            ("a", 9, 72.0, 400),
+        ]);
+        assert_eq!(
+            told,
+            [(1, 64.0), (2, 61.0), (7, 68.0), (8, 70.0), (9, 72.0)]
+        );
+    }
+
+    #[test]
+    fn a_fall_that_sessions_alone_said_waits_out_late_answers_too() {
+        // A week at 98 for 25 minutes; a session says 30, far under every level; a late 98 comes
+        // a minute later and is left out; sessions then saying 30.5 and 31 are believed.
+        let told = by(&[
+            ("a", 1, 98.0, 400),
+            ("a", 26, 98.0, 400),
+            ("b", 27, 30.0, 400),
+            ("c", 28, 98.0, 400),
+            ("d", 29, 30.5, 400),
+            ("e", 30, 31.0, 400),
+        ]);
+        assert_eq!(
+            told,
+            [(1, 98.0), (26, 98.0), (27, 30.0), (29, 30.5), (30, 31.0)]
         );
     }
 

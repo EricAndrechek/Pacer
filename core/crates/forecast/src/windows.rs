@@ -674,7 +674,7 @@ impl Open {
         let at_once = point.asked || is_far;
         if at_once || point.at - since >= SURE_MS {
             let to = if at_once { point.percent } else { highest };
-            if point.asked {
+            if at_once {
                 self.asked_fall = Some((point.at, level));
             }
             self.set(point.at, to);
