@@ -412,8 +412,9 @@ public enum ScreenLock {
     /// which `ViewRefreshGate` holds what is drawn on (#616). Undocumented,
     /// like the session key below, and posted this way for as many releases.
     /// The gate holds only once `isLocked()` agrees with a lock notice, and
-    /// asks it again at a refresh while it holds (once in 5 s at most), so a notice that stops
-    /// coming costs the hold, never a stale view in front of someone.
+    /// asks it again at a refresh while it holds (once in 5 s at most), so a
+    /// notice that stops coming costs the hold, never a stale view in front
+    /// of someone.
     public static let lockedNotice = Notification.Name("com.apple.screenIsLocked")
     public static let unlockedNotice = Notification.Name("com.apple.screenIsUnlocked")
 
