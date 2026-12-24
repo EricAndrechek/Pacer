@@ -147,6 +147,14 @@ How much of a core that is, is not counted here but held by how the thread works
 (`crates/pacer/src/turns.rs`): 50 ms of its own time a piece, in turns with the forecasts'
 threads, and twice as long a rest for all of them after each.
 
+### The widgets' file
+
+What the thread `widgets` does to work out all that the widgets draw, once the days before today
+are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on the heavy store,
+budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
+does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
+only when a widget would show something else ([widget-file.md](widget-file.md), "When").
+
 ### A cold read (Linux, with `strace`)
 
 `pacer usage` on 50 MB of transcripts and no store: 50,229,799 bytes, 1,800 requests in 90 files

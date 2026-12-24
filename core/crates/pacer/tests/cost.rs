@@ -846,9 +846,14 @@ impl Engine {
 
     /// With something more said to it.
     fn with(shape: Shape, more: impl FnOnce(&mut Command)) -> Self {
+        Self::of(shape, "daemon", more)
+    }
+
+    /// Started as `line` says.
+    fn of(shape: Shape, line: &str, more: impl FnOnce(&mut Command)) -> Self {
         let (home, _) = home_of(shape);
         let counts = home.path("counts.tsv");
-        let mut command = home.command("daemon");
+        let mut command = home.command(line);
         scratch(&mut command, &home);
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
@@ -1367,6 +1372,53 @@ fn what_the_live_estimates_cost() {
         why,
     );
     within(&format!("{what}: steps"), steps, LIVE_NEW.steps, why);
+}
+
+/// The thread that keeps the widgets' file.
+const WIDGETS: &str = "widgets";
+
+/// What working out all that the widgets draw may cost, once the days before today are known:
+/// 673 statements and 22,400 steps when this was set, the limits and how each filled being
+/// most of it.
+const WIDGETS_AGAIN: Budget = Budget {
+    statements: 1_350,
+    steps: 45_000,
+};
+
+/// The widgets' file is worked out again when the daemon has news, 15 s after the last time at
+/// the soonest: this is what one such time costs on the heavy store. (Whether it is then
+/// written is another matter: only when a widget would show something else, `tests/widgets.rs`.)
+#[test]
+fn what_the_widgets_file_costs() {
+    // Longer than this test looks for, so that what is counted is one time and no more.
+    let mut engine = Engine::of(HEAVY, "daemon --widget-file ~/widgets.json", |command| {
+        command.env("PACER_TEST_WIDGETS_EVERY_MS", "4000");
+    });
+    let file = engine.home.path("widgets.json");
+    common::wait_for("the widgets' file", || file.exists());
+    thread::sleep(Duration::from_millis(4_500));
+    engine.since(|_| true);
+    let from = engine.read;
+    let (inbox, now) = (engine.home.data().join("inbox"), now_ms());
+    fs::create_dir_all(&inbox).unwrap();
+    let message = plugin_message(&account(0), now, "a-new-session", MODELS[0].0);
+    fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
+    let read = || Counts::read(&engine.counts, from, |thread| thread == WIDGETS).unwrap();
+    common::wait_for("the file to be worked out again", || {
+        read().0.statements > 0
+    });
+    thread::sleep(Duration::from_millis(1_500));
+    let (again, _) = read();
+    let why = || again.dearest(8);
+    let what = "the widgets' file, worked out again";
+    let (statements, steps) = (again.statements, again.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        WIDGETS_AGAIN.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, WIDGETS_AGAIN.steps, why);
 }
 
 /// What the Mac app asks for its first tab each time the daemon has news, as its asks were
