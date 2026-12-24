@@ -74,3 +74,20 @@ extension PacerClientError {
         }
     }
 }
+
+/// `/v1/reports/carried`
+private struct Carried: Decodable, Sendable {
+    let carried: Bool
+}
+
+extension PacerClient {
+    /// For the Mac app, once it has carried its own switches of what Pacer tells its makers into the
+    /// settings, or found it had none (`core/docs/reports.md`, "In the Mac app"): until then its engine
+    /// sends nothing, and shows both switches off where nobody turned them. Said again, it changes
+    /// nothing.
+    @discardableResult
+    public func reportsCarried() async throws -> Bool {
+        let answer: Carried = try await answer(to: HTTPRequest(method: .put, path: "/v1/reports/carried", body: ""))
+        return answer.carried
+    }
+}

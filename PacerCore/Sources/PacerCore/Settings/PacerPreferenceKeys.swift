@@ -1,40 +1,67 @@
 import Foundation
 
-/// The names of this Mac's own preferences: how Pacer looks here, what it may send, and whether
-/// it goes on without its app. What is counted and alerted is set in the daemon (`/v1/settings`).
+/// The names of this Mac's own preferences: what a window looks like now, the app's own
+/// bookkeeping, and whether the engine goes on without its app.
 ///
-/// In the App Group's `UserDefaults`, which the widgets read too.
+/// **Every setting of the person's is the engine's** (`/v1/settings`, `core/docs/settings.md`):
+/// what is counted and alerted, what the menu bar shows and what Pacer may send. Those can be kept
+/// in somebody's dotfiles and go with them to the next computer. What stays here is of this Mac
+/// alone and of the app: a tab's range and sort, where a window was, when the feed was asked, and
+/// "Keep counting in the background", which decides whether macOS starts the engine at all (a login
+/// item, as "Open at Login" is), so the engine cannot be the one that keeps it.
+///
+/// In the App Group's `UserDefaults`, which the widgets read too, unless it says otherwise.
 public enum PacerPreferenceKeys {
     /// "Keep counting in the background" (`BackgroundAgent`).
     public static let keepCounting           = "pacer.engine.keepCounting"
     /// A `SetupState`.
     public static let setup                  = "pacer.setup"
+    /// What an app before the engine kept the menu bar's settings had them in, as the Menu bar card
+    /// wrote them: read once, to carry them to the engine (`menubar`), and drawn until then.
     public static let menuBarIconStyle       = "pacer.menuBarIconStyle"
-    /// Which window's use colours the icon: a `MenuBarWindowItem.key`. See
-    /// `MenuBarWindows.resolveDriver`.
+    /// Which window's use coloured the icon: a `MenuBarWindowItem.key`.
     public static let menuBarIconDriver      = "pacer.menuBarIconDriver"
-    /// Up to three window keys, outer to inner, with commas: the rings of the icon. See
-    /// `MenuBarWindows.resolveRingWindows`.
+    /// Up to three window keys, outer to inner, with commas: the rings of the icon.
     public static let menuBarRingWindows     = "pacer.menuBarRingWindows"
-    /// The ordered list of what the menu bar shows, with commas: the ids of `MenuBarChip`, and
-    /// scoped-window tokens `scoped_pct:<identity>`. An empty string hides the item.
+    /// The ordered list of what the menu bar showed, with commas: the ids of `MenuBarChip`, and
+    /// scoped-window tokens `scoped_pct:<identity>`. An empty string hid the item.
     public static let menuBarChips           = "pacer.menuBarChips"
+    /// In `PacerPreferences.privateStore`: a copy of what the engine's `menubar` comes to
+    /// (`MenuBarLabelSettings.Values`), so that the label draws it at the next launch before the
+    /// engine answers.
+    public static let menuBarCopy            = "pacer.menuBar.fromEngine"
+    /// In `PacerPreferences.privateStore`: set once what this Mac had of the menu bar, and of the two
+    /// switches of Privacy, was carried to the engine, or the engine had its own. The keys above
+    /// are not read after that; the two toggles' are looked at once at each start
+    /// (`telemetryCarriedFrom`).
+    public static let carriedMenuBar         = "pacer.engine.carriedMenuBar"
+    public static let carriedTelemetry       = "pacer.engine.carriedTelemetry"
+    /// In `PacerPreferences.privateStore`: the switches of Privacy that were turned off here and
+    /// that the engine has not stored yet, by their names, with when each was turned. Until it has,
+    /// they stay off here, also across a quit, whatever an engine says, unless it has a later word.
+    public static let telemetryOffUnsent     = "pacer.engine.telemetryOffUnsent"
+    /// In `PacerPreferences.privateStore`: the two toggles of an app before the engine kept them, as
+    /// they were when the last of their noes was carried, by the switches' names. One that says no
+    /// again after somebody started that app once more is carried again.
+    public static let telemetryCarriedFrom   = "pacer.engine.telemetryCarriedFrom"
+    /// A copy of the engine's `telemetry.crashes` and `telemetry.usage` as the app read them last,
+    /// which every send checks (`TelemetryConsent`). Missing until they were read once: until then
+    /// nothing is sent.
+    public static let telemetryCrashes       = "pacer.telemetry.crashes"
+    public static let telemetryUsage         = "pacer.telemetry.usage"
     /// The days that Projects and Models show.
     public static let timeRange              = "pacer.view.timeRange"
     public static let projectsSort           = "pacer.view.projectsSort"
-    /// Opt-out: send crash reports, app hangs, macOS diagnostics, problem
-    /// reports and performance data to Pacer's Sentry project. On by default (decided 2026-10-21);
-    /// a missing value means on. Read live by every send hook, so turning it
-    /// off stops sending immediately. See docs/telemetry-plan.md.
+    /// "Crash reports and performance" as an app before the engine kept it had it: on where
+    /// missing. Carried to the engine once (`telemetry.crashes`); see `telemetryCrashes`.
     public static let telemetryCrashReports = "pacer.telemetry.crashReports"
     /// "YYYY-MM-DD" the day this install first ran (or, for installs that
     /// predate the key, the earliest evidence in the store). Reported by the
     /// daily check-in as `install.first_seen` and `install.age_days`.
     public static let installFirstSeen = "pacer.install.firstSeen"
-    /// Opt-out: send product usage events to Pacer's PostHog project (which
-    /// features are used; docs/telemetry-plan.md, "PostHog"). On by default; a
-    /// missing value means on. Until 2026-11 this key also covered Sentry's
-    /// performance data; see `TelemetryConsent` for the migration.
+    /// "Usage data" as an app before the engine kept it had it: on where missing. Carried to the
+    /// engine once (`telemetry.usage`). Until 2026-11 this key also covered Sentry's performance
+    /// data; see `TelemetryConsent` for the migration.
     public static let telemetryUsageData = "pacer.telemetry.usageData"
     /// When the appcast was last requested (Sparkle's own date is already "now" when the delegate
     /// runs), and the local day (`YYYY-MM-DD`) that it last sent `X-Pacer-First-Today`
@@ -125,14 +152,22 @@ public enum PacerPreferences {
         return .standard
     }()
 
-    /// Both telemetry toggles default to on: an absent value is "on", so a
-    /// reset or a fresh install never silently turns them off or on wrongly.
-    public static func telemetryCrashReportsEnabled(from store: UserDefaults = store) -> Bool {
-        (store.object(forKey: PacerPreferenceKeys.telemetryCrashReports) as? Bool) ?? true
+    /// The two switches as the engine said them last: nil until the app has read them once, and
+    /// nothing is sent until then.
+    public static func telemetryCrashes(from store: UserDefaults = store) -> Bool? {
+        store.object(forKey: PacerPreferenceKeys.telemetryCrashes) as? Bool
     }
 
-    public static func telemetryUsageDataEnabled(from store: UserDefaults = store) -> Bool {
-        (store.object(forKey: PacerPreferenceKeys.telemetryUsageData) as? Bool) ?? true
+    public static func telemetryUsage(from store: UserDefaults = store) -> Bool? {
+        store.object(forKey: PacerPreferenceKeys.telemetryUsage) as? Bool
+    }
+
+    /// As an app before the engine kept them had them, to carry them there. Nil where nobody turned
+    /// one: that is not carried, as what nobody said is never written as said (on holds there, as
+    /// decided, and would go to the person's other computers as a "yes" nobody gave).
+    public static func telemetryBefore(from store: UserDefaults = store) -> (crashes: Bool?, usage: Bool?) {
+        (store.object(forKey: PacerPreferenceKeys.telemetryCrashReports) as? Bool,
+         store.object(forKey: PacerPreferenceKeys.telemetryUsageData) as? Bool)
     }
 
     /// Whether the engine goes on while the app is closed. Only once somebody has said so, with

@@ -49,10 +49,30 @@ and be older: then the app talks to that one, and the line above every tab says 
 
 ## What people set up
 
-Everything that decides a number or a notice is a setting in the daemon's store, so that every client
-sees one truth: joined projects, colors, budgets, collections, names of accounts, alerts, the local
-API. What each one looks like is in [`core/docs/settings.md`](../core/docs/settings.md). What is only
-this Mac's look stays in the app's defaults (menu bar style, chips, ranges, sorting).
+**Every setting of the person's is the engine's** (decided 2026-12-23), so that every client sees one
+truth and somebody can keep them in their dotfiles (`~/.config/pacer/settings.toml`): joined projects,
+colors, budgets, collections, names of accounts, alerts, the local API, what the menu bar shows
+(`menubar`) and the two switches of Privacy (`telemetry.crashes`, `.usage`). What each one looks
+like is in [`core/docs/settings.md`](../core/docs/settings.md). The cards change them through
+`SettingEdits`, like any other door, and show what the engine says, so `pacer config set` or a line of
+the file shows up in Settings too.
+
+The menu bar label and every send are always running, so they do not read the engine on each draw or
+send. `AppSettingsFollower` reads its settings when they change, also while every display sleeps, and
+keeps a copy of the two that the app itself needs: the label's look in the app's own defaults
+(`PacerPreferences.privateStore`, which nothing watches), so that the next launch draws the last look
+before the engine answers, and the switches in the App Group store, which every send reads
+(`TelemetryConsent`). The label is drawn again only once somebody can see it, and only when what it
+draws changed (`MenuBarLabelSettings`). Until the switches were read once, nothing is sent.
+
+Once, the first start of 1.0 writes the menu bar and the switches as the app before it had them into
+the engine, where the engine has nothing said of them yet; the old keys are not read after that.
+
+What stays in the app is of this Mac and its windows, not of the person: a tab's range and sort, where
+a window was, a card's height, the app's own bookkeeping (when the feed was asked, what was carried).
+And two switches that are macOS's to keep, as they start a program: "Open at Login" (a login item) and
+"Keep counting in the background" (`pacer.engine.keepCounting`), which registers the engine with launchd
+on this Mac, so the engine cannot be where it is kept.
 
 **Setup** is one window with five switches and one button, **Set Up**
 ([`setup-screen.png`](setup-screen.png)): counting in the background, limits, notices, the `pacer`
@@ -94,8 +114,9 @@ No alert goes by the account that the window shows.
 
 ## Crash reports and usage data
 
-The app and the daemon each tell of themselves, under the two switches of Settings → Privacy, which the
-app says to the daemon. Until it has once, the daemon in an app sends nothing
+The app and the daemon each tell of themselves, under the two switches of Settings → Privacy, which are
+settings of the daemon's. Until the app has said them once, the daemon in an app sends nothing, and the
+app sends nothing until it has read them once
 ([`telemetry-plan.md`](telemetry-plan.md), [`core/docs/reports.md`](../core/docs/reports.md)).
 
 ## Widgets

@@ -124,7 +124,8 @@ final class CheckInSender {
             let store = PacerPreferences.store
             let sparkle = UserDefaults.standard.object(forKey: "SULastCheckTime") as? Date
             return [
-                CheckIn.choices(store), CheckIn.install(store, now: now),
+                CheckIn.choices(store, menuBar: .atLaunch(copy: PacerPreferences.privateStore, before: store)),
+                CheckIn.install(store, now: now),
                 CheckIn.life(store, launches: launches, uncleanExits: unclean, launchedAt: launchedAt,
                              isLoginItem: isLoginItem, sparkleChecked: sparkle, now: now),
                 CheckIn.mac(logs: .homeDirectory.appending(path: "Library/Logs/Pacer")),

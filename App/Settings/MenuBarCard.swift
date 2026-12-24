@@ -1,3 +1,4 @@
+import PacerClient
 import PacerCore
 import PacerFeed
 import PacerUI
@@ -8,22 +9,11 @@ import SwiftUI
 /// A list of chips and not a choice of a few styles, so that everybody puts together what they
 /// want to see at a glance.
 struct MenuBarCard: View {
-    @AppStorage(PacerSettings.Key.menuBarChips, store: PacerSettings.store)
-    private var chipsRaw: String = "icon,five_hour_pct"
-
-    @AppStorage(PacerSettings.Key.menuBarIconStyle, store: PacerSettings.store)
-    private var iconRaw: String = PacerSettings.MenuBarIconStyle.gaugeNeedle.rawValue
-
-    /// Which window's utilization drives the single-glyph icon. Chosen
-    /// explicitly; default is the 5-hour window. A legacy "" still resolves to
-    /// 5-hour. See `MenuBarWindows.resolveDriver`.
-    @AppStorage(PacerSettings.Key.menuBarIconDriver, store: PacerSettings.store)
-    private var iconDriverRaw: String = MenuBarWindows.defaultDriverKey
-
-    /// The activity-rings window set (outer → inner). Mirrored into `ringOrder`
-    /// for editing; the CSV is the source of truth.
-    @AppStorage(PacerSettings.Key.menuBarRingWindows, store: PacerSettings.store)
-    private var ringWindowsRaw: String = "five_hour,seven_day"
+    /// The engine's settings, of which this card shows and changes `menubar`: it goes with the person
+    /// to their next computer, and can be in their settings file. The label follows it from the
+    /// engine (`AppSettingsFollower`).
+    @State private var read = Answer<SaidSettings>()
+    @State private var edits = SettingEdits.ofTheApp()
 
     /// What there is to choose from: the limits of the account that is signed in, and not of the one
     /// that the window shows, as these are about the menu bar. And every account, for its own chips.
@@ -31,17 +21,26 @@ struct MenuBarCard: View {
     private var windows: [MenuBarWindowItem] { choices.value?.windows ?? MenuBarWindows.unread }
     private var accounts: [AccountSettings.Account] { choices.value?.accounts ?? [] }
 
-    /// Local mutable mirror of the persisted chip order (fixed + scoped). We
-    /// re-derive from the @AppStorage on every read and write back via
-    /// `PacerSettings.setMenuBarChipItems`. The local array is what the reorder
-    /// controls mutate — binding directly to `chipsRaw` would force CSV
-    /// re-parsing on every edit.
-    @State private var enabledOrder: [PacerSettings.MenuBarChipItem] = []
+    /// What the menu bar shows: what was just chosen here, or the engine's, or until that was read
+    /// what the label draws.
+    private var look: MenuBarLabelSettings.Values {
+        guard let settings = read.value else { return MenuBarLabelSettings.shared.values }
+        return MenuBarSetting.values(edits.value(.menuBar, in: settings))
+    }
 
-    /// Local mutable mirror of the persisted ring-window keys (outer → inner),
-    /// edited by the ring picker and written back via
-    /// `PacerSettings.setMenuBarRingWindowKeys`.
-    @State private var ringOrder: [String] = []
+    /// The chips in their order, fixed and scoped.
+    private var enabledOrder: [PacerSettings.MenuBarChipItem] { PacerSettings.MenuBarChipItem.parseList(look.chips) }
+
+    /// The activity-ring window keys, outer → inner, deduped and at most three. None is the default
+    /// two-ring set (5-hour + 7-day), so the rings icon is never blank. Resolution against the live
+    /// window set, skipping vanished windows, is `MenuBarWindows.resolveRingWindows`.
+    private var ringOrder: [String] {
+        let keys = Self.rings(look.ringWindows.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+        return keys.isEmpty ? MenuBarWindows.defaultRingWindowKeys : keys
+    }
+
+    private var iconRaw: String { look.iconStyle }
+    private var iconDriverRaw: String { look.iconDriver }
 
     private var iconStyle: PacerSettings.MenuBarIconStyle {
         PacerSettings.MenuBarIconStyle(rawValue: iconRaw) ?? .gaugeNeedle
@@ -55,14 +54,17 @@ struct MenuBarCard: View {
         return windows.filter { !chosen.contains($0.key) }
     }
 
-    /// Driver-picker selection. Maps a legacy stored "" (old "Auto") onto the
-    /// explicit 5-hour key so the picker shows a real row (there is no "Auto"
-    /// row anymore); writing back stores the chosen window key.
+    /// Driver-picker selection. An empty one is the 5-hour key, so the picker shows a real row
+    /// (there is no "Auto" row anymore); writing back stores the chosen window key.
     private var driverSelection: Binding<String> {
         Binding(
             get: { iconDriverRaw.isEmpty ? MenuBarWindows.defaultDriverKey : iconDriverRaw },
-            set: { iconDriverRaw = $0 }
+            set: { driver in write { $0.iconDriver = driver } }
         )
+    }
+
+    private var styleSelection: Binding<String> {
+        Binding(get: { iconRaw }, set: { style in write { $0.iconStyle = style } })
     }
 
     /// Whether to show the "…falls back to the 5-hour window" note: only when
@@ -170,7 +172,7 @@ struct MenuBarCard: View {
                 }
                 Divider().opacity(0.4)
                 LabeledControlRow(label: "Icon style") {
-                    Picker("Icon style", selection: $iconRaw) {
+                    Picker("Icon style", selection: styleSelection) {
                         ForEach(PacerSettings.MenuBarIconStyle.allCases) { style in
                             Text(style.label).tag(style.rawValue)
                         }
@@ -207,6 +209,7 @@ struct MenuBarCard: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                TroubleLine(text: edits.trouble(of: SettingName.menuBar.word))
             }
         }, footer: {
             VStack(alignment: .leading, spacing: 6) {
@@ -218,30 +221,11 @@ struct MenuBarCard: View {
                 }
             }
         })
-        .onAppear(perform: reload)
+        .disabled(read.value == nil)
+        .reads($read, on: [.settings], for: 0, atMostEvery: .seconds(2)) { daemon, _ in try await daemon.settings() }
         .reads($choices, on: [.limits, .accounts], for: 0, atMostEvery: .seconds(5)) { daemon, _ in
             try await MenuBarChoices(daemon)
         }
-        // This card is the only writer of the label's four settings: it tells
-        // the label once each write has landed, rather than leaving it to the
-        // store's notification, which on macOS 15 could start a read that
-        // still found the old value (#505).
-        .onChange(of: chipsRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
-        .onChange(of: iconRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
-        .onChange(of: iconDriverRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
-        .onChange(of: ringWindowsRaw) { _, _ in MenuBarLabelSettings.settingsWritten() }
-        // Keep `enabledOrder` in sync if another surface (CLI, another
-        // Settings window) writes to the store while we're open.
-        .onAppGroupDefaultsChange(read: {
-            (PacerSettings.menuBarChipItems(), PacerSettings.menuBarRingWindowKeys())
-        }, apply: { fresh in
-            if fresh.0 != enabledOrder {
-                enabledOrder = fresh.0
-            }
-            if fresh.1 != ringOrder {
-                ringOrder = fresh.1
-            }
-        })
     }
 
     private var enabledList: some View {
@@ -299,13 +283,18 @@ struct MenuBarCard: View {
 
     // MARK: - Mutation
 
-    private func reload() {
-        enabledOrder = PacerSettings.menuBarChipItems()
-        ringOrder = PacerSettings.menuBarRingWindowKeys()
+    /// Changes the look, and the engine's setting with it: what else it says stays.
+    private func write(_ change: (inout MenuBarLabelSettings.Values) -> Void) {
+        guard let settings = read.value else { return }
+        var now = look
+        change(&now)
+        edits.set(.menuBar, to: MenuBarSetting.value(now, keeping: edits.value(.menuBar, in: settings)))
     }
 
-    private func persist() {
-        PacerSettings.setMenuBarChipItems(enabledOrder)
+    private func persist(_ chips: [PacerSettings.MenuBarChipItem]) {
+        var seen = Set<String>()
+        let unique = chips.filter { seen.insert($0.id).inserted }
+        write { $0.chips = PacerSettings.MenuBarChipItem.serializeList(unique) }
     }
 
     private func index(of item: PacerSettings.MenuBarChipItem) -> Int? {
@@ -314,23 +303,22 @@ struct MenuBarCard: View {
 
     private func add(_ item: PacerSettings.MenuBarChipItem) {
         guard !enabledOrder.contains(item) else { return }
-        enabledOrder.append(item)
-        persist()
+        persist(enabledOrder + [item])
     }
 
     private func remove(_ item: PacerSettings.MenuBarChipItem) {
-        enabledOrder.removeAll { $0 == item }
-        persist()
+        persist(enabledOrder.filter { $0 != item })
     }
 
     private func move(from: Int, to: Int) {
-        guard enabledOrder.indices.contains(from),
-              (0...enabledOrder.count).contains(to),
+        var chips = enabledOrder
+        guard chips.indices.contains(from),
+              (0...chips.count).contains(to),
               from != to else { return }
-        let chip = enabledOrder.remove(at: from)
-        let clamped = max(0, min(enabledOrder.count, to))
-        enabledOrder.insert(chip, at: clamped)
-        persist()
+        let chip = chips.remove(at: from)
+        let clamped = max(0, min(chips.count, to))
+        chips.insert(chip, at: clamped)
+        persist(chips)
     }
 
     // MARK: - Activity-ring window picker
@@ -379,31 +367,41 @@ struct MenuBarCard: View {
         )
     }
 
-    private func persistRings() {
-        PacerSettings.setMenuBarRingWindowKeys(ringOrder)
+    private func persistRings(_ keys: [String]) {
+        write { $0.ringWindows = Self.rings(keys).joined(separator: ",") }
+    }
+
+    /// Deduped (in their order), without empties, at most `maxRingWindows`.
+    private static func rings(_ keys: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for key in keys where !key.isEmpty && seen.insert(key).inserted {
+            out.append(key)
+            if out.count == MenuBarWindows.maxRingWindows { break }
+        }
+        return out
     }
 
     private func addRing(_ key: String) {
         guard ringOrder.count < MenuBarWindows.maxRingWindows,
               !ringOrder.contains(key) else { return }
-        ringOrder.append(key)
-        persistRings()
+        persistRings(ringOrder + [key])
     }
 
     private func removeRing(_ key: String) {
         // Never remove the last ring — the icon must draw at least one.
         guard ringOrder.count > 1 else { return }
-        ringOrder.removeAll { $0 == key }
-        persistRings()
+        persistRings(ringOrder.filter { $0 != key })
     }
 
     private func moveRing(from: Int, to: Int) {
-        guard ringOrder.indices.contains(from),
-              (0..<ringOrder.count).contains(to),
+        var keys = ringOrder
+        guard keys.indices.contains(from),
+              (0..<keys.count).contains(to),
               from != to else { return }
-        let key = ringOrder.remove(at: from)
-        ringOrder.insert(key, at: to)
-        persistRings()
+        let key = keys.remove(at: from)
+        keys.insert(key, at: to)
+        persistRings(keys)
     }
 }
 

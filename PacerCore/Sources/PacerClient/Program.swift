@@ -39,12 +39,25 @@ public struct PacerProgram: Sendable {
     public func run(_ words: [String]) async throws -> Ended {
         try await withCheckedThrowingContinuation { continuation in
             Self.waiting.async {
-                continuation.resume(with: Result { try runHere(words) })
+                continuation.resume(with: Result { try runHere(words, within: nil) })
             }
         }
     }
 
-    private func runHere(_ words: [String]) throws -> Ended {
+    /// As `run`, for what must not keep its caller waiting for ever, as an "off" sent while the
+    /// engine does not answer: one still running after `limit` is told to stop, and stopped
+    /// `grace` later if it has not, and that is `PacerProgramError.tooLong`. A program that it
+    /// started would keep what it writes to open until that ended too; `pacerd` starts none for
+    /// what is asked so.
+    public func run(_ words: [String], within limit: Duration, grace: Duration = .seconds(5)) async throws -> Ended {
+        try await withCheckedThrowingContinuation { continuation in
+            Self.waiting.async {
+                continuation.resume(with: Result { try runHere(words, within: (limit, grace)) })
+            }
+        }
+    }
+
+    private func runHere(_ words: [String], within: (limit: Duration, grace: Duration)?) throws -> Ended {
         let process = Process()
         process.executableURL = file
         process.arguments = words
@@ -59,6 +72,13 @@ public struct PacerProgram: Sendable {
         } catch {
             throw PacerProgramError.missing
         }
+        let running = Running(process)
+        if let within {
+            Self.waiting.asyncAfter(deadline: .now() + Self.seconds(within.limit)) {
+                guard running.stop() else { return }
+                Self.waiting.asyncAfter(deadline: .now() + Self.seconds(within.grace)) { running.kill() }
+            }
+        }
         // Both at once, as a program that fills one while the other is read would stand still.
         let said = Said()
         let reading = DispatchGroup()
@@ -66,12 +86,52 @@ public struct PacerProgram: Sendable {
         let answer = output.fileHandleForReading.readDataToEndOfFile()
         reading.wait()
         process.waitUntilExit()
+        running.ended()
+        if running.isStopped { throw PacerProgramError.tooLong }
         let text = String(decoding: said.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         return Ended(code: process.terminationStatus, output: answer, errors: text)
     }
 
     /// Written by one thread before the other looks (`DispatchGroup`).
     private final class Said: @unchecked Sendable { var errors = Data() }
+
+    /// A process that the time it was given may run out for. Under the lock, so that one that has
+    /// ended, whose number another process may have now, is never told anything.
+    private final class Running: @unchecked Sendable {
+        private let process: Process
+        private let lock = NSLock()
+        private var hasEnded = false
+        private var wasStopped = false
+
+        init(_ process: Process) { self.process = process }
+
+        /// Tells it to stop: whether it was still running.
+        func stop() -> Bool {
+            lock.withLock {
+                guard !hasEnded, process.isRunning else { return false }
+                wasStopped = true
+                process.terminate()
+                return true
+            }
+        }
+
+        /// Stops one that did not stop when told.
+        func kill() {
+            lock.withLock {
+                guard !hasEnded, process.isRunning else { return }
+                _ = Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+        }
+
+        func ended() { lock.withLock { hasEnded = true } }
+
+        var isStopped: Bool { lock.withLock { wasStopped } }
+    }
+
+    private static func seconds(_ duration: Duration) -> Double {
+        let (seconds, attoseconds) = duration.components
+        return Double(seconds) + Double(attoseconds) / 1e18
+    }
 
     private static let waiting = DispatchQueue(label: "pacer.program", qos: .userInitiated, attributes: .concurrent)
 
@@ -95,6 +155,8 @@ public enum PacerProgramError: Error, Equatable, Sendable {
     case missing
     /// In its own words.
     case failed(String)
+    /// It did not end in the time it was given, and was stopped.
+    case tooLong
 
     /// A sentence for the person.
     public var sentence: String {
@@ -102,6 +164,7 @@ public enum PacerProgramError: Error, Equatable, Sendable {
         case .missing: "Pacer's engine is missing from this copy of the app."
         case .failed(""): "Pacer's engine ended without saying why."
         case .failed(let why): why
+        case .tooLong: "Pacer's engine did not end in time, and was stopped."
         }
     }
 }

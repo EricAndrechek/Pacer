@@ -46,8 +46,10 @@ final class TelemetryController {
         guard let dsn = Self.dsn else { return }
         let store = PacerPreferences.store
         TelemetryConsent.migrate(store: store)
-        guard PacerPreferences.telemetryCrashReportsEnabled(from: store)
-                || PacerPreferences.telemetryUsageDataEnabled(from: store) else { return }
+        // Not where the engine said no to both. Before it has said anything the SDK starts, and
+        // every send waits for its word (`TelemetryConsent`): a crash at the first launch of this
+        // version is caught, and told only once the engine says yes.
+        guard !TelemetryConsent.isAllOff(store: store) else { return }
 
         // Debug builds get the tighter send caps (TelemetryBudget.Limits).
         #if DEBUG
@@ -256,10 +258,10 @@ final class TelemetryController {
 
     // MARK: - Toggles, read live
 
-    /// Each reads `TelemetryConsent.current`: the store's toggles ANDed with
-    /// what Settings last wrote in this process, so a toggle turned off, in
-    /// Settings or from outside, stops sends at once even where a read on a
-    /// send's thread lags the write (#505).
+    /// Each reads `TelemetryConsent.current`: the copy of the engine's switches
+    /// ANDed with what the app last wrote of it in this process, so a switch
+    /// turned off, anywhere, stops sends at once even where a read on a send's
+    /// thread lags the write (#505).
     nonisolated static var crashAllowed: Bool {
         TelemetryConsent.current(store: PacerPreferences.store).crashes
     }

@@ -166,10 +166,11 @@ struct CheckInTests {
 
     @Test func whatSomebodyChoseIsCountedWhereItNamesAModel() {
         let store = Self.defaults()
-        store.set("icon,scoped_pct:Fable,today_cost,account_pct:acme|seven_day", forKey: PacerPreferenceKeys.menuBarChips)
-        store.set("ring_fill", forKey: PacerPreferenceKeys.menuBarIconStyle)
+        var menuBar = MenuBarLabelSettings.Values.unsaid
+        menuBar.chips = "icon,scoped_pct:Fable,today_cost,account_pct:acme|seven_day"
+        menuBar.iconStyle = "ring_fill"
         store.set("/Users/alice/secret", forKey: PacerPreferenceKeys.timeRange)
-        #expect(CheckIn.choices(store) == [
+        #expect(CheckIn.choices(store, menuBar: menuBar) == [
             "settings.menu_bar_chips": .string("icon,today_cost"), "settings.menu_bar_scoped_chips": .int(2),
             "settings.menu_bar_icon_style": .string("ring_fill"), "settings.time_range": .string("other"),
             "setup.state": .string(SetupState.now(in: store).rawValue),
@@ -228,7 +229,7 @@ struct CheckInTests {
         let now = Date(timeIntervalSince1970: 1_790_000_000)
         let answers = try await answers(Self.everything).value
         return CheckIn(day: "2026-10-15", reason: .day, [
-            CheckIn.choices(store), CheckIn.background(.on), CheckIn.install(store, now: now),
+            CheckIn.choices(store, menuBar: .unsaid), CheckIn.background(.on), CheckIn.install(store, now: now),
             CheckIn.life(store, launches: 1, uncleanExits: 0, launchedAt: now, isLoginItem: true,
                          sparkleChecked: nil, now: now),
             CheckIn.mac(logs: TestSandbox.root.appending(path: "no-logs")),

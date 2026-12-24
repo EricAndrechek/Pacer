@@ -6,17 +6,18 @@ extension CheckIn {
     /// What somebody chose for what the app draws, and how far setting up has come. No free text: a
     /// chip for one model has the model's name in it, and one for an account its id, so those are only
     /// counted.
-    public static func choices(_ store: UserDefaults) -> Telemetry.Attributes {
-        let chips = (store.string(forKey: PacerPreferenceKeys.menuBarChips) ?? "").split(separator: ",")
+    /// `menuBar` is the engine's `menubar` as the label draws it.
+    public static func choices(_ store: UserDefaults, menuBar: MenuBarLabelSettings.Values) -> Telemetry.Attributes {
+        let chips = menuBar.chips.split(separator: ",")
         let usual = chips.filter { AnalyticsSettings.builtInChips.contains(String($0)) }
-        func word(_ key: String, of words: Set<String>) -> Telemetry.Value {
-            .string(AnalyticsSettings.sendable(store.string(forKey: key), policy: .fixed(words)) ?? "default")
+        func word(_ raw: String?, of words: Set<String>) -> Telemetry.Value {
+            .string(AnalyticsSettings.sendable(raw, policy: .fixed(words)) ?? "default")
         }
         return [
             "settings.menu_bar_chips": .string(usual.joined(separator: ",")),
             "settings.menu_bar_scoped_chips": .int(chips.count - usual.count),
-            "settings.menu_bar_icon_style": word(PacerPreferenceKeys.menuBarIconStyle, of: AnalyticsSettings.iconStyles),
-            "settings.time_range": word(PacerPreferenceKeys.timeRange, of: AnalyticsSettings.timeRanges),
+            "settings.menu_bar_icon_style": word(menuBar.iconStyle, of: AnalyticsSettings.iconStyles),
+            "settings.time_range": word(store.string(forKey: PacerPreferenceKeys.timeRange), of: AnalyticsSettings.timeRanges),
             "setup.state": .string(SetupState.now(in: store).rawValue),
         ]
     }

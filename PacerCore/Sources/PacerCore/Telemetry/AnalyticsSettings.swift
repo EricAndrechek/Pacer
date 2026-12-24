@@ -58,8 +58,9 @@ public enum AnalyticsSettings {
             s(K.menuBarChips, "menu_bar_chips", .chips),
             s(K.keepCounting, "keep_counting", .bool),
             s(K.timeRange, "time_range", .fixed(timeRanges)),
-            s(K.telemetryCrashReports, "crash_reports", .bool),
-            s(K.telemetryUsageData, "usage_data", .bool),
+            // The copies of the engine's switches, which change whichever door turned them.
+            s(K.telemetryCrashes, "crash_reports", .bool),
+            s(K.telemetryUsage, "usage_data", .bool),
             c("pacer.history.range", "history", "range", .fixed(timeRanges)),
             c("pacer.history.topDaysSort", "history_top_days", "sort", .identifier),
             c("pacer.heatmap.metric", "heatmap", "metric", .fixed(["cost", "tokens", "sessions"])),
@@ -91,11 +92,19 @@ public enum AnalyticsSettings {
         ]
     }()
 
-    /// The watched keys as plain strings, for diffing. Stays on the Mac.
-    public static func snapshot(_ store: UserDefaults) -> [String: String] {
+    /// The watched keys as plain strings, for diffing. Stays on the Mac. The menu bar's four are
+    /// the engine's setting now, as the label draws it (`menuBar`), under the names they had.
+    public static func snapshot(_ store: UserDefaults, menuBar: MenuBarLabelSettings.Values? = nil) -> [String: String] {
         var out: [String: String] = [:]
         for w in watched {
             if let v = store.object(forKey: w.key) { out[w.key] = "\(v)" }
+        }
+        if let menuBar {
+            typealias K = PacerPreferenceKeys
+            out[K.menuBarChips] = menuBar.chips
+            out[K.menuBarIconStyle] = menuBar.iconStyle
+            out[K.menuBarIconDriver] = menuBar.iconDriver
+            out[K.menuBarRingWindows] = menuBar.ringWindows
         }
         return out
     }
