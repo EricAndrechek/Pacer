@@ -98,6 +98,29 @@ fn is_virtual_in(about: &str) -> Option<bool> {
     Some(flags.split_whitespace().any(|flag| flag == "hypervisor"))
 }
 
+/// Has the calling thread make way for what the person works with: on macOS it does what the
+/// system calls utility work, elsewhere it is nicer than the rest of the process. As far as
+/// the system lets it, and nothing else changes; a thread made later is as it would have been.
+pub fn make_way_on_this_thread() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: it takes no pointer, and changes only the calling thread.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+    // Of the process is of the calling thread on Linux.
+    #[cfg(target_os = "linux")]
+    // SAFETY: neither takes a pointer, and of 0 they are of the calling thread only.
+    unsafe {
+        if libc::getpriority(libc::PRIO_PROCESS, 0) < MADE_WAY {
+            libc::setpriority(libc::PRIO_PROCESS, 0, MADE_WAY);
+        }
+    }
+}
+
+/// How nice a thread that makes way is: never less than it was.
+#[cfg(target_os = "linux")]
+const MADE_WAY: libc::c_int = 10;
+
 /// Takes the time, without that for which the computer slept.
 #[derive(Debug, Clone, Copy)]
 pub struct Stopwatch(Instant);

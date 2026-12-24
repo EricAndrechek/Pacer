@@ -42,10 +42,33 @@ const UPDATER: &str = "pacer-update";
 const UPDATES: &str = "self-update";
 
 pub fn check(root: &Path) -> Result<Vec<String>, String> {
-    let without = tree(root, &["--no-default-features"])?;
-    let usual = tree(root, &[])?;
-    let ours = tree(root, &["--features", UPDATES])?;
+    let without = tree(root, "pacer", "all", &["--no-default-features"])?;
+    let usual = tree(root, "pacer", "all", &[])?;
+    let ours = tree(root, "pacer", "all", &["--features", UPDATES])?;
     Ok(problems(&without, &usual, &ours))
+}
+
+/// The window asks only the daemon, at its socket or on 127.0.0.1, with the standard library:
+/// it has no code that could reach anything further, on the systems it is built for. (On the
+/// web winit would bring tokio, through wasm-bindgen-futures.)
+pub fn check_window(root: &Path) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    for (target, _) in crate::licences::WINDOW_BUILDS {
+        let window = tree(
+            &root.join(crate::edges::WINDOW),
+            "pacer-window",
+            target,
+            &[],
+        )?;
+        let code = found(&window);
+        if !code.is_empty() {
+            problems.push(format!(
+                "`pacer-window` has network code for {target}: {}",
+                code.join(", ")
+            ));
+        }
+    }
+    Ok(problems)
 }
 
 fn problems(without: &str, usual: &str, ours: &str) -> Vec<String> {
@@ -94,12 +117,12 @@ fn problems(without: &str, usual: &str, ours: &str) -> Vec<String> {
     problems
 }
 
-/// What `pacer` is made of on every system, one `name version|its features` a line.
+/// What a program is made of on every system, one `name version|its features` a line.
 #[allow(clippy::disallowed_methods)] // a developer tool, not part of Pacer
-fn tree(root: &Path, features: &[&str]) -> Result<String, String> {
+fn tree(root: &Path, program: &str, target: &str, features: &[&str]) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
-        .args(["tree", "--locked", "--package", "pacer", "--target", "all"])
+        .args(["tree", "--locked", "--package", program, "--target", target])
         .args(["--edges", "normal,build", "--prefix", "none"])
         .args(["--format", "{p}|{f}"])
         .args(features)

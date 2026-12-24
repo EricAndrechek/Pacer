@@ -13,6 +13,7 @@ mod metrics;
 pub(crate) mod question;
 mod sessions;
 mod set_up;
+mod spend;
 mod subfolders;
 mod understood;
 mod usage;

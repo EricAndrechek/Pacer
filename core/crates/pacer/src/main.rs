@@ -33,6 +33,7 @@ mod sessions;
 mod settings_file;
 mod setup;
 mod span;
+mod spend_forecast;
 mod update;
 mod usage;
 

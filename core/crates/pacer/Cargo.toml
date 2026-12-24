@@ -43,6 +43,7 @@ toml_edit.workspace = true
 pacer-import-mac = { workspace = true, features = ["testing"] }
 pacer-online = { workspace = true, features = ["testing"] }
 pacer-ports = { workspace = true, features = ["testing"] }
+pacer-store-sqlite = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
