@@ -53,16 +53,18 @@ extension View {
     ///   from then on, after one question more.
     /// - A view built again, as a page is when its tab comes back, draws the last answer this call
     ///   had to the same question at once, and then asks (`LastAnswers`).
+    /// - `polling` is for what no topic tells of, as the tokens: it is asked again that often too,
+    ///   for as long as the view is there, and not while nobody can see.
     ///
     /// AGENTS.md, "How a view gets its numbers", has a whole card.
     public func reads<Question: Equatable & Sendable, Value: Equatable & Sendable>(
         _ answer: Binding<Answer<Value>>, on topics: Set<Topic>, for question: Question,
-        atMostEvery least: Duration = readsUsualPace, feed: CoreFeed = .shared,
+        atMostEvery least: Duration = readsUsualPace, polling: Duration? = nil, feed: CoreFeed = .shared,
         file: StaticString = #fileID, line: UInt = #line,
         _ read: @escaping @Sendable (PacerClient, Question) async throws -> Value
     ) -> some View {
-        modifier(Reads(answer: answer, topics: topics, question: question, least: least, feed: feed,
-                       place: .init(file: "\(file)", line: line), read: read))
+        modifier(Reads(answer: answer, topics: topics, question: question, least: least, polling: polling,
+                       feed: feed, place: .init(file: "\(file)", line: line), read: read))
     }
 }
 
@@ -137,6 +139,7 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
     let topics: Set<Topic>
     let question: Question
     let least: Duration
+    let polling: Duration?
     let feed: CoreFeed
     let place: LastAnswers.Place
     let read: @Sendable (PacerClient, Question) async throws -> Value
@@ -183,7 +186,8 @@ private struct Reads<Question: Equatable & Sendable, Value: Equatable & Sendable
             if asked != question, answer.trouble?.isSilence == false { answer.trouble = nil }
             asked = question
             let reading = Reading(
-                feed: feed, topics: topics, question: question, read: read, pace: .init(least: least))
+                feed: feed, topics: topics, question: question, read: read, pace: .init(least: least),
+                polling: polling)
             await reading.run { result in
                 switch result {
                 case .success(let value):
@@ -212,6 +216,8 @@ struct Reading<Question: Sendable, Value: Sendable> {
     let question: Question
     let read: @Sendable (PacerClient, Question) async throws -> Value
     var pace = Pace()
+    /// Also asked again this often, for what `/v1/changes` does not tell of. Nil: on its topics only.
+    var polling: Duration?
 
     /// How long a question waits before it is asked again.
     struct Pace: Sendable {
@@ -228,6 +234,17 @@ struct Reading<Question: Sendable, Value: Sendable> {
     func run(_ tell: (Result<Value, PacerClientError>) -> Void) async {
         let (wakes, wake) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
         feed.tell(wake, of: topics)
+        // Ends with the reading, so with the view: nothing is polled for a card that is gone. A
+        // tick while an answer is on its way, or while nobody can see, is one more ask after it.
+        let ticking = polling.map { every in
+            Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: every)
+                    wake.yield()
+                }
+            }
+        }
+        defer { ticking?.cancel() }
         for await _ in wakes {
             let began = ContinuousClock.now
             let result = await ask()

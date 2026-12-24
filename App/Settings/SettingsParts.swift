@@ -1,4 +1,5 @@
 import PacerCore
+import PacerFeed
 import PacerUI
 import SwiftUI
 
@@ -67,7 +68,11 @@ struct NeedsYouLine: View {
 
 /// Why something was not saved or not done. Nothing where it was.
 struct TroubleLine: View {
-    let text: String?
+    let text: AttributedString?
+
+    init(text: String?) { self.text = text.map { AttributedString($0) } }
+    /// What the engine said, with its code drawn as code.
+    init(sentence: EngineSentence?) { text = sentence?.styled }
 
     var body: some View {
         if let text {

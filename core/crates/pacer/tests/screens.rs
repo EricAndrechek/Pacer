@@ -16,8 +16,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use pacer_api::About;
-use pacer_daemon::{Door, Hub, Parts, Server, TokenFile};
+use pacer_api::{About, HeldToken, Moment, SCHEMA_VERSION, TokenAdded, TokenRemoved};
+use pacer_daemon::{Door, Hub, Parts, Refusal, Server, TokenDesk, TokenFile};
 use pacer_domain::price::PriceFile;
 use pacer_domain::settings::SettingName;
 use pacer_domain::{
@@ -27,7 +27,7 @@ use pacer_domain::{
 };
 use pacer_engine::Rules;
 use pacer_ports::testing::{ManualClock, SetSpend};
-use pacer_ports::{AtMidnight, Batch, Deriver, SpendOutlook, Spender, Store, WriterRole};
+use pacer_ports::{AtMidnight, Batch, Deriver, Secret, SpendOutlook, Spender, Store, WriterRole};
 use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -230,6 +230,107 @@ fn look(store: &SqliteStore, at: i64, folder: &str, state: FolderState) -> Fact 
     })
 }
 
+/// What the Tokens card of Settings lists: three tokens of the account that is signed in, two of
+/// the other, and one that has not answered yet. Who keeps them is the program's own; what the
+/// daemon answers of them is the daemon's.
+struct Desk {
+    now: UtcMs,
+}
+
+impl TokenDesk for Desk {
+    fn list(&self) -> pacer_api::Tokens {
+        let at = |minutes: i64| Some(Moment(UtcMs(self.now.0 + minutes * 60_000)));
+        let token = |fingerprint: &str, account: Option<&str>, source| HeldToken {
+            fingerprint: fingerprint.to_owned(),
+            account: account.map(str::to_owned),
+            plan: None,
+            source,
+            is_kept: true,
+            is_removable: true,
+            ends_at: None,
+            last_answer: Some("answered"),
+            last_asked_at: None,
+            next_ask_at: None,
+        };
+        let signed_in = Some("aaaaaaaa-1111-4111-8111-0000000000a1");
+        let other = Some("bbbbbbbb-2222-4222-8222-0000000000b2");
+        // In the daemon's order: by account, the one that nobody knows first, and then by when
+        // each is asked with next, those that are not again first.
+        let tokens = vec![
+            // Found a moment ago, and not asked with yet.
+            HeldToken {
+                is_kept: false,
+                is_removable: false,
+                last_answer: None,
+                next_ask_at: at(0),
+                ..token("9e8d7c6b5a40", None, "claude-code")
+            },
+            // Claude Code's before its newer login, which Pacer kept.
+            HeldToken {
+                ends_at: at(90),
+                last_answer: Some("too-often"),
+                last_asked_at: at(-3),
+                next_ask_at: at(0),
+                ..token("5d0e7a2c9b31", signed_in, "keychain")
+            },
+            HeldToken {
+                plan: Some("Max 20x".to_owned()),
+                last_asked_at: at(-2),
+                next_ask_at: at(2),
+                ..token("77aa00bb11cc", signed_in, "desktop")
+            },
+            // Claude Code's own, while it has it.
+            HeldToken {
+                plan: Some("Max 20x".to_owned()),
+                is_removable: false,
+                ends_at: at(300),
+                last_asked_at: at(-1),
+                next_ask_at: at(4),
+                ..token("3f2a9c1b04de", signed_in, "keychain")
+            },
+            // Kept by Pacer 0.9 without saying where from, and asked with while the keychain switch is on.
+            HeldToken {
+                last_asked_at: at(-1),
+                next_ask_at: at(5),
+                ..token("0f9e8d7c6b5a", signed_in, "imported")
+            },
+            // Written by a newer Pacer with a source this one does not know: kept, listed, never asked with.
+            HeldToken {
+                last_answer: None,
+                ..token("d00dfeed0001", None, "unknown")
+            },
+            // Added by somebody, and over.
+            HeldToken {
+                ends_at: at(-60),
+                last_answer: Some("signed-out"),
+                last_asked_at: at(-61),
+                ..token("1a2b3c4d5e6f", other, "added")
+            },
+            HeldToken {
+                plan: Some("Pro".to_owned()),
+                is_removable: false,
+                last_asked_at: at(-4),
+                next_ask_at: at(1),
+                ..token("c0ffee123456", other, "claude-swap")
+            },
+        ];
+        pacer_api::Tokens {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            can_add: true,
+            tokens,
+        }
+    }
+
+    fn add(&self, _: Secret) -> Result<(TokenAdded, u16), Refusal> {
+        Err(Refusal::new(409, "Nothing is added in this test."))
+    }
+
+    fn remove(&self, _: &str) -> Result<(TokenRemoved, u16), Refusal> {
+        Err(Refusal::new(409, "Nothing is taken away in this test."))
+    }
+}
+
 /// Answers from the history, as at its end, for as long as the test runs.
 struct Window {
     socket: PathBuf,
@@ -244,10 +345,10 @@ impl Window {
         let store = stored(&history, &home);
         let rules = Rules::new(&PriceFile::read(&testdata("prices/list.json")).unwrap());
         set_up(&store, &rules, ms(&history.now).0);
-        let writer = store.id().to_string();
+        let (writer, now) = (store.id().to_string(), ms(&history.now));
         let hub = Hub::new(Parts {
             store: Arc::new(store),
-            clock: Arc::new(ManualClock::at(ms(&history.now))),
+            clock: Arc::new(ManualClock::at(now)),
             zone: Box::new(|_| Zone::utc()),
             names: names(),
             about: About::new("0", "w1".to_owned(), &[]),
@@ -269,6 +370,7 @@ impl Window {
             set.set(Spender::Everybody, SpendOutlook::Said(said));
             Box::new(set)
         });
+        hub.tokens_with(Box::new(Desk { now }));
         let socket = home.path("pacer.sock");
         let door = Door::socket(&socket).unwrap();
         Server::new(&hub).answer_at(door).unwrap();
@@ -288,8 +390,8 @@ impl Window {
         let (head, body) = answer.split_once("\r\n\r\n").unwrap();
         assert!(head.starts_with("HTTP/1.1 200 "), "{question}: {answer}");
         let mut answer: Value = serde_json::from_str(&body.replace(&self.writer, "w1")).unwrap();
-        // Of the accounts nothing is said again by the revision.
-        if question.starts_with("/v1/accounts") {
+        // Of the accounts and the tokens nothing is said again by the revision.
+        if question.starts_with("/v1/accounts") || question.starts_with("/v1/tokens") {
             return answer;
         }
         // How a store counts is its own business.

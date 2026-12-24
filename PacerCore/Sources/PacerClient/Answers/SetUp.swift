@@ -50,6 +50,8 @@ public struct SettingName: Hashable, Sendable {
     public static let onlineLimits = Self("online.limits")
     public static let onlinePrices = Self("online.prices")
     public static let onlineKeychain = Self("online.keychain")
+    /// Claude Desktop's logins, with its key in the keychain, which asks each time.
+    public static let onlineDesktop = Self("online.desktop")
     public static let updateAutomatic = Self("update.automatic")
     /// Where other programs can ask (`PacerClient.apiToken` has the rest).
     public static let apiPort = Self("api.port")

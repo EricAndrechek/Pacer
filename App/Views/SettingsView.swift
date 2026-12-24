@@ -20,6 +20,7 @@ struct SettingsView: View {
                 SettingsSection("Accounts and sources") {
                     AccountsCard()
                     SourcesCard()
+                    TokensCard()
                 }
                 SettingsSection("Data") {
                     ProjectAliasesPointerCard()

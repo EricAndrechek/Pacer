@@ -254,9 +254,9 @@ enum LiveRenderMode {
         case .compare:
             Picture(name: "", width: 660, isAlsoLight: true, view: AnyView(await firstForecast().frame(height: 1000)))
         case .settings:
-            // Tall enough for every card down to the last one (Claude Code), which a shorter
-            // picture cut off.
-            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 5400)))
+            // Tall enough for every card down to the last one, which a shorter picture cut off.
+            // Tokens made it taller.
+            Picture(name: "", width: 900, isAlsoLight: true, view: AnyView(SettingsView().frame(height: 6200)))
         case .widgets:
             Picture(name: "", width: WidgetsRender.width, isAlsoLight: true,
                     view: AnyView(WidgetsRender.sheet(account: UsageScope.shared.accountId)))
