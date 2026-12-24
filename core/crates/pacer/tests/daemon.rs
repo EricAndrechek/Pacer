@@ -455,15 +455,23 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
 /// What a daemon that answered them may have in memory on Linux, where the system says it of
 /// another process: a test build, once what it freed is given back.
 ///
-/// Each thread that allocates while another does gets an arena of glibc's to itself, and what
-/// it freed is kept there for it alone. The daemon keeps them to two
-/// (`pacer_platform_native::memory::keep_in_few_places`). On an 8-core arm64 Linux box, three
-/// runs each on 2026-12-24: with two arenas 32.6 to 33.2 MB before the burst, 34.6 MB at its
-/// fullest and 31.2 to 31.8 MB after; with as many as glibc makes by itself (main, and this
-/// with `MALLOC_ARENA_MAX=64`) 59.5 to 60.8 MB before, 71.7 MB at its fullest and 67.7 to
-/// 68.5 MB after. The burst took as long either way: 925 to 951 ms against 905 to 955 ms for
-/// its 10,000 asks. The limit is twice what is left with two, which a daemon that makes its
-/// arenas freely again does not stay under.
+/// Each thread that allocates while another does gets an arena of glibc's to itself. With glibc
+/// 2.43 on arm64 an arena holds 2 MB from its first use, however little of it is used: malloc's
+/// memory comes in huge pages there (`glibc.malloc.hugetlb` decides it). The daemon keeps the
+/// arenas to two (`pacer_platform_native::memory::keep_in_few_places`). On 8-core Linux boxes,
+/// three runs each on 2026-12-24:
+///
+/// - arm64 with two arenas: 32.6 to 34.2 MB before the burst, 34.9 MB at its fullest, 31.2 to
+///   31.9 MB after. With as many as glibc makes by itself (main, and this with
+///   `MALLOC_ARENA_MAX=64`): 59.5 to 60.9 MB before, 71.8 MB at its fullest, 67.7 to 68.5 MB
+///   after; and 30.5 MB after with `GLIBC_TUNABLES=glibc.malloc.hugetlb=0` as well.
+/// - amd64, where the arenas hold no huge pages: 38.4 to 39.6 MB after and 42.2 MB at its
+///   fullest, with two arenas or with all.
+///
+/// The burst's 10,000 asks took as long either way: 925 to 951 ms with two arenas against 905
+/// to 955 ms on arm64, 843 to 846 ms against 823 to 825 ms on amd64. The limit is one and a
+/// half times the fullest with two arenas, and under what arm64 holds when the arenas are
+/// back: there the test fails without the two.
 const RESIDENT_KB: u64 = 64_000;
 
 /// What the daemon holds in memory, as the system says on Linux.
