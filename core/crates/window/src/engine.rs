@@ -184,9 +184,7 @@ impl Engine {
             Door::Port { address, .. } => {
                 // `localhost:7223` is a name, not a `SocketAddr`: resolve it and take the first
                 // address that answers.
-                let addresses = address
-                    .to_socket_addrs()
-                    .map_err(|_| Trouble::NotRunning)?;
+                let addresses = address.to_socket_addrs().map_err(|_| Trouble::NotRunning)?;
                 let mut last = None;
                 let mut found = None;
                 for address in addresses {
@@ -466,7 +464,8 @@ mod tests {
 
     #[test]
     fn the_token_is_read_again_for_each_request() {
-        let folder = std::env::temp_dir().join(format!("pacer-window-token-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("pacer-window-token-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let engine = Engine {
             door: Door::Port {

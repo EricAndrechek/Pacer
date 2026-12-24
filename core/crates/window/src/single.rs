@@ -120,28 +120,36 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_second_start_leaves_the_first_one_s_socket_and_a_silent_one_blocks_nobody() {
-        let folder = std::env::temp_dir().join(format!("pacer-window-single-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("pacer-window-single-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let socket = folder.join("a.sock");
         let (sender, receiver) = std::sync::mpsc::channel();
         let sender = std::sync::Mutex::new(sender);
-        assert!(listen(&socket, move || {
-            let _ = sender.lock().map(|sender| sender.send(()));
-        })
-        .is_some());
+        assert!(
+            listen(&socket, move || {
+                let _ = sender.lock().map(|sender| sender.send(()));
+            })
+            .is_some()
+        );
         // A second one finds the first and does not take its socket.
         assert!(listen(&socket, || {}).is_none());
         // One connection that never speaks.
         let _silent = std::os::unix::net::UnixStream::connect(&socket).expect("silent");
         assert!(tell_other(&socket, true));
-        assert!(receiver.recv_timeout(std::time::Duration::from_secs(5)).is_ok());
+        assert!(
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .is_ok()
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_socket_nobody_listens_at_is_replaced() {
-        let folder = std::env::temp_dir().join(format!("pacer-window-stale-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("pacer-window-stale-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let socket = folder.join("a.sock");
         drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));

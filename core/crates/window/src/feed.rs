@@ -318,7 +318,8 @@ mod tests {
     /// A daemon that answers every question with `{}` and has no `/v1/changes`; it keeps the
     /// paths it was asked.
     fn stub(name: &str) -> (Engine, Arc<Mutex<Vec<String>>>, PathBuf) {
-        let folder = std::env::temp_dir().join(format!("pacer-window-{name}-{}", std::process::id()));
+        let folder =
+            std::env::temp_dir().join(format!("pacer-window-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).expect("folder");
         let socket = folder.join("pacer.sock");
         let listener = UnixListener::bind(&socket).expect("bind");
@@ -380,12 +381,24 @@ mod tests {
             ends_at: Some(at),
             ratio: None,
         });
-        assert_eq!(feed.clock_moved(UtcMs(0), UtcMs(2_000_000)).ok(), Some(true));
+        assert_eq!(
+            feed.clock_moved(UtcMs(0), UtcMs(2_000_000)).ok(),
+            Some(true)
+        );
         let asked = asked.lock().map(|asked| asked.clone()).unwrap_or_default();
-        assert!(asked.iter().any(|path| path.starts_with("/v1/sessions")), "{asked:?}");
-        assert!(asked.iter().any(|path| path.starts_with("/v1/usage/daily")), "{asked:?}");
+        assert!(
+            asked.iter().any(|path| path.starts_with("/v1/sessions")),
+            "{asked:?}"
+        );
+        assert!(
+            asked.iter().any(|path| path.starts_with("/v1/usage/daily")),
+            "{asked:?}"
+        );
         // Nothing has passed after it.
-        assert_eq!(feed.clock_moved(UtcMs(2_000_000), UtcMs(3_000_000)).ok(), Some(false));
+        assert_eq!(
+            feed.clock_moved(UtcMs(2_000_000), UtcMs(3_000_000)).ok(),
+            Some(false)
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

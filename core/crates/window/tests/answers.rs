@@ -179,8 +179,11 @@ fn the_chart_draws_the_readings_and_the_even_pace_between_the_window_s_ends() {
     let limit = &mut known.accounts[1].limits[1];
     limit.line = screen::line(&readings, limit);
     assert_eq!(limit.line.len(), 4);
-    let path = screen::readings_path("bbbbbbbb-2222-4222-8222-0000000000b2", std::slice::from_ref(limit))
-        .expect("a window with a reset");
+    let path = screen::readings_path(
+        "bbbbbbbb-2222-4222-8222-0000000000b2",
+        std::slice::from_ref(limit),
+    )
+    .expect("a window with a reset");
     assert!(path.starts_with("/v1/limits/readings?from=2026-10-13T10:00:00Z&account=bbbbbbbb-"));
     assert!(path.ends_with("&stretch=1500"), "{path}");
     assert!(!path.contains("window="), "{path}");
