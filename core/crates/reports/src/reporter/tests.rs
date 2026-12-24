@@ -132,7 +132,7 @@ impl Place {
                 to: self.to.clone(),
                 version: a_version(),
                 machine: a_machine(),
-                unsaid: Consent::ALL,
+                waits_for_app: false,
                 home: "/home/alice".to_owned(),
             },
             kept: self.kept(),
@@ -196,6 +196,26 @@ fn a_crash_is_sent_once_and_by_nobody_twice() {
     reporter.look().unwrap();
     place.reporter().look().unwrap();
     assert_eq!(place.servers.count(), 0);
+}
+
+/// The program in the Mac app, before the app has carried its own switches: nothing goes, and
+/// what came meanwhile is not told later.
+#[test]
+fn in_the_app_nothing_is_sent_before_the_app_has_carried_its_switches() {
+    let place = Place::new();
+    place.crash();
+    let mut reporter = place.reporter();
+    reporter.teller.waits_for_app = true;
+    place.later(SETTLING_MS + HOUR);
+    reporter.look().unwrap();
+    assert_eq!(place.servers.count(), 0);
+    assert!(place.kept().look().waiting.is_empty());
+    crate::consent::carry(&place.folder).unwrap();
+    place.crash();
+    reporter.look().unwrap();
+    let got = place.servers.got();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].0.contains("sentry"));
 }
 
 #[test]

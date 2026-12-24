@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,9 +11,10 @@ use pacer_domain::{
 use super::lock;
 use crate::{
     Ask, Batch, Checkpoint, Clock, CredentialReader, CredentialRef, DaysFrom, Deriver, Forecasts,
-    Keychain, KeychainItem, Kind, Notice, Notifier, OnChange, OnPressed, Outlook, Pass, Permission,
-    PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk, SpendForecasts, SpendOutlook,
-    SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Vault, Wake, WatchGuard, Watcher,
+    Keychain, KeychainItem, Kind, LiveAsk, LiveNow, Notice, Notifier, OnChange, OnPressed, Outlook,
+    Pass, Permission, PlatformError, Pressed, Revision, Secret, SourceError, SpendAsk,
+    SpendForecasts, SpendOutlook, SpendUnsaid, Spender, Stop, Unsaid, UsageSource, Vault, Wake,
+    WatchGuard, Watcher,
 };
 
 /// A clock that moves only when told to, or when something sleeps on it.
@@ -265,6 +266,7 @@ pub struct MemoryVault {
     refuses: Mutex<Option<PlatformError>>,
     asked: Mutex<Vec<&'static str>>,
     earlier: Mutex<Vec<String>>,
+    earlier_key: Mutex<Option<String>>,
 }
 
 impl MemoryVault {
@@ -283,7 +285,7 @@ impl MemoryVault {
         *lock(&self.refuses) = error;
     }
 
-    /// `open`, `keep` or `earlier`, for each time since this was called last.
+    /// `open`, `keep`, `forget`, `earlier` or `earlier key`, for each time since this was called last.
     pub fn asked(&self) -> Vec<&'static str> {
         std::mem::take(&mut lock(&self.asked))
     }
@@ -291,6 +293,11 @@ impl MemoryVault {
     /// What an earlier Pacer left, as it wrote it.
     pub fn left(&self, texts: &[&str]) {
         *lock(&self.earlier) = texts.iter().map(|it| (*it).to_owned()).collect();
+    }
+
+    /// The key to Claude Desktop's logins that an earlier Pacer left.
+    pub fn left_desktop_key(&self, key: Option<&str>) {
+        *lock(&self.earlier_key) = key.map(str::to_owned);
     }
 }
 
@@ -316,6 +323,15 @@ impl Vault for MemoryVault {
         "memory".to_owned()
     }
 
+    fn forget(&self) -> Result<(), PlatformError> {
+        lock(&self.asked).push("forget");
+        if let Some(error) = lock(&self.refuses).clone() {
+            return Err(error);
+        }
+        *lock(&self.text) = None;
+        Ok(())
+    }
+
     fn earlier(&self) -> Vec<Secret> {
         lock(&self.asked).push("earlier");
         lock(&self.earlier)
@@ -323,6 +339,11 @@ impl Vault for MemoryVault {
             .cloned()
             .map(Secret::new)
             .collect()
+    }
+
+    fn earlier_desktop_key(&self) -> Option<Secret> {
+        lock(&self.asked).push("earlier key");
+        lock(&self.earlier_key).clone().map(Secret::new)
     }
 }
 
@@ -435,6 +456,9 @@ impl Watcher for ManualWatcher {
 #[derive(Default)]
 pub struct SetForecasts {
     said: Mutex<BTreeMap<(String, Option<AccountId>), Outlook>>,
+    live: Mutex<BTreeMap<(String, Option<AccountId>), LiveNow>>,
+    down: Mutex<BTreeSet<(String, Option<AccountId>)>>,
+    asked_live: Mutex<Vec<(Kind, Vec<LiveAsk>)>>,
     asked: Mutex<Vec<Asked>>,
     heard: Mutex<Vec<UtcMs>>,
 }
@@ -457,6 +481,25 @@ impl SetForecasts {
 
     pub fn asked(&self) -> Vec<Asked> {
         lock(&self.asked).clone()
+    }
+
+    /// From now on, that is the live estimate of `account`'s limit of the kind named `kind`.
+    pub fn set_live(&self, kind: &str, account: Option<&str>, live: LiveNow) {
+        let account = account.map(AccountId::new);
+        lock(&self.live).insert((kind.to_owned(), account), live);
+    }
+
+    /// From now on, `account`'s live estimate of the kind named `kind` stands down: none, and
+    /// [`Forecasts::live_down`] says so.
+    pub fn set_live_down(&self, kind: &str, account: Option<&str>) {
+        let key = (kind.to_owned(), account.map(AccountId::new));
+        lock(&self.live).remove(&key);
+        lock(&self.down).insert(key);
+    }
+
+    /// What live estimates were asked for, in order.
+    pub fn asked_live(&self) -> Vec<(Kind, Vec<LiveAsk>)> {
+        lock(&self.asked_live).clone()
     }
 
     /// What [`Forecasts::heard`] was told, in order.
@@ -493,6 +536,25 @@ impl Forecasts for SetForecasts {
 
     fn heard(&self, read: UtcMs) {
         lock(&self.heard).push(read);
+    }
+
+    fn live(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<Option<LiveNow>> {
+        lock(&self.asked_live).push((kind.clone(), asked.to_vec()));
+        let live = lock(&self.live);
+        let of = |ask: &LiveAsk| {
+            let account = kind.accounts.get(ask.holder)?.account.clone();
+            live.get(&(kind.name.clone(), account)).cloned()
+        };
+        asked.iter().map(of).collect()
+    }
+
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], _now: UtcMs) -> Vec<bool> {
+        let down = lock(&self.down);
+        let of = |ask: &LiveAsk| {
+            let account = kind.accounts.get(ask.holder).map(|it| it.account.clone());
+            account.is_some_and(|account| down.contains(&(kind.name.clone(), account)))
+        };
+        asked.iter().map(of).collect()
     }
 
     fn bytes(&self) -> usize {

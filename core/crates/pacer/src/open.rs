@@ -27,7 +27,7 @@ use serde_json::Value;
 
 use crate::progress::Shown;
 use crate::usage::zone;
-use crate::{Failure, prices, reports};
+use crate::{Failure, prices, reports, settings_file};
 
 /// Where the plugin and the statusline step leave readings (`core/docs/inbox.md`).
 pub const INBOX: &str = "inbox";
@@ -133,6 +133,9 @@ pub fn find_places() -> Result<Locations, Failure> {
         Unclear::RelativeDataDir => Failure::misused(
             "PACER_DATA_DIR is not a whole path. Set it to one that starts with /, or unset it.",
         ),
+        Unclear::RelativeConfigDir => Failure::misused(
+            "PACER_CONFIG_DIR is not a whole path. Set it to one that starts with /, or unset it.",
+        ),
     })
 }
 
@@ -146,7 +149,7 @@ pub struct Pacer {
     pub inbox: Arc<Inbox>,
     /// The same as one of the sources above, for what only it can say.
     pub transcripts: Arc<Transcripts>,
-    rules: Rules,
+    rules: Arc<Rules>,
     clock: Arc<dyn Clock>,
     folders: GitFolders,
     host: ThisHost,
@@ -227,7 +230,7 @@ impl Pacer {
             agents: vec![claude],
             inbox,
             transcripts,
-            rules,
+            rules: Arc::new(rules),
             clock,
             folders: GitFolders::default(),
             host: ThisHost::new(VERSION),
@@ -249,7 +252,7 @@ impl Pacer {
     pub fn engine(&self) -> Engine<'_> {
         Engine::new(
             self.store.as_ref(),
-            &self.rules,
+            &*self.rules,
             self.clock.as_ref(),
             &self.folders,
         )
@@ -298,13 +301,18 @@ impl Pacer {
             }
             tries += 1;
         };
-        while ledger.rederive(&self.rules, usize::MAX)? == Rederive::More {}
+        while ledger.rederive(&*self.rules, usize::MAX)? == Rederive::More {}
         Ok(ledger)
     }
 
     /// What the totals follow.
     pub fn rules(&self) -> &Rules {
         &self.rules
+    }
+
+    /// The same, to be read by another thread.
+    pub fn shared_rules(&self) -> Arc<Rules> {
+        Arc::clone(&self.rules)
     }
 
     /// Sets `name`, or takes back with `None` what was said of it. A daemon does it where one
@@ -314,10 +322,7 @@ impl Pacer {
         let value = value.map(|value| name.settle(value)).transpose();
         let value =
             value.map_err(|why| Failure::misused(format!("Nothing was changed: {why}.")))?;
-        // One that is only busy would not hear of what was written beside it.
-        let daemon = pacer_client::any_daemon(&self.data);
-        let is_ours = |it: About| it.version == VERSION && it.store == self.store.id().as_str();
-        if daemon.is_some_and(is_ours) {
+        if self.has_own_daemon() {
             let text = value.as_ref().map(Value::to_string);
             let answer =
                 pacer_client::change(&self.data, name.word(), &name.about(), text.as_deref());
@@ -330,11 +335,25 @@ impl Pacer {
                 )),
             };
         }
+        // What was changed in the file before counts as earlier, and this is the latest.
+        settings_file::keep(self);
         let engine = self.engine();
         let role = WriterRole::Command;
         let done = engine.change(name, value.as_ref(), role, PATIENCE_TO_SET, &NEVER);
-        done.map(drop)
-            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")))
+        let done = done
+            .map(drop)
+            .map_err(|error| Failure::no_answer(format!("Nothing was changed: {error}.")));
+        settings_file::keep(self);
+        done
+    }
+
+    /// Whether a daemon of this version runs for this store, which keeps the settings file
+    /// and through which settings are changed. One that is only busy would not hear of what
+    /// was written beside it.
+    pub fn has_own_daemon(&self) -> bool {
+        let daemon = pacer_client::any_daemon(&self.data);
+        let is_ours = |it: About| it.version == VERSION && it.store == self.store.id().as_str();
+        daemon.is_some_and(is_ours)
     }
 
     /// What the API says of this store, found out here.

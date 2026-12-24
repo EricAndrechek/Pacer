@@ -2,7 +2,7 @@
 //! they may be read, and those that somebody adds or takes away. And what a person sees of
 //! all of them (`pacer tokens`, `/v1/tokens`).
 
-use pacer_ports::{PlatformError, Secret};
+use pacer_ports::{PlatformError, Secret, Vault};
 
 use super::*;
 use crate::logins::desktop;
@@ -15,8 +15,15 @@ use crate::logins::plan::Plan;
 const LOCKED_AGAIN: i64 = 10 * 60 * 1000;
 /// Of Claude Code's logins, and what the server says the other tokens are.
 const LOGIN_PREFIX: &str = "sk-ant-oat01-";
+/// When Desktop has nothing that Pacer can use.
+const NO_LOGIN: &str = "Claude Desktop has no login here that can ask for limits, or one that \
+                        its key does not open.";
 /// What a token for requests only says when it is refused.
 const REQUESTS_ONLY: &str = "user:profile";
+/// A token that says when it ends may be good a little longer, as the clocks differ.
+const LEFT_MARGIN: i64 = 24 * 3_600_000;
+/// One that does not say it can be good for a year, as from `claude setup-token`.
+const LONGEST_LIFE: i64 = (365 + 30) * 24 * 3_600_000;
 
 /// Whoever may read Claude Desktop's key, and since when somebody allowed that.
 pub struct DesktopKey<'a> {
@@ -32,7 +39,9 @@ pub struct TokenRow {
     pub id: String,
     /// Where it is, or where it was found.
     pub source: Source,
-    /// Pacer keeps a copy.
+    /// Pacer keeps a copy. Each that it keeps is listed, also one that is not asked with now:
+    /// while limits are off, while somebody does not allow its place to be read, or one of a
+    /// kind that only a later version knows.
     pub is_kept: bool,
     /// Whether `pacer tokens remove` can take it away: one that Pacer keeps and nobody else
     /// has. Claude Code's own goes when Claude Code has it no more.
@@ -181,14 +190,11 @@ impl Asking {
         let Some(vault) = around.vault else {
             return;
         };
-        if let Some(said) = self.holding.open(vault, now) {
-            self.say(said, round);
-        }
         if is_new {
             self.hold_what_is_found(now);
         }
         if let Some(key) = &around.desktop {
-            self.look_at_desktop(key, now, round);
+            self.look_at_desktop(key, vault, now, round);
         }
         self.holding.prune(&self.kept, now);
         if let Some(said) = self.holding.save(vault) {
@@ -229,26 +235,54 @@ impl Asking {
 
     /// Reads Claude Desktop's key, when one of its installs has other logins than when it was
     /// read last, and none that Pacer kept from there works. At most one dialog for all of
-    /// them, and then not again until they change.
-    fn look_at_desktop(&mut self, key: &DesktopKey, now: UtcMs, round: &mut Round) {
+    /// them, and then not again until they change. The copy that the Mac app kept comes first,
+    /// once while the daemon runs: it asks nobody.
+    fn look_at_desktop(
+        &mut self,
+        key: &DesktopKey,
+        vault: &dyn Vault,
+        now: UtcMs,
+        round: &mut Round,
+    ) {
         self.desktop.look(&self.files.places);
-        let due: Vec<usize> = (0..self.desktop.installs.len())
+        let mut due: Vec<usize> = (0..self.desktop.installs.len())
             .filter(|nth| {
                 let install = &self.desktop.installs[*nth];
                 let read = self.kept.desktop.get(&install.name);
                 let is_other = read.is_none_or(|read| read.fingerprint != install.fingerprint);
-                is_other && !self.holding.has_usable_from(&install.name, &self.kept, now)
+                // Somebody turned it on since: once more, whatever came of the last time.
+                let is_turned_on = key
+                    .since
+                    .is_some_and(|since| read.is_none_or(|read| since > read.at));
+                (is_other || is_turned_on)
+                    && !self.holding.has_usable_from(&install.name, &self.kept, now)
             })
             .collect();
         if due.is_empty() || self.desktop_again.is_some_and(|again| again > now) {
             return;
         }
-        // Somebody said no: not again until somebody turns it on again.
+        // Somebody said no: not again until somebody turns it on again. Nor with a copy of
+        // the key: the no was to Pacer having it.
         if let Some(no) = self.kept.desktop_no {
             if key.since.is_none_or(|since| since <= no) {
                 return;
             }
             self.kept.desktop_no = None;
+        }
+        if !std::mem::replace(&mut self.is_earlier_key_tried, true)
+            && let Some(password) = vault.earlier_desktop_key()
+        {
+            let (opened, has_logins) = self.open_desktop(&due, &password, now);
+            drop(password);
+            // Those it was not the key to: Desktop has another one since.
+            due.retain(|nth| !opened.contains(nth));
+            self.were_read(&opened, now, round);
+            if due.is_empty() {
+                if !has_logins {
+                    self.say(NO_LOGIN.to_owned(), round);
+                }
+                return;
+            }
         }
         let found = key.keychain.find(desktop::SERVICE);
         let read = found.and_then(|item| match item {
@@ -285,10 +319,21 @@ impl Asking {
                 "Claude Desktop's key in the keychain cannot be read ({why})."
             )),
             Ok(None) => Some("Claude Desktop has no key in the keychain.".to_owned()),
-            Ok(Some(password)) => self.open_desktop(&due, &password, now),
+            Ok(Some(password)) => {
+                let (_, has_logins) = self.open_desktop(&due, &password, now);
+                (!has_logins).then(|| NO_LOGIN.to_owned())
+            }
         };
-        for nth in due {
-            let install = &self.desktop.installs[nth];
+        self.were_read(&due, now, round);
+        if let Some(sentence) = sentence {
+            self.say(sentence, round);
+        }
+    }
+
+    /// These installs' logins were read as they are now: not again until they change.
+    fn were_read(&mut self, installs: &[usize], now: UtcMs, round: &mut Round) {
+        for nth in installs {
+            let install = &self.desktop.installs[*nth];
             let read = kept::DesktopRead {
                 fingerprint: install.fingerprint.clone(),
                 at: now,
@@ -296,19 +341,20 @@ impl Asking {
             self.kept.desktop.insert(install.name.clone(), read);
         }
         self.save(now, round);
-        if let Some(sentence) = sentence {
-            self.say(sentence, round);
-        }
     }
 
-    /// What there is to say of it, if anything.
-    fn open_desktop(&mut self, due: &[usize], password: &Secret, now: UtcMs) -> Option<String> {
-        let mut is_any = false;
+    /// Keeps what `password` opens of these installs. Which of them it was the key to, and
+    /// whether any had a login that can ask.
+    fn open_desktop(&mut self, due: &[usize], password: &Secret, now: UtcMs) -> (Vec<usize>, bool) {
+        let (mut opened, mut has_logins) = (vec![], false);
         for nth in due {
             let install = &self.desktop.installs[*nth];
-            let logins = desktop::open(install, password, now);
-            is_any |= !logins.is_empty();
-            for login in logins {
+            let found = desktop::open(install, password, now);
+            if found.is_key {
+                opened.push(*nth);
+            }
+            has_logins |= !found.logins.is_empty();
+            for login in found.logins {
                 let token = self.kept.tokens.get(&login.mark.id);
                 if token.is_some_and(|token| token.is_left || token.is_over) {
                     continue;
@@ -317,11 +363,7 @@ impl Asking {
                     .hold(&login, Source::Desktop, Some(&install.name), now);
             }
         }
-        (!is_any).then(|| {
-            "Claude Desktop has no login here that can ask for limits, or one that its key \
-             does not open."
-                .to_owned()
-        })
+        (opened, has_logins)
     }
 
     /// Keeps one that somebody added, with what the server said of it.
@@ -335,6 +377,7 @@ impl Asking {
             outcome: Outcome::Answered,
             at: added.at,
         });
+        token.left_until = None;
         token.account.clone_from(&added.account);
         self.holding.forget(&id);
         self.holding
@@ -344,7 +387,19 @@ impl Asking {
     }
 
     /// Takes away one that Pacer keeps, by the start of its id.
-    pub fn remove(&mut self, start: &str, now: UtcMs, round: &mut Round) -> Removed {
+    /// Written down at once, also where limits are not asked for: then nothing else writes
+    /// `vault`, and the token would be there until they are again.
+    pub fn remove(
+        &mut self,
+        start: &str,
+        vault: Option<&dyn Vault>,
+        now: UtcMs,
+        round: &mut Round,
+    ) -> Removed {
+        // Before anything is let go: what is not read now would come back with what is.
+        if let Some(said) = vault.and_then(|vault| self.holding.open(vault, now)) {
+            self.say(said, round);
+        }
         let rows = self.tokens(now);
         let mut its = rows
             .iter()
@@ -359,9 +414,65 @@ impl Asking {
             return Removed::Elsewhere(row.source);
         }
         self.holding.forget(&row.id);
-        self.kept.tokens.entry(row.id.clone()).or_default().is_left = true;
+        let token = self.kept.tokens.entry(row.id.clone()).or_default();
+        token.is_left = true;
+        token.left_until = left_until(row.source, row.until, now);
         self.save(now, round);
+        if let Some(said) = vault.and_then(|vault| self.holding.save(vault)) {
+            self.say(said, round);
+        }
         Removed::Removed(row.id.clone())
+    }
+
+    /// Those that Pacer keeps and nobody asks with now, of a place that is not read now or of a
+    /// kind that a later version knows: so that somebody sees them, and can take them away.
+    fn not_asked_with(&self, found: &[Found<'_>]) -> Vec<TokenRow> {
+        let is_listed = |id: &str| {
+            let token = self.kept.tokens.get(id);
+            found.iter().any(|it| it.id == id) || token.is_some_and(|token| token.is_left)
+        };
+        let row = |id: &str, source: Source| {
+            let token = self.kept.tokens.get(id);
+            TokenRow {
+                id: id.to_owned(),
+                source,
+                is_kept: true,
+                is_removable: true,
+                account: token.and_then(|token| token.account.clone()),
+                plan: None,
+                until: None,
+                may_ask: false,
+                last: token.and_then(|token| token.last),
+                next: None,
+            }
+        };
+        let held = self
+            .holding
+            .held
+            .iter()
+            .filter(|held| !is_listed(held.id()));
+        let mut rows: Vec<_> = held
+            .map(|held| TokenRow {
+                plan: held.login.plan.name(),
+                until: held.login.until,
+                may_ask: held.login.may_ask,
+                ..row(held.id(), held.source)
+            })
+            .collect();
+        let unknown = self.holding.unknown.iter().map(|it| it.id());
+        let unknown = unknown.filter(|id| !is_listed(id) && self.holding.get(id).is_none());
+        rows.extend(unknown.map(|id| row(id, Source::Unknown)));
+        rows
+    }
+
+    /// The tokens asked with since `since`, by when, as `limits-asked.json` has it: also those
+    /// that are gone or were taken away.
+    pub fn asked_since(&self, since: UtcMs) -> BTreeMap<String, UtcMs> {
+        let asked = self.kept.tokens.iter().filter_map(|(id, token)| {
+            let at = token.asked.filter(|at| *at > since)?;
+            Some((id.clone(), at))
+        });
+        asked.collect()
     }
 
     /// Every token there is, those of one account together, in the order they are asked with.
@@ -402,33 +513,64 @@ impl Asking {
                 }
             })
             .collect();
+        rows.extend(self.not_asked_with(&found));
         rows.sort_by(|a, b| (&a.account, a.next, &a.id).cmp(&(&b.account, b.next, &b.id)));
         rows
     }
 }
 
+/// Until when a removal stands: as long as the token could be good. Claude Desktop renews its
+/// logins without end, and reads them again whenever they change, so one of its tokens stays
+/// away for good: Pacer cannot tell that it ended from Desktop having another.
+fn left_until(source: Source, until: Option<UtcMs>, now: UtcMs) -> Option<UtcMs> {
+    match (source, until) {
+        (Source::Desktop, _) => None,
+        (_, Some(until)) => Some(UtcMs(until.0.max(now.0).saturating_add(LEFT_MARGIN))),
+        (_, None) => Some(UtcMs(now.0.saturating_add(LONGEST_LIFE))),
+    }
+}
+
 /// Those that can be asked with, by account: they take turns. One whose account is not known
-/// has its own.
+/// yet goes with those from the same place, which are most likely of one account: Claude
+/// Desktop keeps two tokens of each login, and the Mac app kept several of each account. With
+/// the account that one of them answered for, or with each other until one has. Each on its
+/// own, they came due together and were asked a few seconds apart.
 pub(super) fn groups<'a, 'b>(
     found: &'b [Found<'a>],
     kept: &Kept,
     now: UtcMs,
-) -> BTreeMap<(Option<&'b AccountId>, &'a str), Vec<&'b Found<'a>>> {
+) -> BTreeMap<(Option<&'b AccountId>, String), Vec<&'b Found<'a>>> {
     let is_over = |id: &str| {
         let token = kept.tokens.get(id);
         token.is_some_and(|token| token.is_over || token.is_left)
     };
+    let mut answered: BTreeMap<String, &AccountId> = BTreeMap::new();
+    for it in found {
+        if let Some(account) = &it.account {
+            answered.entry(origin(it)).or_insert(account);
+        }
+    }
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for it in found {
         let until = it.login.until.is_none_or(|until| until > now);
         if !it.login.may_ask || !until || is_over(it.id) {
             continue;
         }
-        let alone = if it.account.is_none() { it.id } else { "" };
-        groups
-            .entry((it.account.as_ref(), alone))
-            .or_default()
-            .push(it);
+        let key = match (&it.account, answered.get(&origin(it))) {
+            (Some(account), _) | (None, Some(&account)) => (Some(account), String::new()),
+            (None, None) => (None, origin(it)),
+        };
+        groups.entry(key).or_default().push(it);
     }
     groups
+}
+
+/// Where a token was found first: a file, one of claude-swap's, or what Pacer kept of a place.
+fn origin(it: &Found<'_>) -> String {
+    match it.names.first() {
+        Some(Name::Ordinary) | None => "ordinary".to_owned(),
+        Some(Name::Folder(folder)) => format!("folder {}", folder.display()),
+        Some(Name::Parked(number)) => format!("parked {number}"),
+        Some(Name::Held(source)) => format!("kept {}", source.word()),
+    }
 }

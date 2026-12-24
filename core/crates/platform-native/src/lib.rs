@@ -26,13 +26,15 @@ pub mod signals;
 #[cfg(unix)]
 pub mod systemd;
 #[cfg(unix)]
+pub mod terminal;
+#[cfg(unix)]
 pub mod vault;
 mod watch;
 mod zone;
 
 pub use clock::SystemClock;
 pub use host::ThisHost;
-pub use locations::{Locations, Unclear};
+pub use locations::{Locations, SETTINGS_FILE, Unclear};
 pub use notices::{SystemNotifier, hear_presses_during, open_app};
 pub use programs::{ask, version_of};
 pub use watch::SystemWatcher;

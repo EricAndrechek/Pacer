@@ -13,7 +13,7 @@ use super::answer::{self, Heard};
 use super::desktop::Watch;
 use super::file::NoLogin;
 use super::files::{Files, Found, Name, Place};
-use super::held::Holding;
+use super::held::{Allowed, Holding, Source};
 use super::kept::{self, Kept, Last, Outcome};
 use super::schedule::{self, Decision};
 use super::seen::{Look, Now, Seen, is_later};
@@ -91,8 +91,10 @@ pub struct Asking {
     desktop: Watch,
     /// Not before this, as the keychain was locked.
     desktop_again: Option<UtcMs>,
-    /// Whether somebody allows Claude Desktop's logins to be used (`online.desktop`).
-    is_desktop_on: bool,
+    /// Which logins somebody allows to be used (`online.desktop`, `online.keychain`).
+    allowed: Allowed,
+    /// Whether the Mac app's copy of Desktop's key was looked for while this runs.
+    is_earlier_key_tried: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +129,8 @@ impl Asking {
             holding: Holding::default(),
             desktop: Watch::default(),
             desktop_again: None,
-            is_desktop_on: false,
+            allowed: Allowed::default(),
+            is_earlier_key_tried: false,
         }
     }
 
@@ -136,7 +139,10 @@ impl Asking {
     pub fn round(&mut self, around: &Around) -> Round {
         let mut round = Round::default();
         let now = around.clock.now();
-        self.is_desktop_on = around.desktop.is_some();
+        self.allowed = Allowed {
+            desktop: around.desktop.is_some(),
+            keychain: around.keychain.is_some(),
+        };
         let is_new = self.files.look(around);
         if !std::mem::replace(&mut self.is_begun, true) && !self.kept.own.is_empty() {
             // What the last daemon saw, and perhaps nobody stored any more. Before anything
@@ -149,6 +155,11 @@ impl Asking {
         }
         self.set_right(now, &mut round);
         self.look_at_own(around, now, is_new, &mut round);
+        // Whatever limits say: what Pacer keeps is listed, and can be taken away, while they
+        // are off too. Opening it asks nobody, and nobody is asked with what it holds.
+        if let Some(said) = around.vault.and_then(|vault| self.holding.open(vault, now)) {
+            self.say(said, &mut round);
+        }
         if let Some(web) = around.web {
             self.keep_tokens(around, now, is_new, &mut round);
             self.explain(now, &mut round);
@@ -203,7 +214,7 @@ impl Asking {
     /// Every token there is, each once: those in the files and those that Pacer keeps.
     fn found(&self) -> Vec<Found<'_>> {
         self.holding
-            .with(self.files.found(&self.kept), &self.kept, self.is_desktop_on)
+            .with(self.files.found(&self.kept), &self.kept, self.allowed)
     }
 
     /// The token to ask with now, if it is time for one.
@@ -234,10 +245,10 @@ impl Asking {
         self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
         self.save(now, round);
         // Of the fields, so that the others can change meanwhile.
-        let desktop = self.is_desktop_on;
+        let allowed = self.allowed;
         let found = self
             .holding
-            .with(self.files.found(&self.kept), &self.kept, desktop);
+            .with(self.files.found(&self.kept), &self.kept, allowed);
         let Some(it) = found.iter().find(|it| it.id == id) else {
             return;
         };
@@ -328,12 +339,24 @@ impl Asking {
         let is_over = token.is_over;
         self.save(now, round);
         // A copy that Pacer kept of one that is not accepted any more is let go without a
-        // word: an earlier login of Claude Code's ends so.
+        // word: an earlier login of Claude Code's ends so. Not one that somebody added: they
+        // would look for it in `pacer tokens`.
         if is_over
             && self.holding.forget(id)
             && names.iter().all(|name| matches!(name, Name::Held(_)))
         {
             self.trouble.insert(id.to_owned(), true);
+            if names.contains(&Name::Held(Source::Added)) {
+                let short: String = id.chars().take(12).collect();
+                self.say(
+                    format!(
+                        "The server does not accept the token {short} that somebody added any \
+                         more (signed out, or ended), so Pacer let it go. `pacer tokens add` \
+                         takes a new one."
+                    ),
+                    round,
+                );
+            }
             return;
         }
         // One that fails once and then works is nothing to tell.
@@ -397,7 +420,7 @@ impl Asking {
             LoginState::Usable => return,
             LoginState::Not(NoLogin::Unreadable) if self.files.is_unsure => return,
             // Others are asked with: Claude Desktop's, or one that somebody added.
-            LoginState::Not(NoLogin::Missing) if self.holding.is_asking(self.is_desktop_on) => {
+            LoginState::Not(NoLogin::Missing) if self.holding.is_asking(self.allowed) => {
                 return;
             }
             LoginState::Not(NoLogin::Missing) if keychain.login().is_some() => {

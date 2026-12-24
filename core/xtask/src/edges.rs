@@ -35,7 +35,8 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-domain", &[])
     },
     Crate {
-        outside: Some(&["serde_json", "proptest"]),
+        // zeroize: a token is wiped from memory as it is dropped (`Secret`).
+        outside: Some(&["serde_json", "proptest", "zeroize"]),
         ..krate("pacer-ports", &["pacer-domain"])
     },
     krate("pacer-store-sqlite", PLAIN),

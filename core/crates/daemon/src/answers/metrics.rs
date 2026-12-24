@@ -3,8 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use pacer_api::{Account, Limits, Metrics, UNATTRIBUTED, Window};
-use pacer_domain::AccountId;
+use pacer_api::{Account, Limits, Live, Metrics, UNATTRIBUTED, Window};
+use pacer_domain::{AccountId, UtcMs};
 use pacer_ports::{Dim, StoreResult};
 
 use super::accounts::fallback_name;
@@ -23,6 +23,17 @@ const COVERED: &str = "How long this window has been read without a gap (two pol
     one). Under 5 minutes there is no measured recent_burn yet: the account has just come back.";
 const READ: &str = "Age of the reading behind used_ratio when this was built; usage has kept moving \
     since.";
+const LIVE_USED: &str = "Live utilization (0–1) as Pacer shows it: when live_estimate is 1, \
+    used_ratio plus the spend since that reading at the fitted rates, cut to a thousandth, capped at \
+    1; when 0, used_ratio itself.";
+const LIVE_WHOLE: &str = "live_used_ratio cut to whole points (0–1): what the pacing gate and \
+    threshold alerts judge.";
+const LIVE_ESTIMATE: &str = "1 when live_used_ratio is an estimate, 0 when it is the reading \
+    (nothing counted spent since).";
+const LIVE_BASIS: &str = "What live_used_ratio's rates rest on; value is always 1. `basis` is own \
+    (this login's fit on 24+ fitted hours), young (its fit on fewer) or tier (other logins' rates \
+    on the same plan).";
+const LIVE_AGE: &str = "Age of live_used_ratio: seconds since the spend behind it was read.";
 const COST: &str = "Claude Code spend in USD by period.";
 const TOKENS: &str = "Today's token counts by kind.";
 const OVERAGE: &str = "Current max-plan overage in USD.";
@@ -65,13 +76,14 @@ impl Answers<'_> {
         asked.sort();
         // No metric tells of a reset that came early.
         let early = BTreeMap::new();
+        let asking = self.asking(&limits);
         for (_, id) in &asked {
-            let (its, _) = self.limits_of(&limits, Some(id), &early);
-            add_limits(&mut metrics, &its, Some(pacer_api::public_id(id)));
+            let (its, _) = self.limits_of(&limits, Some(id), &early, asking.as_ref());
+            add_limits(&mut metrics, &its, Some(pacer_api::public_id(id)), self.now);
         }
-        let (own, source) = self.limits_of(&limits, current, &early);
+        let (own, source) = self.limits_of(&limits, current, &early, asking.as_ref());
         if asked.is_empty() {
-            add_limits(&mut metrics, &own, None);
+            add_limits(&mut metrics, &own, None, self.now);
         }
 
         let (cost, tokens) = self.costs(None)?;
@@ -148,12 +160,50 @@ impl Answers<'_> {
     }
 }
 
-fn add_limits(metrics: &mut Metrics, limits: &Limits, account: Option<&str>) {
+fn add_limits(metrics: &mut Metrics, limits: &Limits, account: Option<&str>, now: UtcMs) {
     for window in limits.own.values().chain(&limits.scoped) {
         let mut labels: Vec<_> = account.map(|id| ("account", id)).into_iter().collect();
         labels.push(("window", &window.identity));
         add_window(metrics, window, &labels);
+        if let Some(live) = &window.live {
+            add_live(metrics, live, &labels, now);
+        }
     }
+}
+
+/// The app's five, beside the reading they start from, which they leave as it is.
+fn add_live(metrics: &mut Metrics, live: &Live, labels: &[(&str, &str)], now: UtcMs) {
+    let used = live.live_percentage / 100.0;
+    metrics.add("pacer_rate_limit_live_used_ratio", LIVE_USED, labels, used);
+    let whole = live.live_whole_percentage / 100.0;
+    metrics.add(
+        "pacer_rate_limit_live_whole_ratio",
+        LIVE_WHOLE,
+        labels,
+        whole,
+    );
+    let estimate = f64::from(u8::from(live.live_is_estimate));
+    metrics.add(
+        "pacer_rate_limit_live_estimate",
+        LIVE_ESTIMATE,
+        labels,
+        estimate,
+    );
+    let mut with_basis = labels.to_vec();
+    with_basis.push(("basis", live.live_basis.as_str()));
+    metrics.add(
+        "pacer_rate_limit_live_basis_info",
+        LIVE_BASIS,
+        &with_basis,
+        1.0,
+    );
+    let age = (now.0 - live.live_as_of.0.0).div_euclid(1000).max(0);
+    metrics.add(
+        "pacer_rate_limit_live_age_seconds",
+        LIVE_AGE,
+        labels,
+        seconds(age),
+    );
 }
 
 fn add_window(metrics: &mut Metrics, window: &Window, labels: &[(&str, &str)]) {

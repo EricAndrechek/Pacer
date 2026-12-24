@@ -58,19 +58,32 @@ impl Door {
     /// daemon left.
     #[cfg(unix)]
     pub fn socket(path: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
+        use std::fs::{self, DirBuilder, Permissions};
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 
-        // Under another name until it has its permissions, so that there is no moment at
-        // which somebody else could use it.
-        let new = path.with_extension("new");
-        match std::fs::remove_file(&new) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        // Made in a folder that only its owner may enter, and moved to its place once it has
+        // its permissions: there is no moment at which somebody else could reach it, whatever
+        // the umask let `bind` give it.
+        let folder = path.with_extension("new");
+        let new = folder.join("s");
+        // What a killed daemon left: the socket in that folder, or one by the folder's name,
+        // as earlier versions made it. Not more: the folder could be somebody else's.
+        let _ = fs::remove_file(&new);
+        let _ = fs::remove_dir(&folder);
+        match fs::symlink_metadata(&folder) {
+            Ok(it) if !it.is_dir() => fs::remove_file(&folder)?,
             _ => {}
         }
-        let listener = std::os::unix::net::UnixListener::bind(&new)?;
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o600))?;
-        std::fs::rename(&new, path)?;
-        Ok(Self::new(Listener::Socket(listener), Whom::Owner))
+        DirBuilder::new().mode(0o700).create(&folder)?;
+        let bound = (|| {
+            let listener = std::os::unix::net::UnixListener::bind(&new)?;
+            fs::set_permissions(&new, Permissions::from_mode(0o600))?;
+            fs::rename(&new, path)?;
+            Ok::<_, io::Error>(listener)
+        })();
+        let _ = fs::remove_file(&new);
+        fs::remove_dir(&folder)?;
+        Ok(Self::new(Listener::Socket(bound?), Whom::Owner))
     }
 
     /// Where `at` says, for everybody who gets there. Or why not, without the address.

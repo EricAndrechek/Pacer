@@ -84,7 +84,7 @@ fn a_token_is_asked_with_once_kept_by_the_errand_and_in_no_answer() {
                 for change in changes {
                     match change {
                         Change::Add(added) => asking.add(added, &mut round),
-                        Change::Remove(id) => drop(asking.remove(&id, now, &mut round)),
+                        Change::Remove(id) => drop(asking.remove(&id, None, now, &mut round)),
                     }
                 }
                 facts += round.facts.len();
@@ -141,6 +141,22 @@ fn a_token_is_asked_with_once_kept_by_the_errand_and_in_no_answer() {
     assert!(is_clean(&answers), "{answers}");
     let kept = std::fs::read_to_string(folder.join("asked.json")).unwrap();
     assert!(is_clean(&kept), "{kept}");
+
+    // After a restart, by the file: taken away a moment ago, and not asked with again yet.
+    let shared = Arc::new(Shared::default());
+    let desk = Desk {
+        shared: Arc::clone(&shared),
+        ..desk
+    };
+    let places = Places {
+        home: folder.clone(),
+        ..Places::default()
+    };
+    let asking = Asking::new(places, None, WriterId::new("w1"), folder.join("asked.json"));
+    shared.looked(&asking, true, SystemClock.now(), 0);
+    let again = desk.add(Secret::new(ADDED.to_owned())).err().unwrap();
+    assert_eq!(again.status, 429, "{}", again.text);
+    assert_eq!(*asked.lock().unwrap(), 2);
     let _ = std::fs::remove_dir_all(&folder);
 }
 

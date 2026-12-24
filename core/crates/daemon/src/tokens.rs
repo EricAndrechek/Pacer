@@ -5,7 +5,8 @@
 
 use pacer_api::{Moment, SCHEMA_VERSION, TOKENS, TokenAdded, TokenRemoved, Tokens};
 use pacer_ports::Secret;
-use serde_json::Value;
+use serde::Deserialize;
+use zeroize::Zeroize;
 
 use crate::http::{self, Line, Request};
 use crate::hub::Hub;
@@ -93,10 +94,16 @@ fn sent(line: &mut dyn Line, hub: &Hub, request: &mut Request) -> Result<Secret,
         Refusal::new(reply.status, reply.body.trim_end())
     };
     let length = request.length(LONGEST).map_err(refused)?;
-    let body = http::body(line, hub.clock(), request, length).map_err(refused)?;
-    let body: Option<Value> = serde_json::from_slice(&body).ok();
-    let token = body.as_ref().and_then(|it| it.get("token")?.as_str());
-    let token = token
-        .ok_or_else(|| Refusal::new(400, format!("POST {TOKENS} takes {{\"token\": \"…\"}}")))?;
-    Ok(Secret::new(token.to_owned()))
+    let mut body = http::body(line, hub.clock(), request, length).map_err(refused)?;
+    let sent = serde_json::from_slice::<Sent>(&body).ok();
+    // Of what is ours to wipe: not the copies that reading it made on the way.
+    body.zeroize();
+    let token = sent.map(|sent| Secret::new(sent.token));
+    token.ok_or_else(|| Refusal::new(400, format!("POST {TOKENS} takes {{\"token\": \"…\"}}")))
+}
+
+/// What comes to be added. The token goes into a [`Secret`] as it was read, and nowhere else.
+#[derive(Deserialize)]
+struct Sent {
+    token: String,
 }

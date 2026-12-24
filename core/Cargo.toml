@@ -93,9 +93,16 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 # Finds the parts of an HTTP request, and nothing more: what hyper reads them with,
 # without hyper. No dependency of its own, and ureq brings it already.
 httparse = { version = "1.10.1", default-features = false, features = ["std"] }
+# The settings file (`core/docs/settings.md`, "The file"): reads and writes TOML and keeps
+# what a person wrote around it, their comments, order and layout. The serde half of `toml`
+# would lose all of that.
+toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }
 # A network's weights, read where they lie: the bytes of a buffer as the floats they are,
 # without `unsafe` in the crate that reads them and without a second copy. No dependency of its own.
 bytemuck = { version = "1.25.2", default-features = false }
+# Overwrites a token's bytes before its memory is given back, which the compiler may not
+# leave out as a write that nobody reads. rustls brings it already.
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 # Random orders and repeats of batches, for the store's conformance tests only.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 

@@ -12,24 +12,58 @@ use std::{fs, process, thread};
 use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
     Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
-    follow, keep_port, keep_widgets, only_one, renew, run_errands, say_alerts, take_telemetry,
+    follow, keep_port, keep_settings_file, keep_widgets, only_one, renew, run_errands, say_alerts,
+    take_telemetry,
 };
+use pacer_domain::settings::SettingName;
 use pacer_domain::{LimitId, UtcMs, Zone};
 use pacer_platform_native::{
     SystemClock, SystemNotifier, SystemWatcher, background, files, hear_presses_during, open_app,
     signals,
 };
 use pacer_ports::{Clock, Store, Views};
+use pacer_store_sqlite::SqliteStore;
 
 use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::{self, Foresight};
+use crate::live::Live;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
+use crate::settings_file::{self, Keeping};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::spend_forecast::SpendSight;
 use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
+
+/// What tells Pacer's makers, as the daemon has it: the copy of the switches beside the store
+/// is off before an "off" is stored, and follows a change of them before the API says it is
+/// done; and the Mac app says there when it has carried its own.
+struct Switches {
+    places: pacer_platform_native::Locations,
+    store: Arc<dyn Store>,
+    /// With the thread that keeps the settings file, which turns the copy too.
+    told: reports::Told,
+}
+
+impl pacer_daemon::Reports for Switches {
+    fn turning_off(&self, name: &SettingName) {
+        settings_file::turning_off(&self.places, name);
+    }
+
+    fn changed(&self, name: &SettingName) {
+        let store = self.store.as_ref();
+        settings_file::switch_changed(&self.places, store, &self.told, name);
+    }
+
+    fn is_carried(&self) -> bool {
+        reports::is_carried(&self.places)
+    }
+
+    fn carry(&self) -> io::Result<()> {
+        reports::carry(&self.places)
+    }
+}
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -86,19 +120,51 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
-    let (pages, spent) = (Arc::clone(&pacer.store), Arc::clone(&pacer.store));
+    // The live estimates read again every few seconds while a limit moves, on a connection of
+    // their own, opened now: no answer waits for one, or opens one, while they read.
+    let live_store =
+        SqliteStore::open(&pacer.data).map_or_else(|_| Arc::clone(&pacer.store), Arc::new);
+    let (pages, live_pages, counted, spent) = (
+        Arc::clone(&pacer.store),
+        Arc::clone(&live_store),
+        live_store,
+        Arc::clone(&pacer.store),
+    );
+    let prices = pacer.shared_rules();
     hub.forecast_with(|told| {
+        let told: Arc<dyn Fn() + Send + Sync> = Arc::from(told);
         let page =
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
+        let live_page =
+            move |limit: &LimitId, time, most| Ok(live_pages.limit_page(limit, time, most)?.value);
+        let counted = move |time, most| Ok(counted.counted(time, most)?.value);
+        let live = Live::new(
+            Box::new(live_page),
+            Box::new(counted),
+            prices,
+            Arc::clone(&clock),
+            Arc::clone(&told),
+            Box::new(say),
+        );
+        live.begin();
+        let told = move || told();
         let spending = move |accounts: &[_]| foresight::spend(&*spent, accounts);
-        let foresight = Foresight::new(Box::new(page), clock, told, Box::new(say));
-        Box::new(foresight.spending(Box::new(spending)))
+        let foresight = Foresight::new(Box::new(page), clock, Box::new(told), Box::new(say));
+        Box::new(foresight.with_live(live).spending(Box::new(spending)))
     });
     let used = Arc::clone(&pacer.store);
     hub.forecast_spend_with(|told| {
         let read = move |query: &_| Ok(used.usage(query)?.value);
         Box::new(SpendSight::new(Box::new(read), told, Box::new(say)))
     });
+
+    // Before the API answers: a switch turned off there is followed before that is said.
+    let told = reports::Told::default();
+    hub.reports_with(Box::new(Switches {
+        places: places.clone(),
+        store: Arc::clone(&pacer.store) as Arc<dyn Store>,
+        told: told.clone(),
+    }));
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
     hub.on_disk(Box::new(move |is_read| OnDisk {
@@ -118,6 +184,13 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     say(&format!("Answering at {}.", socket.path.display()));
     if let Err(error) = keep_port(&hub, port_again()) {
         let what = "No port is opened, whatever is set, as a thread cannot be started";
+        say(&cannot(what, &error).message);
+    }
+
+    let settings = Keeping::new(places.clone(), Arc::clone(&pacer.store) as Arc<dyn Store>);
+    let settings = settings.sharing(told);
+    if let Err(error) = keep_settings_file(Box::new(settings), Arc::new(SystemWatcher), &hub) {
+        let what = "The settings file is not kept, as a thread cannot be started";
         say(&cannot(what, &error).message);
     }
 

@@ -91,7 +91,8 @@ fn what_the_mac_app_kept_is_taken_once_and_never_the_token_that_renews() {
     assert_eq!(desk.source, Source::Desktop);
     assert_eq!(desk.login.until, Some(UtcMs(1_808_307_200_500)));
     assert_eq!(desk.login.plan.name().as_deref(), Some("Ultra"));
-    assert_eq!(holding.held[1].source, Source::ClaudeCode);
+    // It does not say where from: Claude Code's item in the keychain, or Desktop's.
+    assert_eq!(holding.held[1].source, Source::Imported);
     // Of an install that nobody knows, so good for each.
     let kept = Kept::default();
     assert!(holding.has_usable_from("any", &kept, NOW));
@@ -106,5 +107,35 @@ fn what_the_mac_app_kept_is_taken_once_and_never_the_token_that_renews() {
     let mut again = Holding::default();
     assert!(again.open(&vault, NOW).is_none());
     assert_eq!(vault.asked(), ["open"]);
+    assert_eq!(again.held.len(), 2);
+}
+
+#[test]
+fn what_a_later_version_wrote_is_written_again_as_it_was() {
+    let vault = MemoryVault::default();
+    let later = format!(
+        r#"{{"tokens":[{{"token":"sk-ant-oat01-MARKER-later","source":"codex","added":5,"scope":["x"]}},
+            {{"token":"{TOKEN}","source":"added","added":1,"note":"of a later version"}}],
+          "removed":["0123456789ab"]}}"#
+    );
+    vault.put(Some(&later));
+    let mut holding = Holding::default();
+    assert!(holding.open(&vault, NOW).is_none());
+    assert_eq!(holding.held.len(), 1);
+    let found = file::parse(login("sk-ant-oat01-MARKER-new", "").as_bytes(), NOW).unwrap();
+    assert!(holding.hold(&found, Source::ClaudeCode, None, NOW));
+    assert!(holding.save(&vault).is_none());
+    let written: Value = serde_json::from_str(&vault.text().unwrap()).unwrap();
+    let before: Value = serde_json::from_str(&later).unwrap();
+    let entries = written["tokens"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{written}");
+    // The later version's own first, as it was, and what it wrote of one that this knows.
+    assert_eq!(entries[0], before["tokens"][0]);
+    let known = entries.iter().find(|it| it["token"] == TOKEN).unwrap();
+    assert_eq!(known["note"], "of a later version");
+    assert_eq!(written["removed"], before["removed"]);
+    // Read again by this version: the same.
+    let mut again = Holding::default();
+    assert!(again.open(&vault, NOW).is_none());
     assert_eq!(again.held.len(), 2);
 }

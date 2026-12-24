@@ -111,6 +111,7 @@ fn the_keychain_is_read_unless_somebody_turns_it_off() {
         data: "/nonexistent/data".into(),
         usual_data: "/nonexistent/data".into(),
         config: "/nonexistent/config".into(),
+        settings: "/nonexistent/config/pacer/settings.toml".into(),
     };
     let is_mac = cfg!(target_os = "macos");
     // Only where the home folder is that of whoever runs this.
