@@ -33,9 +33,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "linux")]
-use common::wait_for;
-use common::{Daemon, Home};
+use common::{Daemon, Home, wait_for};
 use pacer_domain::{
     AccountId, Fact, LimitReading, Request, RequestId, SessionId, UtcMs, WindowKind, WriterId,
 };
@@ -853,6 +851,14 @@ impl Engine {
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
         daemon.wait_until_up_to_date();
+        // The folders of the history are looked at after the transcripts, a few at a time
+        // between the commands, and each that is not on this machine is stored as gone. On a
+        // quick machine that is over at once; on a runner with other tests beside it (a Mac's)
+        // it came into the middle of a window that a test counted, and changed the store, so
+        // that an answer asked again was worked out anew (2026-12-24, Core (macOS)).
+        wait_for("every folder to be looked at", || {
+            daemon.json("/")["foldersLeft"] == 0
+        });
         let mut engine = Self {
             home,
             daemon,
