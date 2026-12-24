@@ -49,6 +49,13 @@ const TRY_AGAIN: i64 = 30 * SECOND;
 /// For folders nobody has looked at, each time. The rest is for the next.
 const LOOKING: Duration = Duration::from_secs(2);
 
+/// Between two looks at folders nobody has looked at, when nothing is heard meanwhile. The
+/// look is only made when the wait ends, so without this it came at the next look at
+/// everything, or when something was heard: on a Linux disk that is every few seconds, and
+/// on a Mac, where the system says less, 38 folders were still unlooked at after 5 minutes
+/// (2026-12-24, Core (macOS)).
+const FOLDERS_APART: Duration = Duration::from_millis(250);
+
 /// What a command is taking in at this moment is in the store when it is done.
 const PATIENCE: Duration = Duration::from_millis(300);
 
@@ -72,9 +79,11 @@ pub fn follow(with: &Follow, hub: &Arc<Hub>) {
     loop {
         following.do_what_is_wanted();
         following.look();
-        bell.wait(duration(
-            following.due().0.saturating_sub(following.now().0),
-        ));
+        let until_due = duration(following.due().0.saturating_sub(following.now().0));
+        bell.wait(match following.folders_left > 0 {
+            true => until_due.min(FOLDERS_APART),
+            false => until_due,
+        });
         if bell.is_stopping() {
             // What was sent is sent once. A file is still there the next time.
             following.take_changes();
