@@ -195,7 +195,10 @@ suite fails on any difference.
 - **Where limits come from** (no vector) The Mac asks its app. The core reads its store
   and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
   daemon that does not answer costs a fifth of a second. While somebody else
-  stores readings, or they cannot be stored, they count from where they wait.
+  stores readings, or they cannot be stored, they count from where they wait. Nor does it
+  have the daemon store first what it heard (`/?fresh`): each time that was a write, after
+  which every answer is made again, and with a `pacer wait` in each session the daemon did
+  little else. What the server says of the limits the daemon stores as soon as it hears it.
 - **Whose a reading is** (no vector) The Mac asks with a login's own token. Here a statusline
   names no account, and the plugin none where the answers are kept from it. Such a reading is of
   the account its session was last heard on, until something speaks against it: its windows reset

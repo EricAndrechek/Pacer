@@ -143,13 +143,25 @@ impl Bell {
 
     /// Something to store as it is. `false` when too much of that waits already.
     pub fn push(&self, facts: Vec<Fact>) -> bool {
-        self.hear(|heard| {
+        // A reading of a limit, and whose login is where, is stored at once, as if somebody
+        // waited for it: the gate reads the store and what waits in the inbox, and does not
+        // hurry the daemon. They come once a minute or so for each login.
+        let is_urgent = facts
+            .iter()
+            .any(|fact| matches!(fact, Fact::Limit(_) | Fact::Account(_)));
+        let has_room = self.hear(|heard| {
             let has_room = heard.pushed.len() + facts.len() <= MOST_PUSHED;
             if has_room {
                 heard.pushed.extend(facts);
+                heard.hurry |= is_urgent;
             }
             has_room
-        })
+        });
+        if has_room && is_urgent {
+            // Who gathers more of what was heard before stops for this.
+            self.0.rung.notify_all();
+        }
+        has_room
     }
 
     /// What somebody sent and nobody understood. Never too much: of what is in no answer
@@ -300,6 +312,32 @@ mod tests {
         bell.done();
         assert!(bell.hurry(LONG));
         assert!(start.elapsed() < LONG);
+    }
+
+    /// What the server says of the limits is stored at once, as nobody hurries for it: the
+    /// gate reads only the store and the inbox. The rest of what agents send waits for more.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // how long threads wait for each other
+    fn a_reading_of_a_limit_ends_the_gathering() {
+        let bell = bell();
+        let start = Instant::now();
+        ring(&bell);
+        thread::scope(|scope| {
+            let gathering = scope.spawn(|| bell.gather(LONG));
+            assert!(bell.push(vec![crate::testing::reading("acme", 0, 40, 1)]));
+            gathering.join().unwrap();
+        });
+        assert!(start.elapsed() < LONG);
+        assert_eq!(bell.take().pushed.len(), 1);
+        bell.done();
+
+        let writer = pacer_domain::WriterId::new("w1");
+        let request = crate::testing::request(&writer, "r1", 0, None);
+        assert!(bell.push(vec![request.into()]));
+        let gathering = Duration::from_millis(100);
+        let start = Instant::now();
+        bell.gather(gathering);
+        assert!(start.elapsed() >= gathering);
     }
 
     #[test]

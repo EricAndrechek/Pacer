@@ -78,6 +78,7 @@ impl World {
             all.push(text(&answers.snapshot(whose.as_ref()).unwrap()));
             all.push(text(&answers.limit_cycles(whose.as_ref()).unwrap()));
             all.push(text(&answers.compared(whose.as_ref()).unwrap()));
+            all.push(text(&answers.sessions(None, whose.as_ref()).unwrap()));
         }
         all
     }
@@ -90,7 +91,11 @@ fn text(answer: &impl serde::Serialize) -> String {
 }
 
 fn request(id: &str, hours: i64, session: &str) -> Fact {
-    let request = testing::request(&WriterId::new("w1"), id, NOW - hours * HOUR, None);
+    request_at(id, NOW - hours * HOUR, session)
+}
+
+fn request_at(id: &str, at: i64, session: &str) -> Fact {
+    let request = testing::request(&WriterId::new("w1"), id, at, None);
     let session = Some(SessionId::new(session));
     Request { session, ..request }.into()
 }
@@ -175,6 +180,69 @@ fn limits_are_looked_at_once_for_several_questions() {
     assert!(!Arc::ptr_eq(&limits(NOW + 1000), &limits(NOW)));
     world.store([reading("acme", 1, 25)]);
     assert_eq!(limits(NOW)[0].window.percent, 25.0);
+}
+
+/// Whose each session is, which every look at the limits reads in full, is read once for each
+/// revision.
+#[test]
+fn links_are_read_once_for_each_revision() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let links = || world.keep.links(&world.store).unwrap();
+    let first = links();
+    for later in [0, 1000, 5000] {
+        world.keep.limits(&world.store, UtcMs(NOW + later)).unwrap();
+    }
+    assert!(Arc::ptr_eq(&first, &links()));
+    world.store([request("r1", 0, "s1")]);
+    assert!(!Arc::ptr_eq(&first, &links()), "of another revision");
+    world.store([link("s2", "globex")]);
+    assert_eq!(links().len(), 2);
+}
+
+/// What was said of the sessions since a moment answers for a later one in the same quarter of
+/// an hour, and for fewer, as they would be read again.
+#[test]
+fn sessions_are_read_once_for_several_questions() {
+    const MINUTE: i64 = 60_000;
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let minutes = [("s1", 55), ("s2", 40), ("s3", 31), ("s4", 5), ("s5", 90)];
+    let requests = minutes.map(|(session, ago)| request_at(session, NOW - ago * MINUTE, session));
+    world.store(requests);
+    let read = |since: i64, most: usize| sessions_now(&world.store, UtcMs(since), most).unwrap();
+    let kept = |since: i64, most: usize| {
+        let kept = world.keep.sessions_now(&world.store, UtcMs(since), most);
+        kept.unwrap()
+    };
+    let hour_ago = NOW - 60 * MINUTE;
+    assert_eq!(kept(hour_ago, 100), read(hour_ago, 100));
+    assert_eq!(kept(hour_ago, 100).len(), 4);
+    // Ten minutes later, and fewer: s1 was used before that.
+    for (since, most) in [(hour_ago + 10 * MINUTE, 100), (hour_ago + 10 * MINUTE, 2)] {
+        assert_eq!(kept(since, most), read(since, most), "{since} {most}");
+    }
+    assert_eq!(world.keep.lock().sessions.len(), 1);
+    // Of another quarter, or earlier, or more, it reads them again.
+    let others = [
+        (hour_ago + 16 * MINUTE, 100),
+        (hour_ago - MINUTE, 100),
+        (hour_ago, 1000),
+    ];
+    for (since, most) in others {
+        assert_eq!(kept(since, most), read(since, most), "{since} {most}");
+    }
+    assert_eq!(world.keep.lock().sessions.len(), 4);
+    // And after a write.
+    world.store([request_at("r6", NOW - MINUTE, "s6")]);
+    assert!(world.keep.lock().sessions.is_empty());
+    assert_eq!(kept(hour_ago, 100), read(hour_ago, 100));
+    assert_eq!(kept(hour_ago, 100).len(), 5);
 }
 
 /// When the week of `acme` was found to be reset early, from what `keep` has.

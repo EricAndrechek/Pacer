@@ -8,7 +8,7 @@ use pacer_api::{
 };
 use pacer_domain::{AccountId, LimitReading, ProviderId, Switcher, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_engine::{Heard, KnownAccounts, SessionNow, sessions_now};
+use pacer_engine::{Heard, KnownAccounts, SessionNow};
 use pacer_ports::StoreResult;
 use serde_json::Value;
 
@@ -74,7 +74,7 @@ impl Answers<'_> {
         // switches takes the running sessions along.
         let mut used_now = BTreeSet::new();
         let since = UtcMs(self.now.0 - HOUR_MS);
-        for session in sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
             let is_active = self.activity(session.last) == Activity::Active;
             if let Some(account) = self.current_of(&session, &known) {
                 if is_active {
@@ -156,7 +156,7 @@ impl Answers<'_> {
     fn clients(&self, known: &KnownAccounts) -> StoreResult<Clients> {
         let since = UtcMs(self.now.0 - IN_USE_MS);
         let mut clients = Clients::new();
-        for session in sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
             if let Some(account) = self.current_of(&session, known) {
                 let last = clients.entry(account).or_default();
                 let last = last.entry(app(&session, known)).or_insert(session.last);
