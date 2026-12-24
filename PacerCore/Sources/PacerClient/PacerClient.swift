@@ -32,7 +32,11 @@ public struct PacerClient: Sendable {
     /// The same once the daemon took in what it was told of, so that the next answer has it. Where
     /// that takes longer than a moment it says that nothing is `upToDate`.
     public func catchUp() async throws -> About {
-        try await answer("/?fresh")
+        let about: About = try await answer("/?fresh")
+        // The daemon answers this before its change stream wakes, so a read that follows, a
+        // shortcut's, could be handed what was kept before what this waited for.
+        memo?.empty()
+        return about
     }
 
     /// How things are now: of `account`, or of all with the limits of the one logged in.

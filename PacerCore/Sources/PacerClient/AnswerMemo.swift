@@ -15,10 +15,14 @@ import Synchronization
 ///   was on its way then is answered, and not kept;
 /// - that stream ends, whatever ended it: the daemon is away or replaced. Without one nothing is
 ///   kept at all, as nothing would tell of a change, so a client that nobody listens with (a
-///   shortcut's, a test's) asks every time, as it always did;
+///   test's) asks every time, as it always did. A shortcut's is `CoreFeed.shared.client`, which the
+///   app listens with while it runs: it is answered from the memo like any view, and `catchUp()`
+///   empties it, as the daemon answers `/?fresh` before its change stream wakes;
 /// - this client changes something (`PUT`, `DELETE`): its own write is in the next answer;
-/// - 30 s passed, or the day ended: the clock changes answers too ("how long ago", "today"), and
-///   no event tells of it. `.reads` asks again when a day ends, and must not be handed yesterday.
+/// - 3 s passed, or the day ended: the clock changes answers too ("how long ago", "today", sessions,
+///   burn rates), and no event tells of it. The daemon itself keeps limits for 1 s. What is saved is
+///   the burst of readers right after one event, which 3 s still covers. `.reads` asks again when a
+///   day ends, and must not be handed yesterday.
 ///
 /// Only answers that `/v1/changes` tells of are kept (`core/docs/api.md`). Not `/`, whose
 /// `upToDate`, `port` and `telemetry` move by themselves and whose `?fresh` waits for the daemon to
@@ -32,7 +36,7 @@ final class AnswerMemo: Sendable {
         var entries = 32
         var bytes = 2 << 20
         var oneAnswer = 256 << 10
-        var keepsFor: Duration = .seconds(30)
+        var keepsFor: Duration = .seconds(3)
     }
 
     /// What it goes by, set by a test.
@@ -41,10 +45,13 @@ final class AnswerMemo: Sendable {
         var uptime: @Sendable () -> ContinuousClock.Instant = { .now }
         /// For the day of this computer's time zone, which the daemon's days are of.
         var wall: @Sendable () -> Date = { Date() }
+        /// Runs as an `empty()` begins: a test takes its time there, to tell an emptying that came
+        /// before somebody was told of the change from one that comes after.
+        var emptying: @Sendable () -> Void = {}
     }
 
     /// An answer as it came, to be kept once it was read whole: one that broke off is no JSON, and
-    /// would be handed to everybody for half a minute. Of when it was asked for, as it is at least as
+    /// would be handed to everybody for as long as it is kept. Of when it was asked for, as it is at least as
     /// new as that: one asked before midnight and answered after is of yesterday, and not kept today.
     struct Landed: Sendable {
         fileprivate let address: String
@@ -87,11 +94,11 @@ final class AnswerMemo: Sendable {
                 state.forget(address)
             }
             state.tick += 1
-            if let flight = state.flights[address], flight.generation == state.generation {
+            if let flight = state.flights[address], flight.generation == state.generation, flight.day == day {
                 flight.members.insert(state.tick)
                 return .wait(flight, member: state.tick)
             }
-            let flight = Flight(generation: state.generation)
+            let flight = Flight(generation: state.generation, day: day)
             flight.members.insert(state.tick)
             state.flights[address] = flight
             // Not the caller's task: whoever waits for it may go, and the others still want it.
@@ -134,6 +141,7 @@ final class AnswerMemo: Sendable {
     /// Something changed, or can have: nothing that was asked before is kept, and nothing on its way
     /// is shared with whoever asks from now on.
     func empty() {
+        clocks.emptying()
         state.withLock { $0.empty() }
     }
 
@@ -171,13 +179,15 @@ final class AnswerMemo: Sendable {
     /// One question on its way. Only ever changed under `state`'s lock.
     private final class Flight: @unchecked Sendable {
         let generation: UInt64
+        /// Asked for before midnight is not the answer to a reader after it.
+        let day: Date
         var task: Task<Void, Never>?
         /// Who waits for it, also those that did not hand in `waiting` yet.
         var members: Set<UInt64> = []
         var waiting: [UInt64: Waiting] = [:]
         var result: Result<Landed, any Error>?
 
-        init(generation: UInt64) { self.generation = generation }
+        init(generation: UInt64, day: Date) { (self.generation, self.day) = (generation, day) }
     }
 
     private struct State {

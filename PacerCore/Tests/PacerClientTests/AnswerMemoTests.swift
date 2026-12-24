@@ -6,11 +6,14 @@ import Testing
 
 /// One answer for each question while nothing changed (`AnswerMemo`), counted at a socket that
 /// answers with the recorded answers of the Rust tests.
+///
+/// Each client's memo goes by a clock that stands still unless a test moves it, so that a loaded Mac
+/// cannot make an answer grow old (3 s) between two reads of one test.
 @Suite struct AnswerMemoTests {
     @Test func sixReadersOfOneQuestionAfterAChangeAskItOnce() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         await daemon.says("limits", to: ear)
@@ -29,10 +32,26 @@ import Testing
         #expect(daemon.asked("/v1/accounts") == 1)
     }
 
+    /// A shortcut's "Catch up" then "Get usage": the daemon answers `/?fresh` before its stream wakes.
+    @Test func catchingUpEmptiesWhatWasKept() async throws {
+        let daemon = try Daemon()
+        defer { daemon.stop() }
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
+        let ear = await Ear(client)
+        defer { ear.stop() }
+        _ = try await client.accounts()
+        _ = try await client.accounts()
+        #expect(daemon.asked("/v1/accounts") == 1)
+        _ = try await client.catchUp()
+        #expect(client.memo?.count == 0)
+        _ = try await client.accounts()
+        #expect(daemon.asked("/v1/accounts") == 2)
+    }
+
     @Test func aChangeHasItAskedAgain() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.accounts()
@@ -56,7 +75,7 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.setting(.alertsOn)
@@ -75,7 +94,7 @@ import Testing
     @Test func nothingIsKeptOnceTheStreamEnds() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.accounts()
@@ -94,7 +113,7 @@ import Testing
     @Test func withoutAStreamEachQuestionIsAsked() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         for _ in 0..<3 { _ = try await client.accounts() }
         #expect(daemon.asked("/v1/accounts") == 3)
     }
@@ -103,7 +122,7 @@ import Testing
     @Test func whatChangesWithoutAnEventIsAskedEachTime() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         for _ in 0..<2 {
@@ -120,7 +139,7 @@ import Testing
     @Test func anAnswerOnItsWayWhileSomethingChangesIsNotKept() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         daemon.hold("/v1/accounts")
@@ -139,7 +158,7 @@ import Testing
     @Test func aReaderThatGoesLeavesTheOthersTheirAnswer() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         daemon.hold("/v1/accounts")
@@ -163,20 +182,21 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         let goes = Task { try await client.accounts() }
         #expect(await until { client.memo?.waiting(at: "/v1/accounts") == 1 && daemon.asked("/v1/accounts") == 1 })
         goes.cancel()
         await #expect(throws: CancellationError.self) { try await goes.value }
-        #expect(await until { daemon.fake.ended.count.withLock { $0 } == 1 })
+        // Ended by the cancellation, well before the client's patience (30 s) would end it.
+        #expect(await until(within: 5) { daemon.fake.ended.count.withLock { $0 } == 1 })
         // Asked anew, and not handed what was cancelled.
         _ = try await client.accounts()
         #expect(daemon.asked("/v1/accounts") == 2)
     }
 
-    @Test func anAnswerGrowsOldInHalfAMinute() async throws {
+    @Test func anAnswerGrowsOldInThreeSeconds() async throws {
         let clock = HandClock()
         let daemon = try Daemon()
         defer { daemon.stop() }
@@ -184,7 +204,7 @@ import Testing
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.accounts()
-        clock.pass(.seconds(29))
+        clock.pass(.seconds(2))
         _ = try await client.accounts()
         #expect(daemon.asked("/v1/accounts") == 1)
         clock.pass(.seconds(2))
@@ -197,17 +217,18 @@ import Testing
     @Test func anAnswerIsNotKeptIntoTheNextDay() async throws {
         let midnight = try #require(Calendar.current.date(
             byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())))
-        let clock = HandClock(wall: midnight.addingTimeInterval(-10))
+        let clock = HandClock(wall: midnight.addingTimeInterval(-2))
         let daemon = try Daemon()
         defer { daemon.stop() }
         let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: clock.clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.accounts()
-        clock.pass(.seconds(5))
+        clock.pass(.seconds(1))
         _ = try await client.accounts()
         #expect(daemon.asked("/v1/accounts") == 1)
-        clock.pass(.seconds(10))
+        // Not yet old (3 s), but of another day.
+        clock.pass(.seconds(2))
         _ = try await client.accounts()
         #expect(daemon.asked("/v1/accounts") == 2)
     }
@@ -232,6 +253,88 @@ import Testing
         #expect(daemon.asked("/v1/accounts") == 2)
     }
 
+    /// Who asks after midnight is not handed the question that was asked before it, nor joins it.
+    @Test func aReaderAfterMidnightDoesNotJoinAQuestionOfBefore() async throws {
+        let midnight = try #require(Calendar.current.date(
+            byAdding: .day, value: 1, to: Calendar.current.startOfDay(for: Date())))
+        let clock = HandClock(wall: midnight.addingTimeInterval(-1))
+        let daemon = try Daemon()
+        defer { daemon.stop() }
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: clock.clocks))
+        let ear = await Ear(client)
+        defer { ear.stop() }
+        daemon.hold("/v1/accounts")
+        let before = Task { try await client.accounts() }
+        #expect(await until { daemon.asked("/v1/accounts") == 1 })
+        clock.pass(.seconds(2))
+        let after = Task { try await client.accounts() }
+        #expect(await until { daemon.asked("/v1/accounts") == 2 })
+        daemon.letGo()
+        _ = try await before.value
+        _ = try await after.value
+    }
+
+    /// What was asked before a change, and lands after it, is not kept: the next read is the new one.
+    @Test func anAnswerThatLandsAfterAChangeIsNotKept() async throws {
+        let epoch = Mutex(0)
+        let accounts = try String(contentsOf: URL(filePath: #filePath)
+            .appending(path: "../../../../core/testdata/api/accounts.json").standardizedFileURL, encoding: .utf8)
+        let daemon = try Daemon { request in
+            guard request.path == "/v1/accounts" else { return false }
+            // The body is of when it is answered: the old one is let go after the change.
+            request.answer(body: accounts.replacingOccurrences(
+                of: "aaaaaaaa-1111-4111-8111-0000000000a1",
+                with: "aaaaaaaa-1111-4111-8111-00000000000\(epoch.withLock { $0 })"))
+            return true
+        }
+        defer { daemon.stop() }
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
+        let ear = await Ear(client)
+        defer { ear.stop() }
+        epoch.withLock { $0 = 1 }
+        daemon.hold("/v1/accounts")
+        let old = Task { try await client.accounts() }
+        #expect(await until { daemon.asked("/v1/accounts") == 1 })
+        await daemon.says("accounts", to: ear)
+        daemon.letGo()
+        let landed = try await old.value
+        #expect(landed.activeAccountId?.hasSuffix("1") == true)
+        epoch.withLock { $0 = 2 }
+        let next = try await client.accounts()
+        #expect(next.activeAccountId?.hasSuffix("2") == true)
+    }
+
+    /// The change stream empties the memo before it tells anybody, so that a reader who is told and
+    /// asks at once is answered anew. Its emptying takes its time here: told first, the reader would
+    /// be handed what was kept.
+    @Test func theMemoIsEmptiedBeforeAnybodyIsTold() async throws {
+        let epoch = Mutex(0)
+        let slow = Mutex(false)
+        let accounts = try String(contentsOf: URL(filePath: #filePath)
+            .appending(path: "../../../../core/testdata/api/accounts.json").standardizedFileURL, encoding: .utf8)
+        let daemon = try Daemon { request in
+            guard request.path == "/v1/accounts" else { return false }
+            request.answer(body: accounts.replacingOccurrences(
+                of: "aaaaaaaa-1111-4111-8111-0000000000a1",
+                with: "aaaaaaaa-1111-4111-8111-00000000000\(epoch.withLock { $0 })"))
+            return true
+        }
+        defer { daemon.stop() }
+        var clocks = HandClock().clocks
+        clocks.emptying = { if slow.withLock({ $0 }) { Thread.sleep(forTimeInterval: 0.4) } }
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: clocks))
+        let ear = await Ear(client)
+        defer { ear.stop() }
+        epoch.withLock { $0 = 1 }
+        _ = try await client.accounts()
+        epoch.withLock { $0 = 2 }
+        slow.withLock { $0 = true }
+        daemon.say("accounts")
+        #expect(await until { ear.events == 1 })
+        let read = try await client.accounts()
+        #expect(read.activeAccountId?.hasSuffix("2") == true)
+    }
+
     /// One that came without a length and broke off would be handed to everybody.
     @Test func onlyAnAnswerReadWholeIsKept() async throws {
         let first = Mutex(true)
@@ -241,7 +344,7 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         await #expect(throws: PacerClientError.brokenOff) { try await client.accounts() }
@@ -258,7 +361,7 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         await #expect(throws: PacerClientError.unknownAccount) { try await client.snapshot(account: "zz") }
@@ -277,7 +380,7 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         _ = try await client.sessions()
@@ -295,7 +398,7 @@ import Testing
     @Test func atMostThirtyTwoAnswersAreKeptAndTheLeastUsedGoes() async throws {
         let daemon = try Daemon()
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         for within in 1...33 { _ = try await client.sessions(within: within) }
@@ -316,7 +419,7 @@ import Testing
             return true
         }
         defer { daemon.stop() }
-        let client = PacerClient(socket: daemon.socket)
+        let client = PacerClient(socket: daemon.socket, memo: AnswerMemo(clocks: HandClock().clocks))
         let ear = await Ear(client)
         defer { ear.stop() }
         for within in 1...9 { _ = try await client.sessions(within: within) }
@@ -450,8 +553,8 @@ private final class HandClock: Sendable {
 }
 
 /// Waits until `true`, and gives up after a time that a loaded Mac still keeps.
-private func until(_ what: () -> Bool) async -> Bool {
-    for _ in 0..<1500 {
+private func until(within seconds: Int = 30, _ what: () -> Bool) async -> Bool {
+    for _ in 0..<(seconds * 50) {
         if what() { return true }
         try? await Task.sleep(for: .milliseconds(20))
     }

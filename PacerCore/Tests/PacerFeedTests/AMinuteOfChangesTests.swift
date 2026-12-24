@@ -31,7 +31,10 @@ import Testing
             let seats = count.bySeat.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
             print("[AMinuteOfChanges] \(name): \(count.total) a minute (\(count.events) events) · \(routes) · asked by \(seats)")
         }
-        // About 50 a minute fewer when it was written, a quarter to a third. Held to a tenth: how
+        // With answers kept 3 s (they were 30 s once: the daemon keeps limits 1 s, and what moves with
+        // the clock needs no event), the replay gives 181 asked against 128 kept at the usual pace and
+        // 166 against 116 at 5 s: about 50 a minute fewer, 29 to 30 %. The saving is the burst of
+        // readers right after one event, which 3 s still covers. Held to a tenth: how
         // many share an answer moves with how busy the Mac is, and `AnswerMemoTests` holds the rule
         // itself. What the pace saves here is a few, and it moves with the moments the events come
         // at, so it is not held to anything.
@@ -113,6 +116,11 @@ import Testing
     }()
 
     @MainActor
+    private final class Heard {
+        var events = 0
+    }
+
+    @MainActor
     private final class Tally {
         var answered: [Int]
         var failed: [String] = []
@@ -151,15 +159,35 @@ import Testing
         try await Task.sleep(for: .seconds(1) / Self.speed)
         let mark = rig.daemon.questions.count
         let answeredBefore = tally.answered
+        // What a reader that asks once each event was heard sees: the new bytes. A memo that never
+        // emptied, or not before it told of the event, hands out the old ones, and the count above
+        // would look the better for it. Its own stream, so as to know when the client heard.
+        let client = rig.feed.client
+        let heard = Heard()
+        let listening = Task { @MainActor in
+            for await change in client.changes(pause: { _ in .seconds(600) }) {
+                if case .changed = change { heard.events += 1 }
+            }
+        }
+        defer { listening.cancel() }
+        var seen: AllLimits = try await client.answer("/v1/limits", [("probe", "1")])
         let start = ContinuousClock.now
-        for event in Self.events {
+        for (number, event) in Self.events.enumerated() {
             try await Task.sleep(until: start + .seconds(event.at / Self.speed), clock: .continuous)
             if event.topic == "limits" { answers.readAgain() }
             rig.changes.say(event.topic)
+            #expect(await until { heard.events > number }, "event \(number) not heard")
+            guard event.topic == "limits" else { continue }
+            let now: AllLimits = try await client.answer("/v1/limits", [("probe", "1")])
+            #expect(now != seen, "a read after limits event \(number) was the old answer")
+            seen = now
         }
         try await Task.sleep(until: start + .seconds(60 / Self.speed), clock: .continuous)
         #expect(tally.failed.isEmpty, "\(tally.failed)")
-        let asked = rig.daemon.questions[mark...].filter { !$0.hasPrefix("/v1/changes") && $0 != "/" }
+        let asked = rig.daemon.questions[mark...].filter {
+            // Not the test's own reads, which check what the readers are handed.
+            !$0.hasPrefix("/v1/changes") && $0 != "/" && !$0.hasPrefix("/v1/limits?probe")
+        }
         let routes = Dictionary(asked.map { (String($0.prefix { $0 != "?" }), 1) }, uniquingKeysWith: +)
         let bySeat = Dictionary(uniqueKeysWithValues: seats.indices.map {
             (seats[$0].name, tally.answered[$0] - answeredBefore[$0])
