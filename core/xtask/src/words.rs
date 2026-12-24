@@ -35,7 +35,9 @@ fn look_in(root: &Path, folder: &Path, problems: &mut Vec<String>) -> io::Result
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
-        if ["target", HOME].contains(&name.as_str()) || RECORDINGS.contains(&name.as_str()) {
+        // The window's workspace builds into a folder of its own.
+        let built = ["target", "crates/window/target"];
+        if built.contains(&name.as_str()) || name == HOME || RECORDINGS.contains(&name.as_str()) {
             continue;
         }
         if has_word(&name) {

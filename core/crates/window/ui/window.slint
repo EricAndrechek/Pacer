@@ -1,0 +1,874 @@
+// SPDX-License-Identifier: MIT
+//
+// Pacer's window: the dashboard's pace card and Today, and Settings, in the Mac app's look and
+// words. Everything drawn comes from src/ui.rs, worked out in src/screen.rs; nothing here knows
+// a number. Charts are Paths with SVG commands in a 1000 × 1000 box that `fit: fill` stretches.
+
+import { Palette, ScrollView, Switch } from "std-widgets.slint";
+
+export struct ChipData {
+    text: string,
+    tip: string,
+    // -1 grey, else a band: 0 green, 1 yellow, 2 orange, 3 red.
+    tint: int,
+}
+
+export struct RunData {
+    commands: string,
+    // The Mac's PaceBand: 0 green, 1 on pace (primary), 2 yellow, 3 red.
+    band: int,
+}
+
+export struct LoneData {
+    x: float,
+    y: float,
+    band: int,
+}
+
+export struct LabelData {
+    at: float,
+    text: string,
+}
+
+export struct LimitData {
+    title: string,
+    caption: string,
+    used: string,
+    even: string,
+    band: int,
+    age: string,
+    tip: string,
+    chips: [ChipData],
+    active: bool,
+    runs: [RunData],
+    lones: [LoneData],
+    grid: string,
+    labels: [LabelData],
+    has-dot: bool,
+    dot-x: float,
+    dot-y: float,
+    dot-band: int,
+    waiting: bool,
+    waiting-title: string,
+    waiting-detail: string,
+}
+
+export struct AccountData {
+    name: string,
+    signed-in: bool,
+    // "24,565 turns · Jun 10 – Sep 18".
+    summary: string,
+    limits: [LimitData],
+}
+
+export struct SwitchData {
+    name: string,
+    title: string,
+    detail: string,
+    on: bool,
+    known: bool,
+}
+
+// The Mac's system colours, light and dark.
+export global Theme {
+    // The system's, unless the window is told otherwise (`PACER_WINDOW_THEME`, the pictures).
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> window: dark ? #323232 : #ececec;
+    out property <color> card: dark ? #1e1e1e : #ffffff;
+    out property <color> border: dark ? #ffffff0f : #0000000f;
+    out property <color> primary: dark ? #ffffffd9 : #000000d9;
+    out property <color> secondary: dark ? #ffffff8c : #00000080;
+    out property <color> tertiary: dark ? #ffffff40 : #00000042;
+    out property <color> grid-level: dark ? #ffffff1a : #00000017;
+    out property <color> grid-time: dark ? #ffffff0e : #0000000d;
+    // The even pace: systemBlue, solid. Never dashed or grey on the dashboard.
+    out property <color> blue: dark ? #0a84ff : #007aff;
+    out property <color> green: dark ? #32d74b : #28cd41;
+    out property <color> yellow: dark ? #ffd60a : #ffcc00;
+    out property <color> orange: dark ? #ff9f0a : #ff9500;
+    out property <color> red: dark ? #ff453a : #ff3b30;
+
+    public pure function pace(index: int) -> color {
+        if index == 0 {
+            return green;
+        }
+        if index == 2 {
+            return yellow;
+        }
+        if index == 3 {
+            return red;
+        }
+        return primary;
+    }
+
+    public pure function band(index: int) -> color {
+        if index == 0 {
+            return green;
+        }
+        if index == 1 {
+            return yellow;
+        }
+        if index == 2 {
+            return orange;
+        }
+        if index == 3 {
+            return red;
+        }
+        return secondary;
+    }
+}
+
+// A tooltip: what is said of a thing when the pointer rests on it.
+component Tip inherits PopupWindow {
+    in property <string> text;
+    close-policy: no-auto-close;
+    Rectangle {
+        background: Theme.card;
+        border-color: Theme.border;
+        border-width: 1px;
+        border-radius: 6px;
+        drop-shadow-blur: 6px;
+        drop-shadow-color: #00000040;
+        HorizontalLayout {
+            padding: 6px;
+            padding-left: 8px;
+            padding-right: 8px;
+            Text {
+                text: root.text;
+                font-size: 11px;
+                color: Theme.primary;
+                wrap: word-wrap;
+                max-width: 320px;
+            }
+        }
+    }
+}
+
+// Shows `tip` after the pointer has rested on it for a moment.
+component Hover inherits TouchArea {
+    in property <string> tip;
+    mouse-cursor: default;
+    tip-window := Tip {
+        text: root.tip;
+        x: 0;
+        y: root.height + 4px;
+    }
+
+    Timer {
+        interval: 600ms;
+        running: root.has-hover && root.tip != "";
+        triggered => {
+            tip-window.show();
+        }
+    }
+
+    changed has-hover => {
+        if !self.has-hover {
+            tip-window.close();
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.border;
+}
+
+component Eyebrow inherits Text {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.6px;
+    color: Theme.secondary;
+}
+
+component Chip inherits Rectangle {
+    in property <ChipData> chip;
+    border-radius: self.height / 2;
+    background: chip.tint < 0 ? Theme.secondary.with-alpha(0.12) : Theme.band(chip.tint).with-alpha(0.12);
+    height: 16px;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        Text {
+            text: chip.text;
+            font-size: 10px;
+            font-weight: 500;
+            vertical-alignment: center;
+            color: chip.tint < 0 ? Theme.secondary : Theme.band(chip.tint);
+        }
+    }
+
+    Hover {
+        tip: chip.tip;
+    }
+}
+
+// One limit's chart: its used line in its bands, the even pace, the dot where it is now.
+component Chart inherits Rectangle {
+    in property <LimitData> limit;
+    property <length> gutter: 36px;
+    property <length> foot: 13px;
+    height: 96px;
+    for level[index] in [{ text: "100%", at: 0 }, { text: "50%", at: 0.5 }, { text: "0%", at: 1 }]: Text {
+        x: plot.x + plot.width + 4px;
+        y: plot.y + plot.height * level.at - self.height / 2;
+        width: root.gutter - 4px;
+        horizontal-alignment: left;
+        text: level.text;
+        font-size: 9px;
+        color: Theme.secondary;
+    }
+    plot := Rectangle {
+        x: 0;
+        y: 4px;
+        width: root.width - root.gutter;
+        height: root.height - root.foot - 8px;
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: "M 0 0 L 1000 0 M 0 500 L 1000 500 M 0 1000 L 1000 1000";
+            stroke: Theme.grid-level;
+            stroke-width: 1px;
+        }
+
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: limit.grid;
+            stroke: Theme.grid-time;
+            stroke-width: 1px;
+        }
+
+        // The even pace, from 0% at the start of the window to 100% at its reset.
+        Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: "M 0 1000 L 1000 0";
+            stroke: Theme.blue;
+            stroke-width: 1.5px;
+        }
+
+        for run in limit.runs: Path {
+            width: 100%;
+            height: 100%;
+            viewbox-width: 1000;
+            viewbox-height: 1000;
+            fit: fill;
+            commands: run.commands;
+            stroke: Theme.pace(run.band);
+            stroke-width: 2px;
+        }
+        for lone in limit.lones: Rectangle {
+            width: 4px;
+            height: 4px;
+            border-radius: 2px;
+            x: parent.width * lone.x - self.width / 2;
+            y: parent.height * lone.y - self.height / 2;
+            background: Theme.pace(lone.band);
+        }
+        if limit.has-dot: Rectangle {
+            width: 7px;
+            height: 7px;
+            border-radius: 3.5px;
+            x: parent.width * limit.dot-x - self.width / 2;
+            y: parent.height * limit.dot-y - self.height / 2;
+            background: Theme.pace(limit.dot-band);
+        }
+    }
+
+    for label in limit.labels: Text {
+        x: plot.x + plot.width * label.at - self.width / 2;
+        y: plot.y + plot.height + 3px;
+        text: label.text;
+        font-size: 9px;
+        color: Theme.secondary;
+    }
+}
+
+component LimitColumn inherits VerticalLayout {
+    in property <LimitData> limit;
+    spacing: 6px;
+    horizontal-stretch: 1;
+    min-width: 220px;
+    HorizontalLayout {
+        spacing: 6px;
+        if limit.active: Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: Theme.blue;
+        }
+        Eyebrow {
+            text: limit.title;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            text: limit.caption;
+            font-size: 10px;
+            color: Theme.secondary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 4px;
+        number := Text {
+            text: limit.used;
+            font-size: 26px;
+            font-weight: 600;
+            color: limit.band < 0 ? Theme.tertiary : Theme.band(limit.band);
+            Hover {
+                tip: limit.tip;
+            }
+        }
+
+        Text {
+            text: limit.even;
+            font-size: 16px;
+            font-weight: 500;
+            color: Theme.secondary;
+            vertical-alignment: bottom;
+            height: number.preferred-height - 4px;
+        }
+    }
+
+    Text {
+        text: limit.age == "" ? " " : limit.age;
+        font-size: 10px;
+        color: Theme.secondary;
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: 6px;
+        height: 16px;
+        for chip in limit.chips: Chip {
+            chip: chip;
+        }
+    }
+
+    if !limit.waiting: Chart {
+        limit: limit;
+    }
+    if limit.waiting: Rectangle {
+        height: 96px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: limit.waiting-title;
+                font-size: 11px;
+                font-weight: 500;
+                color: Theme.secondary;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: limit.waiting-detail;
+                font-size: 11px;
+                color: Theme.tertiary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component PaceCard inherits Card {
+    in property <[AccountData]> accounts;
+    in property <string> empty-title;
+    in property <string> empty-detail;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        Text {
+            text: "Rate-limit pace";
+            font-size: 17px;
+            font-weight: 600;
+            color: Theme.primary;
+        }
+
+        for account in accounts: VerticalLayout {
+            spacing: 10px;
+            padding-bottom: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Text {
+                    text: account.name;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: Theme.secondary;
+                    vertical-alignment: center;
+                }
+
+                if account.signed-in: Chip {
+                    chip: { text: "signed in", tint: 0, tip: "Claude Code is using this account right now." };
+                }
+                Text {
+                    text: account.summary;
+                    font-size: 10px;
+                    color: Theme.secondary;
+                    vertical-alignment: center;
+                }
+            }
+            HorizontalLayout {
+                spacing: 24px;
+                for limit in account.limits: LimitColumn {
+                    limit: limit;
+                }
+            }
+        }
+        if accounts.length == 0: VerticalLayout {
+            spacing: 4px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+            Text {
+                text: empty-title;
+                font-size: 13px;
+                font-weight: 500;
+                color: Theme.primary;
+            }
+
+            Text {
+                text: empty-detail;
+                font-size: 11px;
+                color: Theme.secondary;
+                wrap: word-wrap;
+            }
+        }
+    }
+}
+
+component NowCard inherits Card {
+    in property <string> rate;
+    in property <string> rate-tip;
+    in property <string> line;
+    in property <string> line-tip;
+    in property <bool> live;
+    in property <string> last-sample;
+    in property <string> quiet-title;
+    in property <string> quiet-detail;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        HorizontalLayout {
+            Eyebrow {
+                text: "NOW";
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            if live: Chip {
+                chip: { text: "live", tint: 1, tip: "Claude Code used in the last ten minutes." };
+            }
+            if !live && last-sample != "": Text {
+                text: last-sample;
+                font-size: 11px;
+                color: Theme.secondary;
+            }
+        }
+
+        if quiet-title == "": HorizontalLayout {
+            alignment: start;
+            spacing: 2px;
+            rate-text := Text {
+                text: rate;
+                font-size: 32px;
+                font-weight: 600;
+                color: Theme.primary;
+                Hover {
+                    tip: rate-tip;
+                }
+            }
+
+            Text {
+                text: "/hr";
+                font-size: 18px;
+                font-weight: 500;
+                color: Theme.secondary;
+                vertical-alignment: bottom;
+                height: rate-text.preferred-height - 6px;
+            }
+        }
+        if quiet-title == "": Text {
+            text: line;
+            font-size: 11px;
+            font-weight: 500;
+            color: Theme.secondary;
+            overflow: elide;
+            height: 16px;
+            Hover {
+                tip: line-tip;
+            }
+        }
+        if quiet-title != "": Text {
+            text: quiet-title;
+            font-size: 13px;
+            color: Theme.secondary;
+            wrap: word-wrap;
+        }
+        if quiet-title != "": Text {
+            text: quiet-detail;
+            font-size: 12px;
+            color: Theme.tertiary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+component TodayCard inherits Card {
+    in property <string> cost;
+    in property <string> cost-tip;
+    in property <bool> has-remark;
+    in property <ChipData> remark;
+    in property <string> tokens;
+    in property <string> tokens-tip;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 6px;
+        Eyebrow {
+            text: "TODAY";
+        }
+
+        Text {
+            text: cost;
+            font-size: 32px;
+            font-weight: 600;
+            color: Theme.primary;
+            Hover {
+                tip: cost-tip;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 16px;
+            if has-remark: Chip {
+                chip: remark;
+            }
+            Text {
+                text: tokens;
+                font-size: 11px;
+                font-weight: 500;
+                color: Theme.secondary;
+                vertical-alignment: center;
+                Hover {
+                    tip: tokens-tip;
+                }
+            }
+        }
+    }
+}
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> chosen;
+    callback clicked;
+    border-radius: 6px;
+    background: chosen ? Theme.card : transparent;
+    border-width: chosen ? 1px : 0;
+    border-color: Theme.border;
+    min-width: 96px;
+    height: 26px;
+    Text {
+        text: root.text;
+        font-size: 12px;
+        font-weight: chosen ? 600 : 400;
+        color: chosen ? Theme.primary : Theme.secondary;
+    }
+
+    TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    in property <int> page;
+    in property <[AccountData]> accounts;
+    in property <string> banner;
+    in property <string> missing-title;
+    in property <string> missing-detail;
+    in property <string> empty-title: "Waiting for the first rate-limit reading";
+    in property <string> empty-detail: "Your limits come from your Claude Code sessions, once “Show your limits” is on in Pacer's setup. They appear here with the next answer.";
+    in property <bool> has-now;
+    in property <string> now-rate;
+    in property <string> now-rate-tip;
+    in property <string> now-line;
+    in property <string> now-line-tip;
+    in property <bool> now-live;
+    in property <string> now-last-sample;
+    in property <string> now-quiet-title;
+    in property <string> now-quiet-detail;
+    in property <bool> has-today;
+    in property <string> today-cost;
+    in property <string> today-cost-tip;
+    in property <bool> has-remark;
+    in property <ChipData> today-remark;
+    in property <string> today-tokens;
+    in property <string> today-tokens-tip;
+    in property <[SwitchData]> switches;
+    in property <string> settings-note;
+    in property <string> version;
+    in property <image> app-icon;
+    in property <bool> follow-system: true;
+    in property <bool> dark-wanted;
+    callback show-page(int);
+    callback switch-changed(string, bool);
+
+    // The widgets take their colours from the Palette too, so the scheme is set there.
+    function choose-scheme() {
+        if !follow-system {
+            Palette.color-scheme = dark-wanted ? ColorScheme.dark : ColorScheme.light;
+        }
+    }
+    init => {
+        choose-scheme();
+    }
+    changed follow-system => {
+        choose-scheme();
+    }
+    changed dark-wanted => {
+        choose-scheme();
+    }
+
+    title: "Pacer";
+    icon: app-icon;
+    preferred-width: 1000px;
+    preferred-height: 660px;
+    min-width: 560px;
+    min-height: 360px;
+    background: Theme.window;
+
+    VerticalLayout {
+        HorizontalLayout {
+            padding: 12px;
+            padding-left: 20px;
+            padding-right: 20px;
+            spacing: 4px;
+            Text {
+                text: "Pacer";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.primary;
+                vertical-alignment: center;
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+            }
+
+            Rectangle {
+                background: Theme.dark ? #ffffff10 : #0000000a;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+                    Tab {
+                        text: "Dashboard";
+                        chosen: page == 0;
+                        clicked => {
+                            root.show-page(0);
+                        }
+                    }
+
+                    Tab {
+                        text: "Settings";
+                        chosen: page == 1;
+                        clicked => {
+                            root.show-page(1);
+                        }
+                    }
+                }
+            }
+        }
+
+        if banner != "": Rectangle {
+            background: Theme.orange.with-alpha(0.1);
+            HorizontalLayout {
+                alignment: start;
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 8px;
+                Text {
+                    text: "⚠";
+                    color: Theme.orange;
+                    font-size: 13px;
+                }
+
+                Text {
+                    text: banner;
+                    color: Theme.primary;
+                    font-size: 13px;
+                }
+            }
+        }
+
+        ScrollView {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 20px;
+                padding-top: 4px;
+                spacing: 16px;
+                alignment: start;
+                if page == 0 && missing-title != "": Card {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 6px;
+                        Text {
+                            text: missing-title;
+                            font-size: 17px;
+                            font-weight: 600;
+                            color: Theme.primary;
+                        }
+
+                        Text {
+                            text: missing-detail;
+                            font-size: 12px;
+                            color: Theme.secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                // What happens now first, then how full the limits are, as the Mac's dashboard.
+                if page == 0 && missing-title == "" && (has-today || has-now): HorizontalLayout {
+                    spacing: 16px;
+                    if has-now: NowCard {
+                        horizontal-stretch: 1;
+                        rate: now-rate;
+                        rate-tip: now-rate-tip;
+                        line: now-line;
+                        line-tip: now-line-tip;
+                        live: now-live;
+                        last-sample: now-last-sample;
+                        quiet-title: now-quiet-title;
+                        quiet-detail: now-quiet-detail;
+                    }
+                    if has-today: TodayCard {
+                        horizontal-stretch: 1;
+                        cost: today-cost;
+                        cost-tip: today-cost-tip;
+                        has-remark: has-remark;
+                        remark: today-remark;
+                        tokens: today-tokens;
+                        tokens-tip: today-tokens-tip;
+                    }
+                }
+                if page == 0 && missing-title == "": PaceCard {
+                    accounts: accounts;
+                    empty-title: empty-title;
+                    empty-detail: empty-detail;
+                }
+                if page == 1: Card {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 14px;
+                        Text {
+                            text: "Alerts and limits";
+                            font-size: 17px;
+                            font-weight: 600;
+                            color: Theme.primary;
+                        }
+
+                        for item in switches: HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    font-size: 13px;
+                                    color: Theme.primary;
+                                }
+
+                                Text {
+                                    text: item.detail;
+                                    font-size: 11px;
+                                    color: Theme.secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Switch {
+                                checked: item.on;
+                                enabled: item.known;
+                                toggled => {
+                                    root.switch-changed(item.name, self.checked);
+                                }
+                            }
+                        }
+                        if settings-note != "": Text {
+                            text: settings-note;
+                            font-size: 11px;
+                            color: Theme.orange;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if page == 1: Card {
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 6px;
+                        Text {
+                            text: "About";
+                            font-size: 17px;
+                            font-weight: 600;
+                            color: Theme.primary;
+                        }
+
+                        Text {
+                            text: "Pacer " + version;
+                            font-size: 13px;
+                            color: Theme.primary;
+                        }
+
+                        Text {
+                            text: "This program is free software under the GNU General Public License, version 3: it is built with Slint under that licence. Pacer's own code in it is MIT. You may share and change it under the GPL's terms.";
+                            font-size: 11px;
+                            color: Theme.secondary;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Source: https://github.com/EricAndrechek/Pacer";
+                            font-size: 11px;
+                            color: Theme.secondary;
+                        }
+
+                        Text {
+                            text: "The licences of everything built into it: pacer-window --licenses";
+                            font-size: 11px;
+                            color: Theme.secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

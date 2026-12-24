@@ -216,7 +216,7 @@ impl Dice {
         request
     }
 
-    fn reading(&mut self) -> LimitReading {
+    pub fn reading(&mut self) -> LimitReading {
         let (provider, (writer, other_writers)) = (self.provider(), self.writers());
         let model = self.rarely(4, Self::model);
         let source = self.pick(&["statusline", "plugin", "statusline", "plugin-usage"]);
@@ -429,6 +429,29 @@ impl Dice {
             gaps: gaps.into_iter().collect(),
             only_copy: false,
             portion: None,
+        }
+    }
+
+    /// What a plugin and a transcript bring while sessions work: links, now and then a
+    /// reading that says a session is not heard, and the requests and readings that the
+    /// links say are whose.
+    pub fn links_and_work(&mut self, facts: usize) -> Batch {
+        let facts = (0..facts).map(|_| match self.throw(8) {
+            0 | 1 => self.link().into(),
+            2 => self.request().into(),
+            3 | 4 => self.plain_request().into(),
+            5 => {
+                let mut reading = self.reading();
+                reading.source = SourceId::new("plugin-usage");
+                reading.unheard = true;
+                reading.account = None;
+                reading.into()
+            }
+            _ => self.reading().into(),
+        });
+        Batch {
+            facts: facts.collect(),
+            ..Batch::default()
         }
     }
 

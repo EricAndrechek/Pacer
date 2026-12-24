@@ -7,7 +7,7 @@ on:
   # the Swift tests read is core/testdata, the cases both must agree on.
   push:
     branches: [main]
-    paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '.github/workflows/core.yml']
+    paths-ignore: ['site/**', 'core/**', '!core/testdata/**', '.github/workflows/core.yml', '.github/workflows/window.yml']
   # The account's macOS runners take about one job at a time, so CI runs once per
   # release candidate, not per feature (owner, 2026-12-04): no
   # `synchronize`-on-draft work, because the job below is skipped while the PR
@@ -24,6 +24,7 @@ on:
       - 'core/**'
       - '!core/testdata/**'
       - '.github/workflows/core.yml'
+      - '.github/workflows/window.yml'
       - 'docs/**'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'

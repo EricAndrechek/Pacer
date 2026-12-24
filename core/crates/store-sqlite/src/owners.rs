@@ -1,6 +1,6 @@
 //! Whose a request or a reading was: the links that can tell, read as needed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 
 use pacer_domain::{
@@ -20,9 +20,30 @@ const REMEMBERED: usize = 1_000;
 pub struct Owners {
     /// Whether there are links at all. `None`: not looked yet.
     any: Option<bool>,
-    known: HashMap<Vec<u8>, AccountLinks>,
+    known: HashMap<Vec<u8>, Known>,
     none: AccountLinks,
     key: Vec<u8>,
+}
+
+/// What one lookup read: the links about a session and about the logins of its writers, and
+/// when the session was said to be unheard.
+struct Known {
+    provider: ProviderId,
+    session: Option<SessionId>,
+    login: Option<LoginId>,
+    writers: Vec<WriterId>,
+    links: AccountLinks,
+}
+
+impl Known {
+    /// Whether a new link is about the session or one of the logins these are of.
+    fn is_about(&self, link: &AccountLink) -> bool {
+        link.provider == self.provider
+            && match &link.session {
+                Some(session) => self.session.as_ref() == Some(session),
+                None => link.login == self.login && self.writers.contains(&link.writer),
+            }
+    }
 }
 
 impl Owners {
@@ -73,10 +94,39 @@ impl Owners {
         Ok(links.is_ended_by(reading))
     }
 
-    /// To be called when a link was stored, or a session is unheard.
+    /// To be called when links or readings changed in another way than [`Owners::learned`] and
+    /// [`Owners::unheard`] hear of, such as their dates.
     pub fn forget(&mut self) {
         self.any = None;
         self.known.clear();
+    }
+
+    /// Forgets what these links, just stored, are about, and only that: whose the others'
+    /// work was has not changed. A plugin sends a link with nearly every answer, and every
+    /// session was looked up again after each.
+    pub fn learned(&mut self, links: &[AccountLink]) {
+        if links.is_empty() {
+            return;
+        }
+        self.any = Some(true);
+        let is_about = |known: &Known| links.iter().any(|link| known.is_about(link));
+        self.known.retain(|_, known| !is_about(known));
+    }
+
+    /// Forgets what is known of these sessions, as they are unheard at other moments now. A
+    /// reading that says so and ends no link is not told of: its link had ended already, or
+    /// there is none, and no reading is anybody else's for it.
+    pub fn unheard(&mut self, sessions: &BTreeSet<SessionId>) {
+        if sessions.is_empty() {
+            return;
+        }
+        let is_of = |known: &Known| {
+            known
+                .session
+                .as_ref()
+                .is_some_and(|it| sessions.contains(it))
+        };
+        self.known.retain(|_, known| !is_of(known));
     }
 
     fn links(
@@ -129,10 +179,17 @@ impl Owners {
             if self.known.len() >= REMEMBERED {
                 self.known.clear();
             }
-            let links = AccountLinks::new(links).and_unheard(unheard);
-            self.known.insert(self.key.clone(), links);
+            let known = Known {
+                provider: provider.clone(),
+                session: session.cloned(),
+                login: login.cloned(),
+                writers: writers.iter().map(|writer| (*writer).clone()).collect(),
+                links: AccountLinks::new(links).and_unheard(unheard),
+            };
+            self.known.insert(self.key.clone(), known);
         }
-        Ok(self.known.get(&self.key).unwrap_or(&self.none))
+        let known = self.known.get(&self.key);
+        Ok(known.map_or(&self.none, |known| &known.links))
     }
 }
 

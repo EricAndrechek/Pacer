@@ -11,7 +11,9 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROT=${1:-$HERE/rotate.sh}
 T=$(mktemp -d "${TMPDIR:-/tmp}/rot-tests.XXXXXX")
 trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin"
+mkdir -p "$T/bin" "$T/pace-none"
+# Pacer's pause records (pacer_paused): an empty folder, never ~/.claude/pace.
+export PACE_DIR=$T/pace-none
 
 # The fake. FAKE_ACT=<active slot>
 # FAKE_ACCTS="slot:u5:r5:u7:status[:r7[:lexp]] …"
@@ -72,7 +74,18 @@ t() {
   [ -n "$last" ] && printf '%s\n' "$last" >"$d/state/last_switch"
   [ -n "${NO5SEED:-}" ] && printf '%s %s %s\n' $NO5SEED >"$d/state/no5.since"
   [ -n "${NO5RAW:-}" ] && printf '%b' "$NO5RAW" >"$d/state/no5.since"
-  out=$(PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$act FAKE_ACCTS=$accts FAKE_FOREIGN=${FOREIGN:-} \
+  # PAUSED="<slot>:<window>[:cap[:margin[:minutes old]]]" writes a session's
+  # pause record, as `pacer gate` does, on that slot's account.
+  local pace=$PACE_DIR
+  if [ -n "${PAUSED:-}" ]; then
+    local ps pw pc pm pa
+    IFS=: read -r ps pw pc pm pa <<<"$PAUSED"
+    pace=$d/pace; mkdir -p "$pace"
+    [[ ${pc:-safe} =~ ^[0-9]+$ ]] || pc="\"${pc:-safe}\""
+    printf '{"status":"paused","cap":%s,"margin":%s,"tripAccount":"acc%sacc0000-aaaa","tripWindow":"%s","updatedAt":"%s"}\n' \
+      "$pc" "${pm:-0}" "$ps" "$pw" "$(date -u -r $(( NOW - ${pa:-0} * 60 )) +%Y-%m-%dT%H:%M:%SZ)" >"$pace/state-session-test.json"
+  fi
+  out=$(PACE_DIR=$pace PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$act FAKE_ACCTS=$accts FAKE_FOREIGN=${FOREIGN:-} \
         ROTATE_CONF=$d/conf ROTATE_STATE=$d/state PACER_API=${API:-http://127.0.0.1:1} \
         BURN_OVERRIDE=${BURN:-} BURN7_OVERRIDE=${BURN7:-} "$ROT" dry 2>&1)
   line=$(printf '%s\n' "$out" | grep -E '^[0-9:]{8} (WOULD SWITCH|HOLD|no switch:|WARN)' | tail -1)
@@ -394,6 +407,26 @@ AUTO=1 BURN7=9 t "W5 WEEK_MAX_1=90, 9%/h: slot 1 at 88 blocked" '^[0-9:]{8} HOLD
   3 "1:0:-:88:ok 3:95:100:50:ok $SPENT" 'WEEK_MAX_1=90'
 AUTO=1 BURN7=1 t "W5b WEEK_MAX_1=90, 1%/h: slot 1 at 88 allowed" 'WOULD SWITCH → 1 .*\[limit:' \
   3 "1:0:-:88:ok 3:95:100:50:ok $SPENT" 'WEEK_MAX_1=90'
+# --- Pacer's pause is a switch point (2026-12-24) ------------------------------
+# The night of 12-23: Pacer held every session at the 7d's 98% (its pause
+# holds at the limit it paused at), the weekly limit here rose to 99 once
+# everyone had stopped, and account 2 sat at 0% for hours. The owner's
+# EARLY=0 and a calm weekly burn: the limit is 99 and 98 is under it.
+NIGHT="1:null:-:98:ok 2:null:-:0:ok 3:null:-:99:ok"
+AUTO=1 BURN7=0.2 t "Z0 98 under the limit 99, nobody paused: stays" '^[0-9:]{8} no switch:' \
+  1 "$NIGHT" 'EARLY=0' "" '1: 5h none 7d 98% \(lim 99\)'
+AUTO=1 BURN7=0.2 PAUSED=1:7d t "Z1 Pacer paused 1 on its 7d: switch to 2" 'WOULD SWITCH → 2 .*\[Pacer paused: 1 on its 7d' \
+  1 "$NIGHT" 'EARLY=0'
+AUTO=1 BURN7=0.2 PAUSED=1:5h:95 t "Z2 a session's own cap of 95 moves nobody" '^[0-9:]{8} no switch:' \
+  1 "$NIGHT" 'EARLY=0'
+AUTO=1 BURN7=0.2 PAUSED=1:7d:safe:3 t "Z3 a margin of 3 moves nobody" '^[0-9:]{8} no switch:' \
+  1 "$NIGHT" 'EARLY=0'
+AUTO=1 BURN7=0.2 PAUSED=1:7d:safe:0:20 t "Z4 a pause nobody holds (20 min old)" '^[0-9:]{8} no switch:' \
+  1 "$NIGHT" 'EARLY=0'
+AUTO=1 BURN7=0.2 PAUSED=3:7d t "Z5 a pause on another account" '^[0-9:]{8} no switch:' \
+  1 "$NIGHT" 'EARLY=0'
+AUTO=1 BURN7=0.2 PAUSED=1:7d t "Z6 paused, but nowhere with room: HOLD" '^[0-9:]{8} HOLD 1 ' \
+  1 "1:null:-:98:ok 2:null:-:99:ok 3:null:-:99:ok" 'EARLY=0'
 # A conf value the arithmetic can't read falls back to its default with a
 # WARN, instead of killing the loop.
 AUTO=1 t "C1 unreadable conf values fall back to defaults" 'WOULD SWITCH → 1 .*\[limit:' \
