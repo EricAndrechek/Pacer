@@ -20,6 +20,7 @@ use pacer_platform_native::{
     signals,
 };
 use pacer_ports::{Clock, Store, Views};
+use pacer_store_sqlite::SqliteStore;
 
 use self::log::{TIME_LEN, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
@@ -87,10 +88,14 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say: Box::new(say),
     });
 
+    // The live estimates read again every few seconds while a limit moves, on a connection of
+    // their own, opened now: no answer waits for one, or opens one, while they read.
+    let live_store =
+        SqliteStore::open(&pacer.data).map_or_else(|_| Arc::clone(&pacer.store), Arc::new);
     let (pages, live_pages, counted, spent) = (
         Arc::clone(&pacer.store),
-        Arc::clone(&pacer.store),
-        Arc::clone(&pacer.store),
+        Arc::clone(&live_store),
+        live_store,
         Arc::clone(&pacer.store),
     );
     let prices = pacer.shared_rules();

@@ -373,9 +373,17 @@ impl Keep {
         Ok(self.limits_and_newest(store, now)?.0)
     }
 
-    /// The newest reading of every limit there ever was, as [`Keep::limits`] read them.
+    /// The newest reading of every limit there ever was: as [`Keep::limits`] read them, or,
+    /// where they are not kept any more, read again, and only that.
     pub fn newest(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitReading>>> {
-        Ok(self.limits_and_newest(store, now)?.1)
+        let kept = self.current(store)?;
+        if let Some((at, (_, newest))) = &kept.limits
+            && (0..AS_THEY_WERE_MS).contains(&(now.0 - at.0))
+        {
+            return Ok(Arc::clone(newest));
+        }
+        drop(kept);
+        Ok(Arc::new(store.latest_limits(None, now)?.value))
     }
 
     fn limits_and_newest(&self, store: &dyn Store, now: UtcMs) -> StoreResult<LimitsRead> {
