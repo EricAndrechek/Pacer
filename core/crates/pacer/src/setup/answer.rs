@@ -106,6 +106,9 @@ struct ByHand {
 struct Done {
     is_all: bool,
     failed: Vec<Failed>,
+    /// Why what Pacer tells its makers is off on this computer alone, and not in the settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    telemetry: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -203,6 +206,7 @@ fn answer(here: &Here, plan: &Plan, done: Option<&apply::Done>) -> Answer {
         done: done.map(|done| Done {
             is_all: done.is_all() && !plan.leaves_work(),
             failed: failed(here, done),
+            telemetry: done.telemetry.clone(),
         }),
     }
 }

@@ -458,7 +458,14 @@ fn half_huge_slow_and_many_requests_do_not_hurt_it() {
 /// 35.4) on a 16-core Linux box: a limit of twice that is not a measure of the saving, only of
 /// what an allocator left to itself would hold (the soak of an app's load kept 207 MB without
 /// the give-back, 88 MB with it).
-const RESIDENT_KB: u64 = 70_000;
+///
+/// Each thread that allocates has an arena of glibc's to itself, and one at rest holds about 2 MB
+/// of it (an 8-core arm64 box: an idle daemon of 8 threads besides the first had 8 such regions,
+/// 16 MB of its 18 MB, and 1.9 MB with one arena only). The settings file brings two that stay,
+/// its keeper and its watch. On that box main left 62 to 65 MB after the burst (five runs), this
+/// 68 to 70 MB, and this without the keeper 63 to 66 MB: the limit is 5 MB above main's 70 MB, so
+/// that it has the room that main had.
+const RESIDENT_KB: u64 = 75_000;
 
 /// What the daemon holds in memory, as the system says on Linux.
 fn resident_kb(daemon: &Daemon) -> u64 {
