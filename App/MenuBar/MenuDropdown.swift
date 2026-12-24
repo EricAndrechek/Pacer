@@ -49,7 +49,7 @@ struct MenuDropdown: View {
         let ahead = outlook.isOfAnother ? nil : outlook.value
         let layout = blocks.map { block in
             MenuDropdownDrawing.Block(
-                id: block.id, header: block.name != nil, windows: block.windows.map(\.key),
+                id: block.id, header: BlockRows.hasHeader(block, now: now), windows: block.windows.map(\.key),
                 caption: !MenuBarWindows.caption(block.windows, now: now).isEmpty)
         }
         return Drawn(drawing: MenuDropdownDrawing(isOpen: isOpen, opening: menu.count, layout: layout)) {
@@ -84,6 +84,24 @@ struct MenuDropdown: View {
     }
 }
 
+/// The account blocks alone, as the menu draws them, of made-up accounts: for pictures.
+struct MenuBlocksPicture: View {
+    let blocks: [MenuBlock]
+    let now: Date
+
+    var body: some View {
+        let labels = BarLabel.all(of: blocks)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                BlockRows(block: block, labels: labels, now: now).padding(.top, index == 0 ? 0 : 12)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(width: MenuDropdown.width, alignment: .leading)
+    }
+}
+
 /// One account.
 private struct BlockRows: View {
     let block: MenuBlock
@@ -91,10 +109,15 @@ private struct BlockRows: View {
     let labels: [BarLabel]
     let now: Date
 
+    /// A name to say, or a login that ends within the day: somebody with one account sees that too.
+    static func hasHeader(_ block: MenuBlock, now: Date) -> Bool {
+        block.name != nil || block.loginChip(at: now) != nil
+    }
+
     var body: some View {
         let caption = MenuBarWindows.caption(block.windows, now: now)
         VStack(alignment: .leading, spacing: 5) {
-            if let name = block.name { header(name) }
+            if Self.hasHeader(block, now: now) { header(block.name, login: block.loginChip(at: now)) }
             ForEach(block.windows) { window in
                 LimitRow(window: window, fuel: window.fuelRow(now: now), labels: labels, now: now)
             }
@@ -117,14 +140,15 @@ private struct BlockRows: View {
     }
 
     /// "work • signed in", "work • Desktop", "work · not signed in", or just the name, as 0.9. The
-    /// green dot is for an account in use, also by Claude Desktop alone.
-    private func header(_ name: String) -> some View {
+    /// green dot is for an account in use, also by Claude Desktop alone. After it, that its login
+    /// ends within the day, or that it is signed out, in the colour of the limits' ramp.
+    private func header(_ name: String?, login: PacerLoginChip?) -> some View {
         let inUse = block.inUse
         return HStack(spacing: 5) {
             if !inUse.isEmpty {
                 Circle().fill(.green).frame(width: 6, height: 6)
             }
-            Text(name).font(.system(size: 12, weight: .semibold))
+            if let name { Text(name).font(.system(size: 12, weight: .semibold)) }
             if !inUse.isEmpty {
                 Text(inUse.joined(separator: " · "))
                     .font(.system(size: 12))
@@ -136,11 +160,18 @@ private struct BlockRows: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)
             }
+            if let login {
+                Text(login.text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(login.color)
+                    .lineLimit(1)
+            }
             Spacer(minLength: 0)
         }
         .lineLimit(1)
         .padding(.bottom, 1)
-        .pacerToolTip(Self.help(block.signedIn))
+        // How to sign in again is what can be done about it.
+        .pacerToolTip(login?.help ?? Self.help(block.signedIn))
     }
 
     private static func help(_ signedIn: Bool?) -> String {

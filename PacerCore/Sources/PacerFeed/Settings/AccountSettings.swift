@@ -13,10 +13,13 @@ public struct AccountSettings: Equatable, Sendable {
         public let fiveHourPercent: Double?
         public let sevenDayPercent: Double?
         public let hasFiveHour: Bool
+        /// Claude Code uses it, and it is not signed out.
         public let isSignedIn: Bool
         /// The other programs that used it lately. Only where there are several accounts: with one
         /// there is nothing to tell apart.
         public let clients: AccountClients
+        /// When its login ends, beside its name a few days ahead.
+        public let login: AccountLogin?
     }
 
     public let accounts: [Account]
@@ -25,18 +28,24 @@ public struct AccountSettings: Equatable, Sendable {
 
     public init(_ daemon: PacerClient) async throws {
         // Before the accounts: a name that comes in between is then in what is shown.
-        settings = try await daemon.settings()
-        let known = try await daemon.accounts().accounts.filter { !$0.unattributed }
+        let settings = try await daemon.settings()
+        self.init(accounts: try await daemon.accounts(), settings: settings)
+    }
+
+    public init(accounts answer: Accounts, settings: Settings) {
+        self.settings = settings
+        let known = answer.accounts.filter { !$0.unattributed }
         accounts = known.map { account in
-            Account(
+            let login = AccountLogin(account)
+            return Account(
                 id: account.id, name: account.label, plan: account.plan,
                 // Where the name is another one.
                 detail: account.organizationName.flatMap { $0 == account.label ? nil : $0 },
                 fiveHourPercent: account.limits?.fiveHourPercent, sevenDayPercent: account.limits?.sevenDayPercent,
                 // One with a week and no session has no such limit, as Ultra.
                 hasFiveHour: account.limits?.fiveHourPercent != nil || account.limits?.sevenDayPercent == nil,
-                isSignedIn: account.isActive,
-                clients: known.count > 1 ? AccountClients(account) : .none)
+                isSignedIn: account.isActive && login?.isSignedOut != true,
+                clients: known.count > 1 ? AccountClients(account) : .none, login: login)
         }
     }
 }

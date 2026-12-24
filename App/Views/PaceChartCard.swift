@@ -90,7 +90,7 @@ struct PaceChartCard: View {
 }
 
 /// Whose the columns under it are, once for all of them.
-private struct PaceAccountHeader: View {
+struct PaceAccountHeader: View {
     let account: PaceCard.Account
     /// "12,431 turns · 3 Jun – 9 Sep".
     let used: String?
@@ -111,7 +111,9 @@ private struct PaceAccountHeader: View {
                     .foregroundStyle(.secondary)
             }
             PacerMinuteTimeline { now in
-                if account.isPaused(at: now) {
+                PacerLoginItem(account.login?.chip(at: now, within: AccountLogin.cardAhead))
+                // Signed out, using it renews nothing.
+                if account.isPaused(at: now), account.login?.isSignedOut != true {
                     Text("auth paused")
                         .font(.system(size: 10))
                         .foregroundStyle(.orange)

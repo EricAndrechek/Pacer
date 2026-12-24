@@ -94,13 +94,40 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
     public let id: String
     /// Nil for somebody with one account, who has nothing to ask.
     public let name: String?
-    /// Nil where it goes without saying.
+    /// Nil where it goes without saying, and where it is signed out: that is said instead.
     public let signedIn: Bool?
     /// The other programs that used it lately, "Desktop": only where each account has a block.
     public let clients: [String]
     public let windows: [MenuBarWindowItem]
+    /// When its login ends: said a day ahead, also where there is no name.
+    public let login: AccountLogin?
     /// By the limit's key: where the daemon has it at the reset of this cycle.
     var forecasts: [String: PaceCard.AtReset] = [:]
+
+    init(
+        id: String, name: String?, signedIn: Bool?, clients: [String], windows: [MenuBarWindowItem],
+        login: AccountLogin? = nil, forecasts: [String: PaceCard.AtReset] = [:]
+    ) {
+        self.id = id
+        self.name = name
+        // Signed out, it is in use by nobody, whatever Claude Code last signed in with.
+        self.signedIn = login?.isSignedOut == true ? nil : signedIn
+        self.clients = clients
+        self.windows = windows
+        self.login = login
+        self.forecasts = forecasts
+    }
+
+    /// One account's block, as where each has its own: for pictures.
+    public init(_ account: Accounts.Account, windows: [MenuBarWindowItem]) {
+        self.init(id: account.id, name: account.label, signedIn: account.isActive ? true : nil, clients: [],
+                  windows: windows, login: AccountLogin(account))
+    }
+
+    /// What is said of its login beside the name at `now`, nil where nothing is yet.
+    public func loginChip(at now: Date) -> PacerLoginChip? {
+        login?.chip(at: now, within: AccountLogin.menuAhead)
+    }
 
     /// What the caption says of the limits ahead.
     public struct Ahead: Equatable, Sendable {
@@ -165,7 +192,8 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
                 let windows = limits.first { $0.account == account.id }?.limits.items ?? MenuBarWindows.unread
                 return MenuBlock(
                     id: account.id, name: account.label, signedIn: account.isActive ? true : nil,
-                    clients: clients[account.id] ?? [], windows: windows, forecasts: ahead(of: account.id, windows))
+                    clients: clients[account.id] ?? [], windows: windows, login: AccountLogin(account),
+                    forecasts: ahead(of: account.id, windows))
             }
         }
         let shown = known.first { $0.id == (question.scope ?? answer.activeAccountId) }
@@ -173,7 +201,7 @@ public struct MenuBlock: Equatable, Sendable, Identifiable {
         let windows = try await daemon.snapshot(account: question.scope).limits.items
         return [MenuBlock(
             id: shown?.id ?? "", name: name, signedIn: name == nil ? nil : shown?.isActive, clients: [],
-            windows: windows, forecasts: ahead(of: shown?.id, windows))]
+            windows: windows, login: shown.flatMap(AccountLogin.init), forecasts: ahead(of: shown?.id, windows))]
     }
 }
 

@@ -52,12 +52,15 @@ public struct PacerAccountRow<Trailing: View>: View {
         /// exactly the row there was before, which is what a single-account
         /// machine gets.
         public let clients: [PacerClientChip]
+        /// That its login ends soon or is signed out, after the clients. Nil, the default, draws
+        /// the row there was before.
+        public let login: PacerLoginChip?
 
         public init(
             name: String, plan: String? = nil, subtitle: String? = nil,
             fiveHourPercent: Double? = nil, sevenDayPercent: Double? = nil,
             hasFiveHour: Bool = true,
-            isActive: Bool = false, clients: [PacerClientChip] = []
+            isActive: Bool = false, clients: [PacerClientChip] = [], login: PacerLoginChip? = nil
         ) {
             self.name = name
             self.plan = plan
@@ -67,6 +70,7 @@ public struct PacerAccountRow<Trailing: View>: View {
             self.hasFiveHour = hasFiveHour
             self.isActive = isActive
             self.clients = clients
+            self.login = login
         }
     }
 
@@ -148,6 +152,11 @@ public struct PacerAccountRow<Trailing: View>: View {
                         // edge, so a Desktop starting or timing out does not
                         // move every row below it.
                         PacerClientChips(model.clients)
+                            .padding(.vertical, -1)
+                    }
+                    if model.login != nil {
+                        // As the clients: drawn over the line's edge, so that it moves no row.
+                        PacerLoginItem(model.login)
                             .padding(.vertical, -1)
                     }
                 }

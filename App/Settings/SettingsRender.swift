@@ -2,6 +2,7 @@ import Foundation
 import PacerClient
 import PacerCore
 import PacerFeed
+import PacerUI
 import SwiftUI
 
 /// The cards of Settings that say how this Mac is, with something made up in its place, for
@@ -19,6 +20,7 @@ struct SettingsRender: View {
         case claudeCode(ClaudeCodeLines)
         case question(SetupChanges, yes: String?, isNew: Bool)
         case tokens(TokensCard.Sample)
+        case login(Accounts)
     }
 
     private let shown: Shown
@@ -32,6 +34,7 @@ struct SettingsRender: View {
             + tokens.flatMap { both("tokens-" + $0.name, .tokens($0.sample)) }
             + claudeCode.flatMap { both("claude-" + $0.name, .claudeCode($0.lines)) }
             + questions.flatMap { both("claude-asks-" + $0.name, width: 420, .question($0.changes, yes: $0.yes, isNew: $0.isNew)) }
+            + logins.flatMap { both("login-" + $0.name, .login($0.accounts)) }
     }
 
     var body: some View {
@@ -50,7 +53,69 @@ struct SettingsRender: View {
             ClaudeCodeQuestion(changes: changes, yes: yes, isNew: isNew).background(Color(nsColor: .windowBackgroundColor))
         case .tokens(let sample):
             TokensCard(sample: sample).padding(20).background(Color(nsColor: .windowBackgroundColor))
+        case .login(let accounts):
+            // Where each of the three screens says it: the pace card's account lines, Settings and
+            // the menu, which says it only within the day.
+            let now = PacerClock.now
+            VStack(alignment: .leading, spacing: 16) {
+                PacerCard("Rate-limit pace") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(accounts.accounts) { account in
+                            PaceAccountHeader(account: .init(header: account), used: "413,848 turns")
+                        }
+                    }
+                }
+                AccountsCard(sample: AccountSettings(accounts: accounts, settings: Self.made(#"{"revision":1,"settings":[]}"#)))
+                MenuBlocksPicture(blocks: accounts.accounts.map { MenuBlock($0, windows: Self.windows(now)) }, now: now)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+                    }
+            }
+            .padding(20)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
+    }
+
+    // MARK: - Logins that end
+
+    /// Acme's login ends in two days (claude-swap's account 1), in five hours (Claude Code's), it
+    /// is signed out, or nothing is near. Globex's ends in three weeks, which nothing says.
+    private static var logins: [(name: String, accounts: Accounts)] {
+        let now = PacerClock.now
+        let iso = ISO8601DateFormatter()
+        func account(_ id: String, _ name: String, active: Bool, endsIn hours: Double, renew: String,
+                     signedOut: Bool = false) -> String {
+            #"""
+            {"id":"\#(id)","label":"\#(name)","displayName":"\#(name)","isActive":\#(active),"unattributed":false,
+             "plan":"Max 20x","limits":{"fiveHourPercent":34,"sevenDayPercent":61},
+             "loginEndsAt":"\#(iso.string(from: now.addingTimeInterval(hours * 3600)))","renewWith":\#(renew),
+             "signedOut":\#(signedOut)}
+            """#
+        }
+        let swap = #"{"kind":"claude-swap","slot":1}"#
+        let code = #"{"kind":"claude-code"}"#
+        let globex = account("bbbbbbbb-2222-4222-8222-0000000000b2", "Globex", active: false, endsIn: 21 * 24,
+                             renew: #"{"kind":"claude-swap","slot":2}"#)
+        func accounts(_ acme: String) -> Accounts {
+            made(#"{"generatedAt":"\#(iso.string(from: now))","activeAccountId":"aaaaaaaa-1111-4111-8111-0000000000a1","accounts":[\#(acme),\#(globex)]}"#)
+        }
+        let acme = "aaaaaaaa-1111-4111-8111-0000000000a1"
+        return [
+            ("ends-in-2-days", accounts(account(acme, "Acme", active: true, endsIn: 48, renew: swap))),
+            ("ends-in-5-hours", accounts(account(acme, "Acme", active: true, endsIn: 5, renew: code))),
+            ("signed-out", accounts(account(acme, "Acme", active: true, endsIn: -2, renew: swap, signedOut: true))),
+            ("nothing", accounts(account(acme, "Acme", active: true, endsIn: 10 * 24, renew: code))),
+        ]
+    }
+
+    private static func windows(_ now: Date) -> [MenuBarWindowItem] {
+        [MenuBarWindowItem(key: RateLimitWindowName.fiveHour, displayName: "5-hour", usedPercentage: 34, sampledAt: now,
+                           resetsAt: now.addingTimeInterval(3 * 3600), duration: 5 * 3600, group: "session", isScoped: false),
+         MenuBarWindowItem(key: RateLimitWindowName.sevenDay, displayName: "7-day", usedPercentage: 61, sampledAt: now,
+                           resetsAt: now.addingTimeInterval(4 * 86_400), duration: 7 * 86_400, group: "weekly", isScoped: false)]
     }
 
     // MARK: - Tokens
