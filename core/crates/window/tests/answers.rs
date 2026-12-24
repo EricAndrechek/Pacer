@@ -565,7 +565,7 @@ const WEEK: i64 = 7 * 24 * 60 * MINUTE;
 /// A week's limit that began two days before the recorded answers, as last read at `read`.
 fn week(read: Option<(UtcMs, f64)>) -> LimitKnown {
     LimitKnown {
-        identity: "seven_day".to_owned(),
+        identity: "week".to_owned(),
         label: "7-day".to_owned(),
         used: read.map(|(_, used)| used),
         read_at: read.map(|(at, _)| at),
@@ -587,7 +587,7 @@ fn a_chart_that_grows_by_what_came_since_is_the_one_asked_whole() {
     let answer = |from: UtcMs, heard: usize| Readings {
         readings: (raw[..heard].iter().filter(|(at, _)| *at >= from))
             .map(|(at, used)| Reading {
-                window: "seven_day".to_owned(),
+                window: "week".to_owned(),
                 at: pacer_api::Moment(*at).to_string(),
                 used_percent: Some(*used),
             })
@@ -650,7 +650,7 @@ fn a_chart_is_asked_whole_when_there_is_nothing_to_go_on_from() {
     assert_eq!(screen::readings_since(&before, &next), Since::Whole);
     // So has a limit that was not there.
     let mut two = [week(Some((then(), 41.0))), week(Some((then(), 3.0)))];
-    two[1].identity = "five_hour".to_owned();
+    two[1].identity = "day".to_owned();
     assert_eq!(screen::readings_since(&before, &two), Since::Whole);
     // And one of which no reading was heard yet.
     before[0].line.clear();
