@@ -325,6 +325,19 @@ pub(super) fn beats_pace(table: &Table, now: &Now) -> bool {
     picking < pace * (1.0 - BETTER_BY)
 }
 
+/// How far what `rule` said near this hour was from where those days ended, as a share of what
+/// they cost, on average: at the moments that [`beats_pace`] goes by, each counting as its age
+/// says. None until one of them was scored.
+pub(super) fn typical_miss(table: &Table, now: &Now, rule: DayRule) -> Option<f64> {
+    let (mut missed, mut days) = (0.0, 0.0);
+    for nth in Table::moments_near(now.share, CHOOSER_BAND) {
+        let at = &table.misses[nth];
+        missed += at.after(table.count)[rule.index()];
+        days += at.days_after(table.count);
+    }
+    (days > 0.0).then(|| missed / days)
+}
+
 /// For each rule, the narrowest range that would have held so much of its own earlier misses
 /// near this hour, as how many times what it said the day ended: of the newest moments there,
 /// each counting less the older it is. How much it holds follows how often its ranges held so

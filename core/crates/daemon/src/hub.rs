@@ -67,6 +67,8 @@ pub type LookOnDisk = Box<dyn Fn(bool) -> OnDisk + Send + Sync>;
 /// What only files say, for `/v1/store`.
 #[derive(Debug, Default)]
 pub struct OnDisk {
+    /// The data folder, where the store is.
+    pub folder: Option<String>,
     /// The store with what belongs to it.
     pub bytes: u64,
     pub transcripts: Option<Transcripts>,
@@ -365,6 +367,7 @@ impl Hub {
         StoreNow {
             schema_version: SCHEMA_VERSION,
             generated_at: Moment(self.clock().now()),
+            folder: on_disk.folder,
             bytes: on_disk.bytes,
             transcripts: on_disk.transcripts,
             is_read: state.read_all,

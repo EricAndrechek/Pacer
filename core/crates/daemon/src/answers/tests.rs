@@ -222,8 +222,9 @@ fn today_and_yesterday_are_beside_ones_own_days() {
         (answer["today"].take(), answer["yesterday"].take())
     };
     // Five days with 2 and five with 4, of which 3 is the middle.
+    // Above all of them.
     let today = json!({ "date": "2026-03-07", "costUsd": 6.0, "usualByNowUsd": 3.0,
-        "ratio": 2.0, "days": 10 });
+        "ratio": 2.0, "percentile": 1.0, "days": 10 });
     // Five Saturdays cost 32, and everything else less, since the one 35 days ago.
     let yesterday = |cost: f64, rank: u64| json!({ "date": "2026-03-06", "costUsd": cost, "rank": rank, "of": 35 });
     assert_eq!(of(Some("maker/acme")), (today.clone(), yesterday(5.0, 6)));

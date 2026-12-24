@@ -226,7 +226,9 @@ fn the_route_answers_from_the_days_of_a_store() {
     let expected = json!({ "schemaVersion": 1, "generatedAt": "2026-03-07T12:00:00Z",
         "revision": answer["revision"], "date": "2026-03-07", "endsAt": "2026-03-08T00:00:00Z",
         "costUSD": 112, "atMidnightUSD": 160, "lowUSD": 160, "highUSD": 160,
-        "rule": "past-moments" });
+        "rule": "past-moments", "typicalMissPercent": 1, "days": 30 });
+    // Of the thirty days before, only the first missed: it knew none before it, and said the
+    // pace.
     assert_eq!(answer, expected);
     // Nobody is told twice.
     assert!(daemon.told.try_recv().is_err());

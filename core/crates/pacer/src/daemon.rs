@@ -128,6 +128,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
     hub.on_disk(Box::new(move |is_read| OnDisk {
+        folder: folder.to_str().map(Into::into),
         bytes: store_bytes(&folder),
         transcripts: is_read.then(|| {
             let (files, bytes) = transcripts.on_disk();

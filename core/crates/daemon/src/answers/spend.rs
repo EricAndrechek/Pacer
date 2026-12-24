@@ -1,6 +1,6 @@
 //! Where today's spend will likely stand at midnight. Nothing shows it yet.
 
-use pacer_api::{Moment, SCHEMA_VERSION, SpendForecast, cents, usd};
+use pacer_api::{Moment, SCHEMA_VERSION, SpendForecast, cents, tenth, usd};
 use pacer_domain::{Day, NanoUsd};
 use pacer_ports::{
     Bucket, Dim, Filter, Grain, QUARTERS_OF_A_DAY, SpendAsk, SpendOutlook, SpendUnsaid, Spender,
@@ -30,6 +30,8 @@ impl Answers<'_> {
             low_usd: None,
             high_usd: None,
             rule: None,
+            typical_miss_percent: None,
+            days: None,
             why: None,
         };
         // So much is known without any forecast.
@@ -117,6 +119,8 @@ fn say(answer: &mut SpendForecast, outlook: SpendOutlook) {
             answer.low_usd = range.map(|(low, _)| shown(low));
             answer.high_usd = range.map(|(_, high)| shown(high));
             answer.rule = Some(said.rule);
+            answer.typical_miss_percent = said.typical_miss.map(|miss| tenth(miss * 100.0));
+            answer.days = Some(said.days);
         }
         SpendOutlook::Unsaid(why) => answer.why = Some(why.word()),
     }
@@ -142,6 +146,8 @@ mod tests {
             low_usd: None,
             high_usd: None,
             rule: None,
+            typical_miss_percent: None,
+            days: None,
             why: None,
         }
     }
@@ -165,11 +171,18 @@ mod tests {
                 usd: said,
                 range: Some(range),
                 rule: "past-moments".into(),
+                typical_miss: Some(0.123_45),
+                days: 40,
             });
             say(&mut shown, outlook);
             let got = (shown.at_midnight_usd, shown.low_usd, shown.high_usd);
             assert_eq!(got, (Some(at), Some(low), Some(high)), "of {spent}");
             assert_eq!(shown.rule.as_deref(), Some("past-moments"));
+            // The record in percent, to a tenth, and the days it is of.
+            assert_eq!(
+                (shown.typical_miss_percent, shown.days),
+                (Some(12.3), Some(40))
+            );
             assert_eq!(shown.why, None);
         }
         let mut silent = answer(3.0);
@@ -179,5 +192,6 @@ mod tests {
         );
         assert_eq!(silent.why, Some("noBetterThanPace"));
         assert_eq!((silent.at_midnight_usd, silent.rule), (None, None));
+        assert_eq!((silent.typical_miss_percent, silent.days), (None, None));
     }
 }

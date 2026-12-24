@@ -121,6 +121,9 @@ pub struct TodayCompared {
     pub usual_by_now_usd: f64,
     /// The first of the two by the second.
     pub ratio: f64,
+    /// The share of those days that had cost less by the end of this hour, from 0 to 1: where
+    /// today stands among them so far. The same days as the median, and only beside it.
+    pub percentile: f64,
     /// How many days that median is of.
     pub days: usize,
 }
@@ -169,6 +172,14 @@ pub struct SpendForecast {
     /// Which rule said it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<String>,
+    /// How far its forecasts near this hour on earlier days were from where those days ended,
+    /// as a share of what they cost, on average, the newest counting most: in percent, to a
+    /// tenth. With `atMidnightUSD`, once a moment near this hour was scored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typical_miss_percent: Option<f64>,
+    /// How many earlier days it goes by. With `atMidnightUSD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub days: Option<u32>,
     /// Why nothing is said, where nothing is: `building`, `unpriced`, `early`, `firstDays`,
     /// `noBetterThanPace`, `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -12,6 +12,9 @@ pub const STORE: &str = "/v1/store";
 pub struct StoreNow {
     pub schema_version: u32,
     pub generated_at: Moment,
+    /// Pacer's data folder, where the store is: for a window that shows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// On the disk.
     pub bytes: u64,
     /// What agents keep themselves, which Pacer reads and never changes. Once all of it is read.
