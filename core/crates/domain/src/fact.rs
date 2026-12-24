@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{
@@ -18,43 +19,98 @@ use crate::{
 /// under `<provider>.<name>` ([`Extras::set`]). A name without a dot was written
 /// by a newer Pacer, and is written back untouched. Every part of a fact that is an
 /// object of its own has them too.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct Extras(BTreeMap<String, Value>);
+///
+/// A copy shares them with what it was copied from, until one of the two is changed: a request
+/// has a dozen, every fact is copied wherever it is read, and each copy used to allocate each
+/// name and value again (half of all that reading a request allocated, `core/docs/cost.md`).
+#[derive(Clone, Default)]
+pub struct Extras(Option<Arc<BTreeMap<String, Value>>>);
+
+/// What a fact without any has.
+static NONE: BTreeMap<String, Value> = BTreeMap::new();
 
 impl Extras {
+    fn all(&self) -> &BTreeMap<String, Value> {
+        self.0.as_deref().unwrap_or(&NONE)
+    }
+
+    /// Its own, to change: what shared them keeps what it had.
+    fn own(&mut self) -> &mut BTreeMap<String, Value> {
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default))
+    }
+
     pub fn set(&mut self, provider: &ProviderId, name: &str, value: Value) {
-        self.0.insert(format!("{provider}.{name}"), value);
+        self.own().insert(format!("{provider}.{name}"), value);
     }
 
     pub fn get(&self, provider: &ProviderId, name: &str) -> Option<&Value> {
-        self.0.get(&format!("{provider}.{name}"))
+        self.all().get(&format!("{provider}.{name}"))
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.all().is_empty()
     }
 
     pub(crate) fn remove(&mut self, name: &str) {
-        self.0.remove(name);
+        if self.all().contains_key(name) {
+            self.own().remove(name);
+        }
     }
 
     /// Takes what `other` has.
     pub fn append(&mut self, other: &mut Self) {
-        self.0.append(&mut other.0);
+        if self.is_empty() {
+            *self = std::mem::take(other);
+        } else if !other.is_empty() {
+            self.own().append(other.own());
+        }
     }
 
     /// Adds what `other` has and this does not.
     pub(crate) fn fill(&mut self, other: &Self) {
-        for (name, value) in &other.0 {
-            self.0.entry(name.clone()).or_insert_with(|| value.clone());
+        for (name, value) in other.all() {
+            if !self.all().contains_key(name) {
+                self.own().insert(name.clone(), value.clone());
+            }
         }
+    }
+}
+
+impl PartialEq for Extras {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(mine), Some(theirs)) if Arc::ptr_eq(mine, theirs) => true,
+            _ => self.all() == other.all(),
+        }
+    }
+}
+
+impl Eq for Extras {}
+
+// As the fields alone, which is how they were printed before they were shared.
+impl fmt::Debug for Extras {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Extras").field(self.all()).finish()
+    }
+}
+
+impl Serialize for Extras {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.all().serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for Extras {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        Ok(BTreeMap::deserialize(from)?.into_iter().collect())
     }
 }
 
 impl FromIterator<(String, Value)> for Extras {
     fn from_iter<T: IntoIterator<Item = (String, Value)>>(fields: T) -> Self {
-        Self(fields.into_iter().collect())
+        let fields: BTreeMap<String, Value> = fields.into_iter().collect();
+        // None makes no allocation, and most facts of some kinds have none.
+        Self((!fields.is_empty()).then(|| Arc::new(fields)))
     }
 }
 
@@ -67,12 +123,30 @@ pub struct FactKey(String);
 impl FactKey {
     /// Joins with `/`, escaping it inside a part so two facts can never share a
     /// key by the accident of what their ids contain.
+    ///
+    /// Written into one text: a key is made of every reading that is stored or settled, and
+    /// used to take two allocations for each of its parts.
     pub(crate) fn join(parts: &[&str]) -> Self {
-        let escaped: Vec<_> = parts
-            .iter()
-            .map(|part| part.replace('%', "%25").replace('/', "%2F"))
-            .collect();
-        Self(escaped.join("/"))
+        // With room for the number that [`Self::with`] adds to most.
+        let room = parts.iter().map(|part| part.len() + 1).sum::<usize>() + 12;
+        let mut key = String::with_capacity(room);
+        for (place, part) in parts.iter().enumerate() {
+            if place > 0 {
+                key.push('/');
+            }
+            let mut rest = *part;
+            while let Some(at) = rest.find(['%', '/']) {
+                key.push_str(&rest[..at]);
+                key.push_str(if rest[at..].starts_with('%') {
+                    "%25"
+                } else {
+                    "%2F"
+                });
+                rest = &rest[at + 1..];
+            }
+            key.push_str(rest);
+        }
+        Self(key)
     }
 
     /// What was joined.
@@ -84,8 +158,12 @@ impl FactKey {
     }
 
     /// This key with one more part, a number.
-    pub(crate) fn with(self, last: i64) -> Self {
-        Self(format!("{self}/{last}"))
+    pub(crate) fn with(mut self, last: i64) -> Self {
+        use fmt::Write;
+        self.0.push('/');
+        // Writing to a text cannot fail.
+        let _ = write!(self.0, "{last}");
+        self
     }
 
     pub fn as_str(&self) -> &str {
@@ -370,11 +448,83 @@ mod tests {
             #[serde(flatten)]
             extras: Extras,
         }
-        let extras = Extras(BTreeMap::from([("a".to_owned(), Value::from(1))]));
+        let extras = Extras::from_iter([("a".to_owned(), Value::from(1))]);
         assert_eq!(spelled(&Newer { b: 2, a: 1 }), r#"{"a":1,"b":2}"#);
         assert_eq!(
             spelled(&Older { b: 2, extras }),
             spelled(&Newer { b: 2, a: 1 })
         );
+    }
+
+    /// A copy shares its fields until one of the two is changed, and then only that one is.
+    #[test]
+    fn a_changed_copy_of_extras_leaves_the_other_as_it_was() {
+        let provider = ProviderId::new("acme");
+        let mut first = Extras::default();
+        first.set(&provider, "a", Value::from(1));
+        let mut copy = first.clone();
+        assert_eq!(copy, first);
+        copy.set(&provider, "b", Value::from(2));
+        assert_eq!(first.get(&provider, "b"), None);
+        assert_eq!(copy.get(&provider, "a"), Some(&Value::from(1)));
+        assert_ne!(copy, first);
+        let mut filled = first.clone();
+        filled.fill(&copy);
+        assert_eq!(filled, copy);
+        assert_eq!(first.get(&provider, "b"), None);
+        let mut taken = Extras::default();
+        taken.append(&mut filled);
+        assert_eq!(taken, copy);
+        assert!(filled.is_empty());
+        // One that was emptied is one that never had any.
+        assert_eq!(filled, Extras::default());
+        taken.remove("acme.a");
+        taken.remove("acme.b");
+        assert_eq!(taken, Extras::default());
+        assert_eq!(copy.get(&provider, "a"), Some(&Value::from(1)));
+        assert_eq!(format!("{:?}", Extras::default()), "Extras({})");
+        assert_eq!(spelled(&copy), r#"{"acme.a":1,"acme.b":2}"#);
+        let read: Extras = serde_json::from_str(r#"{"acme.b":2,"acme.a":1}"#).unwrap();
+        assert_eq!(read, copy);
+    }
+
+    /// A key is stored, and a store holds the keys of every Pacer before this one: however
+    /// it is written, it is the text that joining the escaped parts gives, to the byte.
+    #[test]
+    fn a_key_is_its_escaped_parts_with_slashes_between() {
+        let spelled_out = |parts: &[&str]| {
+            let escaped: Vec<_> = parts
+                .iter()
+                .map(|part| part.replace('%', "%25").replace('/', "%2F"))
+                .collect();
+            escaped.join("/")
+        };
+        let cases: [&[&str]; 7] = [
+            &[""],
+            &["", ""],
+            &[
+                "limit",
+                "claude-code",
+                "account",
+                "anthropic/acme",
+                "five_hour",
+                "",
+                "",
+            ],
+            &["a/b", "c%d", "%2F", "/", "%", "//%%", "é/ü%", "plain"],
+            &["%25", "%2F%25"],
+            &["x", "", "y/"],
+            &["/leading", "trailing/", "%leading", "trailing%"],
+        ];
+        for parts in cases {
+            let key = FactKey::join(parts);
+            assert_eq!(key.as_str(), spelled_out(parts), "{parts:?}");
+            let owned: Vec<String> = parts.iter().map(|part| (*part).to_owned()).collect();
+            assert_eq!(FactKey::parts(key.as_str()), owned, "{parts:?}");
+            for last in [0, 7, -3, i64::MAX, i64::MIN] {
+                let with = FactKey::join(parts).with(last);
+                assert_eq!(with.as_str(), format!("{}/{last}", spelled_out(parts)));
+            }
+        }
     }
 }
