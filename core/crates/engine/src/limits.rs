@@ -14,7 +14,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Window, same_login};
 use pacer_domain::{
-    AccountId, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs, WriterId,
+    AccountId, AccountLink, ProjectId, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan, UtcMs,
+    WriterId,
 };
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
@@ -99,12 +100,21 @@ pub struct DefaultLogin {
 /// Every limit of every agent and login, for whoever shows them. Of the logins that nobody
 /// named that is the one heard last: there is nothing to show the others by.
 pub fn limits_now(views: &dyn Views, now: UtcMs) -> StoreResult<Vec<LimitNow>> {
+    limits_now_with(views, &views.account_links()?.value, now)
+}
+
+/// The same, with what [`Views::account_links`] says. That is all of them, and only a write
+/// changes it: whoever asks often keeps it until then.
+pub fn limits_now_with(
+    views: &dyn Views,
+    links: &[AccountLink],
+    now: UtcMs,
+) -> StoreResult<Vec<LimitNow>> {
     let newest = views.latest_limits(None, now)?.value;
-    let links = views.account_links()?.value;
     let agents: BTreeSet<_> = newest.iter().map(|reading| &reading.provider).collect();
     let mut all = vec![];
     for agent in agents {
-        let owners = Owners::new(views, &newest, &links, &[], agent, now)?;
+        let owners = Owners::new(views, &newest, links, &[], agent, now)?;
         let found = windows::read(views, agent, now, &owners)?;
         let no_name = name_of(&Whose::Unnamed(0));
         let is_shown =
