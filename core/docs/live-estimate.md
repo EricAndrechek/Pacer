@@ -324,7 +324,8 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   steps of a quarter of an hour), and up to three from before that, each several times as old as
   the next and none older than 9 days. The meters that answer are a copy of the newest that
   still holds, taken on to now. Nearly everything is stored of the last minutes, so a change
-  reads the requests and readings of 5 to 6 minutes; something stored of 20 minutes ago reads an
+  reads the requests and readings of 5 to 6 minutes, or back to a reading said again that holds
+  the newest copy back (below), an hour at most; something stored of 20 minutes ago reads an
   hour; of 3 hours ago, the hours since the copy before it, and not the 70 days. Before
   2026-12-24 there was one such copy, of an hour ago, and every change read the requests of 60 to
   75 minutes again: after the first read, 15 s of a core in nine minutes under some thirty
@@ -333,7 +334,12 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   stores a reading that says the same as the one before, so it can be gone, or no longer the
   newest, the next time: a kept copy that took one would answer otherwise than one that read
   everything from the start. The newest kept copy is taken on only as far as the first of them
-  that still counts.
+  that still counts and can keep an estimate going: one of the last hour, of a limit on which
+  something was spent here in the hour before it. One that cannot is gone past, and the answer
+  goes on from the reading that it said again, minutes before it with nothing spent between.
+  Until the review of 2026-12-24 every one held the copy back, and the last that a session said
+  of a limit is said again until somebody reads that limit again: after a switch to another
+  account, that can be days, and every change read back to it, 54 minutes at 50 minutes after it.
 - **Nothing is stored.** The state is worked out from facts and can be thrown away.
 
 ## Where it lives

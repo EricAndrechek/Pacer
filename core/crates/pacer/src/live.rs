@@ -477,7 +477,8 @@ impl Settled {
 
     /// The hour's rung, the newest that is of an hour before `now` or before, taken on to it
     /// by `feed` a day at a time, the last part of an hour ago at most; and a copy of it as the
-    /// newest where there is none after it. False where `feed` gave up.
+    /// newest where there is none after it. `feed` takes a rung on to a moment, or gives up:
+    /// then false.
     fn take_hour_on(
         &mut self,
         now: UtcMs,
@@ -496,7 +497,6 @@ impl Settled {
             if !feed(rung, to)? {
                 return Ok(false);
             }
-            rung.until = to;
         }
         if at + 1 == self.rungs.len() {
             let copy = self.rungs[at].clone();
@@ -713,9 +713,7 @@ fn catch_up(
         if anew && lock(&shared.state).asked != *asked {
             return Ok(false);
         }
-        let taken = (&mut rung.meters, &mut rung.beliefs);
-        feed(shared, taken, asked, rung.until..to, &[])?;
-        rung.meters.advance(to);
+        take_on(shared, rung, asked, to)?;
         Ok(true)
     })?;
     if !hour_on {
@@ -724,14 +722,7 @@ fn catch_up(
     // The newest rung, taken on to five minutes ago, from the store alone as the hour's is.
     let newest = settled.rungs.len() - 1;
     let rung = &mut settled.rungs[newest];
-    let near = UtcMs(now.0 - NEAR_MS);
-    let near = not_past_said(shared, asked, said_again, rung.until..near, now)?;
-    if near.0 - rung.until.0 >= NEAR_STEP_MS {
-        let taken = (&mut rung.meters, &mut rung.beliefs);
-        feed(shared, taken, asked, rung.until..near, &[])?;
-        rung.meters.advance(near);
-        rung.until = near;
-    }
+    take_near_on(shared, rung, asked, said_again, now)?;
     let (mut fresh, mut beliefs) = (rung.meters.clone(), rung.beliefs.clone());
     feed(
         shared,
@@ -750,20 +741,69 @@ fn catch_up(
     ))
 }
 
-/// As far as a rung may be taken on through `time`: to its end, or to the earliest reading in
-/// it that was said again and is the newest of its limit, which no store has. Such a one is a
+/// Takes `rung` on to `to`, from the store alone.
+fn take_on(
+    shared: &Shared,
+    rung: &mut Rung,
+    asked: &BTreeMap<Key, Asked>,
+    to: UtcMs,
+) -> StoreResult<()> {
+    if to > rung.until {
+        let taken = (&mut rung.meters, &mut rung.beliefs);
+        feed(shared, taken, asked, rung.until..to, &[])?;
+        rung.meters.advance(to);
+        rung.until = to;
+    }
+    Ok(())
+}
+
+/// Takes the newest rung on to five minutes before `now`, in steps of at least a minute, but
+/// not past a reading said again that is the newest of its limit ([`held_in`]) where it can keep
+/// an estimate going: it is of the last hour, and something was spent here in the hour before
+/// it. Then the copy that answers takes it, and a rung that did would have it for good.
+///
+/// One that cannot is gone past, and the answer goes on from the reading that it said again,
+/// a few minutes before it: nothing was spent between them. Held back by such a one too, the
+/// newest rung stayed behind for as long as nobody read that limit again, as for an account
+/// that its sessions had switched from, and every change read all of the time since: 54
+/// minutes at 50 minutes after it, where it is otherwise 5.
+fn take_near_on(
+    shared: &Shared,
+    rung: &mut Rung,
+    asked: &BTreeMap<Key, Asked>,
+    said_again: &[LimitReading],
+    now: UtcMs,
+) -> StoreResult<()> {
+    let near = UtcMs(now.0 - NEAR_MS);
+    let held = held_in(shared, asked, said_again, rung.until..near, now)?;
+    // Where one is, it is decided on whatever the step: a rung that came to it from further
+    // back decides the same, and the answer does not depend on which.
+    if held.is_empty() && near.0 - rung.until.0 < NEAR_STEP_MS {
+        return Ok(());
+    }
+    for (at, key) in held {
+        take_on(shared, rung, asked, at)?;
+        if at.0 >= now.0 - LATE_MS && rung.meters.spent_lately(key, at) {
+            return Ok(());
+        }
+    }
+    take_on(shared, rung, asked, near)
+}
+
+/// The readings in `time` that were said again and are the newest of their limit, which no
+/// store has, the earliest first, with the limit asked about that each is of. Such a one is a
 /// reading to the copy that answers, in its place among the requests, and only until something
 /// newer is stored ([`feed`]): a rung that took it would have it for good, and answer otherwise
 /// than one that read all of it from the store.
-fn not_past_said(
+fn held_in<'a>(
     shared: &Shared,
-    asked: &BTreeMap<Key, Asked>,
+    asked: &'a BTreeMap<Key, Asked>,
     said_again: &[LimitReading],
     time: Range<UtcMs>,
     now: UtcMs,
-) -> StoreResult<UtcMs> {
-    let mut to = time.end;
-    for asked in asked.values() {
+) -> StoreResult<Vec<(UtcMs, &'a Key)>> {
+    let mut held = vec![];
+    for (key, asked) in asked {
         let said =
             |said: &&LimitReading| asked.limits.contains(&said.limit()) && time.contains(&said.at);
         // Nearly always none: what is said again is of the last seconds.
@@ -787,12 +827,11 @@ fn not_past_said(
             }
         }
         let is_newest = |at: &UtcMs| newest.is_none_or(|newest| *at > newest);
-        let held = said_again.iter().filter(said).map(|said| said.at);
-        if let Some(held) = held.filter(is_newest).min() {
-            to = to.min(held);
-        }
+        let its = said_again.iter().filter(said).map(|said| said.at);
+        held.extend(its.filter(is_newest).map(|at| (at, key)));
     }
-    Ok(to)
+    held.sort();
+    Ok(held)
 }
 
 /// A believed reading of one limit.

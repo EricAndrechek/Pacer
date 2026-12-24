@@ -808,7 +808,7 @@ impl Meter {
         // estimate goes on from here, for as long as something was spent here in the hour
         // before. Of the window that was read before, or of the one that it started again in.
         let stood = shown.filter(|shown| {
-            let spent_lately = reading.at.0.saturating_sub(self.spent_at.0) <= STANDS_MS;
+            let spent_lately = self.spent_lately(reading.at);
             let is_its = shown.restarted
                 || self.last.as_ref().is_some_and(|last| {
                     is_same_window((last.resets, last.at), (reading.resets, reading.at), length)
@@ -943,6 +943,11 @@ impl Meter {
 
     fn is_held(&self) -> bool {
         self.held_until.is_some_and(|until| self.fitted < until)
+    }
+
+    /// Whether something was spent here in the hour before `at`, of what it was given.
+    fn spent_lately(&self, at: UtcMs) -> bool {
+        at.0.saturating_sub(self.spent_at.0) <= STANDS_MS
     }
 
     /// The share of the rise that `bound` explains, on this meter's own hours, by the
@@ -1148,6 +1153,14 @@ impl<K: Ord + Clone> Meters<K> {
         for entry in self.meters.values_mut() {
             entry.meter.advance(now);
         }
+    }
+
+    /// Whether something was spent on it in the hour before `at`, of what it was given: only
+    /// then does an estimate go on across a reading of `at`.
+    pub fn spent_lately(&self, key: &K, at: UtcMs) -> bool {
+        self.meters
+            .get(key)
+            .is_some_and(|entry| entry.meter.spent_lately(at))
     }
 
     /// What has been spent on it, all told.

@@ -602,6 +602,68 @@ fn what_was_said_again_is_in_none_of_the_meters_that_are_kept() {
     assert_eq!(world.alls(), 1);
 }
 
+/// The meters that answer, once they are of `at`.
+fn fresh_at(world: &World, at: i64) -> Option<Arc<Fresh>> {
+    let fresh = lock(&world.live.shared.state).fresh.clone();
+    fresh.filter(|fresh| fresh.at == UtcMs(at))
+}
+
+/// From when the newest meters are, that the meters that answer went on from: they read what
+/// came after it again, with a change at `now`.
+fn read_from(world: &World, now: i64) -> i64 {
+    lock(&world.starts).clear();
+    world.clock.set(UtcMs(now));
+    world.live.late(UtcMs(now));
+    until(|| fresh_at(world, now));
+    lock(&world.starts).iter().max().copied().unwrap()
+}
+
+/// What was said again of a limit that nothing was spent on in the hour before, as of an account
+/// that its sessions switched from, is said again for as long as nobody reads that limit. It
+/// keeps no estimate going, and it does not hold the newest meters back to it: each change
+/// still reads the last minutes, where it read all of the time since that reading, 54 minutes
+/// at 50 minutes after it.
+#[test]
+fn a_reading_said_again_after_nothing_was_spent_holds_nothing_back() {
+    let world = World::new();
+    world.ask();
+    until(|| world.ask());
+    // Two hours with nothing spent, then the level said again 4 minutes ago, never stored.
+    let quiet = NOW + 2 * HOUR;
+    world.clock.set(UtcMs(quiet));
+    world
+        .live
+        .said_again(&[reading(quiet - 4 * MINUTE, world.read.1)]);
+    until(|| fresh_at(&world, quiet));
+    // Then something changes every minute.
+    for minute in 1..=50 {
+        let now = quiet + minute * MINUTE;
+        let from = read_from(&world, now);
+        assert!(
+            now - from <= NEAR_MS + NEAR_STEP_MS,
+            "at {minute} min, read from {} min before",
+            (now - from) / MINUTE
+        );
+    }
+
+    // Where something was spent here in the hour before it, as up to the moment that the
+    // sessions switched, it can keep an estimate going: the meters that answer go on from
+    // before it for as long as it can, an hour, and no longer.
+    let world = World::new();
+    let said = NOW - 4 * MINUTE;
+    world.live.said_again(&[reading(said, world.read.1)]);
+    world.ask();
+    until(|| fresh_at(&world, NOW));
+    for step in 1..=18 {
+        let now = NOW + step * 5 * MINUTE;
+        let from = read_from(&world, now);
+        match now - said <= LATE_MS {
+            true => assert_eq!(from, said, "{step}"),
+            false => assert!(now - from <= NEAR_MS + NEAR_STEP_MS, "{step}"),
+        }
+    }
+}
+
 /// The meters that are kept from further back are few, and further apart the older they are:
 /// what is stored of some hours ago goes on from two days before at most.
 #[test]
