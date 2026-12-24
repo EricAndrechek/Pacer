@@ -634,7 +634,8 @@ fn a_full_disk_stores_nothing_of_a_batch() {
     drop(ledger);
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     let mut right = memory.writer(WriterRole::Command).unwrap();
-    assert_eq!(ledger.apply(many(0), &RULES), right.apply(many(0), &RULES));
+    let told = [ledger.apply(many(0), &RULES)];
+    super::told_alike(&told, &[right.apply(many(0), &RULES)]);
     drop((ledger, right));
     agree(&store, &memory, &mut Dice::seeded(2, 800));
 }
@@ -729,10 +730,8 @@ fn a_batch_that_failed_is_forgotten() {
         let last = super::dice::request_named(UtcMs(13), "refused".to_owned());
         refused.facts.push(last.into());
         assert!(ledger.apply(refused, &RULES).is_err());
-        assert_eq!(
-            ledger.apply(batch.clone(), &RULES),
-            right.apply(batch, &RULES)
-        );
+        let told = [ledger.apply(batch.clone(), &RULES)];
+        super::told_alike(&told, &[right.apply(batch, &RULES)]);
     }
     drop((ledger, right));
     agree(&store, &memory, &mut Dice::seeded(3, 800));

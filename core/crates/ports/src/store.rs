@@ -313,6 +313,56 @@ pub struct ChangeSet {
     /// Facts already there, replaced by a better copy.
     pub improved: usize,
     pub unchanged: usize,
+    /// How far back that reaches, where a store can tell.
+    pub reach: Reached,
+}
+
+/// How far back what one [`Ledger::apply`] stored reaches: the earliest moment of each, or one
+/// before it where a store cannot tell exactly, and `None` where there is nothing of it. So
+/// whoever keeps something worked out from all of history reads again from there, and not from
+/// the beginning: an account's link is learned every time a session starts, and nearly always
+/// moves nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reached {
+    /// The earliest request that was stored as new or better, by the time of any of its copies
+    /// and of what is counted of them.
+    pub stored: Option<UtcMs>,
+    /// The earliest request that counts for another account now, after an account's link.
+    pub moved: Option<UtcMs>,
+    /// The earliest reading of a limit that is another account's now, after an account's link.
+    pub reread: Option<UtcMs>,
+}
+
+impl Reached {
+    /// Everything, where nothing is known of how far a change reaches.
+    pub const ALL: Self = Self {
+        stored: Some(UtcMs(i64::MIN)),
+        moved: Some(UtcMs(i64::MIN)),
+        reread: Some(UtcMs(i64::MIN)),
+    };
+
+    pub fn stored(&mut self, at: UtcMs) {
+        self.stored = Some(self.stored.map_or(at, |was| was.min(at)));
+    }
+
+    pub fn moved(&mut self, at: UtcMs) {
+        self.moved = Some(self.moved.map_or(at, |was| was.min(at)));
+    }
+
+    pub fn reread(&mut self, at: UtcMs) {
+        self.reread = Some(self.reread.map_or(at, |was| was.min(at)));
+    }
+
+    /// Both together.
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        let first = |a: Option<UtcMs>, b: Option<UtcMs>| a.into_iter().chain(b).min();
+        Self {
+            stored: first(self.stored, other.stored),
+            moved: first(self.moved, other.moved),
+            reread: first(self.reread, other.reread),
+        }
+    }
 }
 
 /// An answer and the revision it was true at.

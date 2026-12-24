@@ -52,8 +52,40 @@ pub fn has_switch_on(_here: &Locations) -> bool {
     false
 }
 
-pub fn turn_off(_here: &Locations) -> io::Result<()> {
+pub fn turn_off(_here: &Locations) -> Result<Option<String>, Failure> {
+    Ok(None)
+}
+
+/// Nothing waits for an app, as nothing is sent.
+pub fn is_carried(_here: &Locations) -> bool {
+    true
+}
+
+pub fn carry(_here: &Locations) -> io::Result<()> {
     Ok(())
+}
+
+/// The settings say what they say, and nothing reads them here. Not a unit struct, so that it is
+/// made as the other one is (`Told::default()`).
+#[derive(Debug, Default, Clone)]
+pub struct Told(());
+
+pub fn follow_store(
+    _here: &Locations,
+    _store: &dyn pacer_ports::Store,
+    _told: &Told,
+    _set: pacer_daemon::Set<'_>,
+) {
+}
+
+pub fn lower(_here: &Locations, _name: &pacer_domain::settings::SettingName) {}
+
+pub fn follow_switch(
+    _here: &Locations,
+    _store: &dyn pacer_ports::Store,
+    _told: &Told,
+    _name: &pacer_domain::settings::SettingName,
+) {
 }
 
 /// What another build has left is not known here.

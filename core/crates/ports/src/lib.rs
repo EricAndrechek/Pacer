@@ -39,7 +39,8 @@ pub use forecast::{
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
-    OnChange, OnPressed, Permission, PlatformError, Pressed, Secret, WatchGuard, Watcher,
+    OnChange, OnPressed, Permission, PlatformError, Pressed, Programs, Secret, Vault, WatchGuard,
+    Watcher,
 };
 pub use source::{Pass, Provider, PushSource, SourceError, Stop, Told, UsageSource, Wake};
 pub use spend::{
@@ -48,9 +49,9 @@ pub use spend::{
 };
 pub use store::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
-    Dim, EndedLimit, Filter, FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision,
-    SessionPlace, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
-    UsageRow, Views, WriterRole,
+    Dim, EndedLimit, Filter, FolderLooks, Grain, Ledger, Portion, Reached, Readings, Rederive,
+    Revision, SessionPlace, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic,
+    UsageQuery, UsageRow, Views, WriterRole,
 };
 pub use web::{Letter, NetworkError, Post, Question, Reply, Web};
 

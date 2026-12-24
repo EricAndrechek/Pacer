@@ -12,6 +12,7 @@ use pacer_domain::{AccountId, UtcMs};
 
 use super::asking::Around;
 use super::file::{self, Login, NoLogin};
+use super::held::Source;
 use super::kept::Kept;
 use super::keychain::{self, Watched};
 use super::schedule::Lane;
@@ -27,6 +28,8 @@ pub enum Name {
     Folder(PathBuf),
     /// Of claude-swap, by its number.
     Parked(u64),
+    /// A copy that Pacer keeps, of a token from there.
+    Held(Source),
 }
 
 /// One token, wherever it was found.
@@ -204,6 +207,15 @@ impl Files {
         }
     }
 
+    /// How what the switcher's commands write looks now (`switcher::written_by_commands`).
+    pub fn switcher_marks(&self) -> Vec<Looks> {
+        let files = self
+            .folders
+            .iter()
+            .flat_map(|it| switcher::written_by_commands(it));
+        files.map(|file| mark(&file)).collect()
+    }
+
     pub fn of_number(&self, number: u64) -> Option<&switcher::Account> {
         let mut accounts = self.switcher.accounts.iter();
         accounts.find(|account| account.number == number)
@@ -268,6 +280,7 @@ impl Files {
             },
             Name::Folder(folder) => format!("the login in {}", folder.display()),
             Name::Parked(number) => format!("claude-swap's account {number}"),
+            Name::Held(source) => format!("the {}", source.describe()),
         }
     }
 }

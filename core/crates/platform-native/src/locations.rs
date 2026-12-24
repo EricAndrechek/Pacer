@@ -14,7 +14,13 @@ pub struct Locations {
     pub usual_data: PathBuf,
     /// Where programs keep their settings, each in a folder of its own.
     pub config: PathBuf,
+    /// Pacer's settings file (`core/docs/settings.md`, "The file"), which a person can keep
+    /// with their other settings, as in a dotfiles repository. It may not be there yet.
+    pub settings: PathBuf,
 }
+
+/// Its name, in whichever folder.
+pub const SETTINGS_FILE: &str = "settings.toml";
 
 /// Why the places cannot be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +31,8 @@ pub enum Unclear {
     /// would write that into Claude Code's settings, and any folder with such a path in it
     /// would then be where Pacer's programs are looked for.
     RelativeDataDir,
+    /// The same of PACER_CONFIG_DIR: the service would keep another file than the commands.
+    RelativeConfigDir,
 }
 
 impl Locations {
@@ -57,17 +65,46 @@ impl Locations {
         {
             return Err(Unclear::RelativeDataDir);
         }
+        let named = variable("PACER_CONFIG_DIR").filter(|path| !path.is_empty());
+        let named = named.map(PathBuf::from);
+        if named.as_ref().is_some_and(|named| !named.is_absolute()) {
+            return Err(Unclear::RelativeConfigDir);
+        }
         let usual_data = match xdg("XDG_DATA_HOME") {
             Some(data) => data.join("pacer"),
             None => default_data(&home),
         };
+        let config = xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
+        // A store of its own, as to try something, keeps its own settings too: it writes only
+        // there, and never what somebody keeps in their dotfiles.
+        let own = own.map(PathBuf::from);
+        let settings = match (named, &own) {
+            (Some(named), _) => named,
+            (None, Some(own)) => own.clone(),
+            (None, None) => settings_folder(&config, &variable),
+        };
         Ok(Self {
-            data: own.map_or_else(|| usual_data.clone(), PathBuf::from),
+            data: own.unwrap_or_else(|| usual_data.clone()),
             usual_data,
-            config: xdg("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
+            settings: settings.join(SETTINGS_FILE),
+            config,
             home,
         })
     }
+}
+
+/// As the standard has it everywhere, a Mac too: that is where people keep these, and where
+/// their dotfiles put them.
+#[cfg(not(windows))]
+fn settings_folder(config: &Path, _: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    config.join("pacer")
+}
+
+#[cfg(windows)]
+fn settings_folder(config: &Path, variable: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    let roaming = variable("APPDATA").map(PathBuf::from);
+    let roaming = roaming.filter(|path| path.is_absolute());
+    roaming.map_or_else(|| config.join("pacer"), |it| it.join("pacer"))
 }
 
 /// Not `pacer` on a Mac, until the app there uses this store: today's app keeps its
@@ -118,6 +155,29 @@ mod tests {
         };
         assert_eq!(config(None), Path::new("/home/sam/.config"));
         assert_eq!(config(Some("/etc/sam")), Path::new("/etc/sam"));
+    }
+
+    #[test]
+    fn the_settings_file_is_with_those_of_other_programs_unless_a_variable_says_otherwise() {
+        let settings = |variables: &[(&str, &str)]| {
+            let of = |name: &str| {
+                let found = variables.iter().find(|(known, _)| *known == name);
+                found.map(|(_, value)| OsString::from(value))
+            };
+            Locations::with("/home/sam".into(), of).map(|it| it.settings)
+        };
+        let file = |path: &str| Ok(PathBuf::from(path));
+        assert_eq!(settings(&[]), file("/home/sam/.config/pacer/settings.toml"));
+        let xdg = ("XDG_CONFIG_HOME", "/etc/sam");
+        assert_eq!(settings(&[xdg]), file("/etc/sam/pacer/settings.toml"));
+        // A store to try something with never reads or writes what is kept for the real one.
+        let own = ("PACER_DATA_DIR", "/tmp/try");
+        assert_eq!(settings(&[xdg, own]), file("/tmp/try/settings.toml"));
+        let named = ("PACER_CONFIG_DIR", "/tmp/config");
+        assert_eq!(settings(&[own, named]), file("/tmp/config/settings.toml"));
+        assert_eq!(settings(&[("PACER_CONFIG_DIR", "")]), settings(&[]));
+        let relative = settings(&[("PACER_CONFIG_DIR", "config")]);
+        assert_eq!(relative, Err(Unclear::RelativeConfigDir));
     }
 
     #[test]

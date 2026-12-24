@@ -26,6 +26,8 @@ use crate::{
 
 pub struct MemoryStore {
     id: WriterId,
+    /// The file it is as if it were in: none, as it is in none.
+    file: Option<StoreFile>,
     state: Mutex<State>,
     holder: Mutex<Option<WriterRole>>,
     /// Takes nothing, as with a full disk.
@@ -45,10 +47,17 @@ impl MemoryStore {
     pub fn with_id(id: WriterId) -> Self {
         Self {
             id,
+            file: None,
             state: Mutex::default(),
             holder: Mutex::default(),
             is_full: AtomicBool::new(false),
         }
+    }
+
+    /// As if it were in a file, as a copy of another store is in another one with the same id.
+    pub fn in_file(mut self, file: StoreFile) -> Self {
+        self.file = Some(file);
+        self
     }
 }
 
@@ -94,7 +103,7 @@ impl Store for MemoryStore {
     }
 
     fn file(&self) -> Option<StoreFile> {
-        None
+        self.file.clone()
     }
 
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {
@@ -205,6 +214,11 @@ impl Ledger for MemoryLedger<'_> {
             state.changes += 1;
             state.recount(derive);
         }
+        // A link that counts from another moment now: nothing says what that moved.
+        if topics.contains(&Topic::Accounts) {
+            done.reach.moved(UtcMs(i64::MIN));
+            done.reach.reread(UtcMs(i64::MIN));
+        }
         done.revision = Revision(state.changes);
         done.topics = topics.into_iter().collect();
         Ok(done)
@@ -272,9 +286,34 @@ impl State {
                 if merged.at() != old.at() {
                     self.put_back.remove(&key); // it is another one's date now
                 }
+                if matches!(merged, Fact::Request(_)) {
+                    done.reach.stored(old.at());
+                }
                 merged
             }
         };
+        match &kept {
+            // With every copy of it that there is: which is counted, and when, can be another.
+            Fact::Request(request) => {
+                done.reach.stored(request.at);
+                let is_copy = |copy: &Request| {
+                    copy.id.request() == request.id.request()
+                        && copy.id.stand_in() == request.id.stand_in()
+                        && copy.provider == request.provider
+                };
+                let copies = self.facts.values().filter_map(|(_, fact)| match fact {
+                    Fact::Request(copy) if is_copy(copy) => Some(copy.at),
+                    _ => None,
+                });
+                copies.for_each(|at| done.reach.stored(at));
+            }
+            // All is counted anew here, and nothing says what a link moved.
+            Fact::Account(_) => {
+                done.reach.moved(UtcMs(i64::MIN));
+                done.reach.reread(UtcMs(i64::MIN));
+            }
+            _ => {}
+        }
         self.changes += 1;
         self.facts.insert(key, (self.changes, kept));
         topics
@@ -715,7 +754,9 @@ impl Views for MemoryStore {
             let end = readings
                 .iter()
                 .position(|it| full.is_some_and(|full| minute(it) > full));
-            let more_from = end.map(|end| readings[end].at);
+            // Where its minute begins, and not when it was said: a reading that copies make
+            // has the time of one of them, and the others of its minute can be earlier.
+            let more_from = end.map(|end| UtcMs(minute(&readings[end]) * LIMIT_BUCKET_MS));
             readings.truncate(end.unwrap_or(usize::MAX));
             Readings {
                 readings,

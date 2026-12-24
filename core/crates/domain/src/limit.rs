@@ -214,6 +214,11 @@ pub struct LimitModel {
 }
 
 impl LimitReading {
+    /// [`crate::Fact::key`] of it, for whoever has it and no fact made of it.
+    pub fn key(&self) -> FactKey {
+        Kind::key(self)
+    }
+
     /// What the reading tells of a number: the request it came with was one of that model.
     pub fn model_of_number(&self) -> Option<LimitModel> {
         let is_one = self.scope == LimitScope::Model && self.scope_is_number;
@@ -270,17 +275,18 @@ impl LimitReading {
         // Two machines reading one account's limit in the same minute saw the
         // same thing. Without an account nobody knows that, so readings stay
         // apart as far as they may be about different accounts.
-        let mut parts = vec!["limit", self.provider.as_str()];
+        let mut parts = Parts::default();
+        parts.add(&["limit", self.provider.as_str()]);
         match (&self.account, &self.login, &self.session) {
-            (Some(account), _, _) => parts.extend(["account", account.as_str()]),
+            (Some(account), _, _) => parts.add(&["account", account.as_str()]),
             // A login's name means something on its own machine only.
             (None, Some(login), _) => {
-                parts.extend(["login", self.writer.as_str(), login.as_str()]);
+                parts.add(&["login", self.writer.as_str(), login.as_str()]);
             }
-            (None, None, Some(session)) => parts.extend(["session", session.as_str()]),
-            (None, None, None) => parts.extend(["writer", self.writer.as_str()]),
+            (None, None, Some(session)) => parts.add(&["session", session.as_str()]),
+            (None, None, None) => parts.add(&["writer", self.writer.as_str()]),
         }
-        parts.extend([
+        parts.add(&[
             self.window.as_str(),
             self.scope.as_str(),
             self.scope_of.as_deref().unwrap_or_default(),
@@ -290,9 +296,31 @@ impl LimitReading {
         // session's alone, as the later of two says nothing about the other.
         if self.undated {
             let session = self.session.as_ref().map(SessionId::as_str);
-            parts.extend(["undated", session.unwrap_or_default()]);
+            parts.add(&["undated", session.unwrap_or_default()]);
         }
-        FactKey::join(&parts)
+        FactKey::join(parts.all())
+    }
+}
+
+/// The parts of a series' name, eleven at the most, with no list made for them: a key is made
+/// of every reading that is stored, and of each that shares its minute with another when they
+/// are read.
+#[derive(Default)]
+struct Parts<'a> {
+    parts: [&'a str; 11],
+    count: usize,
+}
+
+impl<'a> Parts<'a> {
+    fn add(&mut self, more: &[&'a str]) {
+        for (part, more) in self.parts.iter_mut().skip(self.count).zip(more) {
+            *part = more;
+        }
+        self.count = (self.count + more.len()).min(self.parts.len());
+    }
+
+    fn all(&self) -> &[&'a str] {
+        self.parts.get(..self.count).unwrap_or(&self.parts)
     }
 }
 

@@ -7,19 +7,23 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, LoginId, UtcMs, WriterId, Zone};
-use pacer_ports::{Clock, Keychain, NetworkError, Question, Reply, Web};
+use pacer_ports::{Clock, Keychain, NetworkError, Programs, Question, Reply, Vault, Web};
 
 use super::answer::{self, Heard};
+use super::desktop::Watch;
 use super::file::NoLogin;
 use super::files::{Files, Found, Name, Place};
+use super::held::{Allowed, Holding, Source};
 use super::kept::{self, Kept, Last, Outcome};
-use super::schedule::{self, ACTIVE, Decision, IDLE};
+use super::schedule::{self, Decision};
 use super::seen::{Look, Now, Seen, is_later};
 use super::telling::{Holder, Telling};
 use super::{LoginState, state, switcher};
 use crate::Places;
 
+pub(in crate::logins) use ends::is_remembered;
 pub use hindrance::Hindrance;
+pub use tokens::{Added, Checked, DesktopKey, Removed, TokenRow, check, id_of_token};
 
 const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// Without this the server does not take a login's token.
@@ -49,8 +53,14 @@ pub struct Around<'a> {
     pub keychain: Option<&'a dyn Keychain>,
     /// Every link there is. Called only when there may be a new one.
     pub links: &'a dyn Fn() -> Vec<AccountLink>,
-    /// When somebody last used Claude here.
-    pub last_use: &'a dyn Fn() -> Option<UtcMs>,
+    /// Where Pacer keeps tokens of its own. `None` where it keeps none.
+    pub vault: Option<&'a dyn Vault>,
+    /// Where Claude Desktop's key is, on a Mac where somebody allowed it to be read
+    /// (`online.desktop`).
+    pub desktop: Option<DesktopKey<'a>>,
+    /// To ask claude-swap when the logins that it parked end. `None` where nothing is to be
+    /// started.
+    pub programs: Option<&'a dyn Programs>,
 }
 
 #[derive(Debug, Default)]
@@ -80,6 +90,17 @@ pub struct Asking {
     /// Whether it looked before, and whether the clock was doubtful then.
     is_begun: bool,
     was_doubtful: bool,
+    /// The tokens that Pacer keeps.
+    holding: Holding,
+    desktop: Watch,
+    /// Not before this, as the keychain was locked.
+    desktop_again: Option<UtcMs>,
+    /// Which logins somebody allows to be used (`online.desktop`, `online.keychain`).
+    allowed: Allowed,
+    /// Whether the Mac app's copy of Desktop's key was looked for while this runs.
+    is_earlier_key_tried: bool,
+    /// When claude-swap was asked of the logins that it parked.
+    renewals: renewed::Renewals,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +132,12 @@ impl Asking {
             agreed: None,
             is_begun: false,
             was_doubtful: false,
+            holding: Holding::default(),
+            desktop: Watch::default(),
+            desktop_again: None,
+            allowed: Allowed::default(),
+            is_earlier_key_tried: false,
+            renewals: renewed::Renewals::new(xdg_data_home),
         }
     }
 
@@ -119,6 +146,10 @@ impl Asking {
     pub fn round(&mut self, around: &Around) -> Round {
         let mut round = Round::default();
         let now = around.clock.now();
+        self.allowed = Allowed {
+            desktop: around.desktop.is_some(),
+            keychain: around.keychain.is_some(),
+        };
         let is_new = self.files.look(around);
         if !std::mem::replace(&mut self.is_begun, true) && !self.kept.own.is_empty() {
             // What the last daemon saw, and perhaps nobody stored any more. Before anything
@@ -131,11 +162,18 @@ impl Asking {
         }
         self.set_right(now, &mut round);
         self.look_at_own(around, now, is_new, &mut round);
+        // Whatever limits say: what Pacer keeps is listed, and can be taken away, while they
+        // are off too. Opening it asks nobody, and nobody is asked with what it holds.
+        if let Some(said) = around.vault.and_then(|vault| self.holding.open(vault, now)) {
+            self.say(said, &mut round);
+        }
         if let Some(web) = around.web {
+            self.keep_tokens(around, now, is_new, &mut round);
             self.explain(now, &mut round);
-            if let Some(id) = self.whose_turn(around, now) {
+            if let Some(id) = self.whose_turn(now) {
                 self.ask(&id, web, around, &mut round);
             }
+            self.note_logins(around, around.clock.now(), &mut round);
         }
         round
     }
@@ -181,38 +219,21 @@ impl Asking {
         }
     }
 
+    /// Every token there is, each once: those in the files and those that Pacer keeps.
+    fn found(&self) -> Vec<Found<'_>> {
+        self.holding
+            .with(self.files.found(&self.kept), &self.kept, self.allowed)
+    }
+
     /// The token to ask with now, if it is time for one.
-    fn whose_turn(&self, around: &Around, now: UtcMs) -> Option<String> {
-        let is_over = |id: &str| self.kept.tokens.get(id).is_some_and(|token| token.is_over);
-        let mut found = self.files.found(&self.kept);
-        found.retain(|it| {
-            let until = it.login.until.is_none_or(|until| until > now);
-            it.login.may_ask && until && !is_over(it.id)
-        });
-        // Those of one account take turns. One whose account is not known has its own.
-        let mut groups: BTreeMap<(Option<&AccountId>, &str), Vec<&Found>> = BTreeMap::new();
-        for it in &found {
-            let alone = if it.account.is_none() { it.id } else { "" };
-            let group = groups.entry((it.account.as_ref(), alone));
-            group.or_default().push(it);
-        }
-        // Only looked up when it makes a difference: it is a question to the store.
-        let mut is_active = None;
+    fn whose_turn(&self, now: UtcMs) -> Option<String> {
+        let found = self.found();
         let mut due: Vec<&Found> = vec![];
-        for group in groups.values() {
+        for group in tokens::groups(&found, &self.kept, now).values() {
             let lanes: Vec<_> = group.iter().map(|it| it.lane).collect();
-            let soonest = schedule::decide(&lanes, schedule::turns(&lanes, now), now);
-            let Decision::Ask(nth) = soonest else {
-                continue;
-            };
-            let mut is_active = || {
-                *is_active.get_or_insert_with(|| {
-                    let last = (around.last_use)();
-                    last.is_some_and(|last| now.0 - last.0 <= ACTIVE)
-                })
-            };
-            if schedule::decide(&lanes, IDLE, now) == soonest || is_active() {
-                due.extend(group.get(nth));
+            if let Decision::Ask(nth) = schedule::decide(&lanes, schedule::turns(&lanes, now), now)
+            {
+                due.extend(group.get(nth).copied());
             }
         }
         // First the one that people work with.
@@ -231,7 +252,11 @@ impl Asking {
         // Before it is asked: who is killed while waiting must not ask again at once.
         self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
         self.save(now, round);
-        let found = self.files.found(&self.kept);
+        // Of the fields, so that the others can change meanwhile.
+        let allowed = self.allowed;
+        let found = self
+            .holding
+            .with(self.files.found(&self.kept), &self.kept, allowed);
         let Some(it) = found.iter().find(|it| it.id == id) else {
             return;
         };
@@ -321,6 +346,27 @@ impl Asking {
         token.last = Some(Last { outcome, at: now });
         let is_over = token.is_over;
         self.save(now, round);
+        // A copy that Pacer kept of one that is not accepted any more is let go without a
+        // word: an earlier login of Claude Code's ends so. Not one that somebody added: they
+        // would look for it in `pacer tokens`.
+        if is_over
+            && self.holding.forget(id)
+            && names.iter().all(|name| matches!(name, Name::Held(_)))
+        {
+            self.trouble.insert(id.to_owned(), true);
+            if names.contains(&Name::Held(Source::Added)) {
+                let short: String = id.chars().take(12).collect();
+                self.say(
+                    format!(
+                        "The server does not accept the token {short} that somebody added any \
+                         more (signed out, or ended), so Pacer let it go. `pacer tokens add` \
+                         takes a new one."
+                    ),
+                    round,
+                );
+            }
+            return;
+        }
         // One that fails once and then works is nothing to tell.
         let was_said = self.trouble.get(id).copied();
         if was_said == Some(true) || (was_said.is_none() && !is_over) {
@@ -381,6 +427,10 @@ impl Asking {
         let sentence = match state(own.login.as_deref().map_err(|why| *why), now) {
             LoginState::Usable => return,
             LoginState::Not(NoLogin::Unreadable) if self.files.is_unsure => return,
+            // Others are asked with: Claude Desktop's, or one that somebody added.
+            LoginState::Not(NoLogin::Missing) if self.holding.is_asking(self.allowed) => {
+                return;
+            }
             LoginState::Not(NoLogin::Missing) if keychain.login().is_some() => {
                 "No login of Claude Code's is in the keychain or in a file here, so the server is \
                  not asked for limits. Sessions on this computer still say what they hear."
@@ -415,7 +465,10 @@ fn keep(readings: Vec<LimitReading>, round: &mut Round) {
         .extend(facts.filter(|fact| fact.check().is_ok()));
 }
 
+mod ends;
 mod hindrance;
 mod own;
+mod renewed;
 #[cfg(test)]
 mod tests;
+mod tokens;

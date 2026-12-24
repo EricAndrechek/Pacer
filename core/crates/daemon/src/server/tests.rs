@@ -156,6 +156,35 @@ impl Drop for Socket {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn the_socket_is_its_owners_alone_and_nothing_is_left_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = std::env::temp_dir().join(format!("pacer-door-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("pacer.sock");
+    // What killed daemons left: one of an earlier version, and one of this.
+    for left in [false, true] {
+        let new = folder.join("pacer.new");
+        let at = if left { new.join("s") } else { new };
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&at).unwrap());
+        let door = Door::socket(&path).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let mut names: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["pacer.sock"]);
+        drop(door);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Each takes a thread for its seconds, as before, and nobody else waits for one.
 #[cfg(unix)]
 #[test]
