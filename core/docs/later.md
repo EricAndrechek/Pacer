@@ -87,9 +87,8 @@ from the facts, so it can change at any time and correct what came before.
 
 ## Logins and prices
 
-- **On a Mac** Claude Code's login is in the keychain, which is read only where somebody turned
-  that on, as the Mac app asks with the same token ([online](online.md#the-keychain-of-a-mac)). When
-  the app is on the core, one of them asks, and the switch can go. What is not done:
+- **On a Mac** Claude Code's login is in the keychain, which is read unless somebody turned that
+  off ([online](online.md#the-keychain-of-a-mac)). What is not done:
   - **claude-swap's copies** for its other accounts are in the keychain too (service `claude-swap`),
     and are not read. So on a Mac only the account in use is asked about.
   - **A `CLAUDE_CONFIG_DIR` with more than ASCII characters, or with several folders.** Claude Code
@@ -98,6 +97,17 @@ from the facts, so it can change at any time and correct what came before.
   - **Another keychain than `login.keychain-db`.** `security` looks in all of them. Only changes of
     that one are seen, so a login in another is read when the daemon starts and not again.
 - **Claude Code's encrypted file and a desktop's keyring** on Linux are said once, and not opened.
+- **Claude Desktop's logins on Linux and Windows** are not read. Electron keeps its key in the
+  desktop's keyring there (libsecret), and on Windows with DPAPI, and nobody has seen how Desktop's
+  entries look on either ([online](online.md#claude-desktop)). Nor are the tokens Pacer keeps put
+  anywhere on Windows: a file for its owner alone takes an ACL there, which `files` cannot make yet.
+- **A second account in Claude Desktop** is read only once the tokens kept of the first stop
+  working, or after `pacer online desktop on`: the key is not kept, and to ask for it brings up a
+  dialog. The Mac app kept the key; doing so too would read any account at once, at the cost of a
+  key to Desktop's other secrets in Pacer's item.
+- **The Mac app's kept Desktop key** (`com.ericandrechek.pacer.desktop.safestorage.key`) is not read,
+  so Desktop's key is asked for once more after the move, unless the app's kept tokens are read
+  ([online](online.md#the-tokens-pacer-keeps)).
 - **One limit of one model under two names.** The plugin hears its number and the endpoint
   its name. They are shown as one when the plugin has also seen which model was used
   (`limits/windows.rs`, `is_one`), and as two until then.

@@ -6,22 +6,28 @@ use pacer_api::{Moment, Trouble, Why};
 use pacer_daemon::{Errand, Hub, LimitsOnline};
 use pacer_domain::Fact;
 use pacer_platform_native::keychain::LoginKeychain;
-use pacer_ports::{Keychain, Store, Web};
-use pacer_source_claude::{Around, Asking, Hindrance, Outcome};
+use pacer_ports::{Keychain, Store, Vault, Web};
+use pacer_source_claude::{Around, Asking, DesktopKey, Hindrance, Outcome, Round};
 
 use super::Thing;
+use super::desk::{Change, Shared};
 
-pub fn errand(
-    store: Arc<dyn Store>,
-    asking: Asking,
-    web: Option<Box<dyn Web>>,
-    keychain: Option<LoginKeychain>,
-) -> Errand {
+/// What the errand asks with.
+pub struct Asks {
+    pub web: Option<Box<dyn Web>>,
+    /// Claude Code's item.
+    pub keychain: Option<LoginKeychain>,
+    /// Claude Desktop's key, which the person is asked for.
+    pub desktop: Option<LoginKeychain>,
+    pub vault: Option<Box<dyn Vault>>,
+}
+
+pub fn errand(store: Arc<dyn Store>, asking: Asking, asks: Asks, desk: Arc<Shared>) -> Errand {
     let mut limits = Limits {
         store,
         asking,
-        web,
-        keychain,
+        asks,
+        desk,
         left: vec![],
     };
     Box::new(move |hub| limits.turn(hub))
@@ -30,22 +36,46 @@ pub fn errand(
 struct Limits {
     store: Arc<dyn Store>,
     asking: Asking,
-    web: Option<Box<dyn Web>>,
-    keychain: Option<LoginKeychain>,
+    asks: Asks,
+    desk: Arc<Shared>,
     /// What waits to be taken, when much else does.
     left: Vec<Fact>,
 }
 
 impl Limits {
     fn turn(&mut self, hub: &Hub) {
+        let now = hub.clock().now();
+        let web = self.asks.web.as_deref();
+        let web = web.filter(|_| Thing::Limits.is_on(self.store.as_ref()));
+        // What somebody added or took away, before anything else.
+        let changes = self.desk.changes();
+        let done = changes.len();
+        let mut changed = Round::default();
+        for change in changes {
+            match change {
+                Change::Add(added) => self.asking.add(added, &mut changed),
+                Change::Remove(id) => drop(self.asking.remove(&id, now, &mut changed)),
+            }
+        }
+        changed.says.iter().for_each(|sentence| hub.say(sentence));
+        self.left.extend(changed.facts);
         if let Err(left) = hub.push(std::mem::take(&mut self.left)) {
             self.left = left;
+            self.desk.looked(&self.asking, web.is_some(), now, done);
             return;
         }
-        let web = self.web.as_deref();
-        let web = web.filter(|_| Thing::Limits.is_on(self.store.as_ref()));
-        let keychain = self.keychain.as_ref();
-        let keychain = keychain.filter(|_| Thing::Keychain.is_on(self.store.as_ref()));
+        let store = self.store.as_ref();
+        let keychain = self.asks.keychain.as_ref();
+        let keychain = keychain.filter(|_| Thing::Keychain.is_on(store));
+        let desktop = self
+            .asks
+            .desktop
+            .as_ref()
+            .filter(|_| Thing::Desktop.is_on(store));
+        let desktop = desktop.map(|keychain| DesktopKey {
+            keychain: keychain as &dyn Keychain,
+            since: Thing::Desktop.since(store),
+        });
         let round = self.asking.round(&Around {
             clock: hub.clock(),
             zone: &hub.zone(),
@@ -55,9 +85,12 @@ impl Limits {
                 let links = self.store.account_links();
                 links.map_or_else(|_| vec![], |answer| answer.value)
             },
+            vault: self.asks.vault.as_deref(),
+            desktop,
         });
         round.says.iter().for_each(|sentence| hub.say(sentence));
         self.left = hub.push(round.facts).err().unwrap_or_default();
+        self.desk.looked(&self.asking, web.is_some(), now, done);
         hub.limits_online(match web {
             None => LimitsOnline::Off,
             Some(_) => {

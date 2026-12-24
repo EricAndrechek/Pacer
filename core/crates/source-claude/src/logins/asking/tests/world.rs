@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use pacer_domain::{Evidence, Extras, LoginId, Request, RequestId, SourceId, Tokens};
-use pacer_ports::testing::{FlatRules, ManualClock, MemoryKeychain, MemoryStore};
+use pacer_ports::testing::{FlatRules, ManualClock, MemoryKeychain, MemoryStore, MemoryVault};
 use pacer_ports::{Batch, Store as _, Views as _, WriterRole};
 
 use super::super::*;
@@ -103,6 +103,11 @@ pub struct World {
     pub may_look: bool,
     /// How much later the clock here is than the server's.
     pub ahead: i64,
+    /// Where Pacer keeps its own tokens, where it keeps any.
+    pub vault: Option<MemoryVault>,
+    /// Where Claude Desktop's key is, where it may be read, and since when.
+    pub desktop: Option<MemoryKeychain>,
+    pub desktop_since: Option<UtcMs>,
     /// All that ever came out.
     pub facts: Vec<Fact>,
     pub says: Vec<String>,
@@ -122,6 +127,9 @@ impl World {
             keychain: None,
             may_look: true,
             ahead: 0,
+            vault: None,
+            desktop: None,
+            desktop_since: None,
             facts: vec![],
             says: vec![],
         }
@@ -140,6 +148,7 @@ impl World {
     pub fn asking(home: &Folder) -> Asking {
         let places = Places {
             home: home.path().to_owned(),
+            apps: Some(home.path().join("Library/Application Support")),
             ..Places::default()
         };
         let kept = home.path().join("data/asked.json");
@@ -195,6 +204,14 @@ impl World {
         }
     }
 
+    /// As a daemon is: with tokens of its own.
+    pub fn with_vault() -> Self {
+        Self {
+            vault: Some(MemoryVault::default()),
+            ..Self::new()
+        }
+    }
+
     /// Something in it is another, and need not be Claude Code's.
     pub fn touch_keychain(&self) {
         if let Some(keychain) = &self.keychain {
@@ -220,6 +237,11 @@ impl World {
                 _ => None,
             },
             links: &|| self.store.account_links().unwrap().value,
+            vault: self.vault.as_ref().map(|vault| vault as &dyn Vault),
+            desktop: self.desktop.as_ref().map(|keychain| DesktopKey {
+                keychain,
+                since: self.desktop_since,
+            }),
         };
         *self.server.now.lock().unwrap() = Some(UtcMs(self.clock.now().0 - self.ahead));
         let round = self.asking.round(&around);

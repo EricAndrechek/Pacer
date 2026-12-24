@@ -174,7 +174,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say(&failure.message);
     }
 
-    let mut errands = online::errands(&pacer, &places);
+    let mut errands = online::errands(&pacer, &places, &hub);
     errands.push(memory::errand());
     if let Err(error) = run_errands(errands, &hub) {
         let what = "No server is asked for limits or prices, as a thread cannot be started";

@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::{AccountId, AccountLink, Fact, LimitReading, LoginId, UtcMs, WriterId, Zone};
-use pacer_ports::{Clock, Keychain, NetworkError, Question, Reply, Web};
+use pacer_ports::{Clock, Keychain, NetworkError, Question, Reply, Vault, Web};
 
 use super::answer::{self, Heard};
+use super::desktop::Watch;
 use super::file::NoLogin;
 use super::files::{Files, Found, Name, Place};
+use super::held::Holding;
 use super::kept::{self, Kept, Last, Outcome};
 use super::schedule::{self, Decision};
 use super::seen::{Look, Now, Seen, is_later};
@@ -20,6 +22,7 @@ use super::{LoginState, state, switcher};
 use crate::Places;
 
 pub use hindrance::Hindrance;
+pub use tokens::{Added, Checked, DesktopKey, Removed, TokenRow, check, id_of_token};
 
 const URL: &str = "https://api.anthropic.com/api/oauth/usage";
 /// Without this the server does not take a login's token.
@@ -49,6 +52,11 @@ pub struct Around<'a> {
     pub keychain: Option<&'a dyn Keychain>,
     /// Every link there is. Called only when there may be a new one.
     pub links: &'a dyn Fn() -> Vec<AccountLink>,
+    /// Where Pacer keeps tokens of its own. `None` where it keeps none.
+    pub vault: Option<&'a dyn Vault>,
+    /// Where Claude Desktop's key is, on a Mac where somebody allowed it to be read
+    /// (`online.desktop`).
+    pub desktop: Option<DesktopKey<'a>>,
 }
 
 #[derive(Debug, Default)]
@@ -78,6 +86,13 @@ pub struct Asking {
     /// Whether it looked before, and whether the clock was doubtful then.
     is_begun: bool,
     was_doubtful: bool,
+    /// The tokens that Pacer keeps.
+    holding: Holding,
+    desktop: Watch,
+    /// Not before this, as the keychain was locked.
+    desktop_again: Option<UtcMs>,
+    /// Whether somebody allows Claude Desktop's logins to be used (`online.desktop`).
+    is_desktop_on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +124,10 @@ impl Asking {
             agreed: None,
             is_begun: false,
             was_doubtful: false,
+            holding: Holding::default(),
+            desktop: Watch::default(),
+            desktop_again: None,
+            is_desktop_on: false,
         }
     }
 
@@ -117,6 +136,7 @@ impl Asking {
     pub fn round(&mut self, around: &Around) -> Round {
         let mut round = Round::default();
         let now = around.clock.now();
+        self.is_desktop_on = around.desktop.is_some();
         let is_new = self.files.look(around);
         if !std::mem::replace(&mut self.is_begun, true) && !self.kept.own.is_empty() {
             // What the last daemon saw, and perhaps nobody stored any more. Before anything
@@ -130,6 +150,7 @@ impl Asking {
         self.set_right(now, &mut round);
         self.look_at_own(around, now, is_new, &mut round);
         if let Some(web) = around.web {
+            self.keep_tokens(around, now, is_new, &mut round);
             self.explain(now, &mut round);
             if let Some(id) = self.whose_turn(now) {
                 self.ask(&id, web, around, &mut round);
@@ -179,27 +200,21 @@ impl Asking {
         }
     }
 
+    /// Every token there is, each once: those in the files and those that Pacer keeps.
+    fn found(&self) -> Vec<Found<'_>> {
+        self.holding
+            .with(self.files.found(&self.kept), &self.kept, self.is_desktop_on)
+    }
+
     /// The token to ask with now, if it is time for one.
     fn whose_turn(&self, now: UtcMs) -> Option<String> {
-        let is_over = |id: &str| self.kept.tokens.get(id).is_some_and(|token| token.is_over);
-        let mut found = self.files.found(&self.kept);
-        found.retain(|it| {
-            let until = it.login.until.is_none_or(|until| until > now);
-            it.login.may_ask && until && !is_over(it.id)
-        });
-        // Those of one account take turns. One whose account is not known has its own.
-        let mut groups: BTreeMap<(Option<&AccountId>, &str), Vec<&Found>> = BTreeMap::new();
-        for it in &found {
-            let alone = if it.account.is_none() { it.id } else { "" };
-            let group = groups.entry((it.account.as_ref(), alone));
-            group.or_default().push(it);
-        }
+        let found = self.found();
         let mut due: Vec<&Found> = vec![];
-        for group in groups.values() {
+        for group in tokens::groups(&found, &self.kept, now).values() {
             let lanes: Vec<_> = group.iter().map(|it| it.lane).collect();
             if let Decision::Ask(nth) = schedule::decide(&lanes, schedule::turns(&lanes, now), now)
             {
-                due.extend(group.get(nth));
+                due.extend(group.get(nth).copied());
             }
         }
         // First the one that people work with.
@@ -218,7 +233,11 @@ impl Asking {
         // Before it is asked: who is killed while waiting must not ask again at once.
         self.kept.tokens.entry(id.to_owned()).or_default().asked = Some(now);
         self.save(now, round);
-        let found = self.files.found(&self.kept);
+        // Of the fields, so that the others can change meanwhile.
+        let desktop = self.is_desktop_on;
+        let found = self
+            .holding
+            .with(self.files.found(&self.kept), &self.kept, desktop);
         let Some(it) = found.iter().find(|it| it.id == id) else {
             return;
         };
@@ -308,6 +327,15 @@ impl Asking {
         token.last = Some(Last { outcome, at: now });
         let is_over = token.is_over;
         self.save(now, round);
+        // A copy that Pacer kept of one that is not accepted any more is let go without a
+        // word: an earlier login of Claude Code's ends so.
+        if is_over
+            && self.holding.forget(id)
+            && names.iter().all(|name| matches!(name, Name::Held(_)))
+        {
+            self.trouble.insert(id.to_owned(), true);
+            return;
+        }
         // One that fails once and then works is nothing to tell.
         let was_said = self.trouble.get(id).copied();
         if was_said == Some(true) || (was_said.is_none() && !is_over) {
@@ -368,6 +396,10 @@ impl Asking {
         let sentence = match state(own.login.as_deref().map_err(|why| *why), now) {
             LoginState::Usable => return,
             LoginState::Not(NoLogin::Unreadable) if self.files.is_unsure => return,
+            // Others are asked with: Claude Desktop's, or one that somebody added.
+            LoginState::Not(NoLogin::Missing) if self.holding.is_asking(self.is_desktop_on) => {
+                return;
+            }
             LoginState::Not(NoLogin::Missing) if keychain.login().is_some() => {
                 "No login of Claude Code's is in the keychain or in a file here, so the server is \
                  not asked for limits. Sessions on this computer still say what they hear."
@@ -406,3 +438,4 @@ mod hindrance;
 mod own;
 #[cfg(test)]
 mod tests;
+mod tokens;

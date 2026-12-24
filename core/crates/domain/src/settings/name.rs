@@ -45,6 +45,8 @@ pub enum SettingName {
     OnlineLimits,
     OnlinePrices,
     OnlineKeychain,
+    /// Whether Claude Desktop's logins may be read, with its key in a Mac's keychain.
+    OnlineDesktop,
     UpdateAutomatic,
     /// Where the API answers beside the socket, if anywhere.
     ApiPort,
@@ -64,6 +66,7 @@ pub const ONE_OF_EACH: [SettingName; 12] = [
     SettingName::OnlineLimits,
     SettingName::OnlinePrices,
     SettingName::OnlineKeychain,
+    SettingName::OnlineDesktop,
     SettingName::UpdateAutomatic,
     SettingName::ApiPort,
     SettingName::DesktopFolders,
@@ -179,6 +182,7 @@ impl SettingName {
             Self::OnlineLimits => "online.limits",
             Self::OnlinePrices => "online.prices",
             Self::OnlineKeychain => "online.keychain",
+            Self::OnlineDesktop => "online.desktop",
             Self::UpdateAutomatic => "update.automatic",
             Self::ApiPort => "api.port",
             Self::DesktopFolders => "desktop.folders",
@@ -215,6 +219,7 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::ApiPort
             | Self::DesktopFolders => vec![],
@@ -251,6 +256,7 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::ApiPort
             | Self::DesktopFolders => true,
@@ -296,6 +302,7 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic => settled::<bool>(value),
             Self::ApiPort => settled::<ApiPort>(value),
             Self::AccountName(_) => settled::<AccountName>(value),
@@ -312,8 +319,12 @@ impl SettingName {
             Self::AlertReset | Self::AlertEstimates => Some(Switched::to(false).value()),
             Self::AlertEarlyReset => Some(Switched::to(EARLY_RESET_IS_ON).value()),
             Self::AlertDaySummary => Some(DaySummary::default().value()),
-            Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),
-            Self::OnlineLimits | Self::OnlinePrices => Some(true.into()),
+            // Off until the person is asked, as a system asks them first; and Desktop's key
+            // brings up a dialog.
+            Self::AlertsOn | Self::OnlineDesktop => Some(false.into()),
+            // Claude Code's item is read by Apple's own tool without a dialog, and the Mac app
+            // does not ask the server with it any more: it asks the daemon.
+            Self::OnlineLimits | Self::OnlinePrices | Self::OnlineKeychain => Some(true.into()),
             Self::ApiPort => Some(ApiPort::default().value()),
             Self::DesktopFolders => Some(DesktopFolders::default().value()),
             // Depends on who put the program here.
@@ -338,6 +349,7 @@ impl SettingName {
                 | Self::OnlineLimits
                 | Self::OnlinePrices
                 | Self::OnlineKeychain
+                | Self::OnlineDesktop
                 | Self::UpdateAutomatic
         );
         match said.map(|said| self.settle(said)) {

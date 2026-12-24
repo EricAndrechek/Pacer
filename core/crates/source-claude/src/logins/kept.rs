@@ -52,10 +52,21 @@ pub struct Token {
     pub cooling: Option<UtcMs>,
     /// The server does not know it any more, and will not again.
     pub is_over: bool,
+    /// Somebody took it away (`pacer tokens remove`): it is not kept again, and nobody asks
+    /// with it, until somebody adds it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_left: bool,
     /// Who the server said it belongs to.
     pub account: Option<AccountId>,
     #[serde(deserialize_with = "if_known", skip_serializing_if = "Option::is_none")]
     pub last: Option<Last>,
+}
+
+/// Claude Desktop's key was asked for at `at`, when its logins were these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopRead {
+    pub fingerprint: String,
+    pub at: UtcMs,
 }
 
 /// Nothing for what a later version wrote: the rest of the file counts all the same.
@@ -94,6 +105,16 @@ pub struct Kept {
     pub keychain: Option<InKeychain>,
     /// The latest that it ever was, as far as the clock can be believed.
     pub latest: Option<UtcMs>,
+    /// When Claude Desktop's key was read for each of its installs, and what the encrypted
+    /// logins were then. No secret: a hash of what nobody can read without the key.
+    #[serde(
+        deserialize_with = "if_known",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub desktop: BTreeMap<String, DesktopRead>,
+    /// When the keychain said no to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_no: Option<UtcMs>,
     #[serde(skip)]
     file: PathBuf,
 }

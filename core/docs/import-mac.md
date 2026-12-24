@@ -318,9 +318,10 @@ said.
 | `Account.displayName`, where somebody typed it | `account.name`, see below |
 | the local API, where it was on | `api.port`, and its token, see below |
 | folders of Claude Desktop, that somebody added or the app saw in use | `desktop.folders`, with `~` written out, and not those that are found anyway |
+| that Claude Desktop's logins are read (`pacer.desktop.credentialsEnabled`), where it was on | `online.desktop` |
 
-The thresholds, the days, the local API and Desktop's folders are from the app's preferences, a
-property list beside the store. Logins are in there too, so only these values are looked at. A
+The thresholds, the days, the local API, Desktop's folders and its logins are from the app's
+preferences, a property list beside the store. Logins are in there too, so only these values are looked at. A
 store that was copied somewhere else has none beside it, which is told.
 
 **What is left out is told by name**: in the command's answer how many of each, and for the app
@@ -332,6 +333,16 @@ be full before it resets, alerts by estimates, and alerts that are muted at that
 running with `--user-data-dir`. Both are taken, also where they are not there now. One could run
 with a `CLAUDE_CONFIG_DIR` of its own, where its Code tab keeps its transcripts; those are not read
 here, and that is told.
+
+**Claude Desktop's logins.** Where the app read them, the daemon does: it asks the keychain for
+Desktop's key once more, when it does not have a token of Desktop's that still works
+([online](online.md#claude-desktop)). A token that somebody gave the app by hand
+(`pacer.oauth.tokenOverride`) is not taken: `pacer tokens add` takes it where it is still wanted.
+
+**The tokens that the app kept** are in its own items of the keychain, not in its store or its
+preferences, and the import does not take them. The daemon reads them once, before it keeps any
+itself, only where the keychain gives them without asking anybody
+([online](online.md#the-tokens-pacer-keeps)).
 
 **Names of accounts.** The app had one name for each account, whoever gave it, and the time of
 none. Only what somebody typed is taken:

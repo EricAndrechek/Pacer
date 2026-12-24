@@ -251,10 +251,16 @@ fn tokens_that_came_due_together_are_spread_out_at_once() {
     assert!(day.shortest() >= 300, "{}", day.shortest());
     let turn = 300 / 8;
     let gaps = day.gaps();
-    assert!(gaps.iter().all(|gap| (turn..turn + 10).contains(gap)), "{gaps:?}");
+    assert!(
+        gaps.iter().all(|gap| (turn..turn + 10).contains(gap)),
+        "{gaps:?}"
+    );
     // Each has its turn as often: with a look every five seconds, every forty.
     let counts: Vec<_> = day.questions.iter().map(Vec::len).collect();
-    assert!(counts.iter().all(|count| (22..=23).contains(count)), "{counts:?}");
+    assert!(
+        counts.iter().all(|count| (22..=23).contains(count)),
+        "{counts:?}"
+    );
 }
 
 #[test]
