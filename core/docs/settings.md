@@ -300,6 +300,18 @@ the next one, and on the one that is set up anew. A process started with `PACER_
 `DO_NOT_TRACK=1` sends nothing whatever they say. `pacer telemetry` changes them too, and
 [reports.md](reports.md) has why a copy of them is kept in a file beside the store.
 
+**Where nobody can say which came first, a no wins.** A switch is turned on only by somebody who
+does that: the app's switch, `pacer telemetry on` (or `crashes on`, `usage on`), a `PUT` of `true`,
+or a `true` typed into the settings file where Pacer saw it say otherwise. So:
+
+- **A `true` in a file that Pacer has no record of** (below), as in dotfiles from another computer
+  or in a file that a tool put in its place, is not taken in. It stays in the file as it is, and
+  what holds is what the store has. A `false` there is taken in, also over a yes in the store.
+- **A no in the copy beside the store that is later than the store's yes** is stored at the first
+  look of the next daemon or command: one that an older Pacer was told, which knew only the copy,
+  as after a downgrade, or one that the store could not take then.
+- **An "off" holds at once,** also when the store cannot take it then ([reports.md](reports.md)).
+
 ## Reading and changing them
 
 `pacer projects` and `pacer config` in a terminal, the routes under
@@ -330,8 +342,11 @@ what it is about, quoted: `project.color/git:github.com/acme/app` is
 `[project.color."git:github.com/acme/app"]`. A value with fields is that table, and a value that is
 only yes or no is the last key, as `crashes = false` under `[telemetry]`. Those of this computer
 alone are under `[computer."<its name>"]`, with the name Pacer gives it (on a Mac its Computer Name,
-elsewhere its host name), and its `id`: the id of the computer's store, as `/` says it (`store`).
-That id, and not the name, makes the table that computer's.
+elsewhere its host name), and its `id`, which Pacer writes: that of the computer's store and of the
+file the store is in, as the `store` of its `machine` record has it
+([record-format.md](record-format.md)). That id, and not the name, makes the table that
+computer's. A store that was copied to another computer keeps its own id, as its records do, but
+is in another file there, so each of the two has a table of its own.
 
 ```toml
 # Pacer's settings. What is set anywhere, as in the app or with `pacer config`, is written
@@ -380,33 +395,51 @@ file and comes back out as it was (a test does that).
   The daemon does that, and where none runs, each command that reads or changes a setting. Only
   what changed is written: comments, order and empty lines stay where they are.
 - **What is changed in it is taken in.** The daemon watches it, and a second after the last change
-  reads it: each setting there that is not what the store has is stored, as said then, so the latest
-  change wins wherever it was made. Without a daemon, the next command that reads a setting does it.
-  What Pacer wrote itself is not taken in again: it remembers the file as it left it
-  (`settings-file.json` in its folder) and compares.
-- **A line that is taken out takes the setting back,** from a file that can be read, as
-  `pacer config unset` would. A Pacer that never saw the line takes nothing back: it writes the
-  file again with what it has. Only of the file it saw can a line have been taken out: one that a
-  link leads to now and did not before, or one on another disk, is another file, as somebody's
-  dotfiles from another computer are. What is in it is taken in, and nothing is taken back.
-- **A file without this computer's table takes none of its settings back,** as one that came from
-  another computer has none: the table is written there again. A line taken out of the table takes
-  that one back.
+  reads it: each setting there that is not what the store has, and that somebody changed since
+  Pacer last saw the file, is stored, as said then, so the latest change wins wherever it was made.
+  Without a daemon, the next command that reads a setting does it. What Pacer wrote itself is not
+  taken in again.
+- **Only what stays as it is is taken in.** Before a look takes in anything, it reads the file a
+  second time, a second later, and takes in nothing unless the two are the same: a tool that writes
+  it bit by bit leaves for a moment a file that can be read and says what nobody meant, `usd = 2`
+  of `usd = 250.0`. What it then says is taken in at the next look.
+- **Pacer keeps a record of each file it saw:** the text as it last read or wrote it, in
+  `settings-file.json` in its data folder, by where the file is after every link and by the disk it
+  is on, for the last 16 places. It reads that again at every look, as a command keeps the file
+  too where no daemon of its version runs, and a shell with other variables can name another file.
+  Only against a record can Pacer tell what somebody changed.
+- **Without a record, the store holds.** Of a file that Pacer has no record of, as one that a link
+  leads to now and did not before, one on another disk, or somebody's dotfiles from another
+  computer, nobody can say whether it is older or newer than the store. It fills only what the
+  store has no word of at all, and a setting that was taken back is a word too. The rest is written
+  as the store has it. But a no to telling Pacer's makers wins ([above](#telemetrycrashes-and-telemetryusage)).
+- **A line that is missing changes nothing,** whether somebody took it out, a tool put another file
+  in its place, or it is not written yet: what the store has is written there again. A table that
+  is missing, as this computer's in a file from another one, is written again too. To take a
+  setting back to what holds where nobody said anything, use `pacer config unset <name>`, the app,
+  or `DELETE` at the API, and Pacer takes the line out.
 - **Each computer reads and writes its own table** under `[computer]`, the one with its id, and
   leaves the others as they are, whatever they are called. A table of the computer's name without an
-  id, as one you wrote, it takes as its own once and writes its id into. Where another computer's
-  table has the name, as two laptops both called "MacBook Pro" can, its own is called
-  `"<its name> (<id>)"`. When a computer is renamed, as macOS does with "… (2)", its table goes with
-  it if there is none of the new name yet; if there is one, its own keeps the old name.
+  id, as one you wrote, it takes as its own once and writes its id into. One of its name with another
+  id it takes as its own, and writes its id over that one, where its store has nothing of this
+  computer yet: as a store made anew after its data folder was deleted. Where its store has, or
+  another computer's table has the name, as two laptops both called "MacBook Pro" can, its own is
+  called `"<its name> (<id>)"`, and `pacer config` says so at the other one's line: move what you
+  want from that one into yours. When a computer is renamed, as macOS does with "… (2)", its table
+  goes with it if there is none of the new name yet; if there is one, its own keeps the old name.
 
 ### What can never take your settings
 
-None of this changes a setting, so no state of the file short of somebody taking lines out of it
-can lose one:
+No state that the file can be in takes back a setting or turns one on that nobody turned:
 
 - **A file that is not there,** or is empty, or has only comments, is written anew from the store.
+- **A file that lacks lines,** as one that `chezmoi apply --force`, a `git checkout` or a `cp` of
+  another computer's file put in its place, changes nothing that it lacks, and what it lacks is
+  written there again. What it says otherwise than the store is taken in only where it is said
+  above.
 - **One that cannot be read as TOML,** as one that is half written or half typed, changes nothing,
   and is left as it is until it can be read. `pacer config` and `/v1/settings` say on which line.
+  One that can be read but is being written is taken in once it stays as it is.
 - **A line that cannot be used,** as a value that breaks a rule above, a name this Pacer does not
   know, or one of this computer at the top of the file, is said by its line and left as it is. The
   rest of the file holds, and so does what the store had of that setting, also when it was in its

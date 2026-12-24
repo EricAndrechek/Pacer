@@ -512,8 +512,10 @@ they say where things are on this computer, and change what Pacer does.
 `GET` the first for all of them, and the second for one. `PUT` a value to the second to set it, and
 `DELETE` it to take back what was said. A change is one request and one setting. **200 means that
 it is stored**, is in every answer from then on, and was told to everybody at `/v1/changes`; after
-anything else nothing was changed. While a long history is read for the first time, the daemon
-lets go of that for a change.
+anything else nothing was changed, but for one thing: a `PUT` of `false` to `telemetry.crashes` or
+`telemetry.usage` holds at once, also when the store cannot take it and the answer is 503. Nothing
+more is sent under it from then on, and its next start stores it ([reports.md](reports.md)). While
+a long history is read for the first time, the daemon lets go of that for a change.
 
 Each part of what a setting is about is one part of the path, with what is special in a URL
 written as `%2F`:
@@ -582,8 +584,9 @@ bytes gets 400, with a sentence that does not repeat it.
 
 For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
 switches of what Pacer tells its makers into the settings. Until it has, the program in the app
-sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off where nobody turned
-them. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
+sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off, here and at
+`/v1/settings`, also where somebody turned one on: a no that only the app knows may be the later
+word. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
 that it has: once each switch that was off in the app is stored, or there was none. Outside an
 app it is always so.
 

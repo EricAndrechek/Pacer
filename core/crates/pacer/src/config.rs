@@ -53,7 +53,8 @@ VALUE is JSON, or on or off. These are all the names:
   telemetry.crashes, telemetry.usage, as `pacer telemetry` turns them
 
 What is set is in the settings file too, which you can keep with your dotfiles:
-what you change there is taken in, and a line you take out is unset.
+what you change there is taken in. A line that is missing changes nothing, and
+is written again: `pacer config unset NAME` takes a setting back.
 
 With `api.port` on, other programs can ask Pacer at that address. Without a
 token, whoever can reach it can read what you used, when, in which projects and

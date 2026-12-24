@@ -55,15 +55,18 @@ fn what_is_typed_is_in_the_file_and_what_is_written_there_holds() {
         "{now}"
     );
 
-    // A line taken out takes the setting back.
+    // A line taken out changes nothing, and is written again.
     let without = now.replace("[alert.reset]\non = true # in the mornings\n", "");
     fs::write(file(&home), &without).unwrap();
     let listed = home.json("config");
     let said = listed["settings"].as_array().unwrap().iter();
     let reset = said.clone().find(|it| it["name"] == "alert.reset").unwrap();
-    // What holds where nothing was said.
-    assert!(reset["saidAt"].is_null(), "{reset}");
+    assert_eq!(reset["value"], json!({ "on": true }), "{reset}");
+    assert!(text(&home).contains("[alert.reset]\non = true\n"), "{}", text(&home));
     assert_eq!(listed["file"]["path"], file(&home).display().to_string());
+    // Taking one back is what `unset` is for.
+    home.text("config unset alert.reset");
+    assert!(!text(&home).contains("[alert.reset]"), "{}", text(&home));
 }
 
 #[test]
@@ -190,7 +193,10 @@ fn the_daemon_writes_what_is_set_and_takes_in_what_is_written() {
 fn a_command_names_the_file_that_the_daemon_keeps() {
     let home = Home::new();
     let daemon = Daemon::start(&home);
-    wait_for("the file", || file(&home).exists());
+    // Written, and said: it writes the file a moment before it says where that is.
+    wait_for("the file", || {
+        file(&home).exists() && daemon.json("/v1/settings")["file"]["path"].is_string()
+    });
     let other = home.path("elsewhere");
     let of = |line: &str| {
         let mut command = home.command(line);

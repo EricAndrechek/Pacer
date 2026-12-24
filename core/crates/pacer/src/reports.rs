@@ -40,7 +40,7 @@ use crate::open::{VERSION, trial};
 
 pub use command::{forget, has_switch_on, is_told, run, turn_off};
 pub use running::Telling;
-pub use switches::{Told, follow_store, lower_to_store};
+pub use switches::{Told, follow_store, follow_switch, lower};
 #[cfg(feature = "self-update")]
 pub use update::update_failed;
 

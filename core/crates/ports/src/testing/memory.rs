@@ -25,6 +25,8 @@ use crate::{
 
 pub struct MemoryStore {
     id: WriterId,
+    /// The file it is as if it were in: none, as it is in none.
+    file: Option<StoreFile>,
     state: Mutex<State>,
     holder: Mutex<Option<WriterRole>>,
     /// Takes nothing, as with a full disk.
@@ -44,10 +46,17 @@ impl MemoryStore {
     pub fn with_id(id: WriterId) -> Self {
         Self {
             id,
+            file: None,
             state: Mutex::default(),
             holder: Mutex::default(),
             is_full: AtomicBool::new(false),
         }
+    }
+
+    /// As if it were in a file, as a copy of another store is in another one with the same id.
+    pub fn in_file(mut self, file: StoreFile) -> Self {
+        self.file = Some(file);
+        self
     }
 }
 
@@ -91,7 +100,7 @@ impl Store for MemoryStore {
     }
 
     fn file(&self) -> Option<StoreFile> {
-        None
+        self.file.clone()
     }
 
     fn writer(&self, role: WriterRole) -> StoreResult<Box<dyn Ledger + '_>> {

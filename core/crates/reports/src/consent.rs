@@ -65,6 +65,14 @@ impl Consent {
         found.is_err_and(|error| error.kind() == ErrorKind::NotFound)
     }
 
+    /// When the switches were last written there, in milliseconds since 1970. `None` where
+    /// they never were, or nobody can say.
+    pub fn written_at(folder: &Path) -> Option<i64> {
+        let written = fs::metadata(folder.join(FILE)).and_then(|found| found.modified());
+        let since = written.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_millis()).ok()
+    }
+
     pub fn write(self, folder: &Path) -> io::Result<()> {
         write_whole(&folder.join(FILE), &serde_json::to_vec(&self)?)
     }

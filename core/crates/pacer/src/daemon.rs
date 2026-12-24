@@ -15,6 +15,7 @@ use pacer_daemon::{
     follow, keep_port, keep_settings_file, keep_widgets, only_one, renew, run_errands, say_alerts,
     take_telemetry,
 };
+use pacer_domain::settings::SettingName;
 use pacer_domain::{LimitId, UtcMs, Zone};
 use pacer_platform_native::{
     SystemClock, SystemNotifier, SystemWatcher, background, files, hear_presses_during, open_app,
@@ -33,16 +34,23 @@ use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
 
 /// What tells Pacer's makers, as the daemon has it: the copy of the switches beside the store
-/// follows a change of them before the API says it is done, and the Mac app says there when it
-/// has carried its own.
+/// is off before an "off" is stored, and follows a change of them before the API says it is
+/// done; and the Mac app says there when it has carried its own.
 struct Switches {
     places: pacer_platform_native::Locations,
     store: Arc<dyn Store>,
+    /// With the thread that keeps the settings file, which turns the copy too.
+    told: reports::Told,
 }
 
 impl pacer_daemon::Reports for Switches {
-    fn changed(&self) {
-        settings_file::lower_switches(&self.places, self.store.as_ref());
+    fn turning_off(&self, name: &SettingName) {
+        settings_file::turning_off(&self.places, name);
+    }
+
+    fn changed(&self, name: &SettingName) {
+        let store = self.store.as_ref();
+        settings_file::switch_changed(&self.places, store, &self.told, name);
     }
 
     fn is_carried(&self) -> bool {
@@ -117,9 +125,11 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     });
 
     // Before the API answers: a switch turned off there is followed before that is said.
+    let told = reports::Told::default();
     hub.reports_with(Box::new(Switches {
         places: places.clone(),
         store: Arc::clone(&pacer.store) as Arc<dyn Store>,
+        told: told.clone(),
     }));
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
@@ -142,6 +152,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     }
 
     let settings = Keeping::new(places.clone(), Arc::clone(&pacer.store) as Arc<dyn Store>);
+    let settings = settings.sharing(told);
     if let Err(error) = keep_settings_file(Box::new(settings), Arc::new(SystemWatcher), &hub) {
         let what = "The settings file is not kept, as a thread cannot be started";
         say(&cannot(what, &error).message);

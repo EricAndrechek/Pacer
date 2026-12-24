@@ -17,9 +17,10 @@ use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Key, Table, Tab
 /// Where the settings of each computer of its own are, by its name.
 pub const COMPUTERS: &str = "computer";
 
-/// In the table of a computer: the id of its store, which makes it that computer's. Names can
-/// be the same on two computers, and a table that has another store's id is never read,
-/// written or renamed.
+/// In the table of a computer: the id of its store and of the file that is in, which makes it
+/// that computer's. Names can be the same on two computers, and a store can be copied to
+/// another one with its id. A table that has another id is not read, written or renamed, but
+/// for one that a store made anew on the same computer takes as its own ([`mine`]).
 pub const ID: &str = "id";
 
 /// At the top of a file that Pacer starts.
@@ -40,6 +41,9 @@ const OTHER_WAY_ROUND: &str = "names the two projects the other way round: the o
                                first comes first";
 const NOT_A_NUMBER: &str = "is a number that cannot be stored";
 const A_DATE: &str = "is a date, which no setting has";
+const TAKEN: &str = "is the table of another store, by its id, so this computer's settings are \
+                     under [computer.\"NAME\"]. Where it was this computer's before its store \
+                     was made anew, move what you want from it into that one";
 
 /// Whether a setting is kept in the file. Each that comes has to say.
 pub fn is_in_file(name: &SettingName) -> bool {
@@ -521,8 +525,9 @@ fn take_from(table: &mut dyn TableLike, path: &[String]) {
 }
 
 /// Which table under `[computer]` is this computer's: the one with the id of its store,
-/// whatever it is called; else the one with its name, if no other store's id is in that; else
-/// one with the id in its name, which no other computer has.
+/// whatever it is called; else the one with its name, if no other store's id is in that, or a
+/// store that has nothing of this computer yet may adopt it; else one with the id in its name,
+/// which no other computer has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mine {
     /// Its name in the file as it is, which it is read by.
@@ -533,23 +538,28 @@ pub struct Mine {
     pub is_there: bool,
     /// Whether it has the id of this computer's store.
     pub is_claimed: bool,
+    /// Whether it has another store's id, which this one's is to take the place of: as on a
+    /// computer whose store was made anew.
+    pub adopts: bool,
 }
 
 /// In `text`, of the store `id` and the computer of that name. Of a file that cannot be read,
-/// the one it would be.
-pub fn mine(text: &str, id: &str, computer: &str) -> Mine {
+/// the one it would be. `may_adopt`: the store has nothing of this computer alone, so the
+/// table of its name is its own whoever's id is in it, where no table has its own.
+pub fn mine(text: &str, id: &str, computer: &str, may_adopt: bool) -> Mine {
     match Document::parse(text) {
-        Ok(document) => mine_in(document.as_table(), id, computer),
+        Ok(document) => mine_in(document.as_table(), id, computer, may_adopt),
         Err(_) => Mine {
             name: computer.to_owned(),
             called: computer.to_owned(),
             is_there: false,
             is_claimed: false,
+            adopts: false,
         },
     }
 }
 
-fn mine_in(top: &dyn TableLike, id: &str, computer: &str) -> Mine {
+fn mine_in(top: &dyn TableLike, id: &str, computer: &str, may_adopt: bool) -> Mine {
     let all = top.get(COMPUTERS).and_then(Item::as_table_like);
     let whose = |name: &str| all.and_then(|all| all.get(name)).map(id_in);
     let is_there = |name: &str| whose(name).is_some();
@@ -568,6 +578,16 @@ fn mine_in(top: &dyn TableLike, id: &str, computer: &str) -> Mine {
             called: if is_free { computer } else { *name }.to_owned(),
             is_there: true,
             is_claimed: true,
+            adopts: false,
+        };
+    }
+    if may_adopt && whose(computer).is_some_and(|id| id.is_some()) {
+        return Mine {
+            name: computer.to_owned(),
+            called: computer.to_owned(),
+            is_there: true,
+            is_claimed: false,
+            adopts: true,
         };
     }
     // The first name that no other store's id is in.
@@ -580,7 +600,30 @@ fn mine_in(top: &dyn TableLike, id: &str, computer: &str) -> Mine {
         called: name.clone(),
         name,
         is_claimed: false,
+        adopts: false,
     }
+}
+
+/// Where the table of this computer's name has another store's id and this computer's own is
+/// called otherwise, which somebody looking for its settings is to hear: as when its store was
+/// made anew, and had settings of this computer already before it could take that table.
+pub fn taken(text: &str, id: &str, computer: &str, called: &str) -> Option<FileProblem> {
+    if called == computer {
+        return None;
+    }
+    let document = Document::parse(text).ok()?;
+    let all = document.get(COMPUTERS).and_then(Item::as_table_like)?;
+    let (key, item) = all.get_key_value(computer)?;
+    let theirs = id_in(item).flatten()?;
+    if theirs == id {
+        return None;
+    }
+    let span = key.span().or_else(|| item.span());
+    Some(FileProblem {
+        line: span.map_or(1, |span| line(text, span.start)),
+        name: None,
+        problem: TAKEN.replace("NAME", called),
+    })
 }
 
 /// The id in a computer's table: `None` where it has none, as one that somebody wrote or that
@@ -591,8 +634,8 @@ fn id_in(item: &Item) -> Option<Option<&str>> {
 }
 
 /// Writes the store's id into the table of this computer, where there is one. It is that
-/// computer's from then on, whatever it is called.
-pub fn claim(document: &mut DocumentMut, name: &str, id: &str) {
+/// computer's from then on, whatever it is called. `adopts`: in the place of another store's.
+pub fn claim(document: &mut DocumentMut, name: &str, id: &str, adopts: bool) {
     let all = document
         .get_mut(COMPUTERS)
         .and_then(Item::as_table_like_mut);
@@ -603,9 +646,18 @@ pub fn claim(document: &mut DocumentMut, name: &str, id: &str) {
         table.set_implicit(false);
     }
     if let Some(table) = item.as_table_like_mut()
-        && !table.contains_key(ID)
+        && (adopts || !table.contains_key(ID))
     {
-        table.insert(ID, Item::Value(id.into()));
+        match table.get_mut(ID) {
+            Some(Item::Value(was)) => {
+                let mut new = toml_edit::Value::from(id);
+                *new.decor_mut() = was.decor().clone();
+                *was = new;
+            }
+            _ => {
+                table.insert(ID, Item::Value(id.into()));
+            }
+        }
     }
     // First in it, where it is a table of its own, which is what makes it this computer's.
     if let Some(table) = item.as_table_mut() {
