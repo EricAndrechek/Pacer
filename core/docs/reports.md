@@ -44,15 +44,26 @@ number of this program says nothing of which release of the app it came with.
 
 **The app shows the switches for both**, in its Settings under Privacy, and changes the settings,
 as every other door does. What is started with `PACER_ASKED_BY=app` is not counted among the
-commands that ran. An app from before that said its own at each of its starts and each click, by
-`pacerd telemetry crashes off` and the like.
+commands that ran.
 
-**Until something has said them once, nothing is sent and nothing is noted.** Where nobody has
-turned a switch, both are on everywhere else, and off in an app. macOS may start this program
-before the app has said a word, and somebody may have said no to an older app, which only the app
-knows: its first start of this build writes what its own were into the settings, where nothing is
-said yet. A crash from before that moment is not told later either. One after the other is fine
-too: the one that is not said yet stays off.
+**Where nobody turned a switch, it is on,** in the app as everywhere else (decided), and nothing
+that nobody turned is ever written into the settings as if somebody had: it would travel to the
+next computer in the settings file as a "yes" that nobody said.
+
+**But until the app has carried its own switches, nothing is sent and nothing is noted.** Somebody
+may have said no to an older app, which kept its switches itself and only the app knows, and macOS
+may start this program before the app has run once. So the program in an app sends nothing until
+the app's first start of a build that keeps them in the settings has written each switch that was
+turned there into the settings, or found that there was none, and then said so
+(`PUT /v1/reports/carried`, at the socket alone; a file `carried` in `reports/` keeps that). Only
+what somebody turned in the older app is carried: where it has no word, nothing is. A crash from
+before that moment is not told later either. Meanwhile `pacer telemetry`, `pacer config` and `/v1/settings`
+say both are off, as that is what is done.
+
+**An "off" holds at once.** The daemon turns the copy beside the store off, and drops what waits
+under it, before it answers the one who turned it, whichever door that was, also while it is busy
+with the settings file. The app keeps its own copy off from the click on, and sends nothing that
+the engine says is on until the engine has heard its "off".
 
 At a terminal `pacer telemetry` says what is so, and `pacer telemetry off` turns them off in the app
 too. `pacer setup` turns them off where it sees `DO_NOT_TRACK`, as on Linux.
@@ -70,6 +81,7 @@ The file stops growing at 96 KB, and for how commands ran at 48 KB, so that a cr
 | `state.json` | what waits, what was told today, the numbers for the next day's message, the random id |
 | `noted.jsonl` | lines for the daemon |
 | `sender.lock`, `state.lock` | one sender, and one who changes `state.json` at a time |
+| `carried` | in an app: it has carried its own switches into the settings (empty) |
 
 The id is made by chance for this alone, sent with every message, and unrelated to the store's and
 the computer's. Turning usage data off deletes it, and the next one is another.

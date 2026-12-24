@@ -38,7 +38,7 @@ app's client is tested against the same files (`PacerClientTests`).
 ## How
 
 - `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  and nothing else, and `PUT` for [the app's switches](#v1reportscarried). One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -576,6 +576,19 @@ takes it away. Each answers with how it is then:
 
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
+
+### `/v1/reports/carried`
+
+For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
+switches of what Pacer tells its makers into the settings. Until it has, the program in the app
+sends nothing, and `telemetry.crashes` and `telemetry.usage` are shown off where nobody turned
+them. **At the socket alone** (403 at a port). `GET` says, and `PUT`, with nothing in it, says
+that it has: once each switch that was off in the app is stored, or there was none. Outside an
+app it is always so.
+
+```json
+{ "schemaVersion": 1, "carried": true }
+```
 
 ### `/v1/store`
 

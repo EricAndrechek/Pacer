@@ -34,6 +34,9 @@ pub struct Done {
     pub linger: Option<String>,
     /// It starts when the person logs in, and not before.
     pub at_login: bool,
+    /// Why what Pacer tells its makers was turned off for this computer alone, and not in the
+    /// settings. Nothing is told from here all the same.
+    pub telemetry: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,8 +90,9 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
     record.write(data).map_err(cannot)?;
     moment("record");
     // Before there is a service that would tell.
+    let mut telemetry = None;
     if plan.telemetry_off.is_some() {
-        reports::turn_off(&here.places)?;
+        telemetry = reports::turn_off(&here.places)?;
         moment("telemetry");
     }
     // Before Claude Code is told to send there.
@@ -97,7 +101,10 @@ pub fn apply(here: &Here, plan: &Plan, now: UtcMs) -> Result<Done, Failure> {
         moment("intake");
     }
 
-    let mut done = Done::default();
+    let mut done = Done {
+        telemetry,
+        ..Done::default()
+    };
     for (path, _, need) in &plan.settings {
         let Need::Change {
             place, change: new, ..

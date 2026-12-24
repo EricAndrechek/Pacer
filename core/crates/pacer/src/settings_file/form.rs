@@ -17,6 +17,11 @@ use toml_edit::{Array, Document, DocumentMut, InlineTable, Item, Key, Table, Tab
 /// Where the settings of each computer of its own are, by its name.
 pub const COMPUTERS: &str = "computer";
 
+/// In the table of a computer: the id of its store, which makes it that computer's. Names can
+/// be the same on two computers, and a table that has another store's id is never read,
+/// written or renamed.
+pub const ID: &str = "id";
+
 /// At the top of a file that Pacer starts.
 pub const HEADER: &str = "\
 # Pacer's settings. What is set anywhere, as in the app or with `pacer config`, is written
@@ -242,6 +247,10 @@ impl Reader<'_> {
                 self.computers(item, &path, line);
                 continue;
             }
+            // Whose table it is, which [`mine`] has read.
+            if tree == Tree::Here && word.is_empty() && key == ID {
+                continue;
+            }
             // A key with a dot in it would be a second name for a place.
             let kind = match key.contains('.') {
                 true => Kind::Unknown,
@@ -257,9 +266,61 @@ impl Reader<'_> {
                 Kind::Elsewhere(Tree::Everywhere) => {
                     let said = OF_THIS_COMPUTER.replace("NAME", self.computer);
                     self.problem(line, None, &said);
+                    let place = [COMPUTERS, self.computer].map(str::to_owned);
+                    let word = word.iter().chain([&key]).map(|it| (*it).to_owned());
+                    let word: Vec<_> = word.collect();
+                    self.moved(item, Tree::Here, &word, &[&place[..], &word].concat());
                 }
-                Kind::Elsewhere(Tree::Here) => self.problem(line, None, OF_EVERY_COMPUTER),
+                Kind::Elsewhere(Tree::Here) => {
+                    self.problem(line, None, OF_EVERY_COMPUTER);
+                    let word = word.iter().chain([&key]).map(|it| (*it).to_owned());
+                    let word: Vec<_> = word.collect();
+                    self.moved(item, Tree::Everywhere, &word, &word);
+                }
                 Kind::Unknown => self.problem(line, None, UNKNOWN),
+            }
+        }
+    }
+
+    /// Settings in the wrong part of the file, which are read in `tree`: their own places there
+    /// are blocked, so that what the store has of each holds and is not written there while
+    /// they are here. `word` is the parts of a word that lead to `item`, and `place` where in
+    /// the file that word is read.
+    fn moved(&mut self, item: &Item, tree: Tree, word: &[String], place: &[String]) {
+        let joined = word.join(".");
+        let mut known = self.words.iter().filter(|known| known.tree == tree);
+        if let Some(parts) = known
+            .clone()
+            .find(|known| known.word == joined)
+            .map(|it| it.parts)
+        {
+            return self.moved_about(item, parts, place.to_vec());
+        }
+        let begins = known.any(|known| {
+            let rest = known.word.strip_prefix(joined.as_str());
+            rest.is_some_and(|rest| rest.starts_with('.'))
+        });
+        match (begins, item.as_table_like()) {
+            (false, _) => {}
+            (true, None) => self.found.blocked.push(place.to_vec()),
+            (true, Some(inner)) => {
+                for (key, item) in inner.iter() {
+                    let word = [word, &[key.to_owned()]].concat();
+                    self.moved(item, tree, &word, &[place, &[key.to_owned()]].concat());
+                }
+            }
+        }
+    }
+
+    /// One table for each part of what they are about, as [`Self::about`] reads them.
+    fn moved_about(&mut self, item: &Item, parts: usize, place: Vec<String>) {
+        match (parts, item.as_table_like()) {
+            (0, _) | (_, None) => self.found.blocked.push(place),
+            (_, Some(inner)) => {
+                for (key, item) in inner.iter() {
+                    let place = [&place[..], &[key.to_owned()]].concat();
+                    self.moved_about(item, parts - 1, place);
+                }
             }
         }
     }
@@ -459,6 +520,99 @@ fn take_from(table: &mut dyn TableLike, path: &[String]) {
     }
 }
 
+/// Which table under `[computer]` is this computer's: the one with the id of its store,
+/// whatever it is called; else the one with its name, if no other store's id is in that; else
+/// one with the id in its name, which no other computer has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mine {
+    /// Its name in the file as it is, which it is read by.
+    pub name: String,
+    /// What it is to be called: the computer's name, where no other table has that.
+    pub called: String,
+    /// Whether it is in the file.
+    pub is_there: bool,
+    /// Whether it has the id of this computer's store.
+    pub is_claimed: bool,
+}
+
+/// In `text`, of the store `id` and the computer of that name. Of a file that cannot be read,
+/// the one it would be.
+pub fn mine(text: &str, id: &str, computer: &str) -> Mine {
+    match Document::parse(text) {
+        Ok(document) => mine_in(document.as_table(), id, computer),
+        Err(_) => Mine {
+            name: computer.to_owned(),
+            called: computer.to_owned(),
+            is_there: false,
+            is_claimed: false,
+        },
+    }
+}
+
+fn mine_in(top: &dyn TableLike, id: &str, computer: &str) -> Mine {
+    let all = top.get(COMPUTERS).and_then(Item::as_table_like);
+    let whose = |name: &str| all.and_then(|all| all.get(name)).map(id_in);
+    let is_there = |name: &str| whose(name).is_some();
+    let ours = all.into_iter().flat_map(|all| all.iter());
+    let ours: Vec<_> = ours
+        .filter(|(_, item)| id_in(item) == Some(Some(id)))
+        .collect();
+    let ours = ours
+        .iter()
+        .find(|(name, _)| *name == computer)
+        .or(ours.first());
+    if let Some((name, _)) = ours {
+        let is_free = *name != computer && !is_there(computer);
+        return Mine {
+            name: (*name).to_owned(),
+            called: if is_free { computer } else { *name }.to_owned(),
+            is_there: true,
+            is_claimed: true,
+        };
+    }
+    // The first name that no other store's id is in.
+    let names = [computer.to_owned(), format!("{computer} ({id})")].into_iter();
+    let mut names = names.chain((2..).map(|n| format!("{computer} ({id}) {n}")));
+    let name = names.find(|name| whose(name).is_none_or(|id| id.is_none()));
+    let name = name.unwrap_or_default();
+    Mine {
+        is_there: is_there(&name),
+        called: name.clone(),
+        name,
+        is_claimed: false,
+    }
+}
+
+/// The id in a computer's table: `None` where it has none, as one that somebody wrote or that
+/// is no table, and `Some(None)` where it is no text, which is somebody else's too.
+fn id_in(item: &Item) -> Option<Option<&str>> {
+    let id = item.as_table_like().and_then(|table| table.get(ID))?;
+    Some(id.as_str())
+}
+
+/// Writes the store's id into the table of this computer, where there is one. It is that
+/// computer's from then on, whatever it is called.
+pub fn claim(document: &mut DocumentMut, name: &str, id: &str) {
+    let all = document
+        .get_mut(COMPUTERS)
+        .and_then(Item::as_table_like_mut);
+    let Some(item) = all.and_then(|all| all.get_mut(name)) else {
+        return;
+    };
+    if let Some(table) = item.as_table_mut() {
+        table.set_implicit(false);
+    }
+    if let Some(table) = item.as_table_like_mut()
+        && !table.contains_key(ID)
+    {
+        table.insert(ID, Item::Value(id.into()));
+    }
+    // First in it, where it is a table of its own, which is what makes it this computer's.
+    if let Some(table) = item.as_table_mut() {
+        table.sort_values_by(|one, _, other, _| (one.get() != ID).cmp(&(other.get() != ID)));
+    }
+}
+
 /// Renames the table of a computer, with all in it and around it.
 pub fn rename(document: &mut DocumentMut, was: &str, now: &str) {
     let Some(all) = document
@@ -473,18 +627,6 @@ pub fn rename(document: &mut DocumentMut, was: &str, now: &str) {
     if let Some(table) = all.remove(was) {
         all.insert(now, table);
     }
-}
-
-/// Whether there is a table of that computer.
-pub fn has_computer(text: &str, name: &str) -> bool {
-    let Ok(document) = Document::parse(text) else {
-        return false;
-    };
-    let all = document
-        .as_table()
-        .get(COMPUTERS)
-        .and_then(Item::as_table_like);
-    all.is_some_and(|all| all.contains_key(name))
 }
 
 fn change(item: &mut Item, value: &Value) {

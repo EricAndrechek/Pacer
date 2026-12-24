@@ -184,6 +184,37 @@ fn the_daemon_writes_what_is_set_and_takes_in_what_is_written() {
     assert_eq!(get(&home, "alert.reset"), json!({ "on": true }));
 }
 
+/// On a Mac launchd starts the daemon, with other variables than a shell has: the file it keeps
+/// is the one, and a command names that one and writes no other.
+#[test]
+fn a_command_names_the_file_that_the_daemon_keeps() {
+    let home = Home::new();
+    let daemon = Daemon::start(&home);
+    wait_for("the file", || file(&home).exists());
+    let other = home.path("elsewhere");
+    let of = |line: &str| {
+        let mut command = home.command(line);
+        command.env("PACER_CONFIG_DIR", &other);
+        command.output().unwrap()
+    };
+    let said = of("config path");
+    let path = String::from_utf8(said.stdout).unwrap();
+    assert_eq!(path, format!("{}\n", file(&home).display()));
+    let warned = String::from_utf8(said.stderr).unwrap();
+    assert!(warned.contains("The daemon keeps this one"), "{warned}");
+    assert!(warned.contains("elsewhere"), "{warned}");
+    common::answer(&of("config set alert.reset off"));
+    wait_for("the setting in its file", || {
+        text(&home).contains("on = false")
+    });
+    let listed: Value = serde_json::from_slice(&of("config --json").stdout).unwrap();
+    assert_eq!(listed["file"]["path"], file(&home).display().to_string());
+    let trouble = listed["file"]["trouble"].as_str().unwrap();
+    assert!(trouble.contains("The daemon keeps this one"), "{trouble}");
+    assert!(!other.join("settings.toml").exists());
+    drop(daemon);
+}
+
 #[cfg(feature = "online")]
 #[test]
 fn the_switches_of_telemetry_are_settings_in_the_file() {

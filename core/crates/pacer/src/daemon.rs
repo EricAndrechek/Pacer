@@ -27,10 +27,32 @@ use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::Foresight;
 use crate::open::{Pacer, VERSION, build, locations, window_names};
 use crate::reports::{self, Telling};
-use crate::settings_file::Keeping;
+use crate::settings_file::{self, Keeping};
 use crate::setup::{LOG_FILE, keep_log_short};
 use crate::update::{self, Here};
 use crate::{Failure, imported, memory, online, parts, usage};
+
+/// What tells Pacer's makers, as the daemon has it: the copy of the switches beside the store
+/// follows a change of them before the API says it is done, and the Mac app says there when it
+/// has carried its own.
+struct Switches {
+    places: pacer_platform_native::Locations,
+    store: Arc<dyn Store>,
+}
+
+impl pacer_daemon::Reports for Switches {
+    fn changed(&self) {
+        settings_file::lower_switches(&self.places, self.store.as_ref());
+    }
+
+    fn is_carried(&self) -> bool {
+        reports::is_carried(&self.places)
+    }
+
+    fn carry(&self) -> io::Result<()> {
+        reports::carry(&self.places)
+    }
+}
 
 /// Once asked to end, it has this long to finish. What it was taking in then is taken in
 /// the next time, as after a power cut.
@@ -93,6 +115,12 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
             move |limit: &LimitId, time, most| Ok(pages.limit_page(limit, time, most)?.value);
         Box::new(Foresight::new(Box::new(page), clock, told, Box::new(say)))
     });
+
+    // Before the API answers: a switch turned off there is followed before that is said.
+    hub.reports_with(Box::new(Switches {
+        places: places.clone(),
+        store: Arc::clone(&pacer.store) as Arc<dyn Store>,
+    }));
 
     let (folder, transcripts) = (pacer.data.clone(), Arc::clone(&pacer.transcripts));
     hub.on_disk(Box::new(move |is_read| OnDisk {
