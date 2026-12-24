@@ -10,7 +10,7 @@ The source of all of it is at https://github.com/EricAndrechek/Pacer.
 This file is made by `cargo xtask licences window`. Do not edit it.
 
 ==============================================================================
-Pacer's own code: pacer-window, pacer-api, pacer-domain
+Pacer's own code: pacer-api, pacer-domain, pacer-window
 ==============================================================================
 
 MIT License
