@@ -112,8 +112,13 @@ fn link(session: &str, account: &str) -> Fact {
     testing::link(session, account, NOW - 900 * HOUR)
 }
 
+/// As a session's answer carried it: what came late of it is no fall at once.
 fn reading(account: &str, minutes: i64, percent: u32) -> Fact {
-    testing::reading(account, NOW - minutes * 60_000, percent, NOW + HOUR)
+    let mut fact = testing::reading(account, NOW - minutes * 60_000, percent, NOW + HOUR);
+    if let Fact::Limit(reading) = &mut fact {
+        reading.session = Some(SessionId::new("s1"));
+    }
+    fact
 }
 
 /// Of the week that ended so many weeks before the one that is open.
