@@ -148,6 +148,12 @@ pub trait Vault: Send + Sync {
     fn earlier(&self) -> Vec<Secret> {
         vec![]
     }
+
+    /// The key to Claude Desktop's logins that an earlier Pacer kept, where that can be read
+    /// without asking anybody. Only to open them with, at once: it is never kept.
+    fn earlier_desktop_key(&self) -> Option<Secret> {
+        None
+    }
 }
 
 /// Whether the system shows what Pacer has to tell.

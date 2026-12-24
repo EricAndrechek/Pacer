@@ -126,6 +126,68 @@ fn what_was_kept_of_desktop_is_asked_with_only_while_somebody_allows_it() {
     assert!(desktop_asked(&world).is_empty());
 }
 
+fn vault_asked(world: &World) -> Vec<&'static str> {
+    world.vault.as_ref().unwrap().asked()
+}
+
+/// Desktop's key, as the Mac app kept a copy of it until 0.10.
+fn left_by_the_app(world: &World, key: &str) {
+    world.vault.as_ref().unwrap().left_desktop_key(Some(key));
+}
+
+#[test]
+fn the_mac_apps_copy_of_desktops_key_opens_its_logins_and_nobody_is_asked() {
+    let mut world = with_desktop(NOW + 300 * 24 * HOUR);
+    left_by_the_app(&world, PASSWORD);
+    world.round();
+    assert!(desktop_asked(&world).is_empty());
+    assert!(vault_asked(&world).contains(&"earlier key"));
+    assert!(vault(&world).contains(DESKTOP) && vault(&world).contains(DESKTOP_CLI));
+    // Used, and kept nowhere.
+    assert!(!vault(&world).contains(PASSWORD));
+    let kept = fs::read_to_string(world.home.path().join("data/asked.json")).unwrap();
+    let said = format!("{kept}{:?}{:?}", world.says, world.facts);
+    assert!(!said.contains(PASSWORD), "{said}");
+    let asked = world.run(10 * MINUTE);
+    assert!(asked.iter().any(|(_, token)| token == DESKTOP), "{asked:?}");
+    assert!(desktop_asked(&world).is_empty());
+    // Looked for once while the daemon runs.
+    assert!(!vault_asked(&world).contains(&"earlier key"));
+    is_clean(&world);
+}
+
+#[test]
+fn a_copy_of_desktops_key_that_opens_nothing_any_more_leaves_it_to_the_keychain() {
+    let mut world = with_desktop(NOW + HOUR);
+    left_by_the_app(&world, "a key that Desktop had once");
+    world.round();
+    assert!(vault_asked(&world).contains(&"earlier key"));
+    assert_eq!(desktop_asked(&world), ["find", "read"]);
+    assert!(vault(&world).contains(DESKTOP));
+    // Later the keychain alone: the copy was looked for once.
+    world.clock.set(UtcMs(NOW + 2 * HOUR));
+    install(&world.home, "Claude", &cache(NOW + 9 * HOUR), PASSWORD);
+    world.run(MINUTE);
+    assert_eq!(desktop_asked(&world), ["find", "read"]);
+    assert!(!vault_asked(&world).contains(&"earlier key"));
+    is_clean(&world);
+}
+
+#[test]
+fn the_copy_of_desktops_key_is_not_looked_for_while_desktop_is_off() {
+    let mut world = with_desktop(NOW + 300 * 24 * HOUR);
+    left_by_the_app(&world, PASSWORD);
+    let keychain = world.desktop.take();
+    world.run(10 * MINUTE);
+    assert!(!vault_asked(&world).contains(&"earlier key"));
+    assert!(!vault(&world).contains(DESKTOP));
+    world.desktop = keychain;
+    world.run(MINUTE);
+    assert!(vault_asked(&world).contains(&"earlier key"));
+    assert!(desktop_asked(&world).is_empty());
+    assert!(vault(&world).contains(DESKTOP));
+}
+
 #[test]
 fn desktop_is_read_again_only_when_what_was_kept_of_it_works_no_more() {
     let mut world = with_desktop(NOW + HOUR);

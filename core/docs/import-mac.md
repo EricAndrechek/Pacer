@@ -334,9 +334,12 @@ running with `--user-data-dir`. Both are taken, also where they are not there no
 with a `CLAUDE_CONFIG_DIR` of its own, where its Code tab keeps its transcripts; those are not read
 here, and that is told.
 
-**Claude Desktop's logins.** Where the app read them, the daemon does: it asks the keychain for
-Desktop's key once more, when it does not have a token of Desktop's that still works
-([online](online.md#claude-desktop)). A token that somebody gave the app by hand
+**Claude Desktop's logins.** Where the app read them, the daemon does. Before it asks the
+keychain for Desktop's key, it opens them with the copy of the key that the app kept, where the
+keychain gives that without asking anybody, so the move brings up no dialog while Desktop's key
+is the same. It asks only when that copy cannot be read or opens nothing, and it has no token of
+Desktop's that still works ([online](online.md#claude-desktop)). The copy is not taken into
+anything. A token that somebody gave the app by hand
 (`pacer.oauth.tokenOverride`) is not taken: `pacer tokens add` takes it where it is still wanted.
 
 **The tokens that the app kept** are in its own items of the keychain, not in its store or its

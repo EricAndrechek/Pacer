@@ -184,7 +184,20 @@ mod mac {
             });
             found.collect()
         }
+
+        /// The Mac app's copy of the password in Claude Desktop's item (`Claude Safe
+        /// Storage`), as `security` gave it to the app, under the same rule as its tokens.
+        fn earlier_desktop_key(&self) -> Option<Secret> {
+            let options = PasswordOptions::new_generic_password(EARLIER_KEY, EARLIER_ACCOUNT);
+            let found = quietly(|| generic_password(options)).ok()?;
+            let text = String::from_utf8(found).ok()?;
+            let text = text.trim_end_matches(['\n', '\r']);
+            (!text.is_empty()).then(|| Secret::new(text.to_owned()))
+        }
     }
+
+    /// The Mac app's copy of Claude Desktop's key until 0.10.
+    const EARLIER_KEY: &str = "com.ericandrechek.pacer.desktop.safestorage.key";
 
     /// Where the Mac app kept tokens until 0.10: all of them, and the one it asked with.
     const EARLIER: [&str; 2] = [

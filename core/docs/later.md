@@ -103,11 +103,8 @@ from the facts, so it can change at any time and correct what came before.
   anywhere on Windows: a file for its owner alone takes an ACL there, which `files` cannot make yet.
 - **A second account in Claude Desktop** is read only once the tokens kept of the first stop
   working, or after `pacer online desktop on`: the key is not kept, and to ask for it brings up a
-  dialog. The Mac app kept the key; doing so too would read any account at once, at the cost of a
-  key to Desktop's other secrets in Pacer's item.
-- **The Mac app's kept Desktop key** (`com.ericandrechek.pacer.desktop.safestorage.key`) is not read,
-  so Desktop's key is asked for once more after the move, unless the app's kept tokens are read
-  ([online](online.md#the-tokens-pacer-keeps)).
+  dialog. The Mac app kept the key, and its copy is used once after each start; keeping one too
+  would read any account at once, at the cost of a key to Desktop's other secrets in Pacer's item.
 - **One limit of one model under two names.** The plugin hears its number and the endpoint
   its name. They are shown as one when the plugin has also seen which model was used
   (`limits/windows.rs`, `is_one`), and as two until then.

@@ -2,7 +2,7 @@
 //! they may be read, and those that somebody adds or takes away. And what a person sees of
 //! all of them (`pacer tokens`, `/v1/tokens`).
 
-use pacer_ports::{PlatformError, Secret};
+use pacer_ports::{PlatformError, Secret, Vault};
 
 use super::*;
 use crate::logins::desktop;
@@ -15,6 +15,9 @@ use crate::logins::plan::Plan;
 const LOCKED_AGAIN: i64 = 10 * 60 * 1000;
 /// Of Claude Code's logins, and what the server says the other tokens are.
 const LOGIN_PREFIX: &str = "sk-ant-oat01-";
+/// When Desktop has nothing that Pacer can use.
+const NO_LOGIN: &str = "Claude Desktop has no login here that can ask for limits, or one that \
+                        its key does not open.";
 /// What a token for requests only says when it is refused.
 const REQUESTS_ONLY: &str = "user:profile";
 
@@ -188,7 +191,7 @@ impl Asking {
             self.hold_what_is_found(now);
         }
         if let Some(key) = &around.desktop {
-            self.look_at_desktop(key, now, round);
+            self.look_at_desktop(key, vault, now, round);
         }
         self.holding.prune(&self.kept, now);
         if let Some(said) = self.holding.save(vault) {
@@ -229,10 +232,17 @@ impl Asking {
 
     /// Reads Claude Desktop's key, when one of its installs has other logins than when it was
     /// read last, and none that Pacer kept from there works. At most one dialog for all of
-    /// them, and then not again until they change.
-    fn look_at_desktop(&mut self, key: &DesktopKey, now: UtcMs, round: &mut Round) {
+    /// them, and then not again until they change. The copy that the Mac app kept comes first,
+    /// once while the daemon runs: it asks nobody.
+    fn look_at_desktop(
+        &mut self,
+        key: &DesktopKey,
+        vault: &dyn Vault,
+        now: UtcMs,
+        round: &mut Round,
+    ) {
         self.desktop.look(&self.files.places);
-        let due: Vec<usize> = (0..self.desktop.installs.len())
+        let mut due: Vec<usize> = (0..self.desktop.installs.len())
             .filter(|nth| {
                 let install = &self.desktop.installs[*nth];
                 let read = self.kept.desktop.get(&install.name);
@@ -243,12 +253,28 @@ impl Asking {
         if due.is_empty() || self.desktop_again.is_some_and(|again| again > now) {
             return;
         }
-        // Somebody said no: not again until somebody turns it on again.
+        // Somebody said no: not again until somebody turns it on again. Nor with a copy of
+        // the key: the no was to Pacer having it.
         if let Some(no) = self.kept.desktop_no {
             if key.since.is_none_or(|since| since <= no) {
                 return;
             }
             self.kept.desktop_no = None;
+        }
+        if !std::mem::replace(&mut self.is_earlier_key_tried, true) {
+            if let Some(password) = vault.earlier_desktop_key() {
+                let (opened, has_logins) = self.open_desktop(&due, &password, now);
+                drop(password);
+                // Those it was not the key to: Desktop has another one since.
+                due.retain(|nth| !opened.contains(nth));
+                self.were_read(&opened, now, round);
+                if due.is_empty() {
+                    if !has_logins {
+                        self.say(NO_LOGIN.to_owned(), round);
+                    }
+                    return;
+                }
+            }
         }
         let found = key.keychain.find(desktop::SERVICE);
         let read = found.and_then(|item| match item {
@@ -285,10 +311,21 @@ impl Asking {
                 "Claude Desktop's key in the keychain cannot be read ({why})."
             )),
             Ok(None) => Some("Claude Desktop has no key in the keychain.".to_owned()),
-            Ok(Some(password)) => self.open_desktop(&due, &password, now),
+            Ok(Some(password)) => {
+                let (_, has_logins) = self.open_desktop(&due, &password, now);
+                (!has_logins).then(|| NO_LOGIN.to_owned())
+            }
         };
-        for nth in due {
-            let install = &self.desktop.installs[nth];
+        self.were_read(&due, now, round);
+        if let Some(sentence) = sentence {
+            self.say(sentence, round);
+        }
+    }
+
+    /// These installs' logins were read as they are now: not again until they change.
+    fn were_read(&mut self, installs: &[usize], now: UtcMs, round: &mut Round) {
+        for nth in installs {
+            let install = &self.desktop.installs[*nth];
             let read = kept::DesktopRead {
                 fingerprint: install.fingerprint.clone(),
                 at: now,
@@ -296,19 +333,20 @@ impl Asking {
             self.kept.desktop.insert(install.name.clone(), read);
         }
         self.save(now, round);
-        if let Some(sentence) = sentence {
-            self.say(sentence, round);
-        }
     }
 
-    /// What there is to say of it, if anything.
-    fn open_desktop(&mut self, due: &[usize], password: &Secret, now: UtcMs) -> Option<String> {
-        let mut is_any = false;
+    /// Keeps what `password` opens of these installs. Which of them it was the key to, and
+    /// whether any had a login that can ask.
+    fn open_desktop(&mut self, due: &[usize], password: &Secret, now: UtcMs) -> (Vec<usize>, bool) {
+        let (mut opened, mut has_logins) = (vec![], false);
         for nth in due {
             let install = &self.desktop.installs[*nth];
-            let logins = desktop::open(install, password, now);
-            is_any |= !logins.is_empty();
-            for login in logins {
+            let found = desktop::open(install, password, now);
+            if found.is_key {
+                opened.push(*nth);
+            }
+            has_logins |= !found.logins.is_empty();
+            for login in found.logins {
                 let token = self.kept.tokens.get(&login.mark.id);
                 if token.is_some_and(|token| token.is_left || token.is_over) {
                     continue;
@@ -317,11 +355,7 @@ impl Asking {
                     .hold(&login, Source::Desktop, Some(&install.name), now);
             }
         }
-        (!is_any).then(|| {
-            "Claude Desktop has no login here that can ask for limits, or one that its key \
-             does not open."
-                .to_owned()
-        })
+        (opened, has_logins)
     }
 
     /// Keeps one that somebody added, with what the server said of it.

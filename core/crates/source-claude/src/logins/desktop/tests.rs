@@ -69,13 +69,16 @@ fn what_desktop_encrypted_is_read_with_its_password_and_with_no_other() {
     let mut watch = Watch::default();
     watch.look(&places(&home));
     assert_eq!(watch.installs.len(), 1);
-    let logins = open(&watch.installs[0], &Secret::new(PASSWORD.to_owned()), now);
+    let opened = open(&watch.installs[0], &Secret::new(PASSWORD.to_owned()), now);
+    assert!(opened.is_key);
+    let logins = opened.logins;
     let tokens: Vec<_> = logins.iter().map(|login| login.token.expose()).collect();
     // In the order of their keys, and none for requests only.
     assert_eq!(tokens, [DESKTOP_CLI, DESKTOP]);
     assert_eq!(logins[1].plan.name().as_deref(), Some("Ultra"));
     assert_eq!(logins[1].until, Some(UtcMs(now.0 + 86_400_000)));
-    assert!(open(&watch.installs[0], &Secret::new("another".to_owned()), now).is_empty());
+    let other = open(&watch.installs[0], &Secret::new("another".to_owned()), now);
+    assert!(!other.is_key && other.logins.is_empty());
 }
 
 #[test]
@@ -109,12 +112,15 @@ fn what_cannot_be_decrypted_or_read_gives_nothing() {
         assert!(decrypt(blob, &key).is_none(), "{blob}");
     }
     let now = UtcMs(0);
+    // Not a cache: not what the key opens.
+    assert!(logins_in(b"", now).is_none() && logins_in(b"[]", now).is_none());
     for plain in [
         "",
         "[]",
         "{\"a:b:c:user:profile\":{\"token\":5}}",
         "{\"a:b:c:user:profile\":{\"token\":\"x y\"}}",
     ] {
-        assert!(logins_in(plain.as_bytes(), now).is_empty(), "{plain}");
+        let found = logins_in(plain.as_bytes(), now);
+        assert!(found.unwrap_or_default().is_empty(), "{plain}");
     }
 }

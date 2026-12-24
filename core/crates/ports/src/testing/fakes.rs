@@ -266,6 +266,7 @@ pub struct MemoryVault {
     refuses: Mutex<Option<PlatformError>>,
     asked: Mutex<Vec<&'static str>>,
     earlier: Mutex<Vec<String>>,
+    earlier_key: Mutex<Option<String>>,
 }
 
 impl MemoryVault {
@@ -284,7 +285,7 @@ impl MemoryVault {
         *lock(&self.refuses) = error;
     }
 
-    /// `open`, `keep` or `earlier`, for each time since this was called last.
+    /// `open`, `keep`, `earlier` or `earlier key`, for each time since this was called last.
     pub fn asked(&self) -> Vec<&'static str> {
         std::mem::take(&mut lock(&self.asked))
     }
@@ -292,6 +293,11 @@ impl MemoryVault {
     /// What an earlier Pacer left, as it wrote it.
     pub fn left(&self, texts: &[&str]) {
         *lock(&self.earlier) = texts.iter().map(|it| (*it).to_owned()).collect();
+    }
+
+    /// The key to Claude Desktop's logins that an earlier Pacer left.
+    pub fn left_desktop_key(&self, key: Option<&str>) {
+        *lock(&self.earlier_key) = key.map(str::to_owned);
     }
 }
 
@@ -324,6 +330,11 @@ impl Vault for MemoryVault {
             .cloned()
             .map(Secret::new)
             .collect()
+    }
+
+    fn earlier_desktop_key(&self) -> Option<Secret> {
+        lock(&self.asked).push("earlier key");
+        lock(&self.earlier_key).clone().map(Secret::new)
     }
 }
 

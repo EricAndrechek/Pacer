@@ -127,23 +127,43 @@ fn read(file: &Path) -> Option<Install> {
     })
 }
 
+/// What came of opening an install's logins with a password.
+pub struct Opened {
+    /// Those that can ask for limits.
+    pub logins: Vec<Login>,
+    /// Whether it was the key to them: one of them opened, with or without such a login.
+    pub is_key: bool,
+}
+
 /// What `install` has that can ask for limits, with the password from the keychain. Nothing
 /// where that is not its key.
-pub fn open(install: &Install, password: &Secret, now: UtcMs) -> Vec<Login> {
+pub fn open(install: &Install, password: &Secret, now: UtcMs) -> Opened {
     let mut key = [0; 16];
     pbkdf2::pbkdf2_hmac::<Sha1>(password.expose().as_bytes(), SALT, ROUNDS, &mut key);
-    let mut logins: Vec<Login> = vec![];
+    let mut opened = Opened {
+        logins: vec![],
+        is_key: false,
+    };
     for blob in &install.blobs {
         let Some(plain) = decrypt(blob, &key) else {
             continue;
         };
-        for login in logins_in(&plain, now) {
-            if logins.iter().all(|known| known.mark.id != login.mark.id) {
-                logins.push(login);
+        // A wrong key leaves padding that looks right once in 256 times, and never JSON.
+        let Some(found) = logins_in(&plain, now) else {
+            continue;
+        };
+        opened.is_key = true;
+        for login in found {
+            if opened
+                .logins
+                .iter()
+                .all(|known| known.mark.id != login.mark.id)
+            {
+                opened.logins.push(login);
             }
         }
     }
-    logins
+    opened
 }
 
 fn decrypt(blob: &str, key: &[u8; 16]) -> Option<Vec<u8>> {
@@ -158,9 +178,9 @@ fn decrypt(blob: &str, key: &[u8; 16]) -> Option<Vec<u8>> {
 
 /// The cache is a map from `<client>:<account>:<host>:<scopes>` to a login. Never why one
 /// cannot be read: serde would quote what it found.
-fn logins_in(plain: &[u8], now: UtcMs) -> Vec<Login> {
+fn logins_in(plain: &[u8], now: UtcMs) -> Option<Vec<Login>> {
     let Ok(Value::Object(cache)) = serde_json::from_slice::<Value>(plain) else {
-        return vec![];
+        return None;
     };
     let mut logins = vec![];
     for (key, entry) in &cache {
@@ -194,7 +214,7 @@ fn logins_in(plain: &[u8], now: UtcMs) -> Vec<Login> {
             since: now,
         });
     }
-    logins
+    Some(logins)
 }
 
 /// It goes into a header, where nothing else can be.

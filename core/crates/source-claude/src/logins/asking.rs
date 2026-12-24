@@ -93,6 +93,8 @@ pub struct Asking {
     desktop_again: Option<UtcMs>,
     /// Whether somebody allows Claude Desktop's logins to be used (`online.desktop`).
     is_desktop_on: bool,
+    /// Whether the Mac app's copy of Desktop's key was looked for while this runs.
+    is_earlier_key_tried: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +130,7 @@ impl Asking {
             desktop: Watch::default(),
             desktop_again: None,
             is_desktop_on: false,
+            is_earlier_key_tried: false,
         }
     }
 

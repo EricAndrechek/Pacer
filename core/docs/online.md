@@ -137,7 +137,15 @@ only when both hold:
   ([below](#the-tokens-pacer-keeps)), so a restart brings up no dialog, and Desktop's tokens last
   for months.
 
-One question then for all of its folders, and the daemon waits 90 seconds for an answer, through
+**The Mac app's copy of the key comes first.** Until 0.10 the app kept one in an item of its own
+(`com.ericandrechek.pacer.desktop.safestorage.key`). The first time that the daemon would ask,
+after each start, it reads that item instead, in the same way as the app's tokens
+([below](#the-tokens-pacer-keeps)): only where the keychain gives it without asking anybody, and
+never while `online.desktop` is off or a no stands. What it opens is kept as if the key had been
+read, and the copy is let go of at once: it is not kept, written or read again while the daemon
+runs. A folder that it does not open (Desktop has another key since) is left to the question below.
+
+Else one question for all of its folders, and the daemon waits 90 seconds for an answer, through
 `/usr/bin/security` as for Claude Code's item.
 
 - **A no** (status 51 or 128) stands until somebody turns `online.desktop` on again. It is written
@@ -145,7 +153,7 @@ One question then for all of its folders, and the daemon waits 90 seconds for an
 - **No answer in time** is not asked again until Desktop has other logins, or `online.desktop` is
   turned on again.
 - **A locked keychain** asks nobody, and is tried again in ten minutes.
-- **The key is never kept,** only the tokens it opened. With it the daemon takes PBKDF2-HMAC-SHA1
+- **The key is never kept,** nor the app's copy of it, only the tokens they opened. With it the daemon takes PBKDF2-HMAC-SHA1
   of it (salt `saltysalt`, 1003 rounds, 16 bytes), and opens each entry with AES-128-CBC (an IV of
   16 spaces, PKCS#7) after its `v10`: the RustCrypto crates `pbkdf2`, `sha1`, `aes` and `cbc`.
 - Only logins with the scope `user:profile` are kept: the others are for requests only.
