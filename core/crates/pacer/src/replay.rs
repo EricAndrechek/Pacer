@@ -32,6 +32,7 @@ use pacer_store_sqlite::SqliteStore;
 use crate::args::misused;
 use crate::{Failure, foresight, open, usage};
 
+mod live;
 mod shown;
 
 const HELP: &str = "\
@@ -49,6 +50,15 @@ the store; it is only read.
                     as fast
   --spend           where each day's spend ended at midnight, instead of limits:
                     its misses as a share of what the day cost, by the hour
+  --live            the live estimate between readings instead: how far it and
+                    the reading alone missed the next reading, by its age, on
+                    the last 30 days of each limit
+  --bases WHICH     with --live, newest (the reading an estimate is built on) or
+                    all (every source's newest)
+  --spend-at WHEN   with --live, reading (what was spent when the reading that
+                    scores it came, its own moment: the default) or age (at
+                    the age scored)
+  --by-account      with --live, each account's limits apart, by number
   --at-cuts SHARES  instead, what each rule said at these shares (0.1,0.55,...)
                     of every window that is over, a line a moment, with its
                     account and reset: for the owner's parity tool, and for
@@ -70,6 +80,8 @@ struct Asked {
     until: Option<Day>,
     split: Day,
     halve_from: Option<Day>,
+    live: bool,
+    switches: live::Switches,
     spend: bool,
     at_cuts: Option<Vec<f64>>,
 }
@@ -95,6 +107,11 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
         ));
     }
     let now = SystemClock.now();
+    if asked.live {
+        let (_, rules) = crate::prices::Saved::read(&here.data);
+        return live::run(&store, &rules, now, asked.switches)
+            .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")));
+    }
     let zone = usage::zone(now);
     if asked.spend {
         return spend::run(&store, &zone, now, &asked);
@@ -149,7 +166,9 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         from: day("2026-10-25")?,
         until: None,
         halve_from: None,
+        live: false,
         split: Day(i64::MIN),
+        switches: live::Switches::default(),
         spend: false,
         at_cuts: None,
     };
@@ -175,6 +194,16 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                     .string()
                     .map_err(misused)?)?)
             }
+            Long("live") => asked.live = true,
+            Long(name @ ("bases" | "spend-at")) => {
+                let name = name.to_owned();
+                let value = words.value().map_err(misused)?.string().map_err(misused)?;
+                asked
+                    .switches
+                    .set(&name, &value)
+                    .map_err(Failure::misused)?;
+            }
+            Long("by-account") => asked.switches.by_account = true,
             Long("split") => {
                 split = Some(day(&words
                     .value()
@@ -229,6 +258,44 @@ fn kinds(
     now: UtcMs,
     halve: Option<UtcMs>,
 ) -> pacer_ports::StoreResult<Vec<Kind>> {
+    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
+    for one in ones(store, now)? {
+        let mut readings = vec![];
+        for part in &one.parts {
+            readings.extend(store.limit_history(part, UtcMs(0))?.value);
+        }
+        if let Some(from) = halve {
+            halved(&mut readings, from);
+        }
+        if let Some(series) = Series::of(&readings) {
+            let name = format!("{} ({})", one.kind, span(series.length_ms()));
+            let kind = kinds.entry(name.clone()).or_insert_with(|| Kind {
+                name,
+                series: vec![],
+                accounts: vec![],
+            });
+            kind.series.push(series);
+            kind.accounts.push(one.limit.account);
+        }
+    }
+    Ok(kinds.into_values().collect())
+}
+
+/// A limit of one account, as all its sources have it.
+struct One {
+    /// The name of its kind, which the same limit of other accounts shares.
+    kind: String,
+    /// What it is shown as.
+    limit: LimitId,
+    /// It is a model's, and nobody has said which model.
+    numbered: bool,
+    /// The limits that are it.
+    parts: Vec<LimitId>,
+}
+
+/// Every limit of every account, those that are one together: a model's limit that one source
+/// names and another only numbers is one.
+fn ones(store: &SqliteStore, now: UtcMs) -> pacer_ports::StoreResult<Vec<One>> {
     let mut limits: BTreeMap<LimitId, bool> = BTreeMap::new();
     for reading in store.latest_limits(None, now)?.value {
         let numbered = limits.entry(reading.limit()).or_default();
@@ -251,40 +318,31 @@ fn kinds(
         named.next().is_none().then(|| first.clone())
     };
     // By kind, then by account: the limits that are one.
-    let mut found: BTreeMap<(String, LimitId), Vec<&LimitId>> = BTreeMap::new();
+    let mut found: BTreeMap<(String, LimitId), (bool, Vec<LimitId>)> = BTreeMap::new();
     for (limit, numbered) in &limits {
-        let one = match numbered {
+        let named = match numbered {
             true if limit.scope == LimitScope::Model => named_as(limit),
             _ => None,
         };
-        let one = one.unwrap_or_else(|| limit.clone());
+        let is_numbered = *numbered && named.is_none();
+        let one = named.unwrap_or_else(|| limit.clone());
         let kind = LimitId {
             account: None,
             ..one.clone()
         };
-        found.entry((name_of(&kind), one)).or_default().push(limit);
+        let entry = found.entry((name_of(&kind), one)).or_default();
+        entry.0 |= is_numbered && limit.scope == LimitScope::Model;
+        entry.1.push(limit.clone());
     }
-    let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
-    for ((kind, one), parts) in found {
-        let mut readings = vec![];
-        for part in parts {
-            readings.extend(store.limit_history(part, UtcMs(0))?.value);
-        }
-        if let Some(from) = halve {
-            halved(&mut readings, from);
-        }
-        if let Some(series) = Series::of(&readings) {
-            let name = format!("{kind} ({})", span(series.length_ms()));
-            let kind = kinds.entry(name.clone()).or_insert_with(|| Kind {
-                name,
-                series: vec![],
-                accounts: vec![],
-            });
-            kind.series.push(series);
-            kind.accounts.push(one.account);
-        }
-    }
-    Ok(kinds.into_values().collect())
+    let ones = found
+        .into_iter()
+        .map(|((kind, limit), (numbered, parts))| One {
+            kind,
+            limit,
+            numbered,
+            parts,
+        });
+    Ok(ones.collect())
 }
 
 /// What every rule said at each of `cuts` of every window that is over, a line a moment: the

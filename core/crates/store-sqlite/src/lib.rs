@@ -20,13 +20,15 @@ use pacer_domain::{
     ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, Cursor, EndedLimit, FolderLooks, Ledger, Missed, Readings, Revision, SessionQuery,
-    SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, CountedPage, Cursor, EndedLimit, FolderLooks, Ledger, Missed, Readings, Revision,
+    SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views,
+    WriterRole,
 };
 use rusqlite::Connection;
 
 mod answers;
 mod clock;
+mod counted;
 mod counting;
 mod error;
 mod file;
@@ -263,6 +265,12 @@ impl Views for SqliteStore {
 
     fn ended_limits(&self, ended: Range<UtcMs>) -> StoreResult<Answer<Vec<EndedLimit>>> {
         self.limits(|db, readings| limits::ended(db, readings, &ended))
+    }
+
+    fn counted(&self, time: Range<UtcMs>, most: usize) -> StoreResult<Answer<CountedPage>> {
+        self.answer("reading the requests", |db| {
+            counted::counted(db, &time, most)
+        })
     }
 
     fn limit_history(

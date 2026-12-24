@@ -33,7 +33,9 @@ use std::fmt;
 pub mod testing;
 
 pub use folder::Folders;
-pub use forecast::{Ask, AtReset, Compared, Forecasts, Holder, Kind, Outlook, RuleSaid, Unsaid};
+pub use forecast::{
+    Ask, AtReset, Compared, Forecasts, Holder, Kind, LiveAsk, LiveNow, Outlook, RuleSaid, Unsaid,
+};
 pub use gaps::{Gap, Gaps, Missed, Why};
 pub use platform::{
     Clock, CredentialReader, CredentialRef, Host, Keychain, KeychainItem, Notice, Notifier,
@@ -45,9 +47,10 @@ pub use spend::{
     Spender,
 };
 pub use store::{
-    Answer, Batch, Bucket, ChangeSet, Checkpoint, Cursor, Deriver, Dim, EndedLimit, Filter,
-    FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision, SessionPlace, SessionQuery,
-    SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
+    Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
+    Dim, EndedLimit, Filter, FolderLooks, Grain, Ledger, Portion, Readings, Rederive, Revision,
+    SessionPlace, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
+    UsageRow, Views, WriterRole,
 };
 pub use web::{Letter, NetworkError, Post, Question, Reply, Web};
 

@@ -79,6 +79,39 @@ pub struct Window {
     /// it was reset early, and this is when it was first read low. Until that moment.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_early_at: Option<Moment>,
+    /// How full it likely is now, between readings: absent where there is no estimate.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
+}
+
+/// The live estimate of a window (`core/docs/live-estimate.md`): the last reading, and what was
+/// spent here since at the points that each dollar took before. The first six are the Mac
+/// app's, with the meanings they had there.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    /// The number to show: with `liveIsEstimate` the estimate cut to a tenth, never rounded
+    /// up, so that its whole part is `liveWholePercentage`; without, the reading.
+    pub live_percentage: f64,
+    pub live_is_estimate: bool,
+    /// The whole points the estimate reached: what the gate and the alerts judge.
+    pub live_whole_percentage: f64,
+    /// When the answer was made.
+    pub live_as_of: Moment,
+    /// `liveWholePercentage` less the reading, or less 0 after a reset.
+    pub live_added_points: f64,
+    /// Whose rates: `own`, `young` or `tier`. There can be new words.
+    pub live_basis: String,
+    /// When it stops on its own, with nothing new.
+    pub live_until: Moment,
+    /// The rule its rates are fitted by: `per-model`, `per-kind` or `pooled`. There can be new
+    /// words.
+    pub live_rule: String,
+    /// Where the next reading will likely be, in whole points, four times in five.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_low_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_high_percent: Option<f64>,
 }
 
 impl Window {
