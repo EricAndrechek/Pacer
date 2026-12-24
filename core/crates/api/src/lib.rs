@@ -59,8 +59,8 @@ pub use usage::{
     YesterdayCompared, cents,
 };
 pub use widgets::{
-    WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject, WidgetSession,
-    WidgetWindow, Widgets,
+    WIDGET_POINTS, WIDGETS_VERSION, WidgetAccount, WidgetDay, WidgetPoint, WidgetProject,
+    WidgetSession, WidgetWindow, Widgets,
 };
 pub use window::{WindowName, WindowNames};
 

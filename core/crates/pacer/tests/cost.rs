@@ -852,9 +852,14 @@ impl Engine {
 
     /// With something more said to it.
     fn with(shape: Shape, more: impl FnOnce(&mut Command)) -> Self {
+        Self::of(shape, "daemon", more)
+    }
+
+    /// Started as `line` says.
+    fn of(shape: Shape, line: &str, more: impl FnOnce(&mut Command)) -> Self {
         let (home, _) = home_of(shape);
         let counts = home.path("counts.tsv");
-        let mut command = home.command("daemon");
+        let mut command = home.command(line);
         scratch(&mut command, &home);
         more(command.env(COUNTS_TO, &counts));
         let daemon = Daemon::started(command, &home);
@@ -1264,6 +1269,349 @@ fn an_idle_daemon_runs_no_statement() {
     within("idle: statements", counts.statements, 0, || {
         counts.dearest(6)
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Agents at work.
+
+/// What agents write to their transcripts for one answer each, in the first `sessions` sessions
+/// of the made store: what a tool gave (about 21 kB), a copy or two of the answer while it
+/// streams, and the finished answer, as [`tree`] has them. Dated `at`.
+fn answers_written(made: &Made, home: &Home, dice: &mut Dice, sessions: usize, at: i64) {
+    for session in made.sessions.iter().take(sessions) {
+        let Planned { id, folder, .. } = session;
+        let said = "the store reads a line of fn main() {}\\n".repeat(540);
+        let turn = dice.next();
+        let asked = format!(
+            r#"{{"parentUuid":null,"isSidechain":false,"userType":"external","cwd":"{folder}","sessionId":"{id}","version":"2.1.353","gitBranch":"main","type":"user","message":{{"role":"user","content":[{{"tool_use_id":"toolu_{turn:x}","type":"tool_result","content":"{said}"}}]}},"uuid":"{id}-{turn:x}","timestamp":"{}"}}"#,
+            moment(at)
+        );
+        let message = format!("msg_01{:022x}", dice.next());
+        let request = format!("req_011C{:020x}", dice.next());
+        let answer = r#"[{"type":"text","text":"Done: the store reads a line."}]"#;
+        let model = MODELS[session.model].0;
+        let tokens = [
+            3,
+            1 + dice.exponential(700.0),
+            dice.below(180_000),
+            dice.below(4_000),
+            0,
+        ];
+        let early = [tokens[0], 1, tokens[2], tokens[3], 0];
+        let line = |at, tokens, finished| {
+            assistant_line(
+                at, &message, &request, id, folder, model, tokens, finished, answer,
+            )
+        };
+        let lines = [
+            asked,
+            line(at, early, false),
+            line(at, early, false),
+            line(at + 900, tokens, true),
+        ];
+        let name = folder.trim_start_matches('/').replace('/', "-");
+        home.transcript(&format!("{name}/{id}.jsonl"), &lines);
+    }
+}
+
+fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(now.as_millis()).unwrap()
+}
+
+/// How many agents work at once: about as many sessions as a heavy user has open.
+const AGENTS: usize = 30;
+
+/// How many times each of them gets an answer, after a first one that is not counted: with it
+/// the daemon comes upon their transcripts.
+const ROUNDS: u64 = 4;
+
+/// What the daemon's thread that takes things in does while [`AGENTS`] agents each get an answer,
+/// [`ROUNDS`] times, six seconds apart: for one such round.
+fn agents_at_work() -> Counts {
+    let mut engine = Engine::start(HEAVY);
+    let made = made(HEAVY);
+    let mut dice = Dice(11);
+    let apart = Duration::from_secs(6);
+    answers_written(made, &engine.home, &mut dice, AGENTS, now_ms());
+    thread::sleep(apart);
+    engine.since(|_| true);
+    for _ in 0..ROUNDS {
+        answers_written(made, &engine.home, &mut dice, AGENTS, now_ms());
+        thread::sleep(apart);
+    }
+    // What came in two parts is taken in five seconds apart.
+    thread::sleep(apart);
+    // In an app on a Mac it has a thread of its own, and elsewhere it is the first one.
+    engine.since(|thread| thread == "follow" || thread == "main")
+}
+
+/// What a round of answers may cost the thread that takes them in.
+const AT_WORK: Budget = Budget {
+    statements: 3_200,
+    steps: 90_000,
+};
+
+#[test]
+fn what_agents_at_work_cost() {
+    let counts = agents_at_work();
+    let why = || counts.dearest(12);
+    let what = format!("{AGENTS} agents' answers taken in");
+    within(
+        &format!("{what}: statements"),
+        counts.statements / ROUNDS,
+        AT_WORK.statements,
+        why,
+    );
+    within(
+        &format!("{what}: steps"),
+        counts.all.steps / ROUNDS,
+        AT_WORK.steps,
+        why,
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The live estimates.
+
+/// The thread that works the live estimates out.
+const LIVE: &str = "live";
+
+/// The routes whose answers ask for the live estimates.
+const LIVE_ASKERS: [&str; 2] = ["/v1/limits", "/v1/snapshot"];
+
+/// What the thread of the live estimates did since the byte `from` of the counts, once it did
+/// nothing more for a second and a half.
+fn live_work(engine: &Engine, from: u64) -> Counts {
+    let read = || Counts::read(&engine.counts, from, |thread| thread == LIVE).unwrap();
+    let mut before = read().0.statements;
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let (counts, _) = read();
+        if counts.statements == before {
+            return counts;
+        }
+        before = counts.statements;
+    }
+}
+
+/// What reading all of 71 days once may cost the thread: 28,212 statements and 3.84 million
+/// steps when this was set. Not twice what was measured, as the other budgets are: reading all
+/// of it two times is what this is here to catch, and that was 40,442 statements and 6.7
+/// million steps for the first answer alone, which asks about one kind of limit after the
+/// other.
+const LIVE_ALL: Budget = Budget {
+    statements: 34_000,
+    steps: 4_700_000,
+};
+
+/// And what taking on what is new may: the hour before now, read again. 200 statements and
+/// 5,600 steps when this was set.
+const LIVE_NEW: Budget = Budget {
+    statements: 400,
+    steps: 12_000,
+};
+
+/// The live estimates read all of 71 days once, when they are first asked for, and after that
+/// only what is new: not again for each of the answers that ask for them, and not when a
+/// session says whose it is, which every session does when it starts. On 2026-12-24 that link
+/// alone had all of it read again each time (6 to 12 s of a core on a heavy user's store, six
+/// times in five minutes), as an answer between a write and its news had.
+#[test]
+fn what_the_live_estimates_cost() {
+    let mut engine = Engine::start(HEAVY);
+    engine.since(|_| true);
+    let from = engine.read;
+    for path in LIVE_ASKERS {
+        engine.daemon.get(path);
+    }
+    let first = live_work(&engine, from);
+    assert!(
+        first.statements > 0,
+        "nothing counted: is the thread {LIVE}?"
+    );
+    let why = || first.dearest(6);
+    let what = "the live estimates, first asked for";
+    let (statements, steps) = (first.statements, first.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        LIVE_ALL.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, LIVE_ALL.steps, why);
+
+    // Asked for again by all that ask: nothing is read.
+    engine.since(|_| true);
+    let from = engine.read;
+    for _ in 0..3 {
+        for path in LIVE_ASKERS {
+            engine.daemon.get(path);
+        }
+    }
+    let again = live_work(&engine, from);
+    let why = || again.dearest(6);
+    within(
+        "the live estimates, asked for again: statements",
+        again.statements,
+        0,
+        why,
+    );
+
+    // A session's first answer: the plugin says whose it is, and where its limits are.
+    engine.since(|_| true);
+    let from = engine.read;
+    let (inbox, now) = (engine.home.data().join("inbox"), now_ms());
+    fs::create_dir_all(&inbox).unwrap();
+    let message = plugin_message(&account(0), now, "a-new-session", MODELS[0].0);
+    fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
+    common::wait_for("the message to be taken in", || {
+        let left = fs::read_dir(&inbox).unwrap().flatten();
+        left.filter(|it| it.path().is_file()).count() == 0
+    });
+    for path in LIVE_ASKERS {
+        engine.daemon.get(path);
+    }
+    let linked = live_work(&engine, from);
+    let why = || linked.dearest(6);
+    let what = "the live estimates, after a session's first answer";
+    let (statements, steps) = (linked.statements, linked.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        LIVE_NEW.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, LIVE_NEW.steps, why);
+}
+
+/// The thread that keeps the widgets' file.
+const WIDGETS: &str = "widgets";
+
+/// What working out all that the widgets draw may cost, once the days before today are known:
+/// 673 statements and 22,400 steps when this was set, the limits and how each filled being
+/// most of it.
+const WIDGETS_AGAIN: Budget = Budget {
+    statements: 1_350,
+    steps: 45_000,
+};
+
+/// The widgets' file is worked out again when the daemon has news, 15 s after the last time at
+/// the soonest: this is what one such time costs on the heavy store. (Whether it is then
+/// written is another matter: only when a widget would show something else, `tests/widgets.rs`.)
+#[test]
+fn what_the_widgets_file_costs() {
+    // Longer than this test looks for, so that what is counted is one time and no more.
+    let mut engine = Engine::of(HEAVY, "daemon --widget-file ~/widgets.json", |command| {
+        command.env("PACER_TEST_WIDGETS_EVERY_MS", "4000");
+    });
+    let file = engine.home.path("widgets.json");
+    common::wait_for("the widgets' file", || file.exists());
+    thread::sleep(Duration::from_millis(4_500));
+    engine.since(|_| true);
+    let from = engine.read;
+    let (inbox, now) = (engine.home.data().join("inbox"), now_ms());
+    fs::create_dir_all(&inbox).unwrap();
+    let message = plugin_message(&account(0), now, "a-new-session", MODELS[0].0);
+    fs::write(inbox.join(format!("plugin-new-{now}.json")), message).unwrap();
+    let read = || Counts::read(&engine.counts, from, |thread| thread == WIDGETS).unwrap();
+    common::wait_for("the file to be worked out again", || {
+        read().0.statements > 0
+    });
+    thread::sleep(Duration::from_millis(1_500));
+    let (again, _) = read();
+    let why = || again.dearest(8);
+    let what = "the widgets' file, worked out again";
+    let (statements, steps) = (again.statements, again.all.steps);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        WIDGETS_AGAIN.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, WIDGETS_AGAIN.steps, why);
+}
+
+/// What the Mac app asks for its first tab each time the daemon has news, as its asks were
+/// counted on 2026-12-24. `{today}`, `{month}` (30 days before) and `{hour}` (an hour before now)
+/// stand for moments, `{session}` for a session at work.
+const DASHBOARD: [&str; 10] = [
+    "/v1/snapshot",
+    "/v1/usage?from={today}&grain=hour&by=model",
+    "/v1/usage?from={today}&grain=all&by=model",
+    "/v1/settings/alert.day_cost",
+    "/v1/accounts",
+    "/v1/usage?from={month}&grain=day&by=model",
+    "/v1/usage?from={hour}&grain=all&by=model,session",
+    "/v1/limits",
+    "/v1/limits/forecast",
+    "/v1/usage?grain=all&by=session&session={session}",
+];
+
+/// The routes of [`DASHBOARD`] as they are asked at `now`.
+fn dashboard(made: &Made, now: i64) -> Vec<String> {
+    let (today, hour) = (moment(now / DAY * DAY), moment(now - HOUR));
+    let month = moment((now / DAY - 30) * DAY);
+    let filled = DASHBOARD.iter().map(|route| {
+        route
+            .replace("{today}", &today[..10])
+            .replace("{month}", &month[..10])
+            .replace("{hour}", &format!("{}Z", &hour[..19]))
+            .replace("{session}", &made.sessions[0].id)
+    });
+    filled.collect()
+}
+
+/// For a look by hand at where a daemon's time goes while agents work (`perf stat -p`, `perf
+/// record -p`, `sample`): a daemon on the heavy store, and [`AGENTS`] agents that each get an
+/// answer every `PACER_COST_WORK_EVERY_MS` (6,000 unless said), for `PACER_COST_WORK_SECONDS`, of
+/// the program that `PACER_COST_WORK_PROGRAM` names if it does. With `PACER_COST_WORK_APP` it is
+/// asked what the app's first tab asks, a second after each time, and with
+/// `PACER_COST_WORK_WIDGETS` it keeps the widgets' file. Its statements are not counted, as
+/// counting them is most of what it would then do.
+#[test]
+#[ignore = "by hand, with a profiler"]
+fn agents_at_work_to_profile_by_hand() {
+    let number = |name: &str, unless: u64| {
+        let said = std::env::var(name).ok();
+        said.and_then(|said| said.parse().ok()).unwrap_or(unless)
+    };
+    let seconds = number("PACER_COST_WORK_SECONDS", 60);
+    let every = Duration::from_millis(number("PACER_COST_WORK_EVERY_MS", 6_000));
+    let is_asked = std::env::var_os("PACER_COST_WORK_APP").is_some();
+    let (home, made) = home_of(HEAVY);
+    // A program built as people get it, if one is named.
+    let program =
+        std::env::var("PACER_COST_WORK_PROGRAM").unwrap_or_else(|_| common::PACER.to_owned());
+    let mut line = "daemon".to_owned();
+    if std::env::var_os("PACER_COST_WORK_WIDGETS").is_some() {
+        line = format!(
+            "daemon --widget-file {}",
+            home.path("widgets.json").display()
+        );
+    }
+    let mut command = home.command_of(Path::new(&program), &line);
+    scratch(&mut command, &home);
+    let daemon = Daemon::started(command, &home);
+    daemon.wait_until_up_to_date();
+    println!(
+        "daemon {} in {}",
+        daemon.process.id(),
+        home.path("").display()
+    );
+    let mut dice = Dice(11);
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        let began = Instant::now();
+        answers_written(made, &home, &mut dice, AGENTS, now_ms());
+        thread::sleep(Duration::from_secs(1));
+        if is_asked {
+            for route in dashboard(made, now_ms()) {
+                daemon.get(&route);
+            }
+        }
+        thread::sleep(every.saturating_sub(began.elapsed()));
+    }
 }
 
 /// Threads that a daemon has at rest.

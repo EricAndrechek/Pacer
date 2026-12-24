@@ -214,6 +214,11 @@ impl Ledger for MemoryLedger<'_> {
             state.changes += 1;
             state.recount(derive);
         }
+        // A link that counts from another moment now: nothing says what that moved.
+        if topics.contains(&Topic::Accounts) {
+            done.reach.moved(UtcMs(i64::MIN));
+            done.reach.reread(UtcMs(i64::MIN));
+        }
         done.revision = Revision(state.changes);
         done.topics = topics.into_iter().collect();
         Ok(done)
@@ -281,9 +286,34 @@ impl State {
                 if merged.at() != old.at() {
                     self.put_back.remove(&key); // it is another one's date now
                 }
+                if matches!(merged, Fact::Request(_)) {
+                    done.reach.stored(old.at());
+                }
                 merged
             }
         };
+        match &kept {
+            // With every copy of it that there is: which is counted, and when, can be another.
+            Fact::Request(request) => {
+                done.reach.stored(request.at);
+                let is_copy = |copy: &Request| {
+                    copy.id.request() == request.id.request()
+                        && copy.id.stand_in() == request.id.stand_in()
+                        && copy.provider == request.provider
+                };
+                let copies = self.facts.values().filter_map(|(_, fact)| match fact {
+                    Fact::Request(copy) if is_copy(copy) => Some(copy.at),
+                    _ => None,
+                });
+                copies.for_each(|at| done.reach.stored(at));
+            }
+            // All is counted anew here, and nothing says what a link moved.
+            Fact::Account(_) => {
+                done.reach.moved(UtcMs(i64::MIN));
+                done.reach.reread(UtcMs(i64::MIN));
+            }
+            _ => {}
+        }
         self.changes += 1;
         self.facts.insert(key, (self.changes, kept));
         topics
