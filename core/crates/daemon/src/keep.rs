@@ -335,7 +335,8 @@ impl Keep {
             // what was heard and says what changed: until then what was known of the days
             // before stays, and a forecast of the same day answers from what it has. Taken for
             // another process's write, both revisions would move now, and again with the news.
-            let (heard, days_from, days_of) = match self.writing.load(Ordering::Acquire) {
+            let own = self.writing.load(Ordering::Acquire);
+            let (heard, days_from, days_of) = match own {
                 true => (kept.heard, kept.days_from, kept.days_of),
                 false => (revision, DaysFrom::all(revision), None),
             };
@@ -348,8 +349,11 @@ impl Keep {
                 ..Kept::default()
             };
             // Another process wrote, and nobody heard what: the next news follows on from this
-            // revision, and would not say so. It only notes how far back to read.
-            if let Some(forecasts) = self.forecasts() {
+            // revision, and would not say so. It only notes how far back to read. Of what the
+            // daemon wrote itself its news says how far back that is: told here that it could
+            // be anything, a live estimate read all it has ever read again, for every answer
+            // that fell between a commit and its news, and a command in every session asks.
+            if let Some(forecasts) = self.forecasts().filter(|_| !own) {
                 forecasts.heard(UtcMs(i64::MIN));
                 forecasts.used(UtcMs(i64::MIN));
             }

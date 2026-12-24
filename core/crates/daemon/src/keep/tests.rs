@@ -520,6 +520,59 @@ fn the_forecasts_hear_how_far_back_the_readings_changed() {
     assert_eq!(set.heard_of()[2], UtcMs(i64::MIN));
 }
 
+/// What the daemon wrote and has not told yet is no other process's write to the forecasts
+/// either: an answer that falls between a commit and its news tells them nothing, and the news
+/// tells how far back it was. A command in every session asks every few seconds, and each
+/// "anything" has a live estimate read all it ever read again.
+#[test]
+fn an_ask_between_the_daemons_writes_and_its_news_tells_the_forecasts_nothing() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let set = std::sync::Arc::new(pacer_ports::testing::SetForecasts::default());
+    world
+        .keep
+        .forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    let before = set.heard_of();
+    let write = |facts: Vec<Fact>| {
+        let mut ledger = world.store.writer(WriterRole::Daemon).unwrap();
+        let batch = Batch {
+            facts,
+            ..Batch::default()
+        };
+        ledger.apply(batch, &FlatRules::default()).unwrap();
+    };
+    let writing = world.keep.writes();
+    let was = world.store.revision().unwrap();
+    write(vec![request("r1", 3, "s1"), reading("acme", 5, 25)]);
+    // `pacer wait` asks what was read last, between the commit and the news of it.
+    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert_eq!(set.heard_of(), before);
+    let news = News {
+        from: was,
+        to: world.store.revision().unwrap(),
+        topics: [Topic::Usage, Topic::Limits].into(),
+        oldest: Some(UtcMs(NOW - 3 * 60_000)),
+        ends: None,
+        read: Some(UtcMs(NOW - 5 * 60_000)),
+        looked: 0,
+    };
+    assert!(!world.keep.hear(&news, midnights()));
+    drop(writing);
+    // Only how far back the news said.
+    let mut told = before.clone();
+    told.push(UtcMs(NOW - 5 * 60_000));
+    assert_eq!(set.heard_of(), told);
+    // Written with nobody saying that the daemon writes, it is anything.
+    write(vec![reading("acme", 4, 26)]);
+    let _ = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    told.push(UtcMs(i64::MIN));
+    assert_eq!(set.heard_of(), told);
+}
+
 /// Another process stores old readings, and an answer looks at the store before the daemon
 /// next takes something in: the forecasts are told to read everything again all the same.
 #[test]
