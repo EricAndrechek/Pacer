@@ -41,6 +41,9 @@ const OTHER_WAY_ROUND: &str = "names the two projects the other way round: the o
                                first comes first";
 const NOT_A_NUMBER: &str = "is a number that cannot be stored";
 const A_DATE: &str = "is a date, which no setting has";
+const PUT_BACK: &str = "stays off: Pacer wrote a yes here before, so this one may be from an older \
+                        copy of the file that was put back. Turn it on with `pacer telemetry WORD \
+                        on` or the app's switch";
 const TAKEN: &str = "is the table of another store, by its id, so this computer's settings are \
                      under [computer.\"NAME\"]. Where it was this computer's before its store \
                      was made anew, move what you want from it into that one";
@@ -101,6 +104,8 @@ pub struct Found {
     pub problems: Vec<FileProblem>,
     /// Whether anything is in it but comments and empty lines.
     pub says_anything: bool,
+    /// The line of each that can be used, by the name in the store.
+    pub lines: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -391,6 +396,7 @@ impl Reader<'_> {
         match name.settle(&value) {
             Ok(value) => {
                 let said = Said { name, value };
+                self.found.lines.insert(said.name.key(), line);
                 self.found.values.insert(said.name.key(), said);
             }
             Err(why) => self.blocked(path.to_vec(), line, Some(&name), &why.to_string()),
@@ -601,6 +607,21 @@ fn mine_in(top: &dyn TableLike, id: &str, computer: &str, may_adopt: bool) -> Mi
         name,
         is_claimed: false,
         adopts: false,
+    }
+}
+
+/// Of a switch of reports at `line`, which is off although the file says yes: a yes that a file
+/// Pacer wrote had before, which an older copy that was put back would have too.
+pub fn put_back(name: &SettingName, line: u64) -> FileProblem {
+    let word = match name {
+        SettingName::TelemetryCrashes => "crashes",
+        _ => "usage",
+    };
+    let path = setting_path(name.word(), &name.about());
+    FileProblem {
+        line,
+        name: Some(path.trim_start_matches(SETTING).to_owned()),
+        problem: PUT_BACK.replace("WORD", word),
     }
 }
 

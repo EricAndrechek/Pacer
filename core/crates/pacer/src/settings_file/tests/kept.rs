@@ -8,7 +8,7 @@ use pacer_ports::testing::MemoryStore;
 use serde_json::json;
 
 use super::{HERE, Place, reset, store};
-use crate::settings_file::Keeping;
+use crate::settings_file::{Keeping, problems};
 #[cfg(feature = "online")]
 use crate::settings_file::{Told, switch_changed, turning_off};
 
@@ -430,4 +430,134 @@ fn an_off_that_the_store_does_not_take_is_off_beside_it_and_stays_off() {
     assert_eq!(times, 1);
     assert_eq!(place.said()["telemetry.usage"], json!(false));
     copy_is(&place, true, false);
+}
+
+/// Another file put in the file's place, as `chezmoi apply` or a `git checkout` do.
+fn put_back(place: &Place, text: &str) {
+    let beside = place.file().with_extension("new");
+    fs::write(&beside, text).unwrap();
+    fs::rename(&beside, place.file()).unwrap();
+}
+
+/// The one line said of the file, which is of `word`.
+fn one_line_of(shown: &pacer_api::SettingsFile, word: &str) {
+    let lines = problems(shown);
+    let command = format!("`pacer telemetry {word} on`");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains(&format!("telemetry.{word}:")) && lines[0].contains(&command),
+        "{lines:?}"
+    );
+}
+
+/// An older copy of the file put back, as from dotfiles, has a yes that Pacer wrote there
+/// before it was turned off: nobody can say that somebody typed it, so it stays off, the file
+/// says how to turn it on, and Pacer's no is written there again. What else the copy brings
+/// back is taken in as any change is.
+#[test]
+fn a_yes_that_pacer_wrote_before_and_is_put_back_stays_off() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    // Turned on in the app, and the file kept with somebody's dotfiles then.
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    place.set(reset(), Some(json!({ "on": true })));
+    place.look(&mut keeping);
+    let older = place.text();
+    assert!(older.contains("usage = true"), "{older}");
+    // Then turned off, and the reset alert with it.
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    place.set(reset(), Some(json!({ "on": false })));
+    place.look(&mut keeping);
+    assert!(place.text().contains("usage = false"));
+    put_back(&place, &older);
+    let (shown, times) = place.look(&mut keeping);
+    let said = place.said();
+    assert_eq!(said["telemetry.usage"], json!(false));
+    assert_eq!(said["alert.reset"], json!({ "on": true }));
+    assert_eq!(times, 1);
+    #[cfg(feature = "online")]
+    copy_is(&place, true, false);
+    let text = place.text();
+    assert!(
+        text.contains("usage = false") && text.contains("on = true"),
+        "{text}"
+    );
+    one_line_of(&shown, "usage");
+    // Said again while the file is as Pacer wrote it, also by a Pacer that starts then, and
+    // after another setting changed.
+    place.set(reset(), Some(json!({ "on": false })));
+    let (shown, times) = place.look(&mut place.keeping());
+    assert_eq!(times, 0);
+    one_line_of(&shown, "usage");
+    // Put back again, the same.
+    put_back(&place, &older);
+    let (shown, _) = place.look(&mut keeping);
+    assert_eq!(place.said()["telemetry.usage"], json!(false));
+    one_line_of(&shown, "usage");
+    // Turned on as somebody does that: on, written there, and nothing more said.
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    let (shown, _) = place.look(&mut keeping);
+    assert!(problems(&shown).is_empty(), "{:?}", problems(&shown));
+    assert!(place.text().contains("usage = true"));
+}
+
+/// A yes typed where no file that Pacer wrote said yes to that switch is taken in, as before.
+/// In the same edit, the other switch put back to the yes that Pacer wrote before stays off.
+#[test]
+fn a_yes_typed_where_pacer_never_wrote_one_is_taken_in() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.set(SettingName::TelemetryCrashes, Some(json!(true)));
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    place.look(&mut keeping);
+    let older = place.text();
+    assert!(older.contains("crashes = true\nusage = false\n"), "{older}");
+    place.set(SettingName::TelemetryCrashes, Some(json!(false)));
+    place.look(&mut keeping);
+    // Usage typed on, with crashes as the older copy had it.
+    place.write(&older.replace("usage = false", "usage = true"));
+    let (shown, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    let said = place.said();
+    assert_eq!(said["telemetry.usage"], json!(true));
+    assert_eq!(said["telemetry.crashes"], json!(false));
+    #[cfg(feature = "online")]
+    copy_is(&place, false, true);
+    assert!(place.text().contains("crashes = false\nusage = true\n"));
+    one_line_of(&shown, "crashes");
+}
+
+/// A no in the file is taken in wherever it is new, also from an older copy that was put back,
+/// in which a yes that Pacer wrote stays off.
+#[test]
+fn a_no_in_the_file_is_always_taken_in() {
+    let place = Place::new();
+    let mut keeping = place.keeping();
+    place.set(SettingName::TelemetryCrashes, Some(json!(false)));
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    place.look(&mut keeping);
+    let older = place.text();
+    assert!(older.contains("crashes = false\nusage = true\n"), "{older}");
+    // Crashes turned on in the app, usage off.
+    place.set(SettingName::TelemetryCrashes, Some(json!(true)));
+    place.set(SettingName::TelemetryUsage, Some(json!(false)));
+    place.look(&mut keeping);
+    put_back(&place, &older);
+    let (shown, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    let said = place.said();
+    assert_eq!(said["telemetry.crashes"], json!(false));
+    assert_eq!(said["telemetry.usage"], json!(false));
+    #[cfg(feature = "online")]
+    copy_is(&place, false, false);
+    assert!(place.text().contains("crashes = false\nusage = false\n"));
+    one_line_of(&shown, "usage");
+    // And typed, where the store says yes.
+    place.set(SettingName::TelemetryUsage, Some(json!(true)));
+    place.look(&mut keeping);
+    place.write(&place.text().replace("usage = true", "usage = false"));
+    let (shown, times) = place.look(&mut keeping);
+    assert_eq!(times, 1);
+    assert_eq!(place.said()["telemetry.usage"], json!(false));
+    assert!(problems(&shown).is_empty(), "{:?}", problems(&shown));
 }
