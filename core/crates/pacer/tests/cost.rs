@@ -33,7 +33,9 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{Daemon, Home, wait_for};
+#[cfg(target_os = "linux")]
+use common::wait_for;
+use common::{Daemon, Home};
 use pacer_domain::{
     AccountId, Fact, LimitReading, Request, RequestId, SessionId, UtcMs, WindowKind, WriterId,
 };
@@ -856,9 +858,19 @@ impl Engine {
         // quick machine that is over at once; on a runner with other tests beside it (a Mac's)
         // it came into the middle of a window that a test counted, and changed the store, so
         // that an answer asked again was worked out anew (2026-12-24, Core (macOS)).
-        wait_for("every folder to be looked at", || {
-            daemon.json("/")["foldersLeft"] == 0
-        });
+        // Which takes minutes on a runner with two cores, so this waits longer than `wait_for`.
+        let start = Instant::now();
+        loop {
+            let left = daemon.json("/")["foldersLeft"].clone();
+            if left == 0 {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(300),
+                "{left} folders still not looked at"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
         let mut engine = Self {
             home,
             daemon,
