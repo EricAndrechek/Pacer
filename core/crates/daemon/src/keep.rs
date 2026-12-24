@@ -1,7 +1,7 @@
 //! What answers have in common and is slow to work out, kept until it changes. The
 //! whole history is behind some of it, and a stream is told after every few lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -100,6 +100,10 @@ impl Midnights {
     }
 }
 
+/// Of this many times that something made part of [`Kept::watched`] wrong it is known what:
+/// an answer is made in milliseconds, and these come with a reading of over an hour ago.
+const FORGOT_MOST: usize = 16;
+
 /// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
 /// a few `most`.
 const MOST_SESSIONS_KEPT: usize = 8;
@@ -154,6 +158,12 @@ struct Kept {
     filled: Filled,
     /// What the readings of each window said so far of a fall in it.
     watched: Watched,
+    /// How often something made part of that wrong, counted on across everything else here
+    /// being dropped: what an answer that goes on from it took it at.
+    forgot_times: u64,
+    /// The last of those times, the oldest first: every reading since when, or all of it.
+    /// What an answer took before the first of these is all wrong too.
+    forgot: VecDeque<(u64, Option<UtcMs>)>,
     /// These two are of this revision only. Every limit is worked out with all the links,
     /// once a second while somebody asks.
     links: Option<Arc<Vec<AccountLink>>>,
@@ -168,6 +178,34 @@ struct SessionsSince {
 }
 
 impl Kept {
+    /// With nothing kept. What an answer took of [`Self::watched`] before is not left either.
+    fn anew(&self) -> Self {
+        let mut new = Self {
+            forgot_times: self.forgot_times,
+            ..Self::default()
+        };
+        new.forget_watched(None);
+        new
+    }
+
+    /// What was heard of each window whose readings were heard up to after `since` is wrong:
+    /// of every window where there is none. Also for the answers that took it before this and
+    /// leave it after ([`Keep::leave_watched`]).
+    fn forget_watched(&mut self, since: Option<UtcMs>) {
+        match since {
+            Some(since) => forget_since(&mut self.watched, since),
+            None => self.watched.clear(),
+        }
+        self.forgot_times += 1;
+        self.forgot.push_back((self.forgot_times, since));
+        if self.forgot.len() > FORGOT_MOST {
+            self.forgot.pop_front();
+            if let Some((_, since)) = self.forgot.front_mut() {
+                *since = None;
+            }
+        }
+    }
+
     /// What of this the history says, and no write changes but as its news tells: all but what
     /// is of one revision only.
     fn of_history(self) -> Self {
@@ -254,7 +292,7 @@ impl Keep {
         let mut kept = self.lock();
         let others = kept.heard != news.from;
         if others {
-            *kept = Kept::default();
+            *kept = kept.anew();
         }
         kept.revision = news.to;
         kept.heard = news.to;
@@ -303,7 +341,7 @@ impl Keep {
         }
         // And another computer what it read hours ago.
         if let Some(read) = news.read {
-            forget_since(&mut kept.watched, read);
+            kept.forget_watched(Some(read));
         }
         if others {
             kept.days_from = DaysFrom::all(news.to);
@@ -311,7 +349,7 @@ impl Keep {
         // Readings that are another account's now are of other limits, in any window.
         if news.reread.is_some() {
             kept.cycles = Arc::default();
-            kept.watched.clear();
+            kept.forget_watched(None);
             kept.filled.clear();
         }
         // It was in another project.
@@ -356,7 +394,7 @@ impl Keep {
             // read again for each answer that fell between a commit and its news.
             let worked_out = match own {
                 true => std::mem::take(&mut *kept).of_history(),
-                false => Kept::default(),
+                false => kept.anew(),
             };
             *kept = Kept {
                 revision,
@@ -390,7 +428,8 @@ impl Keep {
         Ok(accounts)
     }
 
-    /// All limits of everybody as they are now. Whoever acts on them looks for itself.
+    /// All limits of everybody as they are now, or were within the second with nothing stored
+    /// since. The alerts judge these too; the gate looks for itself.
     pub fn limits(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitNow>>> {
         Ok(self.limits_and_newest(store, now)?.0)
     }
@@ -564,17 +603,29 @@ impl Keep {
         }
     }
 
-    /// What was heard of falls in each window, to go on from, as with [`Self::take_filled`].
-    pub fn take_watched(&self, store: &dyn Store) -> StoreResult<(Revision, Watched)> {
-        let mut kept = self.current(store)?;
-        Ok((kept.revision, std::mem::take(&mut kept.watched)))
+    /// What was heard of falls in each window, to go on from, and what to leave it with
+    /// ([`Self::leave_watched`]). A copy: an answer that is made meanwhile goes on from it too,
+    /// where it found nothing and heard every window from its beginning.
+    pub fn take_watched(&self, store: &dyn Store) -> StoreResult<(u64, Watched)> {
+        let kept = self.current(store)?;
+        Ok((kept.forgot_times, kept.watched.clone()))
     }
 
-    pub fn leave_watched(&self, of: Revision, watched: Watched) {
+    /// What an answer heard, going on from what it took at `taken`: without what was made
+    /// wrong since, as the news said (a reading of before what it had heard, or readings that
+    /// became another account's). Not only where nothing was stored meanwhile: under use
+    /// something nearly always is, and then the next answer heard every window of every limit
+    /// from its beginning again.
+    pub fn leave_watched(&self, taken: u64, mut watched: Watched) {
         let mut kept = self.lock();
-        if kept.revision == of {
-            kept.watched = watched;
+        for (time, since) in &kept.forgot {
+            match since {
+                _ if *time <= taken => {}
+                Some(since) => forget_since(&mut watched, *since),
+                None => return,
+            }
         }
+        kept.watched = watched;
     }
 }
 

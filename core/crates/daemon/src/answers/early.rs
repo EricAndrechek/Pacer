@@ -37,7 +37,7 @@ impl Answers<'_> {
     /// When each window of `all` that was reset early was first read low, until the time that
     /// it is to be reset. Of one without that time nothing is said: it did not stay.
     pub(super) fn resets_early(&self, all: &[LimitNow]) -> StoreResult<BTreeMap<LimitId, UtcMs>> {
-        let (revision, mut before) = self.keep.take_watched(self.store)?;
+        let (taken, mut before) = self.keep.take_watched(self.store)?;
         let mut watched = Watched::new();
         let mut early = BTreeMap::new();
         for limit in all {
@@ -84,7 +84,7 @@ impl Answers<'_> {
             }
             watched.insert(id, watch);
         }
-        self.keep.leave_watched(revision, watched);
+        self.keep.leave_watched(taken, watched);
         Ok(early)
     }
 }

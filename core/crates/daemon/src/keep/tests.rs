@@ -334,6 +334,63 @@ fn a_reset_early_is_the_same_from_what_was_kept() {
     }
 }
 
+/// An answer leaves what it heard of each window also where the daemon stored something while
+/// it was made, which under use it nearly always has: left only at the revision it was taken
+/// at, it was lost, and the next answer heard every window from its beginning. Not what a
+/// reading of before what it had heard made wrong meanwhile, nor anything once readings became
+/// another account's.
+#[test]
+fn what_was_heard_of_a_window_is_left_across_a_write() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let heard = |world: &World| world.keep.lock().watched.len();
+    let fresh = |world: &World| reset_early(world, &Keep::default());
+    world.store([link("s1", "acme"), reading("acme", 300, 60)]);
+    world.store([reading("acme", 180, 1)]);
+    world.store([reading("acme", 170, 2)]);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    let windows = heard(&world);
+    assert!(windows > 0);
+    // An answer takes it, and a request and a reading of now are stored before it leaves it.
+    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    assert_eq!(watched.len(), windows);
+    world.store([request("r1", 0, "s1"), reading("acme", 10, 3)]);
+    // Another answer, made meanwhile, goes on from the same.
+    assert_eq!(
+        world.keep.take_watched(&world.store).unwrap().1.len(),
+        windows
+    );
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), windows);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+    // Another computer's reading of hours ago: what was heard of its window is wrong, in the
+    // keep and in the answer's hands.
+    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    world.store([reading("acme", 175, 30)]);
+    assert_eq!(heard(&world), 0);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), 0);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+    // What is taken after that is left.
+    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    world.store([request("r2", 0, "s1")]);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), windows);
+    // And nothing after more was made wrong than anyone remembers.
+    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    for nth in 0..=super::FORGOT_MOST as i64 {
+        world.store([reading("acme", 5, 4 + nth as u32)]);
+    }
+    assert_eq!(heard(&world), windows);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), windows, "what the keep has stays");
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+}
+
 /// A forecast reads the limits again when they changed, and not when only use did.
 #[test]
 fn where_the_limits_last_changed_is_known() {
