@@ -83,7 +83,7 @@ private struct LimitSourceChip: View {
                             .font(.system(size: 11))
                     }
                     .foregroundStyle(warning == nil ? .secondary : Color.yellow)
-                    .help(warning ?? pacerRelativeExact(shown.readAt))
+                    .help(warning ?? pacerMinuteExact(shown.readAt))
                 }
             }
         }

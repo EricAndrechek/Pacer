@@ -64,6 +64,20 @@ public struct LiveEstimate: Equatable, Sendable {
         self.asOf = asOf
     }
 
+    /// The same estimate with its moments as far as anything drawn tells them apart, so that one
+    /// that says the same number is the same value. For a window that resets at `resetsAt`.
+    ///
+    /// Both move with every reading and every request, by seconds, and `asOf` back and forth:
+    /// `until` is an hour after the reading, `asOf` how far what was spent is in it. `until` is
+    /// kept to the nearest minute, like the reading's own moment (`Date.toTheMinute`). Of `asOf`
+    /// one thing is asked, whether it is at or after that reset (`LiveReadout`): it is that reset
+    /// when it is, and nil when it is not, which is asked the same and answers the same.
+    public func asDrawn(resetsAt: Date?) -> LiveEstimate {
+        let after = resetsAt.flatMap { reset in asOf.flatMap { $0 >= reset ? reset : nil } }
+        return LiveEstimate(percent: percent, isEstimate: isEstimate, until: until?.toTheMinute, low: low, high: high,
+                            asOf: after) ?? self
+    }
+
     /// Whether it is still to be shown at `now`.
     public func holds(at now: Date) -> Bool {
         guard isEstimate else { return false }

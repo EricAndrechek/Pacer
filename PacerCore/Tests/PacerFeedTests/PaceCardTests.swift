@@ -155,10 +155,64 @@ import Testing
         #expect(line.points.last?.time == Self.now)
         // Three days without a reading are a gap, five minutes are none.
         #expect(line.points.map(\.gapBefore) == [false, false, true, false])
-        // An hour later, without another reading, the end is drawn apart.
+        // An hour later, without another reading, the end is drawn apart. A week's line ends at
+        // the last whole step of 24 minutes, which is less than a point of the chart.
         let later = try #require(week.line(at: Say.at("15 21:00")))
         #expect(later.points.last?.gapBefore == true)
-        #expect(later.points.last?.time == Say.at("15 21:00"))
+        #expect(later.points.last?.time == Say.at("15 20:48"))
+        // And apart as soon as the reading is a gap old, whatever step the end is at.
+        #expect(week.line(at: Say.at("15 20:24"))?.points.last?.gapBefore == false)
+        #expect(week.line(at: Say.at("15 20:26"))?.points.last?.gapBefore == true)
+        #expect(week.line(at: Say.at("15 20:26"))?.points.last?.time == Say.at("15 20:24"))
+    }
+
+    /// While agents work a limit is read every few seconds, mostly with the number it had. Such a
+    /// reading draws nothing that was not there: the age under the number is said in minutes, and
+    /// a second is not a point of any chart. So the card it makes is the card before, and nothing
+    /// of it is worked out or laid out again (it was, 10 times a minute, with 30 to 45 charts).
+    @Test func aLimitReadAgainWithTheSameNumberIsTheSameCard() async throws {
+        func live(until: String, asOf: String) -> String {
+            """
+            ,"livePercentage":40.6,"liveIsEstimate":true,"liveUntil":"\(Say.iso(until))",
+            "liveAsOf":"\(Say.iso(asOf))","liveLowPercent":40,"liveHighPercent":43
+            """
+        }
+        func card(readAt: String, burn: Double, live: String, lastUsed: String, percent: Double = 67.2,
+                  used: Double = 40) async throws -> PaceCard {
+            let more = #","recentBurnPercentPerHour":\#(burn)"# + live
+            let windows = [Window.fiveHour, .week].map { window in
+                window.with { $0.readAt = readAt; $0.more = more; if $0.identity == "seven_day" { $0.used = used } }
+            }
+            return try await self.card([("Acme", windows)], readings: [
+                Self.reading("seven_day", "15 10:00", 20, resets: "19 15:00"),
+                Self.reading("seven_day", "15 19:55", 40, resets: "19 15:00"),
+                Self.reading("five_hour", "15 19:55", 37, resets: "15 21:00"),
+            ], lastUsed: lastUsed, forecasts: [
+                Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":\#(percent),"rule":"average-pace""#),
+                Self.forecast("acme", "five_hour", resets: "15 21:00", #""atResetPercent":100,"mayHit":true,"mayHitInSeconds":2700"#),
+            ]).value
+        }
+        let one = try await card(readAt: "15 19:55:02", burn: 32.61, live: live(until: "15 20:55:02", asOf: "15 19:55:06"),
+                                 lastUsed: "15 19:55:04")
+        // Five seconds on: read again, an estimate that ends as much later and reaches as much
+        // further, a rate a hair lower, a forecast a hair off, and something used since.
+        let again = try await card(readAt: "15 19:55:07", burn: 32.52, live: live(until: "15 20:55:07", asOf: "15 19:55:03"),
+                                   lastUsed: "15 19:55:09", percent: 67.24)
+        #expect(one == again)
+        let week = try #require(one.accounts[0].limits.last)
+        #expect(week.readAt == Say.at("15 19:55") && week.burn(at: Self.now) == "+33%/hr")
+        #expect(try #require(week.chart(at: Self.now)) == #require(again.accounts[0].limits.last?.chart(at: Self.now)))
+
+        // What is drawn of it is another card: a point more, a rate that is said otherwise, a
+        // forecast that rounds otherwise, and the next minute, at which its age is another.
+        #expect(try await card(readAt: "15 19:55:07", burn: 32.61, live: live(until: "15 20:55:07", asOf: "15 19:55:03"),
+                               lastUsed: "15 19:55:09", used: 41) != one)
+        #expect(try await card(readAt: "15 19:55:07", burn: 33.6, live: live(until: "15 20:55:07", asOf: "15 19:55:03"),
+                               lastUsed: "15 19:55:09") != one)
+        #expect(try await card(readAt: "15 19:55:07", burn: 32.61, live: live(until: "15 20:55:07", asOf: "15 19:55:03"),
+                               lastUsed: "15 19:55:09", percent: 67.6) != one)
+        #expect(try await card(readAt: "15 19:55:40", burn: 32.61, live: live(until: "15 20:55:40", asOf: "15 19:55:41"),
+                               lastUsed: "15 19:55:42") != one)
     }
 
     /// A line is up to a week of readings, and mostly only one account is at work.
@@ -210,13 +264,12 @@ import Testing
         #expect(first.asked == 1)
         #expect(first.line?.points.map(\.value) == [20, 35, 37, 37])
 
-        // Half a minute later it says more: no question, and the line ends in that.
+        // Half a minute later it says more: no question, and the line ends in that. It goes on
+        // from there at the next whole minute, which is what a point of five hours is wide.
         let again = try await read(38, at: "15 20:00", now: Self.now + 30)
         #expect(again.asked == 0)
-        #expect(again.line?.points.map(\.value) == [20, 35, 38, 38])
-        #expect(again.line?.points.map(\.time) == [
-            Say.at("15 19:00"), Say.at("15 19:50"), Say.at("15 20:00"), Self.now + 30,
-        ])
+        #expect(again.line?.points.map(\.value) == [20, 35, 38])
+        #expect(again.line?.points.map(\.time) == [Say.at("15 19:00"), Say.at("15 19:50"), Say.at("15 20:00")])
         // The same once more is the same.
         #expect(try await read(38, at: "15 20:00", now: Self.now + 35).asked == 0)
 
@@ -567,7 +620,10 @@ import Testing
         #expect(one != column(try await limit(live(40.6, until: "15 20:11"))))
         // Only what the hover of the number says.
         #expect(one != column(try await limit(live(40.6, high: 44))))
-        #expect(one != column(try await limit(live(40.6, asOf: "15 19:59"))))
+        // How far what was spent is in it moves back and forth by seconds, and one thing is asked
+        // of it: whether it is past the window's reset, where an estimate is the next window's.
+        #expect(one == column(try await limit(live(40.6, asOf: "15 19:59"))))
+        #expect(one != column(try await limit(live(40.6, asOf: "19 15:01"))))
         // No estimate any more.
         #expect(one != column(try await limit("")))
 
@@ -623,11 +679,17 @@ import Testing
         #expect(column(read) != column(plain))
         #expect(try one == chart(plain))
 
-        // A new reading: the line ends in it.
+        // A new reading with more in it: the line ends in it.
         #expect(try one != chart(try await limit(Window.week.with { $0.used = 41; $0.readAt = "15 19:58" })))
-        #expect(try one != chart(try await limit(Window.week.with { $0.readAt = "15 19:58" })))
-        // A minute more: the line reaches up to now.
-        #expect(try one != chart(read, at: Self.now.addingTimeInterval(60)))
+        // One with the same number, and a minute more: the same chart. A week's line ends at
+        // whole steps of 24 minutes, less than a point of it, and at the next one it is another.
+        #expect(try one == chart(try await limit(Window.week.with { $0.readAt = "15 19:58" })))
+        #expect(try one == chart(read, at: Self.now.addingTimeInterval(60)))
+        #expect(try one != chart(read, at: Self.now.addingTimeInterval(24 * 60)))
+        // Five hours are 300 minutes, and their line reaches up to each.
+        let session = try await limit(.fiveHour)
+        #expect(try chart(session) == chart(session, at: Self.now.addingTimeInterval(59)))
+        #expect(try chart(session) != chart(session, at: Self.now.addingTimeInterval(60)))
         // Where it will likely be at the reset is drawn on, so another forecast is another chart.
         let ahead = Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":67.2,"rule":"average-pace""#)
         let further = Self.forecast("acme", "seven_day", resets: "19 15:00", #""atResetPercent":71,"rule":"average-pace""#)

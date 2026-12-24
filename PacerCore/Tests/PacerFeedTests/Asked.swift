@@ -26,8 +26,10 @@ enum Say {
 
     /// Of October 2026: `at("15 20:00")`.
     static func at(_ dayAndTime: String) -> Date { try! Date(iso(dayAndTime), strategy: .iso8601) }
+    /// "15 20:00", or "15 20:00:07" where the seconds matter.
     static func iso(_ dayAndTime: String) -> String {
-        "2026-10-\(dayAndTime.replacingOccurrences(of: " ", with: "T")):00Z"
+        let seconds = dayAndTime.count(where: { $0 == ":" }) == 2 ? "" : ":00"
+        return "2026-10-\(dayAndTime.replacingOccurrences(of: " ", with: "T"))\(seconds)Z"
     }
 
     static func usage(_ rows: [String], more: String = "") -> String {

@@ -8,6 +8,7 @@ public struct LimitSource: Equatable, Sendable {
     public let owner: String?
     /// `oauth`, `plugin` or `statusline`.
     public let source: String
+    /// To the minute: it is shown as an age, and read again every few seconds (`Date.toTheMinute`).
     public let readAt: Date
     private let trouble: Snapshot.Trouble?
 
@@ -18,7 +19,7 @@ public struct LimitSource: Equatable, Sendable {
         let answer = try await daemon.accounts()
         let known = answer.accounts.filter { !$0.unattributed }
         let owner = known.count > 1 ? known.first { $0.id == account ?? answer.activeAccountId } : nil
-        return LimitSource(owner: owner?.label, source: source, readAt: readAt, trouble: said.trouble)
+        return LimitSource(owner: owner?.label, source: source, readAt: readAt.toTheMinute, trouble: said.trouble)
     }
 
     /// "Acme · via oauth".

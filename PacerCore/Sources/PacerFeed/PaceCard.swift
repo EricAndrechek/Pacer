@@ -24,7 +24,10 @@ public struct PaceCard: Equatable, Sendable {
         public internal(set) var limits: [Limit]
 
         let loginEnded: Bool
-        let lastUsedAt: Date?
+        /// Something was used on it after its limits were last read. Said so, and not as the
+        /// moment it was last used: that one moves with every request, and the card would be
+        /// another one each time for a line that says the same.
+        let usedSinceRead: Bool
 
         public var readAt: Date? { limits.compactMap(\.readAt).max() }
 
@@ -32,7 +35,7 @@ public struct PaceCard: Equatable, Sendable {
         /// is about to renew it, and between two readings there is nothing to say.
         public func isPaused(at now: Date) -> Bool {
             guard loginEnded, let readAt, now.timeIntervalSince(readAt) >= 10 * 60 else { return false }
-            return lastUsedAt.map { $0 <= readAt } ?? true
+            return !usedSinceRead
         }
     }
 
@@ -96,7 +99,7 @@ public struct PaceCard: Equatable, Sendable {
 
         /// The line up to `now`. A limit that ran out has none.
         public func line(at now: Date) -> PaceChartView.Data? {
-            cycle(at: now)?.isAwaiting == false ? line?.reaching(now) : nil
+            cycle(at: now)?.isAwaiting == false ? line?.reaching(now, by: PaceLines.grain(of: duration)) : nil
         }
 
         /// The line as the card draws it: with a ring where the meter fell when it was reset
@@ -123,11 +126,22 @@ public struct PaceCard: Equatable, Sendable {
             cycle(at: now)?.isAwaiting == false ? resetEarlyAt : nil
         }
 
+        /// A rate as `burn(at:)` says it: whole from 10 on, else to a tenth. The engine works it
+        /// out anew for every answer, and a rate of 32.6 that is 32.5 five seconds later is the
+        /// same "+33%/hr": kept as it is said, the column is the same one too.
+        static func burnAsSaid(_ rate: Double) -> Double {
+            Double(burnDigits(rate)) ?? rate
+        }
+
+        private static func burnDigits(_ rate: Double) -> String {
+            String(format: rate >= 9.95 ? "%.0f" : "%.1f", rate)
+        }
+
         /// "+16%/hr", while it goes up and is still read.
         public func burn(at now: Date) -> String? {
             guard let burnPerHour, burnPerHour >= 0.05, !isStale, let readAt,
                   now.timeIntervalSince(readAt) <= 30 * 60, cycle(at: now)?.isAwaiting == false else { return nil }
-            return String(format: burnPerHour >= 9.95 ? "+%.0f%%/hr" : "+%.1f%%/hr", burnPerHour)
+            return "+\(Self.burnDigits(burnPerHour))%/hr"
         }
 
         /// Nothing is left of it until it resets, as far as it is still read.
@@ -156,12 +170,17 @@ public struct PaceCard: Equatable, Sendable {
         init?(_ said: LimitsForecast.Forecast, now: Date) {
             let mayHit = said.mayHit == true
             guard let percent = said.atResetPercent, percent.isFinite, mayHit || percent < 99.5 else { return nil }
-            self.percent = percent
-            low = said.lowPercent
-            high = said.highPercent
+            // As far as it is drawn: whole in the chip and the tooltip, and a point of the chart is
+            // a percent high. Cut to a tenth, which rounds to the same whole number, so that a
+            // forecast worked out again to the same end is the same value and draws nothing. The
+            // moment it may be full is said as "in 45 min", and was `now` and some seconds: another
+            // one at every question.
+            self.percent = PacerMeterFormat.tenths(percent)
+            low = said.lowPercent.map(PacerMeterFormat.tenths)
+            high = said.highPercent.map(PacerMeterFormat.tenths)
             how = Self.how(said.rule)
             self.mayHit = mayHit
-            mayHitAt = mayHit ? said.mayHitInSeconds.map { now.addingTimeInterval($0) } : nil
+            mayHitAt = mayHit ? said.mayHitInSeconds.map { now.addingTimeInterval($0).toTheMinute } : nil
         }
 
         /// A rule nobody here knows yet is one of earlier windows too: every one of them is.
@@ -307,15 +326,20 @@ public struct PaceCard: Equatable, Sendable {
                 isScoped: item.isScoped, used: item.usedPercentage, readAt: item.sampledAt,
                 resetsAt: item.resetsAt, isActive: item.isScoped && window?.isActive == true,
                 severity: item.isScoped ? Severity(window?.severity, used: item.usedPercentage ?? 0) : nil,
-                whyStale: its?.trouble?.sentence, resetEarlyAt: fell, burnPerHour: window?.recentBurnPercentPerHour,
+                whyStale: its?.trouble?.sentence, resetEarlyAt: fell,
+                burnPerHour: window?.recentBurnPercentPerHour.map(Limit.burnAsSaid),
                 line: line, earlyReset: fell.flatMap { at in line?.points.last { $0.time < at } },
                 forecast: Self.forecast(of: item, in: forecasts, now: now), live: item.live)
         }
+        // By the moments as they were read, to the second: the limits' own are kept to the minute.
+        let lastUsedAt = account?.usage == nil ? nil : account?.lastSeenAt
+        let readAt = (its?.limits.windows ?? []).map(\.sampledAt).max()
+        let usedSinceRead = lastUsedAt.map { used in readAt.map { used > $0 } ?? false } ?? false
         return Account(
             id: account?.id ?? "", name: account?.label ?? "Account", plan: account?.plan,
             isSignedIn: account?.isActive ?? false, clients: account.map(AccountClients.init) ?? .none,
             limits: Self.sayingEachResetOnce(limits),
-            loginEnded: its?.trouble?.why == "login-ended", lastUsedAt: account?.usage == nil ? nil : account?.lastSeenAt)
+            loginEnded: its?.trouble?.why == "login-ended", usedSinceRead: usedSinceRead)
     }
 
     /// The forecast of this cycle of `item`. The reset is written anew with each answer and
@@ -425,6 +449,12 @@ public actor PaceLines {
         return all
     }
 
+    /// What the end of a line moves by, in seconds: a stretch, and never less than the minute that
+    /// the clock of the views goes by. A week's line is about 300 points wide, so a point of it is
+    /// half an hour: its end at the second of each reading, and then at each minute, was a chart
+    /// laid out again 30 to 45 times a minute to move a dot by nothing that can be seen.
+    static func grain(of duration: TimeInterval) -> TimeInterval { max(60, stretch(of: duration)) }
+
     /// One reading of it is enough of a line, in seconds: a four-hundredth of the window, and
     /// never so long that a gap is hidden in it.
     static func stretch(of duration: TimeInterval) -> TimeInterval {
@@ -462,7 +492,10 @@ public actor PaceLines {
             guard let used = item.usedPercentage, let resetsAt = item.resetsAt, let readAt = item.sampledAt
             else { continue }
             lines[item.key] = .cycle(
-                of: readings[item.key] ?? [], usedPct: used, resetsAt: resetsAt, duration: duration, now: readAt)
+                // An item's moment is to the minute, so the reading it is of can be half a minute
+                // after it: that one is of the line too.
+                of: readings[item.key] ?? [], usedPct: used, resetsAt: resetsAt, duration: duration,
+                now: readAt.addingTimeInterval(30), endsBy: grain(of: duration))
         }
         return lines
     }

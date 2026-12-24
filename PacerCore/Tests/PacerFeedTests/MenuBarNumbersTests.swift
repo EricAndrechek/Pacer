@@ -3,6 +3,7 @@ import PacerClient
 import PacerCore
 @testable import PacerFeed
 import PacerTestSandbox
+import PacerUI
 import Testing
 
 /// What the menu bar makes of the daemon's answers: of the recorded ones that the Rust tests check
@@ -159,13 +160,52 @@ import Testing
 
         let items = snapshot.limits.items
         #expect(items[0].usedPercentage == 42)
+        // How far what was spent is in it says only whether that is past the reset, which it is not.
         #expect(items[0].live == LiveEstimate(
-            percent: 42.6, isEstimate: true, until: Self.at("2026-10-15T20:57:00Z"), low: 42, high: 44,
-            asOf: Self.at("2026-10-15T20:00:00Z")))
+            percent: 42.6, isEstimate: true, until: Self.at("2026-10-15T20:57:00Z"), low: 42, high: 44))
         #expect(items[1].live == nil)
         let row = items[0].fuelRow(now: Self.at("2026-10-15T20:00:00Z"))
         #expect(row.filled == 42 && row.estimate == 42.6)
         #expect(row.readout?.likelyText == "likely 42–44%")
+    }
+
+    /// What the label, the title and the menu are made of. A limit that is read again with the
+    /// same number is the same item: its moments are kept as far as they are drawn, and they were
+    /// drawn again with every reading, 16 times a minute.
+    @Test func aLimitReadAgainWithTheSameNumberIsTheSameItem() async throws {
+        func items(readAt: String, until: String, asOf: String, live: Double = 42.6) async throws -> [MenuBarWindowItem] {
+            try await self.items(#"""
+            "fiveHour":{"identity":"five_hour","label":"5-hour","group":"session","usedPercent":42,
+            "sampledAt":"2026-10-15T\#(readAt)Z","resetsAt":"2026-10-15T22:00:00Z",
+            "livePercentage":\#(live),"liveIsEstimate":true,"liveAsOf":"2026-10-15T\#(asOf)Z",
+            "liveUntil":"2026-10-15T\#(until)Z","liveLowPercent":42,"liveHighPercent":44}
+            """#)
+        }
+        let one = try await items(readAt: "19:57:02", until: "20:57:02", asOf: "19:57:06")
+        #expect(try await items(readAt: "19:57:07", until: "20:57:07", asOf: "19:57:03") == one)
+        #expect(one[0].sampledAt == Self.at("2026-10-15T19:57:00Z"))
+        #expect(one[0].live?.until == Self.at("2026-10-15T20:57:00Z"))
+        // Another number, and another minute, are another.
+        #expect(try await items(readAt: "19:57:07", until: "20:57:07", asOf: "19:57:03", live: 42.7) != one)
+        #expect(try await items(readAt: "19:57:40", until: "20:57:40", asOf: "19:57:41") != one)
+
+        // And every age in minutes that is drawn of it, at the whole minutes they are drawn at,
+        // is the one of the moment itself: "3m ago" is 2.5 to 3.5 minutes of either. (In hours,
+        // "1h ago" becomes "2h ago" half a minute sooner at most.)
+        let tick = Self.at("2026-10-15T20:00:00Z")
+        for seconds in stride(from: 1.0, to: 59 * 60, by: 7) {
+            let moment = tick.addingTimeInterval(-seconds)
+            guard seconds.truncatingRemainder(dividingBy: 60) != 30 else { continue }
+            #expect(PacerReadAge.string(moment.toTheMinute, now: tick) == PacerReadAge.string(moment, now: tick),
+                    "\(seconds) s before")
+        }
+        // Past the reset an estimate is the new window's only when it was made after it.
+        func readout(asOf: String) async throws -> LiveReadout {
+            let item = try await items(readAt: "21:59:50", until: "22:59:50", asOf: asOf, live: 43.1)[0]
+            return LiveReadout(reading: 42, resetsAt: item.resetsAt, live: item.live, now: Self.at("2026-10-15T22:01:00Z"))
+        }
+        #expect(try await readout(asOf: "22:00:04").restarted)
+        #expect(try await !readout(asOf: "21:59:58").isEstimate)
     }
 
     // MARK: - Today
