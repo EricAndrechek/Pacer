@@ -11,11 +11,12 @@ use std::time::{Duration, SystemTime};
 
 use pacer_client::LastRead;
 use pacer_domain::gate::{Live, Unread, Window};
-use pacer_domain::{Fact, UtcMs};
+use pacer_domain::{AccountLink, Fact, UtcMs, WriterId};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::{Locations, local_zone};
-use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, Views, WriterRole};
+use pacer_ports::{Clock, SourceError, Store, StoreResult, Views, WriterRole};
+use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, Trouble};
 use super::{Env, Exit, Task, answer, rotation, state_file};
@@ -24,7 +25,7 @@ use crate::online::login_at;
 use crate::open::{Pacer, locations};
 use crate::{Failure, reports};
 
-/// How often a wait looks whether there is anything new. Looking costs two small reads.
+/// How often a wait looks whether there is anything new. Looking costs one small read, or two.
 const GLANCE: i64 = 2_000;
 /// One verdict asks several questions, and they are about one moment.
 const MOMENT: i64 = 1_000;
@@ -111,11 +112,19 @@ impl Io for Screen {
     /// suspended sleeps on for what was left, and what it waited for can be long past.
     /// Past already when this begins, as after a sleep right after the look, it is not
     /// rested for at all.
+    ///
+    /// There is a wait in every session, and they hear the same news in the same 2 s: at the
+    /// same pace from there on, all of them would look together for good, and at a reset all
+    /// would let their sessions go on in one instant. So each rests up to a quarter less than
+    /// it was asked to, and up to 2 s past the moment it waits for, by a share of its own.
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
         let UtcMs(began) = self.now();
-        let mut until = began.saturating_add(seconds.saturating_mul(1000));
+        let share = own_share();
+        let rest = seconds.saturating_mul(1000);
+        let mut until = began.saturating_add(rest - (rest / 4_000).saturating_mul(share));
         if let Some(UtcMs(at)) = or_at {
-            until = until.min(at);
+            let later = if at > began { GLANCE * share / 1000 } else { 0 };
+            until = until.min(at.saturating_add(later));
         }
         loop {
             let UtcMs(now) = self.now();
@@ -132,8 +141,18 @@ impl Io for Screen {
     }
 }
 
-/// What tells that there may be more to know than at the last look.
-type Marks = (Option<SystemTime>, Option<Revision>);
+/// So many thousandths, by the number of this process: every wait has another.
+fn own_share() -> i64 {
+    let number = u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    i64::try_from((number >> 40) % 1000).unwrap_or(0)
+}
+
+/// What tells that there may be more to know of the limits than at the last look: when the
+/// inbox last changed, where no daemon takes what comes there, and what the store has of limits
+/// and logins. Not all that the store has: nearly all that is ever written there is requests,
+/// several a second while agents work, and a wait in every session read everything again for
+/// each.
+type Marks = (Option<SystemTime>, Option<LimitsMark>);
 
 pub struct FromStore {
     clock: Arc<dyn Clock>,
@@ -148,7 +167,13 @@ pub struct FromStore {
     last_read: Vec<LastRead>,
     /// Whose the limits are, at the moment that was asked about last.
     owners: Option<(UtcMs, Owners)>,
+    /// What the store says of who is signed in where, read once for the questions of a moment:
+    /// whose the limits are needs it, and which login the machine is on needs nothing else.
+    links: Option<(UtcMs, Vec<AccountLink>)>,
     seen: Option<Marks>,
+    /// A daemon answered at the last look. It takes what comes to the inbox, and stores what
+    /// says something new.
+    daemon_takes: bool,
     /// Something that the person at the terminal has to know, once.
     complaint: Option<String>,
 }
@@ -163,7 +188,9 @@ impl FromStore {
             waiting: vec![],
             last_read: vec![],
             owners: None,
+            links: None,
             seen: None,
+            daemon_takes: false,
             complaint: None,
         }
     }
@@ -186,14 +213,15 @@ impl FromStore {
             return Ok(());
         }
         let pacer = self.open()?;
-        // Before reading, so that what comes meanwhile is news.
-        let seen = marks(pacer);
         // A daemon remembers what it stored, and leaves out what says the same again. So
         // everything is for it to take. It is not hurried: what it has not stored is read where
         // it waits, below, and what it was sent of the limits it stores at once by itself. A
         // wait asks every few seconds, in each session, and each hurry was a write of all that
         // the agents had written meanwhile.
         let daemon = pacer.daemon_as_it_is();
+        let daemon_takes = daemon.is_some();
+        // Before reading, so that what comes meanwhile is news.
+        let seen = marks(pacer, daemon_takes, now);
         let last_read = match daemon {
             Some(_) => pacer_client::last_read(&pacer.data),
             None => vec![],
@@ -228,8 +256,10 @@ impl FromStore {
         self.waiting = waiting;
         self.last_read = last_read;
         self.seen = Some(seen);
+        self.daemon_takes = daemon_takes;
         self.looked = Some(now);
         self.owners = None;
+        self.links = None;
         Ok(())
     }
 
@@ -257,14 +287,21 @@ impl FromStore {
         let heartbeat = rotation::read(&self.env, now);
         let known = self.owners.take();
         let known = known.filter(|(of, _)| is_one_moment(*of, now));
+        let links = self.links.take();
+        let links = links.filter(|(of, _)| is_one_moment(*of, now));
         let waiting = self.waiting.clone(); // seldom any
         let pacer = self.open()?;
         let agent = &pacer.agents[0].id;
-        let (of, owners) = match known {
-            Some(known) => known,
+        let (of, owners, links) = match known {
+            Some((of, owners)) => (of, owners, links),
             None => {
-                let owners = Owners::read(pacer.store.as_ref(), &waiting, agent, now);
-                (now, owners.map_err(unread)?)
+                let (read, links) = match links {
+                    Some(links) => links,
+                    None => (now, pacer.store.account_links().map_err(unread)?.value),
+                };
+                let store = pacer.store.as_ref();
+                let owners = Owners::read_with(store, &links, &waiting, agent, now);
+                (now, owners.map_err(unread)?, Some((read, links)))
             }
         };
         let answer = question(&Asked {
@@ -277,7 +314,30 @@ impl FromStore {
             began: None,
         });
         self.owners = Some((of, owners));
+        self.links = links;
         answer.map_err(unread)
+    }
+
+    /// Asks what the links to accounts alone tell: which login the machine or a folder is on.
+    /// It reads them, once for a moment, and nothing of the limits, which are thousands of
+    /// readings. `pacer status` asks only this, for every reader of a verdict on file.
+    fn ask_of_logins<T>(
+        &mut self,
+        now: UtcMs,
+        question: impl Fn(&Owners, &WriterId) -> Option<T>,
+    ) -> Option<T> {
+        let links = self.links.take();
+        let links = links.filter(|(of, _)| is_one_moment(*of, now));
+        let waiting = self.waiting.clone(); // seldom any
+        let pacer = self.open().ok()?;
+        let (read, links) = match links {
+            Some(links) => links,
+            None => (now, pacer.store.account_links().ok()?.value),
+        };
+        let logins = Owners::of_logins(&links, &waiting, &pacer.agents[0].id, now);
+        let answer = question(&logins, pacer.store.id());
+        self.links = Some((read, links));
+        answer
     }
 }
 
@@ -343,9 +403,14 @@ fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
     (0..MOMENT).contains(&(now.0 - before.0))
 }
 
-fn marks(pacer: &Pacer) -> Marks {
-    let inbox = fs::metadata(pacer.inbox.folder()).and_then(|about| about.modified());
-    (inbox.ok(), pacer.store.revision().ok())
+/// With a daemon the store alone tells: it takes what comes to the inbox within seconds and
+/// stores what says something new, and the folder changes with every message of every session,
+/// most of which say again what was said. Should it stop, the next look at the `--interval`
+/// finds that, reads what waits, and the folder counts from then on.
+fn marks(pacer: &Pacer, daemon_takes: bool, now: UtcMs) -> Marks {
+    let folder = (!daemon_takes).then(|| fs::metadata(pacer.inbox.folder()));
+    let inbox = folder.and_then(|about| about.and_then(|about| about.modified()).ok());
+    (inbox, pacer.store.limits_mark(now).ok())
 }
 
 fn silent(why: &str) -> Trouble {
@@ -375,7 +440,7 @@ impl Known for FromStore {
     }
 
     fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {
-        self.ask(now, |asked| Ok(asked.default_login())).ok()?
+        self.ask_of_logins(now, Owners::default_login)
     }
 
     fn profile(&mut self, folder: &str) -> Option<String> {
@@ -386,13 +451,23 @@ impl Known for FromStore {
         if Path::new(folder) == home.join(".claude") {
             return Some(self.default_login(now)?.account);
         }
-        self.ask(now, |asked| Ok(asked.login_of_folder(folder)))
-            .ok()?
+        self.ask_of_logins(now, |logins, here| logins.of_folder(here, folder))
     }
 
     fn has_news(&mut self) -> bool {
-        let now = self.pacer.as_ref().map(marks);
+        let pacer = self.pacer.as_ref();
+        let now = pacer.map(|pacer| marks(pacer, self.daemon_takes, self.clock.now()));
         now.is_some() && now != self.seen
+    }
+
+    fn let_go(&mut self) {
+        // Whose the limits are is thousands of readings, and the next look reads them anew.
+        self.owners = None;
+        self.links = None;
+        if let Some(pacer) = &self.pacer {
+            pacer.store.rest();
+        }
+        pacer_platform_native::memory::give_back();
     }
 
     fn complaint(&mut self) -> Option<String> {

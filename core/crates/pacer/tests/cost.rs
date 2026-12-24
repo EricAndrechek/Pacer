@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -41,7 +41,7 @@ use pacer_domain::{
 };
 use pacer_engine::{Rules, price_list};
 use pacer_platform_native::SystemClock;
-use pacer_ports::{Batch, Store, UsageSource, WriterRole};
+use pacer_ports::{Batch, Store, UsageSource, Views, WriterRole};
 use pacer_source_claude::{Inbox, Places, Transcripts};
 use pacer_store_sqlite::SqliteStore;
 use pacer_store_sqlite::testing::cost::{
@@ -847,6 +847,17 @@ impl Engine {
     /// With something more said to it.
     fn with(shape: Shape, more: impl FnOnce(&mut Command)) -> Self {
         let (home, _) = home_of(shape);
+        Self::in_home(home, more)
+    }
+
+    /// Where `pacer setup` made the folder that the plugin writes to.
+    fn with_inbox(shape: Shape) -> Self {
+        let (home, _) = home_of(shape);
+        fs::create_dir_all(home.data().join("inbox")).unwrap();
+        Self::in_home(home, |_| {})
+    }
+
+    fn in_home(home: Home, more: impl FnOnce(&mut Command)) -> Self {
         let counts = home.path("counts.tsv");
         let mut command = home.command("daemon");
         scratch(&mut command, &home);
@@ -1019,7 +1030,7 @@ const GATE: [(&str, Budget, Budget); 2] = [
     (
         "with a daemon",
         Budget {
-            statements: 1_110,
+            statements: 1_180,
             steps: 500_000,
         },
         Budget {
@@ -1030,7 +1041,7 @@ const GATE: [(&str, Budget, Budget); 2] = [
     (
         "without",
         Budget {
-            statements: 1_220,
+            statements: 1_310,
             steps: 500_000,
         },
         Budget {
@@ -1093,6 +1104,163 @@ fn a_gate_reads_as_much_of_many_links_as_of_few() {
             String::new,
         );
     }
+}
+
+/// `pacer status` where the verdict on file answers, which is what it is for: every subagent
+/// runs one before each step. It asks only whether the machine is still on the login that was
+/// judged (A4), which the links to accounts say. On 2026-12-24 it read the limits for that
+/// as a gate does, every reading of every open window: 1,178 statements and 369,311 steps on
+/// the owner's store, for an answer that was on file.
+/// Now 11 statements, and 233,365 steps for the 33,336 links of this store, read once.
+const STATUS: Budget = Budget {
+    statements: 22,
+    steps: 470_000,
+};
+
+#[test]
+fn what_a_status_costs() {
+    let engine = Engine::start(HEAVY);
+    let run = |line: &str, file: &Path| {
+        let mut command = engine.home.command(line);
+        scratch(&mut command, &engine.home);
+        let output = command.env(COUNTS_TO, file).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{line}: {said}");
+        said
+    };
+    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    assert!(said.starts_with("pace: GO"), "{said}");
+    let file = engine.home.path("status.tsv");
+    let said = run("status --model opus", &file);
+    assert!(said.starts_with("go"), "{said}");
+    let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
+    let why = || own.dearest(4);
+    within(
+        "a status: statements",
+        own.statements,
+        STATUS.statements,
+        why,
+    );
+    within("a status: steps", own.all.steps, STATUS.steps, why);
+    let of_limits = own.each.keys().filter(|sql| sql.contains("FROM reading"));
+    assert_eq!(
+        of_limits.count(),
+        0,
+        "it read the limits:\n{}",
+        own.dearest(4)
+    );
+}
+
+/// What a `pacer wait` that has nothing to wait out may do in six seconds between two looks,
+/// while a daemon beside it stores what agents write: one question to the store each 2 s, and
+/// nothing else. There is one in every session, all day. Now 12: three glances of four.
+const WAIT_AT_REST: u64 = 24;
+
+/// A look reads the limits of every login. Fewer statements than this in a while is none.
+const A_LOOK: u64 = 100;
+
+/// A wait is told of news about the limits within seconds, and of nothing else: nearly all
+/// that a store is ever told is requests, several a second while agents work. On 2026-12-24
+/// it looked again for each: 22 full looks a minute in every session on the owner's Mac, 17%
+/// of a core for 30 of them.
+#[test]
+fn a_wait_looks_again_for_limits_and_not_for_requests() {
+    let engine = Engine::with_inbox(HEAVY);
+    let home = &engine.home;
+    let file = home.path("wait.tsv");
+    // Only what is new makes it look again in this test: the interval is an hour.
+    let mut command = home.command("wait --through-next-pause --model opus --interval 3600");
+    scratch(&mut command, home);
+    let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut wait = Ended(quiet.env(COUNTS_TO, &file).spawn().unwrap());
+    let counted = |from: u64| Counts::read(&file, from, |_| true).unwrap();
+    let glances = |counts: &Counts| {
+        let marks = counts.each.iter().filter(|(sql, _)| sql.contains("max(n)"));
+        marks.map(|(_, (times, _))| *times).sum::<u64>()
+    };
+    // The first look asks it once, and each glance after it again.
+    common::wait_for("the wait to rest", || glances(&counted(0).0) >= 2);
+    let (_, from) = counted(0);
+
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let before = store.revision().unwrap();
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let at = moment(i64::try_from(at.as_millis()).unwrap());
+    for n in 0..3 {
+        let line = common::line(&at[..19], &format!("more-{n}"), MODELS[0].0, "/work");
+        home.transcript("-work/today.jsonl", &[line]);
+        thread::sleep(Duration::from_secs(2));
+    }
+    assert_ne!(store.revision().unwrap(), before, "no request was stored");
+    let (resting, from) = counted(from);
+    within(
+        "a wait at rest, 6 s with requests stored: statements",
+        resting.statements,
+        WAIT_AT_REST,
+        || resting.dearest(4),
+    );
+    assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    #[cfg(target_os = "linux")]
+    within(
+        "a wait at rest: memory of its own that is resident, kB",
+        resident_of_its_own(wait.0.id()),
+        WAIT_RESIDENT_KB,
+        String::new,
+    );
+
+    // A limit that some session was just told of, with room: the daemon stores it.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = i64::try_from(now.as_secs()).unwrap();
+    let message = serde_json::json!({
+        "v": 1,
+        "at": now * 1000,
+        "session": "another",
+        "client": "2.1.353",
+        "account": "another-account",
+        "model": MODELS[0].0,
+        "status": 200,
+        "limits": {
+            "unified-status": "allowed",
+            "unified-5h-utilization": "0.12",
+            "unified-5h-reset": (now + 7_200).to_string(),
+        },
+    });
+    let inbox = home.data().join("inbox");
+    fs::write(inbox.join("plugin-1-another.json"), message.to_string()).unwrap();
+    common::wait_for("the wait to look at the new limit", || {
+        counted(from).0.statements > A_LOOK
+    });
+    assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    wait.0.kill().unwrap();
+}
+
+/// A process of a test, which ends with it however the test ends.
+struct Ended(std::process::Child);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// What a wait at rest may keep in memory of its own, in kB: on 2026-12-24 a release build
+/// held 17 MB on a Mac, in each of 30 sessions, of which most was what its last look had read.
+/// Not measured on Linux yet: this is a ceiling to start from, to be made twice what a run
+/// there says.
+#[cfg(target_os = "linux")]
+const WAIT_RESIDENT_KB: u64 = 40_000;
+
+/// The memory that a process has in use and that no file is behind: Linux only, where the
+/// kernel says.
+#[cfg(target_os = "linux")]
+fn resident_of_its_own(pid: u32) -> u64 {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("RssAnon:"));
+    let kb = line.unwrap().trim().trim_end_matches("kB").trim();
+    kb.parse().unwrap()
 }
 
 /// Six seconds of a daemon that has nothing to take in and nobody to answer: whatever a minute

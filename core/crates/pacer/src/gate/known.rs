@@ -24,6 +24,10 @@ pub trait Known {
         false
     }
 
+    /// Nothing is asked for a while, as between two looks of a wait: what was kept to answer
+    /// the questions of one moment can go.
+    fn let_go(&mut self) {}
+
     /// Something went wrong that makes an answer less sure. Told once.
     fn complaint(&mut self) -> Option<String> {
         None

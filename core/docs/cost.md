@@ -93,9 +93,20 @@ changed).
 
 | | Statements | Steps | Budget |
 | --- | --- | --- | --- |
-| With a daemon: its own | 547–551 | 245,600–246,284 | 1,110 / 500,000 |
-| With a daemon: the daemon's for it | 418–470 | 246,268–246,673 | 940 / 500,000 |
-| Without a daemon | 603–607 | 246,008–246,692 | 1,220 / 500,000 |
+| With a daemon: its own | 586–589 | 245,145–245,198 | 1,180 / 500,000 |
+| With a daemon: the daemon's for it | 460 | 14,371–14,449 | 940 / 500,000 |
+| Without a daemon | 642–655 | 245,553 | 1,310 / 500,000 |
+| `pacer status` with a verdict on file | 11 | 233,365 | 22 / 470,000 |
+| `pacer wait` at rest, 6 s while requests are stored | 12 | 219 | 24 |
+
+The steps are the links of this store (33,336, about 233,000 steps), read once for a gate and once
+for a status. Its questions are about one moment, a second long: a gate that takes longer than
+that, as on a loaded machine, reads them again for the verdict it files. A status reads nothing of
+the limits. Which windows are open is found from one window to the next in the index (40 more
+statements here, and on a store with 22,353 readings of 26 open windows 313,302 steps fewer for
+each gate, status and look of a wait): `the_open_limits_are_found_however_many_readings_tell_of_them`
+in the store's tests holds that. A wait at rest asks the store two small questions every 2 s, and
+looks again only for news of the limits or the logins, not for requests.
 
 **Waits for workstream 4** (a gate reads its own links): what it costs does not grow with the
 links. Today it reads every link of the store, and with a daemon so does the daemon for it:
