@@ -1260,7 +1260,9 @@ fn one_read(world: &World, kind: &Kind, zone: &Zone, now: UtcMs) -> Whole {
     drop(readings);
     let refs: Vec<&Series> = series.iter().flatten().collect();
     let longest = refs.iter().max_by_key(|one| one.last_heard());
-    let history = longest.map(|one| History::new(&refs, one.length_ms(), zone, UtcMs(last)));
+    let besides = besides_of(kind, &series);
+    let history =
+        longest.map(|one| History::new_with(&refs, one.length_ms(), zone, UtcMs(last), &besides));
     drop(refs);
     if history.is_some() {
         for one in series.iter_mut().flatten() {
@@ -1270,9 +1272,26 @@ fn one_read(world: &World, kind: &Kind, zone: &Zone, now: UtcMs) -> Whole {
     Whole { series, history }
 }
 
+/// Whose each of `series` is, of the holders of `kind` that have one, as a history of them is
+/// told.
+fn besides_of(kind: &Kind, series: &[Option<Series>]) -> Besides {
+    let have = series.iter().map(Option::is_some);
+    Besides {
+        accounts: accounts_of(&job(kind, &Zone::utc()), have),
+        ..Besides::default()
+    }
+}
+
 /// `kind` read a page of `most` at a time, as the forecasts thread reads it.
 fn read_paged(world: &World, kind: &Kind, zone: &Zone, now: UtcMs) -> Whole {
-    paged(&world.foresight.shared, &job(kind, zone), settled_at(now)).unwrap()
+    let foreign = Arc::default();
+    paged(
+        &world.foresight.shared,
+        &job(kind, zone),
+        settled_at(now),
+        &foreign,
+    )
+    .unwrap()
 }
 
 fn job(kind: &Kind, zone: &Zone) -> Job {
@@ -1364,6 +1383,7 @@ fn model_of(whole: &Whole, kind: &Kind, zone: &Zone, now: UtcMs) -> Box<Model> {
         series: whole.series.clone(),
         history: whole.history.clone(),
         settled: settled_at(now),
+        besides_of: zone.day_of(now).0,
         ahead: None,
     })
 }
@@ -1428,6 +1448,83 @@ fn a_kind_kept_from_before_is_taken_on_as_with_one_read() {
             same_to_the_bit(&taken, &once, &zone, UtcMs(NOW), &what);
         }
     }
+}
+
+/// What was spent is read with all of a kind's readings, and again only on another day: the
+/// forecasts go by it of the days before a moment's.
+#[test]
+fn what_was_spent_is_read_again_once_a_day() {
+    let zone = Zone::fixed(-300);
+    assert_eq!(zone.day_of(UtcMs(NOW)), zone.day_of(UtcMs(NOW + MINUTE)));
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&asked);
+    let spending = move |accounts: &[Option<AccountId>]| {
+        count.fetch_add(1, Atomic::Relaxed);
+        Ok(Spend::new(
+            accounts.iter().flatten().map(|it| (it.clone(), vec![])),
+        ))
+    };
+    let world = World::new();
+    let world = World {
+        foresight: world.foresight.spending(Box::new(spending)),
+        ..world
+    };
+    let kind = six_ways(&world, NOW);
+    let (shared, job) = (&world.foresight.shared, job(&kind, &zone));
+    let times = |at: i64, model| take_in(shared, &job, model, i64::MAX, UtcMs(at)).ok();
+    let made = times(NOW, None).unwrap();
+    assert_eq!(asked.load(Atomic::Relaxed), 1);
+    let later = times(NOW + MINUTE, Some(made)).unwrap();
+    assert_eq!((asked.load(Atomic::Relaxed), world.built()), (1, 1));
+    times(NOW + DAY, Some(later)).unwrap();
+    assert_eq!(asked.load(Atomic::Relaxed), 2);
+}
+
+/// What rules worked out elsewhere said is of accounts: the history keeps it when it is taken
+/// on, when it is told again what was spent, and when all of it is read again.
+#[test]
+fn what_was_handed_in_stays_as_the_history_is_taken_on_and_read_again() {
+    let zone = Zone::fixed(-300);
+    let spending = |accounts: &[Option<AccountId>]| {
+        Ok(Spend::new(
+            accounts.iter().flatten().map(|it| (it.clone(), vec![])),
+        ))
+    };
+    let world = World::new();
+    let world = World {
+        foresight: world.foresight.spending(Box::new(spending)),
+        ..world
+    };
+    let kind = six_ways(&world, NOW);
+    let shared = &world.foresight.shared;
+    let mut handed = Foreign::of(&[Rule::PastScaled]);
+    let acme = limit("acme").account.unwrap();
+    let value = pacer_forecast::Value {
+        percent: 42.0,
+        version: 1,
+        weights: None,
+    };
+    handed.add_live(Rule::PastScaled, &acme, UtcMs(OPEN), UtcMs(NOW), value);
+    let handed = Arc::new(handed);
+    let whole = paged(shared, &job(&kind, &zone), settled_at(UtcMs(NOW)), &handed).unwrap();
+    let kept = |model: &Model| model.history.as_ref().map(|it| it.foreign().clone());
+    let made = model_of(&whole, &kind, &zone, UtcMs(NOW));
+    assert_eq!(kept(&made), Some(handed.clone()));
+    let times = |job: &Job, at: i64, model| take_in(shared, job, Some(model), i64::MAX, UtcMs(at));
+    // Taken on, on the same day and the next.
+    let later = times(&job(&kind, &zone), NOW + MINUTE, made).ok().unwrap();
+    assert_eq!(kept(&later), Some(handed.clone()));
+    let next_day = times(&job(&kind, &zone), NOW + DAY, later).ok().unwrap();
+    assert_eq!(world.built(), 0);
+    assert_eq!(kept(&next_day), Some(handed.clone()));
+    // Read again.
+    let again = Job {
+        again: true,
+        ..job(&kind, &zone)
+    };
+    let anew = times(&again, NOW + DAY + MINUTE, next_day).ok().unwrap();
+    assert_eq!(world.built(), 1);
+    assert_eq!(kept(&anew), Some(handed));
 }
 
 /// Windows that were twice as long for months: the history is of the length heard last, which
@@ -1902,7 +1999,8 @@ fn an_ask_before_its_job_changes_nothing_of_what_is_kept() {
         .collect();
     drop(readings);
     let refs: Vec<&Series> = all.iter().collect();
-    let made = History::new(&refs, LENGTH, &zone, kept.at());
+    let besides = besides_of(&both, &series);
+    let made = History::new_with(&refs, LENGTH, &zone, kept.at(), &besides);
     // And on: what each says for the next windows, with nothing more read.
     let kept_refs: Vec<&Series> = series.iter().flatten().collect();
     let (mut kept_on, mut made_on) = (kept.clone(), made.clone());
@@ -1996,7 +2094,8 @@ fn real_store_read_a_page_at_a_time() {
         };
         let last = settled_at(now) - 1;
         let start = Instant::now();
-        let paged = paged(&foresight.shared, &job(&kind, &zone), settled_at(now)).unwrap();
+        let (job, foreign) = (job(&kind, &zone), Arc::default());
+        let paged = paged(&foresight.shared, &job, settled_at(now), &foreign).unwrap();
         let took_paged = start.elapsed();
         let start = Instant::now();
         let mut count = 0;
@@ -2377,7 +2476,8 @@ fn the_rules_compared_are_of_the_same_forecasts() {
         assert_eq!(compared["ownWindows"], windows, "{compared}");
         assert_eq!(compared["otherWindows"], 14 - windows, "{compared}");
         let rules = compared["rules"].as_array().unwrap();
-        assert_eq!(rules.len(), 8, "{compared}");
+        // Every rule: each has something to say here, 0.9's fits too.
+        assert_eq!(rules.len(), Rule::ALL.len(), "{compared}");
         let missed: Vec<f64> = rules
             .iter()
             .map(|it| it["typicalMissPercent"].as_f64().unwrap())
@@ -2401,4 +2501,124 @@ fn the_rules_compared_are_of_the_same_forecasts() {
             assert_eq!(kept["beatsPace"], false);
         }
     }
+}
+
+/// What was spent, as the store has it, of the accounts the limits are of: by quarter hour and
+/// model family, with no amount where any of it has no price, and never `<synthetic>`.
+#[test]
+fn what_was_spent_is_read_from_the_store_by_the_accounts_of_the_limits() {
+    use pacer_domain::{
+        AccountLink, Evidence, Extras, ModelId, RequestId, SessionId, SourceId, Tokens, UsageTotal,
+    };
+    use pacer_ports::testing::request;
+
+    let link = |at: i64, account: AccountId, session: Option<SessionId>| AccountLink {
+        provider: request(0, RequestId::new("r0", None), 0).provider,
+        writer: WriterId::new("w1"),
+        at: UtcMs(at),
+        account: Some(account),
+        session,
+        login: None,
+        evidence: Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    };
+
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let (acme, globex) = (limit("acme").account, limit("globex").account);
+    let (acme, globex) = (acme.unwrap(), globex.unwrap());
+    let quarter = |nth: i64| NOW - DAY + nth * 15 * MINUTE;
+    let stranger = AccountId::in_realm("maker", "stranger");
+    let mut facts: Vec<Fact> = vec![];
+    for (who, session) in [
+        (&acme, "s-acme"),
+        (&globex, "s-globex"),
+        (&stranger, "s-other"),
+    ] {
+        let session = SessionId::new(session);
+        facts.push(Fact::from(link(quarter(0), who.clone(), Some(session))));
+    }
+    let mut asked = |at: i64, session: &str, model: &str, nth: u32| {
+        let id = RequestId::new(format!("r{nth}"), None);
+        let mut made = request(at, id, 100);
+        made.session = Some(SessionId::new(session));
+        made.model = Some(ModelId::new(model));
+        facts.push(Fact::from(made));
+    };
+    // A priced quarter hour of acme's, one with a request that has no price, one of nothing
+    // but `<synthetic>`, and one with both a priced request and `<synthetic>`.
+    asked(quarter(1) + MINUTE, "s-acme", "model-a", 1);
+    asked(quarter(1) + 2 * MINUTE, "s-acme", "model-a", 2);
+    asked(quarter(2) + MINUTE, "s-acme", "model-a", 3);
+    asked(quarter(2) + 2 * MINUTE, "s-acme", FlatRules::UNPRICED, 4);
+    asked(quarter(3) + MINUTE, "s-acme", "<synthetic>", 5);
+    asked(quarter(4) + MINUTE, "s-acme", "model-a", 6);
+    asked(quarter(4) + 2 * MINUTE, "s-acme", "<synthetic>", 7);
+    asked(quarter(1) + MINUTE, "s-globex", "model-a", 8);
+    // Of nobody the limits are of.
+    asked(quarter(1) + MINUTE, "s-other", "model-a", 9);
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    ledger
+        .apply(
+            Batch {
+                facts,
+                ..Batch::default()
+            },
+            &FlatRules::default(),
+        )
+        .unwrap();
+    // A total of a quarter hour of globex's that says no number of requests: no price.
+    let total = UsageTotal {
+        provider: request(0, RequestId::new("r0", None), 0).provider,
+        writer: WriterId::new("w1"),
+        other_writers: vec![],
+        source: SourceId::new("bill"),
+        reader: 1,
+        at: UtcMs(quarter(5) + MINUTE),
+        session: None,
+        turn: None,
+        from: Some(UtcMs(quarter(5))),
+        to: Some(UtcMs(quarter(6))),
+        account: Some(globex.clone()),
+        model: Some(ModelId::new("model-a")),
+        requests: None,
+        tokens: Tokens {
+            input: Some(1_000),
+            ..Tokens::default()
+        },
+        cost: None,
+        counted: true,
+        extras: Extras::default(),
+    };
+    let batch = Batch {
+        facts: vec![Fact::from(total)],
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+
+    let accounts = [Some(acme.clone()), None, Some(globex.clone())];
+    let spent = spend(&store, &accounts).unwrap();
+    let of = |who: &AccountId| {
+        let spent = spent.of(who).iter();
+        let nth = |it: &Spent| (it.slot.start().0 - quarter(0)) / (15 * MINUTE);
+        spent.map(|it| (nth(it), it.dollars)).collect::<Vec<_>>()
+    };
+    // 110 tokens a request at 3 nano-dollars a token.
+    let request = 110.0 * 3.0 / 1e9;
+    let acme_spent = of(&acme);
+    assert_eq!(acme_spent.len(), 3, "{acme_spent:?}");
+    assert_eq!(acme_spent[0].0, 1);
+    assert!((acme_spent[0].1.unwrap() - 2.0 * request).abs() < 1e-15);
+    assert_eq!(acme_spent[1], (2, None));
+    assert_eq!(acme_spent[2].0, 4);
+    assert!((acme_spent[2].1.unwrap() - request).abs() < 1e-15);
+    let globex_spent = of(&globex);
+    assert_eq!(globex_spent.len(), 2, "{globex_spent:?}");
+    assert!((globex_spent[0].1.unwrap() - request).abs() < 1e-15);
+    assert_eq!(globex_spent[1], (5, None));
+    assert!(spent.of(&stranger).is_empty());
+    let none = spend(&store, &[None, None]).unwrap();
+    assert_eq!(none, Spend::NONE);
 }
