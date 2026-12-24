@@ -67,6 +67,10 @@ const ANOTHER_STORE: StoreError = StoreError::Failed {
     code: None,
 };
 
+/// See [`SqliteStore::limits_mark`]. Two that are equal saw the same readings and records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitsMark(i64, i64, Option<i64>);
+
 pub struct SqliteStore {
     folder: PathBuf,
     id: WriterId,
@@ -161,6 +165,41 @@ impl SqliteStore {
             Ok(answer)
         };
         answer().map_err(|error| error.while_opening(what, || file::has_no_room(&self.folder)))
+    }
+
+    /// What moves whenever something is stored that the limits or the logins are read from: a
+    /// reading, or one of the facts there are few of, as a link to an account is. A request
+    /// moves neither, and nearly all that is ever stored is requests. For who waits for news
+    /// of the limits and looks every few seconds, in every session: the ends of two tables,
+    /// however much is in them.
+    ///
+    /// While something is dated later than `now`, as by a clock that was ahead, every change to
+    /// the store moves it: such a date is put right where it is
+    /// ([`pacer_ports::Ledger::clock_says`]), which the ends of the tables do not show.
+    pub fn limits_mark(&self, now: UtcMs) -> StoreResult<LimitsMark> {
+        self.read("looking for news of the limits", |db, _| {
+            let sql = "SELECT coalesce((SELECT max(n) FROM reading), 0), \
+                       coalesce((SELECT max(n) FROM record), 0)";
+            let mut select = db.prepare_cached(sql)?;
+            let (readings, records) = select.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let later = match clock::is_any_later(db, now)? {
+                true => Some(db.query_row("SELECT changes FROM meta", [], |row| row.get(0))?),
+                false => None,
+            };
+            Ok(LimitsMark(readings, records, later))
+        })
+    }
+
+    /// Gives back the pages that its connections keep of what they read, up to 2 MB each, and
+    /// all connections but one: for who will ask nothing for a while and stays, as a command
+    /// that waits does in every session.
+    pub fn rest(&self) {
+        let mut readers = self.readers();
+        readers.truncate(1);
+        for (reader, _) in readers.iter() {
+            // What cannot be given back stays where it was.
+            let _ = reader.db.execute_batch("PRAGMA shrink_memory");
+        }
     }
 
     fn readers(&self) -> MutexGuard<'_, Vec<(Reader, limits::Readings)>> {
