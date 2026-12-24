@@ -11,7 +11,7 @@ use pacer_domain::{
 };
 use pacer_engine::limits::LimitNow;
 use pacer_engine::{KnownProjects, SessionNow, last_session, sessions_now};
-use pacer_ports::{Bucket, Dim, Grain, StoreResult, UsageQuery};
+use pacer_ports::{Bucket, Dim, Grain, LiveNow, StoreResult, UsageQuery};
 
 use super::Answers;
 use super::accounts::label;
@@ -86,6 +86,13 @@ impl Answers<'_> {
         })?;
         let mut now = self.by_day(midnight, Slot(i64::MAX), &projects)?;
         let limits = self.keep.limits(self.store, self.now)?;
+        let shown: Vec<&LimitNow> = limits.iter().collect();
+        let lives = self.lives(self.asking(&limits).as_ref(), &shown);
+        let lives: BTreeMap<LimitId, LiveNow> = limits
+            .iter()
+            .zip(lives)
+            .filter_map(|(limit, live)| Some((limit.reading.limit(), live?)))
+            .collect();
         let (revision, mut before) = self.keep.take_filled(self.store)?;
         let mut filled = Filled::new();
 
@@ -102,7 +109,7 @@ impl Answers<'_> {
             };
             used.extend(days.values().flat_map(|day| day.projects.keys().cloned()));
             let its = limits.iter().filter(|it| it.reading.account == *owner);
-            let windows = self.widget_windows(its, &mut before, &mut filled)?;
+            let windows = self.widget_windows(its, &lives, &mut before, &mut filled)?;
             if owner.is_none() && days.is_empty() && windows.is_empty() {
                 continue;
             }
@@ -187,6 +194,7 @@ impl Answers<'_> {
     fn widget_windows<'l>(
         &self,
         limits: impl Iterator<Item = &'l LimitNow>,
+        lives: &BTreeMap<LimitId, LiveNow>,
         before: &mut Filled,
         filled: &mut Filled,
     ) -> StoreResult<Vec<WidgetWindow>> {
@@ -197,6 +205,7 @@ impl Answers<'_> {
             } = limit;
             let place = self.names.place(reading);
             let id = reading.limit();
+            let live = lives.get(&id);
             let mut points = vec![];
             // Without it, it has not begun.
             if let Some(resets) = reading.resets {
@@ -220,6 +229,9 @@ impl Answers<'_> {
                 resets_at: reading.resets.map(Moment),
                 sampled_at: Moment(self.last_said(limit).at),
                 points,
+                live_percentage: live.map(|live| live.percent),
+                live_is_estimate: live.map(|live| live.is_estimate),
+                live_until: live.map(|live| Moment(live.until)),
             };
             windows.push(((place.is_none(), place), window));
         }

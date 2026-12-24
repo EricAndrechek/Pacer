@@ -107,8 +107,14 @@ links. Today it reads every link of the store, and with a daemon so does the dae
 | What | Today | Budget |
 | --- | --- | --- |
 | Files of the data folder that change in 6 s of nothing to do | 0 | 0 |
-| Threads of a daemon at rest (Linux) | 9–10 | 20 |
+| Threads of a daemon at rest (Linux) | 10–11, the live estimate's among them | 20 |
 | Threads after 100 asks at once, once they are answered | as at rest | as at rest |
+
+The live estimate's thread is there from the start and reads nothing until an estimate is asked
+for, so the first `/v1/limits` leaves no thread behind. It reads on a connection of its own,
+opened with the daemon, so an answer that comes while it reads opens none and finds the
+connections it warmed. The kinds of limit its estimates are asked by come from the readings that
+`/v1/limits` read anyway.
 
 Six seconds hold what a minute does: the timers that tests can make sooner (alerts, widgets, the
 port) go off many times, the look for news (every 2 s) a few times, the errands' glance (every 5 s)

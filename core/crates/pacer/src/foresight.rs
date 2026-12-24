@@ -53,9 +53,12 @@ use pacer_forecast::{
 };
 use pacer_platform_native::process::Stopwatch;
 use pacer_ports::{
-    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, Outlook,
-    Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery, Views,
+    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, LiveAsk,
+    LiveNow, Outlook, Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery,
+    Views,
 };
+
+use crate::live::Live;
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
@@ -191,6 +194,8 @@ const ENDED: &str = "The forecasts stopped: nothing is forecast until the daemon
 pub struct Foresight {
     shared: Arc<Shared>,
     work: Mutex<Work>,
+    /// The live estimates, where there are any.
+    live: Option<Live>,
 }
 
 /// The thread that works things out.
@@ -300,7 +305,15 @@ impl Foresight {
                 most: PAGE,
             }),
             work: Mutex::default(),
+            live: None,
         }
+    }
+
+    /// Which answers the live estimates too.
+    #[must_use]
+    pub fn with_live(mut self, live: Live) -> Self {
+        self.live = Some(live);
+        self
     }
 
     /// Going by what was spent too, as `spending` says it.
@@ -471,18 +484,53 @@ impl Forecasts for Foresight {
         for late in lock(&self.shared.late).values_mut() {
             *late = (*late).min(read.0);
         }
+        if let Some(live) = &self.live {
+            live.late(read);
+        }
     }
 
     fn kinds_now(&self, names: &[&str]) {
         let is_one = |name: &String| names.contains(&name.as_str());
         lock(&self.shared.kinds).retain(|name, _| is_one(name));
         lock(&self.shared.late).retain(|name, _| is_one(name));
+        if let Some(live) = &self.live {
+            live.kinds_now(names);
+        }
+    }
+
+    fn live(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<Option<LiveNow>> {
+        let Some(live) = &self.live else {
+            return vec![None; asked.len()];
+        };
+        let answer = || live.live(kind, asked, now);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| vec![None; asked.len()])
+    }
+
+    fn live_down(&self, kind: &Kind, asked: &[LiveAsk], now: UtcMs) -> Vec<bool> {
+        let Some(live) = &self.live else {
+            return vec![false; asked.len()];
+        };
+        let answer = || live.live_down(kind, asked, now);
+        caught(Catching::Ask, answer).unwrap_or_else(|_| vec![false; asked.len()])
+    }
+
+    fn used(&self, made: UtcMs) {
+        if let Some(live) = &self.live {
+            live.late(made);
+        }
+    }
+
+    fn said_again(&self, readings: &[LimitReading]) {
+        if let Some(live) = &self.live {
+            live.said_again(readings);
+        }
     }
 
     fn bytes(&self) -> usize {
         let kinds = lock(&self.shared.kinds);
         let models = kinds.values().filter_map(|kept| kept.model.as_deref());
-        models.map(Model::bytes).sum()
+        let live = self.live.as_ref().map_or(0, Live::bytes);
+        models.map(Model::bytes).sum::<usize>() + live
     }
 }
 

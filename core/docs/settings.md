@@ -160,6 +160,21 @@ It is said when `above` is reached. With `account` it is about that one, else ab
 The `<id>` is made as a collection's is. A metric of a newer Pacer's is kept and says nothing here.
 How full a limit is has one place, `alert.limit`, so that no two can disagree.
 
+### `alert.estimates`: how full a limit likely is, between readings
+
+```json
+{"name":"alert.estimates","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
+```
+
+On, the percentages of `alert.limit` are also judged on the live estimate of a limit
+([live-estimate](live-estimate.md)), in whole points: "7-day usage is estimated at 76% (threshold
+75%)." A line that an estimate crossed and then a reading, or the other way round, is said once.
+Only those percentages, never a reset or anything else, which wait for readings; only of the window
+that was read last; not while the estimate stands down, and not where its rates are another
+account's (basis `tier`). What estimates reached is kept apart from what readings reached, so an
+estimate that the next reading puts lower is no fall. **Where nothing was said** it is off. The
+import takes it from the Mac app's "Alert from: Readings and live estimates".
+
 ### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`
 
 ```json

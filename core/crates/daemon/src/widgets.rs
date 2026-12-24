@@ -26,8 +26,10 @@ pub fn keep_widgets(put: Put, every: Duration, hub: &Arc<Hub>) -> io::Result<()>
         let mut said = None;
         let mut is_first = true;
         while !hub.bell.is_stopping() {
-            // Before looking: what comes while it looks is for the next time.
-            let news = hub.news();
+            // Before looking: what comes while it looks is for the next time. The live estimate
+            // moves without news.
+            let times = hub.times();
+            let (news, forecasts) = (times.news, times.forecasts);
             let text = hub.ask(|answers| {
                 let mut text = Vec::new();
                 // Cannot fail: memory takes all, and no key in it is no text.
@@ -49,7 +51,9 @@ pub fn keep_widgets(put: Put, every: Duration, hub: &Arc<Hub>) -> io::Result<()>
                 said = error;
             }
             hub.bell.pause(every);
-            hub.wait_while(AT_LEAST_EVERY, |now| now.news == news);
+            hub.wait_while(AT_LEAST_EVERY, |now| {
+                now.news == news && now.forecasts == forecasts
+            });
         }
     })?;
     Ok(())
