@@ -64,7 +64,9 @@ export async function begins($) {
 
 /**
  * The pause `model` is in: its limit and when that resets, if Pacer could write them down, and
- * the command that waits for it.
+ * the command that waits for it. `account`, `window` and `under` are the limit's login, its name
+ * in Pacer's file of paused sessions, and the level that is room again; `follows`, that the
+ * session goes along when the computer's login changes.
  * `ROOM` when Pacer says there is room, or no limit of Pacer's is on this session. Nothing when
  * Pacer is absent, broken, slow or has no answer, or is left alone for a while: that says
  * nothing of the limit, so that it ends no pause.
@@ -99,7 +101,10 @@ export async function ask($, model) {
     // As everywhere else in Pacer: enough to tell one's own logins apart.
     const before = said.loginFromBefore === true ? plain(`${said.tripAccount}`).slice(0, 8) : undefined
     const wait = [pacer, 'wait', ...about]
-    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env }
+    // Which limit it is, as Pacer's file of paused sessions names it, and the level under which
+    // there is room again.
+    const of = { account: said.tripAccount, window: said.tripIdentity, under: said.tripLimit, follows: said.followsLogin !== false }
+    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of }
   } catch {
     const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
     leaveAlone = { from: now, until: now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }

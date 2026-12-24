@@ -294,6 +294,43 @@ suite fails on any difference.
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant.
+- **A wait with no process** (no vector). Where the daemon runs, the agents' plugin waits inside
+  Claude Code, and starts no `pacer wait`: thirty paused sessions were thirty waits, 15 to 18 MB
+  and some 1,800 wake-ups an hour each. The daemon keeps `room.json` in the data folder (mode
+  600, written beside and renamed, and only when a line in it changes):
+
+  ```json
+  { "version": 1, "rev": 7, "logins": [
+    { "account": "acme0001-main", "active": true, "room": false, "full": [
+      { "window": "session", "label": "5h", "models": "all", "limit": 94.0,
+        "percent": 96.0, "refusing": false, "until": 1767625200000 } ] } ] }
+  ```
+
+  A login has a line when it has limits or the computer is on it (`active`: signed in here, where
+  that is known). `full` is each window that work waits for, by the rules of a bare
+  `pacer gate` (L1–L5, W7: a live estimate counts, a due window does not): `window` is its
+  `tripIdentity`, `models` `all`, the models it counts, or `unknown`; `until` when it resets, in
+  milliseconds since 1970. It is held as a wait holds a pause (T2, T3): from the first time it is
+  full until it is used less than the lowest limit it was full at since, it resets, or a reading of
+  another cycle says it did; one that nobody tells of any more holds until its reset. `percent` is
+  how much of it is used, cut to a tenth, so that a pause that began at a higher limit than
+  `limit` sees its own room. `rev` goes up by one with each change. Nothing in it changes with
+  the time alone: at rest it is not written. It stays when the daemon stops, and the next one
+  goes on from it, so that an update wakes nobody.
+
+  The plugin finds it beside the folder that Pacer put it in (`plugins/pacer-agents-…`). It
+  uses it for a pause only where it holds that pause as its wait would (the window of the gate's
+  `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the gate's
+  `tripLimit`), within six seconds of the pause, and only for a reset within the longest wait.
+  Then it rests on Claude Code's clock and reads the file every 9 to 12 seconds, by a number of its
+  own. At a new `rev` that may mean room (the window is not in `full` any more, `percent` is under
+  `tripLimit` and the server does not refuse, `until` is another cycle's, the line is gone, or the
+  computer moved from its login to another and the session goes along) it waits up to 2 s more, then asks
+  `pacer gate` once. Only that ends the pause: room ends it, another pause is waited for in turn.
+  At its reset it asks after 30 s whatever the file says, and silence then ends it (T6). Where
+  there is no file, it cannot be read, it does not hold the pause, it goes away, the daemon's
+  socket is gone at two looks in a row, or the gate disagrees with it, the plugin runs
+  `pacer wait` as before, which judges by the gate's file.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

@@ -17,6 +17,9 @@ const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const NOW = new Date(2026, 0, 5, 10, 0).getTime()
 const MODEL = 'claude-haiku-5-5'
+const DATA = '/home/acme/.local/share/pacer'
+const ROOM = `${DATA}/room.json`
+const SOCKET = `${DATA}/pacer.sock`
 const CEILING = 'CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS'
 
 const settled = async () => {
@@ -24,8 +27,12 @@ const settled = async () => {
 }
 
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer' } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
   const it = { holds: [], now: NOW, gate, files: {}, asked: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+  // Pacer's file of paused sessions, beside the folder that it put the plugin in, and the socket
+  // of the daemon that keeps it.
+  if (room) it.files[ROOM] = room
+  it.socket = !!room
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
   const answer = async (file, code = 10) => {
@@ -54,7 +61,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     command: { register: async command => void (it.command = command.name) },
     env: { get: async name => env[name], set: async (name, value) => void (env[name] = value) },
     fs: {
-      exists: async path => !it.isAbsent && path === program,
+      exists: async path => (!it.isAbsent && path === program) || (it.socket && path === SOCKET),
       read: async path => it.files[path],
     },
     process: {
@@ -62,6 +69,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
         it.told = env
         return answer(argv[argv.indexOf('--state') + 1])
       },
+      ...(room !== undefined && { hookEnv: async () => ({ CLAUDE_PLUGIN_ROOT: `${DATA}/plugins/pacer-agents-0a1b2c3d` }) }),
       spawn: ({ argv, env }) => {
         let finish
         const exit = new Promise(done => (finish = done))
@@ -702,4 +710,222 @@ test('a turn that the limit itself ended is started again', async () => {
   it.gate = 0
   await it.room()
   assert.equal(it.said.length, 1)
+})
+
+// ---------------------------------------------------------------------------------------------
+// Waits with no process of its own, on Pacer's file of paused sessions (`core/docs/gate.md`, "A
+// wait with no process").
+
+// As `pacer gate` writes it down when the daemon judges as it does.
+const HELD = { ...FULL, tripIdentity: 'session', tripAccount: 'acme', tripLimit: 94, followsLogin: true }
+const held = more => ({ window: 'session', label: '5h', models: 'all', limit: 94, percent: 96, refusing: false, until: NOW + 2 * HOUR, ...more })
+/** The file, of the login `acme` and another one. */
+const roomOf = (rev, full = [held()], { active = 'acme' } = {}) => {
+  const line = (account, full) => ({ account, active: account === active, room: full.length === 0, full })
+  return JSON.stringify({ version: 1, rev, logins: [line('acme', full), line('globex', [])] })
+}
+// The longest rest between two looks at it, and the longest spread after news.
+const LOOK = 12_000
+const SPREAD = 2_000
+const waiting = more => session({ gate: HELD, room: roomOf(1), ...more })
+
+/** Until the next look at the file has been made, and what it led to. */
+const look = async it => {
+  await it.pass(LOOK)
+  await it.pass(SPREAD)
+}
+
+test('a pause waits with no process of its own, and wakes when Pacer frees it', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  assert.deepEqual(it.children, [])
+  // Nothing new: nobody asks.
+  const asked = it.asked
+  for (let i = 0; i < 10; i++) await look(it)
+  assert.equal(it.asked, asked)
+  assert.deepEqual([it.children, it.said], [[], []])
+  // Some of the limit was given back.
+  it.files[ROOM] = roomOf(2, [])
+  it.gate = 0
+  await look(it)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.timers, it.line], [[], [], undefined])
+})
+
+test('a pause ends only where Pacer says there is room, and `pacer wait` waits where Pacer and the file disagree', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  // The file is written again, and says nothing new of this pause.
+  it.files[ROOM] = roomOf(2, [held({ percent: 97 })])
+  await look(it)
+  const asked = it.asked
+  // It says there is room, and the gate does not.
+  it.files[ROOM] = roomOf(3, [])
+  await look(it)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual([it.said, it.children], [[], []])
+  assert.equal(it.line, 'paused at the 5h limit, goes on at 12:00 PM. /pacer-go goes on now')
+  // The file may say so a moment later.
+  for (let i = 0; i < 3; i++) await it.pass(2_000)
+  assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait /)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual(it.said, [])
+  it.gate = 0
+  await it.room()
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a pause wakes at the reset, also where the file is not written again', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  it.gate = 0
+  await it.pass(2 * HOUR)
+  assert.deepEqual(it.said, [])
+  await it.pass(30_000)
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.timers], [[], []])
+})
+
+test('a pause that is full again at the reset waits for that one', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  // The next window, which resets a window's length later, and is full too.
+  it.files[ROOM] = roomOf(2, [held({ until: NOW + 7 * HOUR })])
+  it.gate = { ...HELD, resetsInSeconds: 5 * 3600 }
+  await it.pass(2 * HOUR)
+  await look(it)
+  assert.deepEqual([it.said, it.children], [[], []])
+  assert.equal(it.line, 'paused at the 5h limit, goes on at 5:00 PM. /pacer-go goes on now')
+  it.files[ROOM] = roomOf(3, [])
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a pause wakes when it is used less than where it paused, though another limit is held', async () => {
+  // It paused at 96, and the daemon held it from 94 on: room under 96 is room for this one.
+  const it = await waiting({ gate: { ...HELD, tripLimit: 96 } })
+  assert.match(await it.tool(), /Stop here/)
+  it.files[ROOM] = roomOf(2, [held({ percent: 96 })])
+  await look(it)
+  const asked = it.asked
+  it.files[ROOM] = roomOf(3, [held({ percent: 95.5 })])
+  it.gate = 0
+  await look(it)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a pause wakes when the computer moves to another login, unless it has a login of its own', async () => {
+  for (const follows of [true, false]) {
+    const it = await waiting({ gate: { ...HELD, followsLogin: follows } })
+    assert.match(await it.tool(), /Stop here/)
+    it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+    it.gate = 0
+    await look(it)
+    assert.equal(it.said.length, follows ? 1 : 0)
+  }
+  // On another login than the computer's from the start: that is no move.
+  const it = await waiting({ room: roomOf(1, [held()], { active: 'globex' }) })
+  assert.match(await it.tool(), /Stop here/)
+  it.files[ROOM] = roomOf(2, [held({ percent: 97 })], { active: 'globex' })
+  const asked = it.asked
+  await look(it)
+  assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+})
+
+test('the sessions that the same news frees ask one after the other', async () => {
+  const random = Math.random
+  Math.random = () => 0.5
+  try {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    const asked = it.asked
+    it.files[ROOM] = roomOf(2, [])
+    it.gate = 0
+    // Rests are three quarters to all of a look's time, and then up to two seconds more.
+    await it.pass(0.875 * LOOK)
+    assert.equal(it.asked, asked)
+    await it.pass(0.5 * SPREAD - 1)
+    assert.equal(it.asked, asked)
+    await it.pass(1)
+    assert.equal(it.asked, asked + 1)
+    assert.equal(it.said.length, 1)
+  } finally {
+    Math.random = random
+  }
+})
+
+for (const [what, room] of Object.entries({
+  'no file, as no daemon keeps one': null,
+  'a file that cannot be read': '{"version": 1, "rev"',
+  'a file of another version': JSON.stringify({ version: 2, rev: 1, logins: [] }),
+  'a file that holds the pause at a higher limit than its own': roomOf(1, [held({ limit: 98 })]),
+})) {
+  test(`with ${what}, \`pacer wait\` waits as before`, async () => {
+    const it = await waiting({ room })
+    assert.match(await it.tool(), /Stop here/)
+    // The file is looked at again for a few seconds, as it may be written a moment later.
+    for (let i = 0; i < 3 && !it.child('wait'); i++) await it.pass(2_000)
+    assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait --model claude-haiku-5-5 --state \S+ --max-wait 691200$/)
+    it.gate = 0
+    await it.room()
+    assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  })
+}
+
+test('a file that is written a moment after the pause is waited on', async () => {
+  const it = await waiting({ room: roomOf(1, []) })
+  assert.match(await it.tool(), /Stop here/)
+  it.files[ROOM] = roomOf(2)
+  await it.pass(2_000)
+  assert.deepEqual(it.children, [])
+  it.files[ROOM] = roomOf(3, [])
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a daemon that stops leaves the wait to `pacer wait`, and one that starts again does not', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  // An update: one look finds no daemon, the next one the new one.
+  it.socket = false
+  await look(it)
+  it.socket = true
+  await look(it)
+  assert.deepEqual(it.children, [])
+  it.socket = false
+  await look(it)
+  assert.deepEqual(it.children, [])
+  await look(it)
+  assert.match(it.child('wait').name, /pacer wait/)
+  // Nor is a file that is not there any more waited on.
+  const again = await waiting()
+  assert.match(await again.tool(), /Stop here/)
+  delete again.files[ROOM]
+  await look(again)
+  assert.match(again.child('wait').name, /pacer wait/)
+})
+
+test('a run waits with no process of its own but the one that keeps its request back', async () => {
+  const it = await run({ gate: HELD, room: roomOf(1) })
+  const request = await it.request()
+  assert.equal(request.isSent, false)
+  assert.deepEqual(it.children.map(child => child.name), ['sleep 240'])
+  it.files[ROOM] = roomOf(2, [])
+  it.gate = 0
+  await look(it)
+  assert.equal(request.isSent, true)
+  assert.deepEqual(it.children, [])
+})
+
+test('/pacer-go ends a pause that waits in place, and nothing of it is left', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  assert.ok(it.timers.length > 0)
+  assert.equal(await it.go(), words.lifted({ limit: '5h', when: '12:00 PM' }))
+  assert.deepEqual([it.children, it.timers], [[], []])
 })
