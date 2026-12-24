@@ -100,8 +100,11 @@ impl Midnights {
     }
 }
 
-/// Of this many times that something made part of [`Kept::watched`] wrong it is known what:
-/// an answer is made in milliseconds, and these come with a reading of over an hour ago.
+/// Of this many times that something made part of [`Kept::watched`] wrong it is known what. An
+/// answer is made in milliseconds, and these come only with a reading of before what an answer
+/// heard for good, of an hour or more ago (from another computer, or one that a session said
+/// late), and with readings that became another account's: a reading of the last hour makes
+/// nothing wrong and is not counted ([`Kept::forget_watched`]).
 const FORGOT_MOST: usize = 16;
 
 /// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
@@ -164,6 +167,9 @@ struct Kept {
     /// The last of those times, the oldest first: every reading since when, or all of it.
     /// What an answer took before the first of these is all wrong too.
     forgot: VecDeque<(u64, Option<UtcMs>)>,
+    /// Up to when the answers that took `watched` heard readings for good, at the latest: an
+    /// hour before the time of each ([`Keep::take_watched`]).
+    settled_to: Option<UtcMs>,
     /// These two are of this revision only. Every limit is worked out with all the links,
     /// once a second while somebody asks.
     links: Option<Arc<Vec<AccountLink>>>,
@@ -192,6 +198,16 @@ impl Kept {
     /// of every window where there is none. Also for the answers that took it before this and
     /// leave it after ([`Keep::leave_watched`]).
     fn forget_watched(&mut self, since: Option<UtcMs>) {
+        // A reading of `settled_to` or after makes nothing wrong: every window was heard for
+        // good up to then at the latest, or up to its start, where it began after that, and
+        // then nothing of it was. Counted, the readings that sessions store every minute
+        // turned the last times over within minutes, and an answer that took longer than a
+        // few of them left nothing it heard.
+        if let Some(since) = since
+            && self.settled_to.is_none_or(|to| since >= to)
+        {
+            return;
+        }
         match since {
             Some(since) => forget_since(&mut self.watched, since),
             None => self.watched.clear(),
@@ -604,10 +620,13 @@ impl Keep {
     }
 
     /// What was heard of falls in each window, to go on from, and what to leave it with
-    /// ([`Self::leave_watched`]). A copy: an answer that is made meanwhile goes on from it too,
-    /// where it found nothing and heard every window from its beginning.
-    pub fn take_watched(&self, store: &dyn Store) -> StoreResult<(u64, Watched)> {
-        let kept = self.current(store)?;
+    /// ([`Self::leave_watched`]), for an answer of `now`, which hears readings for good up to an
+    /// hour before it. A copy: an answer that is made meanwhile goes on from it too, where it
+    /// found nothing and heard every window from its beginning.
+    pub fn take_watched(&self, store: &dyn Store, now: UtcMs) -> StoreResult<(u64, Watched)> {
+        let mut kept = self.current(store)?;
+        let settled = UtcMs(now.0 - LATE_MS);
+        kept.settled_to = kept.settled_to.max(Some(settled));
         Ok((kept.forgot_times, kept.watched.clone()))
     }
 

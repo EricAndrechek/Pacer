@@ -354,12 +354,17 @@ fn what_was_heard_of_a_window_is_left_across_a_write() {
     let windows = heard(&world);
     assert!(windows > 0);
     // An answer takes it, and a request and a reading of now are stored before it leaves it.
-    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
     assert_eq!(watched.len(), windows);
     world.store([request("r1", 0, "s1"), reading("acme", 10, 3)]);
     // Another answer, made meanwhile, goes on from the same.
     assert_eq!(
-        world.keep.take_watched(&world.store).unwrap().1.len(),
+        world
+            .keep
+            .take_watched(&world.store, UtcMs(NOW))
+            .unwrap()
+            .1
+            .len(),
         windows
     );
     world.keep.leave_watched(taken, watched);
@@ -368,7 +373,7 @@ fn what_was_heard_of_a_window_is_left_across_a_write() {
     assert_eq!(heard(&world), windows);
     // Another computer's reading of hours ago: what was heard of its window is wrong, in the
     // keep and in the answer's hands.
-    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
     world.store([reading("acme", 175, 30)]);
     assert_eq!(heard(&world), 0);
     world.keep.leave_watched(taken, watched);
@@ -376,19 +381,54 @@ fn what_was_heard_of_a_window_is_left_across_a_write() {
     assert_eq!(reset_early(&world, &world.keep), fresh(&world));
     assert_eq!(heard(&world), windows);
     // What is taken after that is left.
-    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
     world.store([request("r2", 0, "s1")]);
     world.keep.leave_watched(taken, watched);
     assert_eq!(heard(&world), windows);
     // And nothing after more was made wrong than anyone remembers.
-    let (taken, watched) = world.keep.take_watched(&world.store).unwrap();
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
     for nth in 0..=super::FORGOT_MOST as i64 {
-        world.store([reading("acme", 5, 4 + nth as u32)]);
+        world.store([reading("acme", 175 - nth, 4 + nth as u32)]);
     }
-    assert_eq!(heard(&world), windows);
+    assert_eq!(heard(&world), 0);
     world.keep.leave_watched(taken, watched);
-    assert_eq!(heard(&world), windows, "what the keep has stays");
+    assert_eq!(heard(&world), 0);
     assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+}
+
+/// The readings that sessions store every minute make nothing wrong that an answer heard: an
+/// answer that took longer than more of them than are remembered still leaves what it heard.
+/// Each was counted as something made wrong, and then such an answer left nothing.
+#[test]
+fn readings_of_the_last_hour_leave_what_an_answer_heard() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let heard = |world: &World| world.keep.lock().watched.len();
+    world.store([link("s1", "acme"), reading("acme", 300, 60)]);
+    world.store([reading("acme", 180, 1)]);
+    world.store([reading("acme", 170, 2)]);
+    // What an answer hears of it, worked out beside this keep.
+    let other = Keep::default();
+    reset_early(&world, &other);
+    let all = other.lock().watched.clone();
+    assert!(!all.is_empty());
+    // An answer takes this keep's, which has heard nothing yet, and readings of the last
+    // minutes are stored before it leaves what it heard.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    assert!(watched.is_empty());
+    for nth in 0..=2 * super::FORGOT_MOST as i64 {
+        world.store([reading("acme", 40 - nth, 4 + nth as u32)]);
+    }
+    world.keep.leave_watched(taken, all.clone());
+    assert_eq!(heard(&world), all.len());
+    // One of before what it heard for good is still heard.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    world.store([reading("acme", 175, 50)]);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), 0);
 }
 
 /// A forecast reads the limits again when they changed, and not when only use did.
