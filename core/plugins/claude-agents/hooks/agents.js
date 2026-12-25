@@ -61,11 +61,10 @@ const SAME_RESET_MS = MINUTE_MS
 // longer than a new one takes to start.
 const DAEMON_LOOK_MS = 30_000
 const DAEMON_AWAY = 2
-// The daemon touches the file every few minutes while it keeps it. One that nobody keeps any more
-// says nothing new for good: one that a daemon left that ended without a word, or whose keeping
-// failed. With no change for this long the pause goes to `pacer wait`, at some point in this much
-// more or less: asked then, a bare `pacer gate` would judge by a limit that rose as everyone
-// stopped (T2).
+// The daemon touches the file every five minutes while it holds a window. One that nobody keeps
+// any more says nothing new for good: one that a daemon left that ended without a word, or whose
+// keeping failed. With no change for this long the pause goes to `pacer wait`, which looks for
+// itself, at some point in this much more or less.
 const QUIET_MS = 15 * MINUTE_MS
 const QUIET_SPREAD_MS = 2 * MINUTE_MS
 
