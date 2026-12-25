@@ -11,9 +11,9 @@ at a rate limit.** It is not a budget to plan with.
 
 - **Usage never picks the model, the fan-out width, the scope, or what to
   defer.** Decide those on the task's merits, and never cite usage as a reason.
-- **A message that begins with `Pacer:`** is from its plugin (skill `pacer-agents:pacer`
-  or `pacer:pacer`), which does the next three points: do what it says. A subagent ends
-  with a report. Never end a `claude -p` run for a pause: its next request waits by itself.
+- **A message that begins with `Pacer:`** comes from its plugin (skill `pacer-agents:pacer`
+  or `pacer:pacer`): do what it says. In a session that gets them, the next three points
+  are done for you. With the plugin, a `claude -p` run is not ended for a pause: it waits.
 - **Before each long step or wave of subagents:**
   `~/.claude/skills/pacer/pacer gate --model <model>` (0 go, 10 pause), and give
   every subagent the `pacer status` clause from the **`pacer`** skill.
