@@ -149,6 +149,8 @@ struct State {
     programs: Option<Programs>,
     /// How it stands with the settings file, where there is one.
     settings_file: Option<SettingsFile>,
+    /// The file that paused sessions wait on, while it is kept as it should be.
+    room_file: Option<String>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
@@ -463,6 +465,15 @@ impl Hub {
         self.state().notices = word.map(Into::into);
     }
 
+    /// Writes down whether the file that paused sessions wait on is kept as it should be, as
+    /// [`About::room_file`] has it.
+    pub(crate) fn keeps_room(&self, file: Option<&str>) {
+        let mut state = self.state();
+        if state.room_file.as_deref() != file {
+            state.room_file = file.map(str::to_owned);
+        }
+    }
+
     /// So many messages are lost, as more came than could be stored.
     pub(crate) fn dropped(&self, messages: u64) {
         self.telemetry(|telemetry| {
@@ -654,6 +665,7 @@ impl Hub {
             folders_left: state.folders_left,
             telemetry: state.telemetry.clone(),
             notices: state.notices.clone(),
+            room_file: state.room_file.clone(),
             port,
             ..self.parts.about.clone()
         }
@@ -726,8 +738,8 @@ impl Hub {
         })
     }
 
-    /// One answer after the other.
-    fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
+    /// One answer after the other. What went wrong is for the caller to say.
+    pub(crate) fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
         let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
         self.with(self.clock().now(), ask)
     }

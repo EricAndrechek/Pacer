@@ -151,6 +151,36 @@ fn what_is_read_first_is_no_budget() {
     }
 }
 
+/// What the plugin does for a session is told as it is, wherever the skill is read first: under
+/// either of the names that it has, for a `claude -p` run too, which a turn that ends ends, and
+/// with a wait of no process only where the daemon keeps the file.
+#[test]
+fn what_the_plugin_does_is_told_as_it_is() {
+    for name in FIRST {
+        let words = text(name).split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in ["`pacer-agents:pacer`", "`pacer:pacer`", "`claude -p`"] {
+            assert!(words.contains(said), "{name} says nothing of {said}");
+        }
+        assert!(!words.contains("it wakes you"), "{name}");
+    }
+    let words = text("SKILL.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("Where Pacer's daemon runs, the plugin waits inside Claude Code"));
+    assert!(words.contains("A subagent is told to end with a report"));
+    // A request that it holds waits six hours at the most, and runs a `sleep` meanwhile.
+    assert!(words.contains("six hours at the most"));
+    assert!(!words.contains("no process of its own"));
+    // `pacing.md` is read where there is no plugin too: what the plugin does is said of it.
+    let words = text("pacing.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("In a session that gets them, the next three points are done for you"));
+    assert!(words.contains("With the plugin, a `claude -p` run is not ended for a pause"));
+}
+
 #[test]
 fn it_runs_the_pacer_beside_it_and_names_only_files_that_are_there() {
     // Where a plugin is changes with each version.

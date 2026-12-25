@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use pacer_daemon::Intake;
+use pacer_daemon::{Intake, ROOM_FILE};
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::services::{self, Manager};
 use pacer_source_claude::Places;
@@ -263,7 +263,8 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
             _ => {}
         }
-        for file in FETCHED.into_iter().chain([LOG_FILE]) {
+        // With the service gone, the file of paused sessions would speak for nobody.
+        for file in FETCHED.into_iter().chain([LOG_FILE, ROOM_FILE]) {
             remove_if_there(&data.join(file)).map_err(cannot)?;
         }
         done.keeps_no = reports::forget(&here.places).map_err(cannot)?;

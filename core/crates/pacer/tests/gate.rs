@@ -376,6 +376,39 @@ fn a_limit_that_did_not_move_was_read_when_it_was_said_last() {
     });
 }
 
+/// Beside a daemon that keeps the file of paused sessions, a pause says where it is, so that the
+/// plugin for agents waits on it; with none, nothing (`core/docs/gate.md`, "A wait with no
+/// process").
+#[test]
+fn a_pause_says_where_it_can_be_waited_out_where_a_daemon_keeps_that() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin(&home, "99-acme-opus", "s1", 99, now() + 7_200);
+    let state = home.path(".claude/pace/state.json");
+    let room_file = || {
+        let said: Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+        said["roomFile"].as_str().map(str::to_owned)
+    };
+    assert!(gate(&home).starts_with("pace: PAUSE"));
+    assert_eq!(room_file(), None);
+
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let room = home.data().join("room.json");
+    let at = room.to_str().map(str::to_owned);
+    wait_for("the file of paused sessions", || {
+        daemon.json("/")["roomFile"].as_str().map(str::to_owned) == at
+    });
+    assert!(gate(&home).starts_with("pace: PAUSE"));
+    assert_eq!(room_file(), at);
+    let kept: Value = serde_json::from_slice(&fs::read(&room).unwrap()).unwrap();
+    let full = kept["logins"].as_array().unwrap().iter();
+    let full: Vec<_> = full
+        .flat_map(|line| line["full"].as_array().unwrap())
+        .collect();
+    assert_eq!(full.len(), 1, "{kept}");
+}
+
 #[test]
 fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
     let home = home();

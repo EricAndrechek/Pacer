@@ -164,10 +164,7 @@ impl Gate<'_> {
             });
         }
         let settings = &self.settings;
-        let chosen = |window: &&Window| watches(&settings.window, &window.label, &window.id);
-        let model = settings.model();
-        let binding = windows.iter().filter(chosen);
-        let binding = binding.filter(|window| model.is_bound_by(&window.counts));
+        let binding = windows.iter().filter(|window| self.binds(window));
         let binding = binding.cloned().collect();
 
         let judged = accounts(&windows);
@@ -192,6 +189,13 @@ impl Gate<'_> {
             session,
             ahead: None,
         })
+    }
+
+    /// Whether a window stops this work: one that `--window` names, and that counts the model.
+    pub fn binds(&self, window: &Window) -> bool {
+        let settings = &self.settings;
+        watches(&settings.window, &window.label, &window.id)
+            && settings.model().is_bound_by(&window.counts)
     }
 
     pub fn follows_login(&self, session: &Session) -> bool {

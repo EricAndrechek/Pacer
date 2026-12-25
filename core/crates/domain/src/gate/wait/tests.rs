@@ -332,3 +332,51 @@ fn silence_does_not_resume_while_another_window_may_still_be_full() {
     // Held to the first reset, then `max_age` for the one with none.
     assert!(ended.at >= 3600 + RULES.max_age, "{} s", ended.at);
 }
+
+/// A wait that took a pause on (`answered_before`) and never had an answer of its own does not
+/// know what else was full: at the reset in silence that is no room, but a miss as any other,
+/// held for `max_age` and then given up on (T4, T6). One that had looked knows: nothing else was
+/// full, and the reset is a resume.
+#[test]
+fn silence_at_the_reset_resumes_only_a_wait_that_knows_what_else_was_full() {
+    let five = Stop {
+        account: "acme".to_owned(),
+        ..full(&[window("w0", 99.0, Some(3600))], RULES.bar)[0].clone()
+    };
+    let held = || Some(Anchor::new(five.clone(), START));
+    let silent_until = |wait: &mut Wait, from: i64| {
+        let mut at = from;
+        loop {
+            let step = wait.unread(after(at), Unread::Silent);
+            if let Some(end) = step.end {
+                return (at, end, step.says);
+            }
+            at += RULES.interval;
+            assert!(at < 86_400, "it never ends");
+        }
+    };
+
+    let mut taken_on = Wait::new(RULES, held());
+    taken_on.answered_before();
+    let (at, end, _) = silent_until(&mut taken_on, 60);
+    assert_eq!(end, End::Unread(Unread::Silent));
+    // The first miss is at the reset.
+    assert_eq!(at, 3600 + RULES.max_age - RULES.interval);
+
+    let mut looked = Wait::new(RULES, held());
+    let mut windows = vec![window("w0", 99.0, Some(3600))];
+    windows[0].account = "acme".to_owned();
+    let step = looked.look(&Look {
+        now: START,
+        windows: &windows,
+        binding: &windows,
+        others: &[],
+        follows_login: true,
+        heartbeat: None,
+        login_ahead: None,
+    });
+    assert_eq!(step.end, None);
+    let (at, end, _) = silent_until(&mut looked, 60);
+    assert_eq!(end, End::Unconfirmed(five.clone()));
+    assert_eq!(at, 3600);
+}

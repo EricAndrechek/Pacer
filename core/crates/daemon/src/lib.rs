@@ -5,11 +5,12 @@
 //! what a command does, only at once and without being asked: with no daemon every
 //! command still catches up for itself.
 //!
-//! Threads that wait, and no async runtime. There are ten at rest, one more where the API has
-//! a port, one where telemetry comes in, one where the Mac's widgets are drawn
-//! ([`keep_widgets`]), one from the first time somebody asks where limits will stand at their
-//! resets ([`Hub::forecast_with`]), and those that answer: up to four that stay, one more for
-//! each request beyond what those are answering at the same time, and one for each stream
+//! Threads that wait, and no async runtime. There are eleven at rest, one of them keeping the
+//! file that paused sessions wait on ([`keep_room`]), one more where the API has a port, one
+//! where telemetry comes in, one where the Mac's widgets are drawn ([`keep_widgets`]), one from
+//! the first time somebody asks where limits will stand at their resets
+//! ([`Hub::forecast_with`]), and those that answer: up to four that stay, one more for each
+//! request beyond what those are answering at the same time, and one for each stream
 //! (`crew.rs`). One of them tells somebody what there is to tell ([`say_alerts`]), and one keeps
 //! the settings file ([`keep_settings_file`]).
 //!
@@ -39,6 +40,7 @@ mod own;
 mod port;
 mod renew;
 mod reports;
+mod room;
 mod routes;
 mod runs;
 mod server;
@@ -62,6 +64,7 @@ pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};
 pub use reports::{Reports, switch_as_done, switches_as_done};
+pub use room::{ROOM, ROOM_FILE, Room, RoomFile, Seen, keep_room};
 pub use routes::{Reply, decoded, reply};
 pub use runs::{OnlyOne, fell_over, is_running, kept_by, only_one};
 pub use server::{GUEST, Server, Standing, endpoints};
