@@ -591,8 +591,8 @@ fn a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before() {
     wait_for("the limit", is_at(99));
     let before = looks(daemon);
     // Long enough for the daemon to take in two messages: a Mac tells it of a file seconds
-    // after it was written.
-    let late = Duration::from_secs(if cfg!(target_os = "macos") { 12 } else { 5 });
+    // after it was written, and a shared runner took 5 s.
+    let late = Duration::from_secs(15);
     let mut command = home.command("wait --interval 3600");
     let command = command.env(
         "PACER_TEST_LOOK_TAKEN_AFTER_MS",
