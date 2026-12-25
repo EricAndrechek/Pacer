@@ -166,6 +166,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     if let Some(looks) = crate::gate::Answerer::new(&pacer.data, looked_at, told_at, agent) {
         hub.look_with(Box::new(looks));
     }
+    // Each that waits there for news keeps a connection open.
+    let open = pacer_platform_native::process::open_files_up_to(pacer_daemon::OPEN_FILES);
+    hub.may_open(open);
 
     // Before the API answers: a switch turned off there is followed before that is said.
     let told = reports::Told::default();

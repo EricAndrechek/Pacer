@@ -8,6 +8,7 @@
 //! connection but a list: one thread has all of them, and no thread waits for each.
 
 use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -53,7 +54,25 @@ const FOR: &str = "for";
 const NEAR_MS: i64 = 2_000;
 
 /// So many wait at once at the most. One more is answered at once, as if its time were up.
+/// Each keeps a connection open: fewer where the daemon may not have that many open
+/// ([`room_for`]).
 const MOST_WAITING: usize = 512;
+
+/// What a daemon has open besides those who wait: 64 connections at each of its three doors
+/// (`server.rs`), and its store, logs, locks and what it watches.
+const BESIDES: u64 = 256;
+
+/// So many files that a daemon asks the system to let it have open: all who may wait, and
+/// what it has open besides, twice.
+pub const OPEN_FILES: u64 = 2 * (MOST_WAITING as u64 + BESIDES);
+
+/// How many may wait where the daemon may have `open` files at once: a service on a Mac
+/// may have 256 unless it asks for more, and there 512 that waited took every file it could
+/// open. `None` where nobody says.
+pub fn room_for(open: Option<u64>) -> usize {
+    let room = open.map_or(MOST_WAITING as u64, |open| open.saturating_sub(BESIDES));
+    usize::try_from(room).map_or(MOST_WAITING, |room| room.min(MOST_WAITING))
+}
 
 /// The longest that one waits, whatever it asks for: it comes again.
 pub const LONGEST_WAIT_MS: i64 = 5 * 60 * 1000;
@@ -69,9 +88,14 @@ const TO_WRITE: Duration = Duration::from_secs(1);
 /// The name of the one thread that has all who wait for news, and answers them.
 pub const LOOKS: &str = "looks";
 
-/// Those that wait for news, and whether their thread runs.
-#[derive(Default)]
-pub(crate) struct Room(Mutex<Waiting>);
+/// Those that wait for news, whether their thread runs, and how many may.
+pub(crate) struct Room(Mutex<Waiting>, AtomicUsize);
+
+impl Default for Room {
+    fn default() -> Self {
+        Self(Mutex::default(), AtomicUsize::new(MOST_WAITING))
+    }
+}
 
 #[derive(Default)]
 struct Waiting {
@@ -94,12 +118,31 @@ struct One {
     asked: Vec<(String, String)>,
     /// The mark that it saw.
     since: String,
+    /// When it came, and when its time is up, by the clock on the wall.
+    came: UtcMs,
     until: UtcMs,
+}
+
+impl One {
+    /// Its time is up, or the clock was set back past when it came, after which its time
+    /// would be up later by as much: it is answered with what there is, and asks again.
+    fn is_due(&self, now: UtcMs) -> bool {
+        self.until <= now || now < self.came
+    }
 }
 
 impl Room {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// As [`room_for`] says.
+    pub(crate) fn hold_at_most(&self, most: usize) {
+        self.1.store(most.min(MOST_WAITING), Ordering::Relaxed);
+    }
+
+    fn most(&self) -> usize {
+        self.1.load(Ordering::Relaxed)
     }
 }
 
@@ -124,6 +167,7 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<
             let one = One {
                 line: kept,
                 since: since.to_owned(),
+                came: now,
                 until: UtcMs(now.0.saturating_add(time.min(LONGEST_WAIT_MS))),
                 asked,
             };
@@ -139,8 +183,9 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<
 
 /// Has `one` wait, unless too many do or nothing can keep them.
 fn keep(hub: &Hub, one: One) -> Result<(), One> {
-    let mut waiting = hub.room().waiting();
-    if waiting.all.len() >= MOST_WAITING || hub.bell.is_stopping() {
+    let room = hub.room();
+    let mut waiting = room.waiting();
+    if waiting.all.len() >= room.most() || hub.bell.is_stopping() {
         return Err(one);
     }
     if !waiting.is_kept {
@@ -172,8 +217,10 @@ fn keep_room(hub: &Hub) {
             .and_then(|looks| hub.in_its_turn(|| looks.mark(now)));
         let (due, next, together) = {
             let mut waiting = hub.room().waiting();
+            // Who went away needs no answer, and keeps no file open for it.
+            waiting.all.retain_mut(|one| !one.line.is_gone());
             let is_due = |one: &One| {
-                is_over || one.until <= now || mark.as_deref() != Some(one.since.as_str())
+                is_over || one.is_due(now) || mark.as_deref() != Some(one.since.as_str())
             };
             let (due, stay): (Vec<_>, Vec<_>) = waiting.all.drain(..).partition(is_due);
             waiting.all = stay;

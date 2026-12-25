@@ -25,6 +25,12 @@ pub trait Line: Read + Write + Send {
     fn keep(&mut self) -> Option<Box<dyn Line>> {
         None
     }
+
+    /// Whoever asked has closed its end, as a command that was ended has: asked without
+    /// waiting, of one that was kept and is to be answered later.
+    fn is_gone(&mut self) -> bool {
+        false
+    }
 }
 
 impl Line for std::net::TcpStream {
@@ -35,6 +41,10 @@ impl Line for std::net::TcpStream {
 
     fn keep(&mut self) -> Option<Box<dyn Line>> {
         Some(Box::new(self.try_clone().ok()?))
+    }
+
+    fn is_gone(&mut self) -> bool {
+        is_closed(self, Self::set_nonblocking)
     }
 }
 
@@ -48,6 +58,30 @@ impl Line for std::os::unix::net::UnixStream {
     fn keep(&mut self) -> Option<Box<dyn Line>> {
         Some(Box::new(self.try_clone().ok()?))
     }
+
+    fn is_gone(&mut self) -> bool {
+        is_closed(self, Self::set_nonblocking)
+    }
+}
+
+/// Whether `line` reads its end at once, or an error that is not that nothing is there yet.
+/// It said its whole request, so whoever is there sends nothing more: a byte that comes all
+/// the same says only that it is there. `at_once` makes reading not wait, or wait again.
+fn is_closed<L: Read>(line: &mut L, at_once: impl Fn(&L, bool) -> io::Result<()>) -> bool {
+    if at_once(line, true).is_err() {
+        return false;
+    }
+    let mut byte = [0; 1];
+    let is_closed = match line.read(&mut byte) {
+        Ok(read) => read == 0,
+        Err(error) => !matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+        ),
+    };
+    // Where this fails the answer is not written, and who waits looks for itself.
+    let _ = at_once(line, false);
+    is_closed
 }
 
 /// A whole request, or one piece of an answer.
@@ -375,5 +409,33 @@ mod tests {
         assert_eq!(refused(two), Refused::Wrong);
         let many = format!("GET / HTTP/1.1\r\n{}\r\n", "a: b\r\n".repeat(101));
         assert_eq!(refused(&many), Refused::TooLong);
+    }
+
+    /// One that waits to be answered is asked whether whoever asked is still there, and is
+    /// answered as before when it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_connection_whose_other_end_was_closed_is_gone() {
+        use std::os::unix::net::UnixStream;
+        let (mut here, mut there) = UnixStream::pair().unwrap();
+        let mut kept = here.keep().unwrap();
+        assert!(!kept.is_gone());
+        there.write_all(b"x").unwrap();
+        assert!(!kept.is_gone(), "it said something");
+        kept.write_all(b"answer").unwrap();
+        let mut answer = [0; 6];
+        there.read_exact(&mut answer).unwrap();
+        assert_eq!(&answer, b"answer");
+        // Reading waits again, until its time is up.
+        here.set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let began = std::time::Instant::now();
+        assert!(here.read(&mut [0; 1]).is_err());
+        assert!(
+            began.elapsed() >= Duration::from_millis(250),
+            "it did not wait"
+        );
+        drop(there);
+        assert!(kept.is_gone());
     }
 }

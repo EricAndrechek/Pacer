@@ -359,6 +359,12 @@ impl Hub {
         &self.room
     }
 
+    /// The daemon may have `open` files at once, as the system says (`None` where it says
+    /// nothing): so many may wait at `/v1/look` as leave room for the rest.
+    pub fn may_open(&self, open: Option<u64>) {
+        self.room.hold_at_most(crate::looks::room_for(open));
+    }
+
     /// `None` when it is being dropped.
     pub(crate) fn shared(&self) -> Option<Arc<Self>> {
         self.me.upgrade()

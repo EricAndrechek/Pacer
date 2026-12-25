@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,8 @@ const A_WHILE: Duration = Duration::from_millis(300);
 struct Asking {
     told: Sender<Vec<u8>>,
     can_be_kept: bool,
+    /// Whoever asked has gone.
+    gone: Arc<AtomicBool>,
 }
 
 impl Read for Asking {
@@ -56,8 +58,13 @@ impl Line for Asking {
         let again = Self {
             told: self.told.clone(),
             can_be_kept: true,
+            gone: Arc::clone(&self.gone),
         };
         self.can_be_kept.then(|| Box::new(again) as Box<dyn Line>)
+    }
+
+    fn is_gone(&mut self) -> bool {
+        self.gone.load(Ordering::SeqCst)
     }
 }
 
@@ -143,13 +150,20 @@ impl World {
 
     /// Asks with `query` on a connection that can be kept: where its answer comes.
     fn ask(&self, query: &str) -> Receiver<Vec<u8>> {
+        self.ask_and_go(query).0
+    }
+
+    /// As [`Self::ask`], and what says that whoever asked has gone.
+    fn ask_and_go(&self, query: &str) -> (Receiver<Vec<u8>>, Arc<AtomicBool>) {
         let (told, answer) = channel();
+        let gone = Arc::default();
         let mut line = Asking {
             told,
             can_be_kept: true,
+            gone: Arc::clone(&gone),
         };
         answer_to(&mut line, &self.hub, query);
-        answer
+        (answer, gone)
     }
 
     fn waiting(&self) -> usize {
@@ -211,6 +225,7 @@ fn without_anybody_to_answer_there_is_no_such_route() {
     let mut line = Asking {
         told,
         can_be_kept: true,
+        gone: Arc::default(),
     };
     answer_to(&mut line, &hub, "since=a&for=60000");
     let said = String::from_utf8(answer.recv().unwrap()).unwrap();
@@ -367,6 +382,7 @@ fn a_connection_that_cannot_be_kept_is_answered_at_once() {
     let mut line = Asking {
         told: told_to,
         can_be_kept: false,
+        gone: Arc::default(),
     };
     answer_to(&mut line, &world.hub, "since=a&for=60000");
     drop(line);
@@ -391,6 +407,63 @@ fn one_more_than_can_wait_is_answered_at_once() {
         assert_eq!(told(answer, SOON), Some(format!("b at {NOW} for ")));
     }
     assert!(world.is_empty());
+}
+
+/// A command that was ended while it waited is not kept waiting for, nor its connection kept
+/// open: the thread asks at each glance, and lets it go without an answer.
+#[test]
+fn who_went_away_is_let_go_at_the_next_glance() {
+    let world = World::new();
+    let stays = world.ask("since=a&for=60000&session=stays");
+    let (went, gone) = world.ask_and_go("since=a&for=60000&session=went");
+    assert_eq!(told(&went, A_WHILE), None);
+    assert_eq!(world.waiting(), 2);
+    gone.store(true, Ordering::SeqCst);
+    world.hub.wake_room();
+    assert_eq!(told(&went, SOON), Some(String::new()), "it was answered");
+    assert_eq!(world.waiting(), 1);
+    assert_eq!(told(&stays, A_WHILE), None);
+    world.mark.lock().unwrap().replace_range(.., "b");
+    world.hub.wake_room();
+    assert_eq!(told(&stays, SOON), Some(format!("b at {NOW} for stays")));
+    assert_eq!(world.answered.load(Ordering::SeqCst), 1);
+}
+
+/// Its time is up by the clock on the wall, which can be set back by more than it asked to
+/// wait, as a computer that had the wrong time does: it is answered then, not hours later.
+#[test]
+fn who_waits_while_the_clock_is_set_back_is_answered_with_what_there_is() {
+    let world = World::new();
+    let answer = world.ask("since=a&for=60000");
+    assert_eq!(told(&answer, A_WHILE), None);
+    world.clock.set(UtcMs(NOW - 1));
+    world.hub.wake_room();
+    let now = NOW - 1;
+    assert_eq!(told(&answer, SOON), Some(format!("a at {now} for ")));
+    assert!(world.is_empty());
+}
+
+/// Each that waits keeps a file open, and a daemon may have only so many: those that the
+/// system lets it have, less what it has open besides.
+#[test]
+fn so_many_wait_as_the_daemon_may_have_files_open() {
+    assert_eq!(room_for(None), MOST_WAITING);
+    assert_eq!(room_for(Some(OPEN_FILES)), MOST_WAITING);
+    // A service on a Mac that could not ask for more.
+    assert_eq!(room_for(Some(256)), 0);
+    assert_eq!(room_for(Some(BESIDES + 3)), 3);
+
+    let world = World::new();
+    world.hub.may_open(Some(BESIDES + 3));
+    let waiting: Vec<_> = (0..3).map(|_| world.ask("since=a&for=60000")).collect();
+    assert_eq!(world.waiting(), 3);
+    let one_more = world.ask("since=a&for=60000&session=late");
+    assert_eq!(told(&one_more, SOON), Some(format!("a at {NOW} for late")));
+    world.mark.lock().unwrap().replace_range(.., "b");
+    world.hub.wake_room();
+    for answer in &waiting {
+        assert_eq!(told(answer, SOON), Some(format!("b at {NOW} for ")));
+    }
 }
 
 /// The thread is gone when nobody waits, and there again for the next.
