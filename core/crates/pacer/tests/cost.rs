@@ -2195,11 +2195,33 @@ impl Traced {
         }
     }
 
-    /// What it did since the last time. `strace` writes as it goes.
+    /// What the threads that answer did since the last time. `strace` writes as it goes. The
+    /// daemon's other threads work by their own clocks meanwhile (the file of paused sessions,
+    /// what comes in), and what they open is not opened for the answer. Counted with it, they
+    /// failed a run now and then: `/v1/usage`, first, one file opened; `/v1/accounts`, again,
+    /// two looked at.
     fn since(&mut self) -> Calls {
         let text = fs::read_to_string(&self.trace).unwrap();
         let whole = text.rfind('\n').map_or(0, |end| end + 1);
-        let calls = Calls::of(&text[self.read..whole]);
+        let mut names = BTreeMap::new();
+        let mut answering = String::new();
+        for line in text[self.read..whole].lines() {
+            let thread = line.split(' ').next().unwrap_or_default();
+            let name = names.entry(thread).or_insert_with(|| {
+                let comm = format!("/proc/{}/task/{thread}/comm", self.pid);
+                fs::read_to_string(comm).map(|name| name.trim_end().to_owned())
+            });
+            // A thread that is gone is one of the crew that answered and went: counted.
+            let is_answering = match &*name {
+                Ok(name) => name == pacer_daemon::GUEST,
+                Err(_) => true,
+            };
+            if is_answering {
+                answering.push_str(line);
+                answering.push('\n');
+            }
+        }
+        let calls = Calls::of(&answering);
         self.read = whole;
         calls
     }
