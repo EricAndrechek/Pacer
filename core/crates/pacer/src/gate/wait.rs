@@ -101,6 +101,16 @@ impl Gate<'_> {
         let mut wait = Wait::new(rules, Some(held.clone()));
         // How fast each login filled, the one that was left too (A2).
         wait.saw(&sight.all.windows);
+        // What the look before this one had full, as the wait that holds the pause looked before:
+        // after a switch, room is judged on the one of them that resets soonest (A2), not on the
+        // one that the pause is named after.
+        let before = sight.all.windows.iter();
+        let before = before.filter(|window| window.account == held.stop.account);
+        let before: Vec<Window> = before
+            .filter(|window| self.binds(window))
+            .cloned()
+            .collect();
+        wait.seed_full(&before);
         let mut step = wait.look(&sight.look(None));
         match step.end.take() {
             Some(End::Room) => return Ok(self.held_no_more(sight, None)),

@@ -338,7 +338,10 @@ suite fails on any difference.
   its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate
   --hold` once. That is one look of the wait that holds the pause on file (T2 to T4, A1, A2): room
   is only what that wait would call room, as a limit that rises because everyone stopped is not,
-  and a pause that stands is written down again at the limit it began at. While the login moved
+  and a pause that stands is written down again at the limit it began at. It knows what that
+  wait's look before would have had full, the windows of the held login by the limit of now, so
+  that after a switch room is judged on the one that resets soonest (A2), not on the one that the
+  pause is named after. While the login moved
   and nothing of the new one is read (A3) it has no answer (exit 2). Every look that the plugin
   makes while a pause stands is one of these, also at a tool's result or a prompt: a bare gate
   judges by the limit of now. With no change of the file for 15 minutes, 2 more or less, not even

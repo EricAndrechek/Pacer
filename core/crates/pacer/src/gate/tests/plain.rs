@@ -432,6 +432,74 @@ fn a_held_pause_follows_the_login_as_its_wait_does() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The third review: both windows of the login are full, and the pause is named after the week,
+/// which resets last. After a switch, room is judged on the 5h window, which resets soonest (A2):
+/// `pacer wait` holds until the new login's are 20 points below the limit. One look of that wait,
+/// as `gate --hold` makes it, knew only the week, found the new login's at 10% and said go.
+#[test]
+fn a_held_pause_judges_a_switch_on_the_window_that_resets_soonest() {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str| {
+        let other = if active == acme { glob } else { acme };
+        json!([{"account": active, "active": true, "plan": "max", "sessions": 2},
+            {"account": other, "active": false, "plan": "max", "sessions": 0}])
+    };
+    let of = |account, five: i64, burn: i64, week: i64| {
+        json!([
+            reading(
+                account,
+                &short_limit(),
+                five,
+                6000,
+                json!({"half_hour_burn": burn})
+            ),
+            reading(account, &long_limit(), week, 320000, json!({})),
+        ])
+    };
+    let read = |glob_five: i64| {
+        let mut all = of(acme, 99, 60, 99).as_array().unwrap().clone();
+        all.extend(of(glob, glob_five, 0, 10).as_array().unwrap().clone());
+        json!(all)
+    };
+    let world = json!({"logins": on(acme), "readings": read(85)});
+    let changes = json!([
+        {"at": 60, "world": {"logins": on(glob)}},
+        {"at": 300, "world": {"readings": read(70)}},
+    ]);
+    let short = "5h at 85% on glob0002 is 14 points below its 99% limit, short of the 20 a resume \
+                 needs";
+    let gate = json!({"args": ["gate"], "expect": {"exit": 10}});
+    let held = json!([
+        gate,
+        {"at": 120, "args": ["gate", "--hold"], "expect": {"exit": 10, "out": [
+            format!("pace: PAUSE — {short}, resets in 1h 38m (Wed 10:40 AM). {WHOSE}"),
+            format!("pace: account switched (acme0001 → glob0002), but {short} (20m at the old \
+                login's 60%/h) — holding for more room or its reset in ~1h 38m (Wed 10:40 AM)."),
+        ], "verdict": {"status": "paused", "account": glob, "window": short_limit(), "used": "85",
+            "limit": "79", "resets_in": "5880", "switch": "none"}}},
+        {"at": 300, "args": ["gate", "--hold"], "expect": {"exit": 0, "out": [
+            format!("pace: GO — 5h 70%, 7d 10% (safe limit 5h 99%, 7d 98%). {WHOSE}"),
+        ], "verdict": {"status": "go", "go_until": "2026-01-14T09:20:00Z"}}},
+    ]);
+    let case = json!({"name": "held-soonest", "world": world, "changes": changes, "steps": held});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // As the wait that holds it from the pause on says it.
+    let waited = json!([gate, {"args": ["wait"], "expect": {"exit": 0, "took": 300, "out": [
+        "pace: 7d at 99% >= safe limit 98% and resets in 3d 16h — beyond max-wait. 5h is at its \
+         limit too and resets in 1h 40m: holding until then (Wed 10:40 AM)…",
+        format!("pace: account switched (acme0001 → glob0002), but {short} (20m at the old \
+            login's 60%/h) — holding for more room or its reset in ~1h 39m (Wed 10:40 AM)."),
+        "pace: room on the new login — 5h at 70%, at least 20 points below its limit (5h 70%, \
+         7d 10%). Resume.",
+    ]}}]);
+    let case =
+        json!({"name": "waited-soonest", "world": world, "changes": changes, "steps": waited});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// When the pause began, as the agents' plugin tells a wait that it hands a pause on to.
 const ANSWERED: &str = "1768381200000";
 

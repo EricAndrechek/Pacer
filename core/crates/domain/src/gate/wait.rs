@@ -151,6 +151,15 @@ impl Wait {
         self.patience.answer();
     }
 
+    /// What a look before the first one would have found full: of `binding`, the windows of the
+    /// held login that stop this work, by the limit of now. For a wait that is one look of a
+    /// longer one (`gate --hold`): after a switch, room is judged on the full window that resets
+    /// soonest (A2), and without this the first look would know only the one the pause is named
+    /// after, which resets last. A look puts its own in place before anything else reads it.
+    pub fn seed_full(&mut self, binding: &[Window]) {
+        self.full = full(binding, self.rules.bar);
+    }
+
     /// Limits that were read but are not judged: those of a login that was just left.
     pub fn saw(&mut self, windows: &[Window]) {
         for window in windows {
