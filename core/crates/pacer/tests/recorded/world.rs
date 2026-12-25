@@ -175,7 +175,11 @@ impl World {
         if path.exists() {
             came.insert("verdict".into(), verdict(&path));
             if is_last {
-                came.insert("state_file".into(), json!(self.lines(&path)));
+                let mut lines = self.lines(&path);
+                if self.daemon.is_some() {
+                    lines = without_room_file(lines);
+                }
+                came.insert("state_file".into(), json!(lines));
             }
         }
         let folder = fs::read_dir(self.home.path(".claude/pace")).unwrap();
@@ -505,6 +509,32 @@ fn stamp(seconds: f64) -> String {
 }
 
 /// What programs read of a verdict on file.
+/// A state file but for where its pauses can be waited out: a verdict names the file that
+/// paused sessions wait on only where a daemon keeps that (`core/docs/gate.md`, "A wait with
+/// no process"), and that is all that a pause beside one says on purpose that one read from
+/// the store alone does not. `a_pause_says_where_it_can_be_waited_out_where_a_daemon_keeps_that`
+/// is about that.
+fn without_room_file(lines: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = vec![];
+    for line in lines {
+        let member = line.trim_start().strip_prefix("\"roomFile\": ");
+        let is_room =
+            member.is_some_and(|path| path.trim_end_matches(',').ends_with("room.json\""));
+        if !is_room {
+            kept.push(line);
+            continue;
+        }
+        // The last of its object: the one before it was followed by it.
+        if !line.ends_with(',')
+            && let Some(before) = kept.last_mut()
+            && before.ends_with(',')
+        {
+            before.pop();
+        }
+    }
+    kept
+}
+
 fn verdict(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap();
     let file = serde_json::from_str(&text).unwrap_or_else(|_| {
