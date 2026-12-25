@@ -983,6 +983,36 @@ test('a pause that is full again at the reset waits for that one', async () => {
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
 })
 
+test('no answer at the reset is room only where the file holds no other window of this work', async () => {
+  const random = Math.random
+  Math.random = () => 0.5
+  try {
+    for (const [models, isHeld] of [['all', true], [['claude-haiku'], true], [['Opus'], false]]) {
+      const it = await waiting()
+      assert.match(await it.tool(), /Stop here/)
+      // The week is full too, and resets later.
+      const week = { window: 'week', label: '7d', models, limit: 98, percent: 99, refusing: false, until: NOW + 50 * HOUR }
+      it.files[ROOM] = roomOf(2, [held(), week])
+      await look(it)
+      it.gate = 2
+      await it.pass(2 * HOUR + 30_000)
+      await look(it)
+      if (!isHeld) {
+        assert.deepEqual([it.said, it.children], [[words.wake.over({ since: '10:00 AM' })], []], `${models}`)
+        continue
+      }
+      // `pacer wait` judges the week, by its own rules, as one that was answered.
+      assert.deepEqual(it.said, [], `${models}`)
+      assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait /)
+      it.gate = 0
+      await it.room()
+      assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+    }
+  } finally {
+    Math.random = random
+  }
+})
+
 test('a pause wakes when it is used less than where it paused, though another limit is held', async () => {
   // It paused at 96, and the daemon held it from 94 on: room under 96 is room for this one.
   const it = await waiting({ gate: { ...HELD, tripLimit: 96 } })

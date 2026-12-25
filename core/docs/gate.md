@@ -351,7 +351,8 @@ suite fails on any difference.
   (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
   of a wait that was answered (T6), with `--max-age` of patience and silence held until the
   reset, not the end of it. At the reset the plugin asks after 30 s whatever the file says, and
-  silence then ends it (T6). Where there is no file, it cannot be read, it does not hold the pause,
+  no answer then ends it (T6), unless the file still holds another window of that work which has
+  not reset: that one is waited for in turn (T4), by `pacer wait`. Where there is no file, it cannot be read, it does not hold the pause,
   it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
   disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
   gate's file. `pacer doctor` says which of the two a paused session does here. Thirty sessions
