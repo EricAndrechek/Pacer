@@ -215,8 +215,7 @@ fn what_is_about_to_be_written_is_recorded_before_the_file() {
     let seen = Arc::new(Mutex::new(None));
     let (file, kept, at) = (place.file(), Arc::clone(&seen), records.clone());
     let mut keeping = place.keeping().before_write(move || {
-        let record: serde_json::Value =
-            serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
         let on_disk = fs::read_to_string(&file).unwrap();
         *kept.lock().unwrap() = Some((record["files"][0]["writing"].clone(), on_disk));
     });
