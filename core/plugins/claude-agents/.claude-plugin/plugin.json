@@ -4,5 +4,6 @@
   "description": "Pauses Claude's work before a usage limit and starts it again when there is room. Needs Pacer.",
   "author": { "name": "Pacer" },
   "homepage": "https://pacer.andrechek.com",
-  "license": "MIT"
+  "license": "MIT",
+  "types": "./types/index.d.ts"
 }

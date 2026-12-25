@@ -239,6 +239,14 @@ fn put_beside(
     written
 }
 
+/// Gives a file that is there the time of now, and changes nothing in it: that it is still
+/// kept, to whoever looks at when it was written. One that is not there is not made.
+#[allow(clippy::disallowed_methods)] // the time a file has, which is the system's own
+pub fn touch(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_modified(std::time::SystemTime::now())
+}
+
 /// Makes a folder and those above it, for the person alone.
 pub fn make_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -434,6 +442,33 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).expect("there").mode() & 0o777
+    }
+
+    /// The daemon says that it still keeps a file that says nothing new.
+    #[test]
+    fn a_touch_changes_the_time_and_nothing_else() {
+        let folder = Folder::new();
+        let path = folder.file("room.json", "kept", 0o600);
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(long_ago))
+            .expect("an old time");
+        touch(&path).expect("touched");
+        let modified = fs::metadata(&path)
+            .and_then(|it| it.modified())
+            .expect("a time");
+        assert!(modified > long_ago);
+        assert_eq!(fs::read_to_string(&path).expect("text"), "kept");
+        assert_eq!(mode(&path), 0o600);
+        // One that was taken away is not made again.
+        fs::remove_file(&path).expect("taken away");
+        assert_eq!(
+            touch(&path).map_err(|it| it.kind()),
+            Err(ErrorKind::NotFound)
+        );
+        assert!(folder.names().is_empty());
     }
 
     #[test]

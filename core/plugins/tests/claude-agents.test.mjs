@@ -31,16 +31,18 @@ const settled = async () => {
  * makes one at the moment it is asked.
  */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
-  const it = { holds: [], now: NOW, gate, files: {}, asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+  const it = { holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
   it.socket = !!room
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
-  const answer = async (file, code = 10) => {
+  const answer = async (argv, code = 10) => {
+    const file = argv[argv.indexOf('--state') + 1]
     it.asked++
+    it.asks.push(argv)
     // What it says is what the gate was when it was asked, however long the look takes.
-    const gate = typeof it.gate === 'function' ? it.gate() : it.gate
+    const gate = typeof it.gate === 'function' ? it.gate(argv) : it.gate
     await it.holds.shift()
     if (gate instanceof Error) {
       it.now += gate.after ?? 0
@@ -50,12 +52,12 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     it.files[file] = typeof gate === 'string' ? gate : JSON.stringify({ status: 'paused', ...gate })
     return { exitCode: code }
   }
-  const $ = {
+  const host = {
     clock: {
       now: async () => it.now,
       sleep: async ms => void (it.slept += ms),
       after: (ms, work) => {
-        const timer = { at: it.now + ms, work, cancel: () => it.timers.splice(it.timers.indexOf(timer), 1) }
+        const timer = { at: it.now + ms, work, cancel: () => it.timers.includes(timer) && it.timers.splice(it.timers.indexOf(timer), 1) }
         it.timers.push(timer)
         return timer
       },
@@ -73,13 +75,14 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
         const text = it.files[path]
         if (text === undefined) throw new Error(`stat ${path} failed: ENOENT`)
         it.stats++
-        return { kind: 'file', size: text.length, mtimeMs: [...text].reduce((at, c) => (at * 31 + c.charCodeAt(0)) % 1e12, 0), isLink: false }
+        const mtimeMs = [...text].reduce((at, c) => (at * 31 + c.charCodeAt(0)) % 1e12, 0) + (it.touches[path] ?? 0)
+        return { kind: 'file', size: text.length, mtimeMs, isLink: false }
       },
     },
     process: {
       run: async (argv, { env }) => {
         it.told = env
-        return answer(argv[argv.indexOf('--state') + 1])
+        return answer(argv)
       },
       // Where Pacer put the plugin, as Claude Code may say it: nothing to go by. Pacer says
       // where its file is.
@@ -99,17 +102,60 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     },
     prompt: { submit: async ({ text }) => void it.said.push(text) },
     session: { authorize: async () => login && { kind: login }, id: async () => 'abcdef01-2345', model: async () => MODEL },
+    // Held by Claude Code for the session, as JSON: a reload of the plugin finds it.
+    state: {
+      get: async ({ plugin, key }) => it.state[`${plugin}/${key}`] ?? { value: undefined, version: 0 },
+      set: async ({ plugin, key }, value) => {
+        const was = it.state[`${plugin}/${key}`]
+        it.state[`${plugin}/${key}`] = { value: JSON.parse(JSON.stringify(value)), version: (was?.version ?? 0) + 1 }
+        return { isSet: true, version: it.state[`${plugin}/${key}`].version }
+      },
+    },
     ui: { status: text => void (it.line = text), log: text => void it.logged.push(text) },
   }
-
+  // What a load of the plugin is given. After a reload the one before answers nothing: its timers
+  // do not go off, and its calls never end.
+  const given = load =>
+    Object.fromEntries(
+      Object.entries(host).map(([noun, calls]) => [
+        noun,
+        Object.fromEntries(
+          Object.entries(calls).map(([name, call]) => [
+            name,
+            (...args) => {
+              if (load === it.load) return call(...args)
+              if (noun === 'clock' && name === 'after') return { cancel: () => {} }
+              return noun === 'ui' ? undefined : new Promise(() => {})
+            },
+          ]),
+        ),
+      ]),
+    )
+  let $
+  let hooks
   // A copy of its own, as a session has: the modules keep what they know.
-  const copy = mkdtempSync(join(copies, 'hooks-'))
-  cpSync(HOOKS, copy, { recursive: true })
-  const { register } = await import(join(copy, 'agents.js'))
-  const hooks = {}
-  register((event, ...rest) => (hooks[event] = rest.at(-1)))
+  const load = async () => {
+    const copy = mkdtempSync(join(copies, 'hooks-'))
+    cpSync(HOOKS, copy, { recursive: true })
+    const { register } = await import(join(copy, 'agents.js'))
+    $ = given(it.load)
+    hooks = {}
+    register((event, ...rest) => (hooks[event] = rest.at(-1)))
+  }
+  await load()
+  /** A reload of the plugin, as when its files change: a new copy, which starts again. */
+  it.reload = async () => {
+    it.load++
+    it.timers.length = 0
+    it.children.length = 0
+    await load()
+    await hooks['session.start']($, { isInteractive }, async () => {})
+    await settled()
+  }
 
   it.child = word => it.children.find(child => child.name.includes(word))
+  /** The daemon says that it still keeps the file, which says nothing new. */
+  it.touch = () => void (it.touches[ROOM] = (it.touches[ROOM] ?? 0) + 1)
   /** Ends `pacer wait`, and then the time that spreads the sessions. */
   it.room = async () => {
     await it.child('wait').end(0)
@@ -852,36 +898,160 @@ test('Pacer names the file that a pause waits on, and the folder that the plugin
   assert.equal(it.roomReads, 0)
 })
 
-test('a file that says nothing new for a quarter of an hour does not hold a pause until its reset', async () => {
+/** As `pacer gate --hold` says the same pause later; a bare `pacer gate` says `bare`. */
+const holding = (it, bare = 0, more = {}) => argv => (argv.includes('--hold') ? { ...HELD, resetsInSeconds: (NOW + 2 * HOUR - it.now) / 1000, ...more } : bare)
+
+/** So many minutes of the daemon keeping the file as it was, touching it every five. */
+const kept = async (it, minutes, { touches = true } = {}) => {
+  for (let minute = 1; minute <= minutes; minute++) {
+    await it.pass(MINUTE)
+    if (touches && minute % 5 === 0) it.touch()
+  }
+}
+
+// The second review: paused at 94 with 96% used. Everyone stopped, so the burn decayed and the
+// limit of now rose past 96: a bare `pacer gate` said go at the first quarter of an hour, with the
+// file still holding the pause at 94.
+test('a limit that rises because everyone stopped wakes nobody, after a quarter of an hour or at a switch', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  it.gate = holding(it)
+  const asked = it.asked
+  for (const minutes of [15, 15, 30]) {
+    await kept(it, minutes)
+    assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+  }
+  // The computer moves to another login, and this session still bills the one it paused on.
+  it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  await look(it)
+  assert.equal(it.asked, asked + 1)
+  assert.deepEqual(it.asks.at(-1).slice(-1), ['--hold'])
+  assert.deepEqual([it.said, it.children], [[], []])
+  await kept(it, 60)
+  assert.deepEqual([it.asked, it.said, it.children], [asked + 1, [], []])
+  // Used less than where it paused.
+  it.files[ROOM] = roomOf(3, [held({ percent: 93 })], { active: 'globex' })
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('a file that nobody touches for a quarter of an hour is left to `pacer wait`, and Pacer is not asked', async () => {
   const random = Math.random
   Math.random = () => 0.5
   try {
     const it = await waiting()
     assert.match(await it.tool(), /Stop here/)
+    it.gate = holding(it)
     const asked = it.asked
-    // The same pause, as the gate says it later.
-    const same = more => () => ({ ...HELD, resetsInSeconds: (NOW + 2 * HOUR - it.now) / 1000, ...more })
-    it.gate = same()
-    // Nothing changes it: perhaps nobody keeps it any more.
-    for (let i = 0; i < 14 * 6; i++) await look(it)
-    assert.equal(it.asked, asked)
-    for (let i = 0; i < 2 * 6 && it.asked === asked; i++) await look(it)
-    assert.equal(it.asked, asked + 1)
-    // Still full: waited for in turn, and asked again a quarter of an hour later.
-    assert.deepEqual([it.children, it.said], [[], []])
-    for (let i = 0; i < 14 * 6; i++) await look(it)
-    assert.equal(it.asked, asked + 1)
-    // An older daemon answers now, which keeps no file.
-    it.gate = same({ roomFile: undefined })
-    for (let i = 0; i < 2 * 6 && it.asked === asked + 1; i++) await look(it)
-    assert.equal(it.asked, asked + 2)
-    assert.match(it.child('wait').name, /pacer wait/)
+    // As by a daemon that ended without a word: its socket is still there.
+    await kept(it, 14, { touches: false })
+    assert.deepEqual(it.children, [])
+    await kept(it, 2, { touches: false })
+    assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait /)
+    assert.deepEqual([it.asked, it.said], [asked, []])
     it.gate = 0
     await it.room()
     assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
   } finally {
     Math.random = random
   }
+})
+
+test('a pause that Pacer stops answering for goes to a `pacer wait` that knows it was answered', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  const began = it.now
+  // The computer moves to another login, of which Pacer has read nothing yet.
+  it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  it.gate = argv => (argv.includes('--hold') ? 2 : 0)
+  await look(it)
+  const wait = it.child('wait')
+  assert.match(wait.name, /^\/opt\/bin\/pacer wait /)
+  assert.equal(wait.env.PACE_WAIT_ANSWERED, `${began}`)
+  assert.deepEqual(it.said, [])
+})
+
+test('a reload of the plugin waits out the pause it was waiting for, and wakes the session', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  const line = it.line
+  await it.reload()
+  assert.equal(it.line, line)
+  // It was told: not again.
+  it.gate = holding(it)
+  assert.equal(await it.tool(), undefined)
+  await kept(it, 30)
+  assert.deepEqual([it.said, it.children], [[], []])
+  // Used less than where it paused.
+  it.files[ROOM] = roomOf(2, [held({ percent: 93 })])
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.equal(it.line, undefined)
+  // And a reload after it finds nothing to wait for.
+  await it.reload()
+  assert.deepEqual([it.said.length, it.line, it.timers], [1, undefined, []])
+})
+
+// The third review: what Claude Code keeps for a session outlives one that was killed. Resumed
+// later, it must not wake into a pause that ended meanwhile, or one that Pacer no longer holds.
+test('a reload waits again only for a pause that still stands, and that Pacer still holds', async () => {
+  for (const what of ['ended on file', 'past its reset']) {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    const asked = it.asks.at(-1)
+    const file = asked[asked.indexOf('--state') + 1]
+    if (what === 'ended on file') it.files[file] = JSON.stringify({ status: 'go' })
+    else it.now += 3 * HOUR
+    it.gate = 0
+    await it.reload()
+    // Room, as a pause that was waited for would hear of it.
+    it.files[ROOM] = roomOf(2, [])
+    await look(it)
+    await it.pass(3 * HOUR)
+    assert.deepEqual([it.said, it.children, it.line], [[], [], undefined], what)
+    assert.deepEqual(it.state['pacer-agents/pauses'].value, [], what)
+  }
+})
+
+test('a reload finds a pause that `pacer wait` waits for, and one that was lifted', async () => {
+  const it = await waiting({ room: undefined })
+  assert.match(await it.tool(), /Stop here/)
+  assert.ok(it.child('wait'))
+  await it.reload()
+  // Waited for again, as one that was answered.
+  assert.equal(it.child('wait').env.PACE_WAIT_ANSWERED, `${NOW}`)
+  await it.go()
+  await it.reload()
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // The same pause does not come back until its reset.
+  it.gate = HELD
+  assert.equal(await it.tool(), undefined)
+})
+
+test('the level a pause is held at never rises in its cycle, and a new cycle has its own', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  // An answer of the same pause that names a higher limit, as nothing should.
+  it.files[ROOM] = roomOf(2, [held({ percent: 99 })], { active: 'globex' })
+  it.gate = holding(it, 0, { tripLimit: 98 })
+  await look(it)
+  const asked = it.asked
+  // At 96 it is still full at 94.
+  it.files[ROOM] = roomOf(3, [held({ percent: 96 })], { active: 'globex' })
+  await look(it)
+  assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+  // Full again in the next cycle, at 98, for which 97 is room.
+  it.files[ROOM] = roomOf(4, [held({ limit: 98, percent: 99, until: NOW + 7 * HOUR })], { active: 'globex' })
+  it.gate = { ...HELD, tripLimit: 98, resetsInSeconds: 5 * 3600 }
+  await it.pass(2 * HOUR)
+  await look(it)
+  assert.equal(it.line, 'paused at the 5h limit, goes on at 5:00 PM. /pacer-go goes on now')
+  it.files[ROOM] = roomOf(5, [held({ limit: 98, percent: 97, until: NOW + 7 * HOUR })], { active: 'globex' })
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
 })
 
 test('a pause wakes at the reset, also where the file is not written again', async () => {
@@ -910,6 +1080,43 @@ test('a pause that is full again at the reset waits for that one', async () => {
   it.gate = 0
   await look(it)
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('no answer at the reset is room only where the file holds no other window of this work', async () => {
+  const random = Math.random
+  Math.random = () => 0.5
+  try {
+    for (const [models, isHeld] of [['all', true], [['claude-haiku'], true], [['Opus'], false]]) {
+      const it = await waiting()
+      assert.match(await it.tool(), /Stop here/)
+      // The week is full too, and resets later.
+      const week = { window: 'week', label: '7d', models, limit: 98, percent: 99, refusing: false, until: NOW + 50 * HOUR }
+      it.files[ROOM] = roomOf(2, [held(), week])
+      await look(it)
+      it.gate = 2
+      await it.pass(2 * HOUR + 30_000)
+      await look(it)
+      if (!isHeld) {
+        assert.deepEqual([it.said, it.children], [[words.wake.over({ since: '10:00 AM' })], []], `${models}`)
+        continue
+      }
+      // The week is waited for in turn, here: nobody is told that there is room, and a `pacer
+      // wait` that took the pause on would not know of the week.
+      assert.deepEqual([it.said, it.children], [[], []], `${models}`)
+      assert.equal(it.line, 'paused at the 7d limit, goes on at Wednesday 12:00 PM. /pacer-go goes on now')
+      const asked = it.asked
+      for (let i = 0; i < 10; i++) await look(it)
+      assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+      // The week was given back.
+      it.files[ROOM] = roomOf(3, [])
+      it.gate = 0
+      await look(it)
+      assert.equal(it.asked, asked + 1)
+      assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+    }
+  } finally {
+    Math.random = random
+  }
 })
 
 test('a pause wakes when it is used less than where it paused, though another limit is held', async () => {

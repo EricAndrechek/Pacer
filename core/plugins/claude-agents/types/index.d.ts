@@ -1,0 +1,39 @@
+// What this plugin keeps in the session (`$.state`): a reload of it finds the pauses that stood,
+// and waits out again those that were waited for. Nothing else reads them.
+
+/** A pause as `hooks/agents.js` keeps it: what Pacer said of it, and what became of it. */
+export type PacerAgentsPause = {
+  model: string
+  state: 'on' | 'lifted' | 'far' | 'lost'
+  /** When Pacer last answered for it, and when it began, as a time of day. */
+  at: number
+  since: string
+  /** The limit's name, when it resets, and that as a time of day. */
+  limit?: string
+  until?: number
+  when?: string
+  isNew?: boolean
+  before?: string
+  /** The `pacer wait` that waits for it, and what that is started with. */
+  wait: string[]
+  env: Record<string, string>
+  /** Of Pacer's file of paused sessions: the login, the window, the level that is room again, and where the file is. */
+  account?: string
+  window?: string
+  under?: number
+  follows?: boolean
+  room?: string
+  /** The loops that were told, and whether the session is woken at its end. */
+  told: string[]
+  mustWake?: boolean
+  hasWaiting?: boolean
+  isWatched: boolean
+  wasActive?: boolean
+  lostAt?: number
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    'pacer-agents': { pauses: PacerAgentsPause[] }
+  }
+}

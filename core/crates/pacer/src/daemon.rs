@@ -218,13 +218,15 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     // Beside the socket: the plugin for agents reads it while a session waits, and asks the gate
     // only when it says that there may be room.
     let room = places.data.join(ROOM_FILE);
-    let (seen, at) = (room.clone(), room.to_string_lossy().into_owned());
+    let (seen, touched) = (room.clone(), room.clone());
+    let at = room.to_string_lossy().into_owned();
     let put = move |text: &[u8]| files::put_if_new(&room, text, 0o600);
     let seen = move || fs::read(&seen).ok();
     let room = Room {
         at,
         put: Box::new(put),
         seen: Box::new(seen),
+        touch: Box::new(move || files::touch(&touched)),
     };
     if let Err(error) = keep_room(room, &hub) {
         let what =

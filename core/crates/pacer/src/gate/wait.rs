@@ -5,7 +5,8 @@
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{
     Anchor, Counts, End, Note, Outlook, Patience, Paused, ROOM_HOLD_DAYS, Resumed, RoomEnded,
-    RoomGone, Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, pause, watches,
+    RoomGone, Say, Status, Step, Stop, TooFar, Unread, Wait, WaitRules, Why, Window, pause,
+    watches,
 };
 
 mod told;
@@ -16,8 +17,11 @@ use super::pacing::Pacing;
 use super::say::{Prospect, answer_wait};
 use super::sight::Sight;
 use super::words::{human, number, percent, short, stamp};
-use super::{Exit, GO, Gate, PAUSE, TOO_FAR, exit_of};
+use super::{Exit, GO, Gate, NO_PACER, PAUSE, TOO_FAR, exit_of};
 use crate::reports;
+
+/// How far a time that somebody else's clock gave may be ahead of this one's.
+const ANSWER_AHEAD_MS: i64 = 60_000;
 
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
@@ -30,15 +34,7 @@ impl Gate<'_> {
                 self.progress(&format!("pace: waiting by the gate's settings ({taken})."));
             }
         }
-        let rules = WaitRules {
-            bar: self.settings.bar(),
-            headroom: self.settings.headroom.fixed(),
-            interval: self.asked.interval.unwrap_or(15),
-            max_wait: self.asked.max_wait,
-            max_age: self.asked.max_age,
-            switch_grace: self.asked.switch_grace,
-            armed: self.asked.through_next_pause,
-        };
+        let rules = self.wait_rules();
         if self.asked.until_pause {
             return self.until_pause(&rules);
         }
@@ -49,7 +45,114 @@ impl Gate<'_> {
         let window = &self.settings.window;
         let found = held.as_ref();
         let found = found.is_some_and(|held| watches(window, &held.stop.label, &held.stop.id));
-        self.until_over(Wait::new(rules, held), rules.interval, found)
+        let mut wait = Wait::new(rules, held);
+        if self.answered_before() {
+            wait.answered_before();
+        }
+        self.until_over(wait, rules.interval, found)
+    }
+
+    /// Whoever started this wait says that Pacer answered for the pause before, when
+    /// (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): the agents' plugin, which hands on a
+    /// pause it waited out with no process. Not a time to come, as by a clock that was set back.
+    fn answered_before(&self) -> bool {
+        let at = self.env.get("PACE_WAIT_ANSWERED");
+        let at = at.and_then(|at| at.parse::<i64>().ok());
+        at.is_some_and(|at| at > 0 && at <= self.io.now().0 + ANSWER_AHEAD_MS)
+    }
+
+    fn wait_rules(&self) -> WaitRules {
+        WaitRules {
+            bar: self.settings.bar(),
+            headroom: self.settings.headroom.fixed(),
+            interval: self.asked.interval.unwrap_or(15),
+            max_wait: self.asked.max_wait,
+            max_age: self.asked.max_age,
+            switch_grace: self.asked.switch_grace,
+            armed: self.asked.through_next_pause,
+        }
+    }
+
+    /// The pause on file that `gate --hold` judges, where its wait would hold it (T2).
+    pub(super) fn held_on_file(&mut self) -> Option<Anchor> {
+        let entry = self.accepted_on_file()?;
+        self.pause_on_file(&entry)
+    }
+
+    /// `gate --hold`: one look of the wait that holds `held`, for the agents' plugin, which
+    /// waits a pause out with no process (`core/docs/gate.md`, "A wait with no process"). A
+    /// bare gate judges by the limit of now, which rises as soon as everyone stops: room is
+    /// only what this wait calls room, and the pause that stands is written down as the wait
+    /// writes it, at the limit it began at.
+    pub(super) fn hold(&mut self, held: Anchor, sight: &Sight) -> Result<Exit, Exit> {
+        // The login moved, and nothing of the new one is read yet (A3). A wait judges nothing
+        // until it is: this pause has no answer, and is for a wait to take on.
+        if self.login_ahead_of_wait(sight).is_some() {
+            self.out(
+                "pace: the login changed, and Pacer has no limits of the new one yet. Proceeding \
+                 ungated.",
+            );
+            return Err(NO_PACER);
+        }
+        let rules = WaitRules {
+            armed: false,
+            ..self.wait_rules()
+        };
+        let mut wait = Wait::new(rules, Some(held.clone()));
+        // How fast each login filled, the one that was left too (A2).
+        wait.saw(&sight.all.windows);
+        // What the look before this one had full, as the wait that holds the pause looked before:
+        // after a switch, room is judged on the one of them that resets soonest (A2), not on the
+        // one that the pause is named after.
+        let before = sight.all.windows.iter();
+        let before = before.filter(|window| window.account == held.stop.account);
+        let before: Vec<Window> = before
+            .filter(|window| self.binds(window))
+            .cloned()
+            .collect();
+        wait.seed_full(&before);
+        let mut step = wait.look(&sight.look(None));
+        match step.end.take() {
+            Some(End::Room) => return Ok(self.held_no_more(sight, None)),
+            Some(End::Resumed(resumed)) => {
+                let (note, _) = self.resumed(sight, &resumed);
+                return Ok(self.held_no_more(sight, Some(note)));
+            }
+            // How far off its reset is, is for whoever waits to judge.
+            Some(End::TooFar(far)) => step.record = Some(far.paused),
+            Some(End::Unconfirmed(_) | End::Unread(_)) | None => {}
+        }
+        let paused = step.record.take().unwrap_or_else(|| Paused {
+            left: held.left(sight.now),
+            stop: held.stop,
+            outlook: Outlook::None,
+            note: Note::ForReset,
+        });
+        self.record_wait(sight, &paused);
+        let is_it = |window: &&Window| window.is(&paused.stop.account, &paused.stop.id);
+        let read = sight.binding.iter().find(is_it);
+        let shown = Stop {
+            resets_in: paused.left,
+            percent: read.map_or(paused.stop.percent, |window| window.percent),
+            ..paused.stop.clone()
+        };
+        let prospect = Prospect {
+            outlook: paused.outlook,
+            room: None,
+        };
+        let line = self.told(sight).pause(&shown, prospect);
+        self.out(&line);
+        // Why it holds, where the limit rose since (T2) or the login moved to one that is full.
+        step.says.retain(|say| !matches!(say, Say::Waiting { .. }));
+        self.tell_all(&step, Some(sight));
+        Ok(PAUSE)
+    }
+
+    fn held_no_more(&mut self, sight: &Sight, note: Option<String>) -> Exit {
+        let until = self.record_go(sight, note);
+        let line = self.told(sight).go(until);
+        self.out(&line);
+        GO
     }
 
     /// What the gate before this was asked. One that named an account nobody knows was

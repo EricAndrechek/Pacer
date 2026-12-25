@@ -169,6 +169,16 @@ fn what_the_plugin_does_is_told_as_it_is() {
         .join(" ");
     assert!(words.contains("Where Pacer's daemon runs, the plugin waits inside Claude Code"));
     assert!(words.contains("A subagent is told to end with a report"));
+    // A request that it holds waits six hours at the most, and runs a `sleep` meanwhile.
+    assert!(words.contains("six hours at the most"));
+    assert!(!words.contains("no process of its own"));
+    // `pacing.md` is read where there is no plugin too: what the plugin does is said of it.
+    let words = text("pacing.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("In a session that gets them, the next three points are done for you"));
+    assert!(words.contains("With the plugin, a `claude -p` run is not ended for a pause"));
 }
 
 #[test]

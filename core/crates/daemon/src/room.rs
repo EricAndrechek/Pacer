@@ -12,7 +12,8 @@
 //! It is written whole, beside and renamed, only when a line changes, with a revision one
 //! higher. With the time alone a line changes only at a held window's reset, or where a live
 //! estimate holds one, as that estimate stops counting (L5): a daemon with nothing to do writes
-//! nothing.
+//! nothing. While it holds a window it touches the file every five minutes, so that a session
+//! can tell a file that is kept from one that nobody keeps any more.
 //!
 //! While it is kept as it should be, the daemon says where it is ([`About::room_file`]), and a
 //! gate that pauses hands that on: only then does a session wait on it. What fails is tried
@@ -22,11 +23,11 @@
 //! [`About::room_file`]: pacer_api::About::room_file
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use std::{io, mem};
 
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
@@ -43,6 +44,9 @@ pub const ROOM_FILE: &str = "room.json";
 
 /// What the file holds now, if there is one: from this daemon, or the one before it.
 pub type Seen = Box<dyn Fn() -> Option<Vec<u8>> + Send>;
+
+/// Gives the file the time of now, and changes nothing in it. One that is not there is an error.
+pub type Touch = Box<dyn Fn() -> io::Result<()> + Send>;
 
 /// The name of its thread.
 pub const ROOM: &str = "room";
@@ -64,6 +68,11 @@ const AT_LEAST_EVERY: Duration = Duration::from_millis(AT_LEAST_EVERY_MS.unsigne
 
 /// While a window is held, looked at at least this often.
 const AWAKE: Duration = Duration::from_secs(60);
+
+/// While a window is held, the file is touched this often, though nothing in it changes: a
+/// session that waits on it gives it up as kept by nobody once it was not touched for a quarter
+/// of an hour, as when the daemon ended without a word, and its wait goes to `pacer wait`.
+const TOUCH_EVERY_MS: i64 = 5 * 60 * 1000;
 
 /// A reset is looked at this long after it: the clocks of the server and of this computer
 /// differ by a little. So is the end of an estimate, whose reading's age is in whole seconds.
@@ -322,6 +331,10 @@ impl Rooms {
         text
     }
 
+    fn is_holding(&self) -> bool {
+        !self.held.is_empty()
+    }
+
     /// The first of the held windows to reset, which lets it go without anything stored.
     fn next_reset(&self) -> Option<UtcMs> {
         let resets = self.held.values().filter_map(|hold| hold.anchor.resets);
@@ -341,6 +354,7 @@ pub struct Room {
     pub put: Put,
     /// What is there now.
     pub seen: Seen,
+    pub touch: Touch,
 }
 
 /// What the gate would judge now, and when that is.
@@ -386,7 +400,10 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
     let mut rooms = Rooms::from_file((room.seen)().as_deref(), hub.clock().now());
     let (mut looking, mut writing) = (Streak::default(), Streak::default());
     let mut is_put = false;
+    // When the file was written or touched last, by this daemon.
+    let mut kept: Option<UtcMs> = None;
     let mut last: Option<Judging> = None;
+    let mut has_looked = false;
     while !hub.bell.is_stopping() {
         // Before looking: what comes while it looks is for the next time.
         let times = hub.times();
@@ -416,16 +433,23 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
                 }
             };
             looking.over();
-            faults.over();
+            // Faults end only with a pass from one look to the next: one that comes after every
+            // look is said once, not again at each start, every few seconds.
+            if mem::replace(&mut has_looked, true) {
+                faults.over();
+            }
             // Only when a line changed, once after the start, where it may be missing or of
             // another version, and every hour, where somebody may have taken it away: a look
             // that changes nothing opens no file.
             let mut wait = GAP;
             if rooms.judge(&judged, at) || !is_put || is_hourly {
                 match (room.put)(&rooms.text()) {
-                    Ok(_) => {
+                    Ok(is_new) => {
                         is_put = true;
                         writing.over();
+                        if is_new {
+                            kept = Some(at);
+                        }
                     }
                     Err(error) => {
                         is_put = false;
@@ -444,10 +468,22 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
             hub.bell.pause(wait);
             continue;
         }
+        let touch = rooms.is_holding().then(|| match kept {
+            Some(kept) => UtcMs(kept.0 + TOUCH_EVERY_MS),
+            None => now,
+        });
+        if touch.is_some_and(|touch| now >= touch) {
+            // A file that is not there any more, or cannot be touched, is put back at once.
+            match (room.touch)() {
+                Ok(()) => kept = Some(now),
+                Err(_) => is_put = false,
+            }
+            continue;
+        }
         let reset = rooms
             .next_reset()
             .map(|resets| UtcMs(resets.0 + PAST_RESET_MS));
-        let next = [reset, rooms.estimates_end].into_iter().flatten();
+        let next = [reset, rooms.estimates_end, touch].into_iter().flatten();
         let next = next.min().map(|at| millis((at.0 - now.0).max(0)));
         // A wait of the system does not count while the computer sleeps: a reset is looked
         // at within a minute of waking.

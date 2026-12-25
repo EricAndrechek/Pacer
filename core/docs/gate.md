@@ -29,7 +29,8 @@ Arguments, with their environment variables: `--model NAME|auto|all`
 `--cap N|safe`, `--margin N` (`PACE_MARGIN`), `--eta 90m|2h|45s|N`,
 `--max-age S` (900), `--retries N` (3; `PACE_RETRIES`), `--state FILE`
 (`PACE_STATE`, `PACE_RUN`), `--pacing gate|informed` (`PACER_PACING`). For
-`status`, `--no-refresh`. For `wait`, `--interval S` (15, at least 5),
+`gate`, `--hold`: a pause on file is judged as a wait holds it ("A wait with no process",
+below). For `status`, `--no-refresh`. For `wait`, `--interval S` (15, at least 5),
 `--max-wait S` (21600), `--switch-grace S` (600), `--resume-headroom N|auto`
 (`PACE_RESUME_HEADROOM`), `--until-pause`, `--through-next-pause`, `--end-with-parent`
 (`PACE_END_WITH_PARENT`): it ends with exit 30 when the program that started it has
@@ -359,8 +360,9 @@ suite fails on any difference.
   higher limit than `limit` sees its own room. `rev` goes up by one with each change. With the time
   alone it changes only at a held window's reset and, where a live estimate holds one, as that
   estimate stops counting, 15 minutes after its reading (L5): it is looked at then. At rest it is
-  not written. It stays when the daemon stops, and the next one goes on from it, so that an update
-  wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said
+  not written, but touched every 5 minutes while it holds a window, so that a session can tell a
+  file that is kept from one that nobody keeps. It stays when the daemon stops, and the next one
+  goes on from it, so that an update wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said
   once in the log; a fault in the thread that keeps it starts the keeping again from what the file
   says; and the look of every hour puts back a file that somebody took away.
 
@@ -376,19 +378,45 @@ suite fails on any difference.
   number of its own: its size and time, and only when they changed what it says. At a new `rev`
   that may mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the
   server does not refuse, `until` is another cycle's, the line is gone, or the computer moved from
-  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate`
-  once. With no change of the file for 15 minutes, 2 more or less, it asks all the same: a file
-  that nobody keeps any more holds a pause that long at most. Only the gate ends the pause: room
-  ends it, another pause is waited for in turn, on the file that its verdict names. A gate with no
+  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate
+  --hold` once. That is one look of the wait that holds the pause on file (T2 to T4, A1, A2): room
+  is only what that wait would call room, as a limit that rises because everyone stopped is not,
+  and a pause that stands is written down again at the limit it began at. It knows what that
+  wait's look before would have had full, the windows of the held login by the limit of now, so
+  that after a switch room is judged on the one that resets soonest (A2), not on the one that the
+  pause is named after. While the login moved
+  and nothing of the new one is read (A3) it has no answer (exit 2). Every look that the plugin
+  makes while a pause stands is one of these, also at a tool's result or a prompt: a bare gate
+  judges by the limit of now. With no change of the file for 15 minutes, 2 more or less, not even
+  a touch, nobody keeps it: the pause goes to `pacer wait`, and nobody is asked. Only the gate ends
+  the pause: room ends it, another pause is waited for in turn, on the file that its verdict
+  names. A gate with no
   answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
-  its own rules (T6): it is that wait's first look, so that Pacer unreadable there too ends it, and
-  the session wakes as `lost`. At the reset the plugin asks after 30 s whatever the file says, and
-  silence then ends it (T6). Where there is no file, it cannot be read, it does not hold the pause,
-  it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
-  disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
-  gate's file. `pacer doctor` says which of the two a paused session does here. Thirty sessions
-  paused, on a copy of a real store: no process, a sixteenth of the CPU, and woken 5 to 12 s after
-  the reading that freed them, against 4 to 63 s ([`cost.md`](cost.md#waits-with-no-process)).
+  its own rules. `--hold` with no answer leaves the pause on file, not `unknown` (E2), so that the
+  wait holds it at its limit (T2), and the plugin tells the wait when Pacer last answered for it
+  (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
+  of a wait that was answered (T6), with `--max-age` of patience and silence held until the
+  reset, not the end of it. Such a wait never heard what else was full, so silence at that reset
+  is no room for it either: it holds `--max-age` more, as at any miss, and then ends with no
+  answer (2), which the plugin tells as Pacer that can no longer say. At the reset the plugin asks
+  after 30 s whatever the file says, and no answer then ends it (T6), unless the file still holds
+  another window of that work which has not reset: the pause is then taken onto that window, at
+  the level and the reset that the file has for it, and waited for in turn here (T4); of several,
+  the one that resets last. Pacer's next answer says the same, as the wait that holds the pause
+  on file finds that window full once the first has reset. Where there is no file, it cannot be
+  read, it does not hold the pause, it goes away, the daemon's socket beside it is gone at two
+  looks for it 30 s apart, or the gate disagrees with it or names no file, the plugin runs `pacer
+  wait` as before, which judges by the gate's file. After a switch that A2 holds, the file does not
+  hold the pause: it has the new login's window under its limit, and not the room that A2 asks
+  of it, so that wait is a `pacer wait`. `pacer doctor` says which of the two a paused session
+  does here. The plugin keeps the pauses in the session's state (`$.state`, its contract in
+  `types/index.d.ts`), so that a reload of it, which starts it with no timer of before, waits out
+  again those that it was waiting out, either way, and wakes the session as it would have. What
+  Claude Code keeps for a session outlives one that was killed and is resumed later: only a pause
+  that still stands, and that the gate's verdict on file still holds as a pause for that model, is
+  waited for again; the rest are dropped and wake nobody. Thirty sessions paused, on a copy of a
+  real store: no process, a twentieth of the CPU, and woken 6 to 15 s after the reading that freed
+  them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
