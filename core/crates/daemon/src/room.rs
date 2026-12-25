@@ -23,11 +23,11 @@
 //! [`About::room_file`]: pacer_api::About::room_file
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+use std::{io, mem};
 
 use pacer_api::Changed;
 use pacer_domain::UtcMs;
@@ -403,6 +403,7 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
     // When the file was written or touched last, by this daemon.
     let mut kept: Option<UtcMs> = None;
     let mut last: Option<Judging> = None;
+    let mut has_looked = false;
     while !hub.bell.is_stopping() {
         // Before looking: what comes while it looks is for the next time.
         let times = hub.times();
@@ -432,7 +433,11 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
                 }
             };
             looking.over();
-            faults.over();
+            // Faults end only with a pass from one look to the next: one that comes after every
+            // look is said once, not again at each start, every few seconds.
+            if mem::replace(&mut has_looked, true) {
+                faults.over();
+            }
             // Only when a line changed, once after the start, where it may be missing or of
             // another version, and every hour, where somebody may have taken it away: a look
             // that changes nothing opens no file.

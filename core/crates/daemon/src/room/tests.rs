@@ -727,3 +727,59 @@ fn a_file_that_holds_a_window_is_touched_every_five_minutes() {
     assert_eq!(written.until(1).len(), 1);
     world.hub.stop();
 }
+
+/// A fault that comes after every look is said once, not at every start again: a streak of
+/// faults ends only with a pass from one look to the next.
+#[test]
+fn a_fault_after_every_look_is_said_once() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let puts = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&puts);
+    let put = move |_: &[u8]| -> io::Result<bool> {
+        *counted.lock().unwrap() += 1;
+        panic!("a fault in the write")
+    };
+    let room = Room {
+        at: AT.to_owned(),
+        put: Box::new(put),
+        seen: Box::new(|| None),
+        touch: Box::new(|| Ok(())),
+    };
+    keep_room_with(room, &world.hub, QUICK, look(|_| None).0).unwrap();
+    let began = Instant::now();
+    while *puts.lock().unwrap() < 5 && began.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(*puts.lock().unwrap() >= 5);
+    assert_eq!(world.said("after a fault").len(), 1);
+    world.hub.stop();
+}
+
+/// While the limits cannot be read the file stays as it was, and may say what is no longer so:
+/// meanwhile no gate says where it is, and a session waits with `pacer wait`.
+#[test]
+fn while_the_limits_cannot_be_read_no_gate_says_where_the_file_is() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::default();
+    let failing = Arc::new(Mutex::new(false));
+    let fails = Arc::clone(&failing);
+    let busy = StoreError::Busy(WriterRole::Command);
+    let (look, _) = look(move |_| fails.lock().unwrap().then(|| busy.clone()));
+    world.keep(&written, look);
+    assert_eq!(written.until(1).len(), 1);
+    assert_eq!(world.file().as_deref(), Some(AT));
+    *failing.lock().unwrap() = true;
+    world.store(vec![polled("acme", NOW - MINUTE, 50, NOW + 2 * HOUR)]);
+    let began = Instant::now();
+    while world.file().is_some() && began.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(world.file(), None);
+    *failing.lock().unwrap() = false;
+    let all = written.until(2);
+    assert!(line(&all[1], "acme").room);
+    assert_eq!(world.file().as_deref(), Some(AT));
+    world.hub.stop();
+}
