@@ -108,8 +108,9 @@ and `PACE_STATE` name another.
 ## `wait`
 
 It judges by the gate's options; its own win. It looks every `--interval` (15
-seconds). Where Pacer's plugin runs, nothing needs it: the plugin waits inside
-Claude Code, on a file that Pacer's daemon keeps, and only runs `wait` without one.
+seconds). Where Pacer's plugin runs, you need none: the plugin waits for you,
+inside Claude Code where Pacer's daemon keeps the file that it waits on, and with a
+`wait` of its own where it does not.
 
 - `--max-wait` (21600 seconds, six hours): the furthest reset that it waits for. For
   one further off it ends with exit 20. If another limit is full too and resets within
