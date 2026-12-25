@@ -151,9 +151,9 @@ links. Today it reads every link of the store, and with a daemon so does the dae
 ### Waits with no process
 
 Where the daemon keeps `room.json`, the agents' plugin waits inside Claude Code ([gate](gate.md),
-"A wait with no process"). Measured on a Mac on 2026-12-24 and 25, with release builds and one
-daemon over a fresh copy of a real store, every online part off. 30 sessions paused on a login at
-its limit, in one Node that runs the plugin's hooks as Claude Code does (its clock, files and
+"A wait with no process"). Measured on a Mac on 2026-12-25, with release builds and one daemon
+over a fresh copy of a real store, every online part off. 30 sessions paused on a login at its
+limit, in one Node that runs the plugin's hooks as Claude Code does (its clock, files and
 processes are real). Each wait lasted 45 minutes, then one reading freed the login with an early
 reset. The case is the one where a limit rises because everyone stopped: 86, 91 and then 96% used
 in ten minutes, so a pause at limit 93, and no reading after that. 35 minutes in, a bare
@@ -163,24 +163,41 @@ in ten minutes, so a pause at limit 93, and no reading after that. 35 minutes in
 | 30 paused sessions | A `pacer wait` each | Now |
 | --- | --- | --- |
 | Processes | 30 | none |
-| Of a core: the waits, together | 2.37% | 0.09% (the plugin) |
-| Memory | 10.8 MB footprint each, 15.0 MB resident | none of its own |
-| Wake-ups an hour, each | 1,951 | 1,470 |
+| Of a core: the waits, together | 2.52% | 0.11% (the plugin) |
+| Memory | 9.8 MB footprint each, 10.7 MB resident | none of its own |
+| Wake-ups an hour, each | 1,953 | 1,503 |
 | Gates run while paused | none | none |
-| The daemon, of a core | 1.10% | 0.71% |
-| The daemon's wake-ups an hour | 8,255 | 7,533 |
+| The daemon, of a core | 1.34% | 0.89% |
+| The daemon's wake-ups an hour | 10,294 | 8,917 |
 | Woken before the reading that freed them | none | none |
-| Woken after it | 3.6 to 54.2 s, median 28.7 | 3.0 to 10.5 s, median 6.8 |
+| Woken after it | 3.6 to 63.7 s, median 36.9 | 5.8 to 14.6 s, median 9.3 |
 
 The wake-ups left are the look every 6 to 8 s: Node alone, with 30 timers that do nothing that
 often, wakes 1,010 times an hour for each. A look that read the file, not only its size and time,
-was 2,170. The waits woke as late as 54 s because, after a wait ended, the plugin slept 0 to 60 s
+was 2,170. The waits woke as late as 64 s because, after a wait ended, the plugin slept 0 to 60 s
 more before it asked, so that thirty did not ask at once. Now the looks are spread instead, and
 each session asks within 2 s of the look that saw the news.
 
 While it holds a window, the daemon touches the file every 5 minutes, so the 45 minutes ran no
 gate at all. A file that has gone 15 minutes without even a touch goes to `pacer wait`, with no
 gate first.
+
+**After a switch that A2 holds.** 30 sessions paused on a login whose 5h and 7d windows were
+both at 99%, the 5h one filling at about 67% an hour: the pause is named after the week, which
+resets last. A minute on, claude-swap moved the computer to another login, at 85% of 5h and 10%
+of 7d. A bare gate says go there; A2 holds, as 85 is 13 points under the limit of 98 and the
+burn of the login that was left asks for 23. Ten minutes on, that login's 5h window reset into a
+new cycle:
+
+| 30 sessions, a switch that A2 holds | `--hold` that knew only the week | A `pacer wait` each | Now |
+| --- | --- | --- | --- |
+| Woken before the reading that freed them | all, within 7 s of the switch | none | none |
+| Woken after it | | 5.8 to 61.1 s, median 37.8 | 10.5 to 65.2 s, median 35.2 |
+| Processes after the switch | none | 30 | 30 |
+
+The file does not hold such a pause: it has the new login's window under its limit, and not the
+room that A2 asks of it. So after one `--hold` each the plugin hands it to `pacer wait`, and the
+case costs what that does (2.45% of a core for the 30, 9.0 MB footprint each).
 
 ### Reading the history
 

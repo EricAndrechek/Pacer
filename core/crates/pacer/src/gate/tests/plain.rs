@@ -498,6 +498,20 @@ fn a_held_pause_judges_a_switch_on_the_window_that_resets_soonest() {
         json!({"name": "waited-soonest", "world": world, "changes": changes, "steps": waited});
     let wrong = exact_differences(&case);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The plugin hands the pause that the hold wrote down to a wait, and the new login frees.
+    let freed = json!([
+        {"at": 60, "world": {"logins": on(glob)}},
+        {"at": 300, "world": {"readings": read(5)}},
+    ]);
+    let handed = json!([
+        gate,
+        {"at": 120, "args": ["gate", "--hold"], "expect": {"exit": 10}},
+        {"at": 123, "args": ["wait"], "env": {"PACE_WAIT_ANSWERED": ANSWERED},
+            "expect": {"exit": 0, "took": 180}},
+    ]);
+    let case = json!({"name": "handed-soonest", "world": world, "changes": freed, "steps": handed});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// When the pause began, as the agents' plugin tells a wait that it hands a pause on to.

@@ -360,18 +360,20 @@ suite fails on any difference.
   another window of that work which has not reset: the pause is then taken onto that window, at
   the level and the reset that the file has for it, and waited for in turn here (T4); of several,
   the one that resets last. Pacer's next answer says the same, as the wait that holds the pause
-  on file finds that window full once the first has reset. Where there is no file, it cannot be read, it does not hold the pause,
-  it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
-  disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
-  gate's file. `pacer doctor` says which of the two a paused session does here. The plugin keeps
-  the pauses in the session's state (`$.state`, its contract in `types/index.d.ts`), so that a
-  reload of it, which starts it with no timer of before, waits out again those that it was
-  waiting out, either way, and wakes the session as it would have. What Claude Code keeps for a
-  session outlives one that was killed and is resumed later: only a pause that still stands, and
-  that the gate's verdict on file still holds as a pause for that model, is waited for again; the
-  rest are dropped and wake nobody. Thirty sessions
-  paused, on a copy of a real store: no process, a sixteenth of the CPU, and woken 5 to 12 s after
-  the reading that freed them, against 4 to 63 s ([`cost.md`](cost.md#waits-with-no-process)).
+  on file finds that window full once the first has reset. Where there is no file, it cannot be
+  read, it does not hold the pause, it goes away, the daemon's socket beside it is gone at two
+  looks for it 30 s apart, or the gate disagrees with it or names no file, the plugin runs `pacer
+  wait` as before, which judges by the gate's file. After a switch that A2 holds, the file does not
+  hold the pause: it has the new login's window under its limit, and not the room that A2 asks
+  of it, so that wait is a `pacer wait`. `pacer doctor` says which of the two a paused session
+  does here. The plugin keeps the pauses in the session's state (`$.state`, its contract in
+  `types/index.d.ts`), so that a reload of it, which starts it with no timer of before, waits out
+  again those that it was waiting out, either way, and wakes the session as it would have. What
+  Claude Code keeps for a session outlives one that was killed and is resumed later: only a pause
+  that still stands, and that the gate's verdict on file still holds as a pause for that model, is
+  waited for again; the rest are dropped and wake nobody. Thirty sessions paused, on a copy of a
+  real store: no process, a twentieth of the CPU, and woken 6 to 15 s after the reading that freed
+  them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with
