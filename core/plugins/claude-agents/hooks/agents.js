@@ -92,9 +92,6 @@ const looks = new Map()
 const pauses = new Map()
 // Whether this session has sent a request. Its first answer tells which login it is on.
 let hasBegun = false
-// Where Pacer's file of paused sessions is, once looked for: in the folder that it put this
-// plugin in. Nothing where it is somewhere else.
-let room
 
 // Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
 const longestWait = pause => (attended && pause.until ? SESSION_WAITS_MS : RUN_WAITS_MS)
@@ -214,13 +211,6 @@ function rest($, pause, ms) {
   })
 }
 
-/** Where Pacer keeps its file of paused sessions, and the socket of the daemon that keeps it. */
-async function placeOfRoom($) {
-  const root = (await $.process.hookEnv())?.CLAUDE_PLUGIN_ROOT ?? ''
-  const data = /^(\/.*)\/plugins\/pacer-agents-[^/]+\/?$/.exec(root)?.[1]
-  return data && { file: `${data}/room.json`, socket: `${data}/pacer.sock` }
-}
-
 /**
  * What tells that the file was written again, which is renamed into place, or nothing where
  * it is not there: a look at it reads nothing as long as this stays.
@@ -300,18 +290,19 @@ async function agreed($, pause, file) {
 
 /**
  * Waits for room in this process, with nothing of its own running: rests on the clock, looks at
- * the file, and only where that says there may be room asks `pacer gate` once. Says how the
- * pause ended, or nothing where the file cannot be gone by: then `pacer wait` waits, from where
- * this left off.
+ * the file that Pacer said the pause can be waited out on, and only where that says there may be
+ * room asks `pacer gate` once. Says how the pause ended, or nothing where the file cannot be gone
+ * by: then `pacer wait` waits, from where this left off.
  */
 async function inPlace($, pause) {
-  const isOfFile = pause.window && pause.account !== undefined && Number.isFinite(pause.under)
+  const file = pause.room
+  const isOfFile = file && pause.window && pause.account !== undefined && Number.isFinite(pause.under)
   if (!isOfFile || !pause.until) return undefined
-  room ??= placeOfRoom($).catch(() => undefined)
-  const { file, socket } = (await room) ?? {}
+  // Pacer's daemon keeps it in its data folder, beside its socket.
+  const socket = file.replace(/[^/]*$/, 'pacer.sock')
   const ends = (await $.clock.now()) + longestWait(pause)
   // Too far off to wait for, and what may hold it until then: `pacer wait` says.
-  if (!file || pause.until > ends) return undefined
+  if (pause.until > ends) return undefined
   let said = await agreed($, pause, file)
   // Read before it was, so that a write in between is not missed.
   let mark
@@ -354,7 +345,9 @@ async function inPlace($, pause) {
     // Full again, by this limit or another. The work was stopped when it was.
     Object.assign(pause, { ...answer, since: pause.since })
     show($)
-    if (!pause.until || pause.until > ends) return undefined
+    // Pacer says where this pause can be waited out: nowhere, as an older daemon answered or the
+    // file is not kept as it should be, is `pacer wait`.
+    if (answer.room !== file || !pause.until || pause.until > ends) return undefined
     // The file holds that one too, or soon. If it does not, it and Pacer disagree, and the file
     // cannot be gone by.
     said = await agreed($, pause, file)

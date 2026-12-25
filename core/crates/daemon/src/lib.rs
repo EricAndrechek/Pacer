@@ -64,7 +64,7 @@ pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};
 pub use reports::{Reports, switch_as_done, switches_as_done};
-pub use room::{ROOM, ROOM_FILE, RoomFile, Seen, keep_room};
+pub use room::{ROOM, ROOM_FILE, Room, RoomFile, Seen, keep_room};
 pub use routes::{Reply, decoded, reply};
 pub use runs::{OnlyOne, fell_over, is_running, kept_by, only_one};
 pub use server::{GUEST, Server, Standing, endpoints};

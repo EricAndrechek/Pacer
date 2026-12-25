@@ -322,22 +322,27 @@ suite fails on any difference.
   once in the log; a fault in the thread that keeps it starts the keeping again from what the file
   says; and the look of every hour puts back a file that somebody took away.
 
-  The plugin finds it beside the folder that Pacer put it in (`plugins/pacer-agents-…`). It uses it
-  for a pause only where it holds that pause as its wait would (the window of the gate's
-  `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the gate's
-  `tripLimit`), within six seconds of the pause, and only for a reset within the longest wait. Then
-  it rests on Claude Code's clock and looks at the file every 6 to 8 seconds, by a number of its
-  own: its size and time, and only when they changed what it says. At a new `rev` that may mean
-  room (the window is not in `full` any more, `percent` is under `tripLimit` and the server does
-  not refuse, `until` is another cycle's, the line is gone, or the computer moved from its login to
-  another and the session goes along) it waits up to 2 s more, then asks `pacer gate` once, and
-  again at each look while Pacer has no answer. Only the gate ends the pause: room ends it, another
-  pause is waited for in turn. At its reset it asks after 30 s whatever the file says, and silence
-  then ends it (T6). Where there is no file, it cannot be read, it does not hold the pause, it goes
-  away, the daemon's socket is gone at two looks for it 30 s apart, or the gate disagrees with it,
-  the plugin runs `pacer wait` as before, which judges by the gate's file. Thirty sessions paused,
-  on a copy of a real store: no process, a twentieth of the CPU, and woken 2 to 10 s after the
-  reading that freed them, against 4 to 62 s ([`cost.md`](cost.md#waits-with-no-process)).
+  While the daemon keeps it as it should be (written since it began, and neither its last look nor
+  its last write failed), `/` says where it is (`roomFile`, at the socket only), and a gate that
+  pauses beside it writes that into the verdict of the pause (`"roomFile"`). The plugin waits on
+  the file that the verdict names, and on no other: with none, as beside an older daemon, it runs
+  `pacer wait`. It uses it for a pause only where it holds that pause as its wait would (the window
+  of the gate's `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the
+  gate's `tripLimit`), within six seconds of the pause, and only for a reset within the longest
+  wait. Then it rests on Claude Code's clock and looks at the file every 6 to 8 seconds, by a
+  number of its own: its size and time, and only when they changed what it says. At a new `rev`
+  that may mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the
+  server does not refuse, `until` is another cycle's, the line is gone, or the computer moved from
+  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate`
+  once, and again at each look while Pacer has no answer. Only the gate ends the pause: room ends
+  it, another pause is waited for in turn, on the file that its verdict names. At its reset it asks
+  after 30 s whatever the file says, and silence then ends it (T6). Where there is no file, it
+  cannot be read, it does not hold the pause, it goes away, the daemon's socket beside it is gone
+  at two looks for it 30 s apart, or the gate disagrees with it or names no file, the plugin runs
+  `pacer wait` as before, which judges by the gate's file. `pacer doctor` says which of the two a
+  paused session does here. Thirty sessions paused, on a copy of a real store: no process, a
+  twentieth of the CPU, and woken 2 to 10 s after the reading that freed them, against 4 to 62 s
+  ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

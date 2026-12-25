@@ -406,7 +406,16 @@ impl World {
 
     /// The thread, with what fails tried again within moments.
     fn keep(&self, written: &Written, look: Look) {
-        keep_room_with(written.put(), Box::new(|| None), &self.hub, QUICK, look).unwrap();
+        let room = Room {
+            at: AT.to_owned(),
+            put: written.put(),
+            seen: Box::new(|| None),
+        };
+        keep_room_with(room, &self.hub, QUICK, look).unwrap();
+    }
+
+    fn file(&self) -> Option<String> {
+        self.hub.about().room_file
     }
 
     /// As the thread that writes stores them, and then says so.
@@ -445,6 +454,9 @@ struct Written(
     Arc<Mutex<usize>>,
     Arc<Mutex<usize>>,
 );
+
+/// Where the daemon says the file is.
+const AT: &str = "/home/acme/.local/share/pacer/room.json";
 
 /// What fails is tried again within moments.
 const QUICK: Retry = Retry {
@@ -571,10 +583,12 @@ fn a_look_that_fails_is_made_again() {
         "{:?}",
         world.said("")
     );
+    assert_eq!(world.file().as_deref(), Some(AT));
     world.hub.stop();
 }
 
-/// A file that cannot be written is written again, without news.
+/// A file that cannot be written is written again, without news; meanwhile no gate says where
+/// it is, as it may say what is no longer so.
 #[test]
 fn a_write_that_fails_is_made_again() {
     let world = World::new();
@@ -584,6 +598,16 @@ fn a_write_that_fails_is_made_again() {
     assert_eq!(written.until(1).len(), 1);
     assert_eq!(written.asked(), 3);
     assert_eq!(world.said("cannot be written").len(), 1);
+    assert_eq!(world.file().as_deref(), Some(AT));
+
+    let world = World::new();
+    let written = Written::failing(usize::MAX);
+    world.keep(&written, look(|_| None).0);
+    let began = Instant::now();
+    while written.asked() < 3 && began.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(world.file(), None);
     world.hub.stop();
 }
 
@@ -601,6 +625,7 @@ fn a_fault_starts_the_keeping_again() {
     assert_eq!(written.until(1).len(), 1);
     assert_eq!(*calls.lock().unwrap(), 2);
     assert_eq!(world.said("after a fault").len(), 1);
+    assert_eq!(world.file().as_deref(), Some(AT));
     world.hub.stop();
 }
 

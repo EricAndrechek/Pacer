@@ -14,8 +14,12 @@
 //! estimate holds one, as that estimate stops counting (L5): a daemon with nothing to do writes
 //! nothing.
 //!
-//! What fails is tried again, soon and then every minute, and said once; a fault in a look
-//! starts the keeping again from what the file says.
+//! While it is kept as it should be, the daemon says where it is ([`About::room_file`]), and a
+//! gate that pauses hands that on: only then does a session wait on it. What fails is tried
+//! again, soon and then every minute, and said once; a fault in a look starts the keeping again
+//! from what the file says.
+//!
+//! [`About::room_file`]: pacer_api::About::room_file
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -329,19 +333,27 @@ fn key(stop: &Stop) -> (String, String) {
     (stop.account.clone(), stop.id.clone())
 }
 
+/// Where the file is, and how it is written and read.
+pub struct Room {
+    /// Its path, as a gate hands it on.
+    pub at: String,
+    /// Writes it where it belongs when it is not the same already.
+    pub put: Put,
+    /// What is there now.
+    pub seen: Seen,
+}
+
 /// What the gate would judge now, and when that is.
 type Look = Box<dyn Fn(&Hub) -> StoreResult<(Judged, UtcMs)> + Send>;
 
-/// Keeps the file on a thread of its own for as long as the process runs: `put` writes it where
-/// it belongs when it is not the same already, and `seen` reads what is there.
-pub fn keep_room(put: Put, seen: Seen, hub: &Arc<Hub>) -> io::Result<()> {
+/// Keeps the file on a thread of its own for as long as the process runs.
+pub fn keep_room(room: Room, hub: &Arc<Hub>) -> io::Result<()> {
     let look: Look = Box::new(|hub| hub.in_turn(|answers| Ok((answers.judged()?, answers.now))));
-    keep_room_with(put, seen, hub, RETRY, look)
+    keep_room_with(room, hub, RETRY, look)
 }
 
 pub(crate) fn keep_room_with(
-    put: Put,
-    seen: Seen,
+    room: Room,
     hub: &Arc<Hub>,
     retry: Retry,
     look: Look,
@@ -353,23 +365,25 @@ pub(crate) fn keep_room_with(
         while !hub.bell.is_stopping() {
             // A fault would leave the file as it was for good, while the socket stays and says
             // that a daemon runs: it is kept again, from what the file says.
-            let keeping = || keep(&put, &seen, &hub, retry, &look, &mut faults);
+            let keeping = || keep(&room, &hub, retry, &look, &mut faults);
             if panic::catch_unwind(AssertUnwindSafe(keeping)).is_ok() {
                 break;
             }
+            hub.keeps_room(None);
             let wait = faults.failed(&hub, retry, || {
                 "The file of paused sessions was left after a fault, and is kept again in a moment."
                     .to_owned()
             });
             hub.bell.pause(wait);
         }
+        hub.keeps_room(None);
     })?;
     Ok(())
 }
 
 /// Until the process stops, or a fault.
-fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) {
-    let mut rooms = Rooms::from_file(seen().as_deref(), hub.clock().now());
+fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) {
+    let mut rooms = Rooms::from_file((room.seen)().as_deref(), hub.clock().now());
     let (mut looking, mut writing) = (Streak::default(), Streak::default());
     let mut is_put = false;
     let mut last: Option<Judging> = None;
@@ -390,6 +404,7 @@ fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &m
                 Err(error) => {
                     // What it was to look at is still to be looked at: nothing is put down as
                     // seen.
+                    hub.keeps_room(None);
                     let wait = looking.failed(hub, retry, || {
                         format!(
                             "The file of paused sessions waits, as the limits cannot be read: \
@@ -407,7 +422,7 @@ fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &m
             // that changes nothing opens no file.
             let mut wait = GAP;
             if rooms.judge(&judged, at) || !is_put || is_hourly {
-                match put(&rooms.text()) {
+                match (room.put)(&rooms.text()) {
                     Ok(_) => {
                         is_put = true;
                         writing.over();
@@ -420,6 +435,7 @@ fn keep(put: &Put, seen: &Seen, hub: &Hub, retry: Retry, look: &Look, faults: &m
                     }
                 }
             }
+            hub.keeps_room(is_put.then_some(room.at.as_str()));
             last = Some(Judging {
                 revision: Revision(changes.revision),
                 forecasts: times.forecasts,

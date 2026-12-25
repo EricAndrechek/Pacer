@@ -29,8 +29,7 @@ const settled = async () => {
 /** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
   const it = { holds: [], now: NOW, gate, files: {}, asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
-  // Pacer's file of paused sessions, beside the folder that it put the plugin in, and the socket
-  // of the daemon that keeps it.
+  // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
   it.socket = !!room
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
@@ -79,7 +78,9 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
         it.told = env
         return answer(argv[argv.indexOf('--state') + 1])
       },
-      ...(room !== undefined && { hookEnv: async () => ({ CLAUDE_PLUGIN_ROOT: `${DATA}/plugins/pacer-agents-0a1b2c3d` }) }),
+      // Where Pacer put the plugin, as Claude Code may say it: nothing to go by. Pacer says
+      // where its file is.
+      hookEnv: async () => ({ CLAUDE_PLUGIN_ROOT: `${DATA}/plugins/pacer-agents-0a1b2c3d` }),
       spawn: ({ argv, env }) => {
         let finish
         const exit = new Promise(done => (finish = done))
@@ -726,8 +727,8 @@ test('a turn that the limit itself ended is started again', async () => {
 // Waits with no process of its own, on Pacer's file of paused sessions (`core/docs/gate.md`, "A
 // wait with no process").
 
-// As `pacer gate` writes it down when the daemon judges as it does.
-const HELD = { ...FULL, tripIdentity: 'session', tripAccount: 'acme', tripLimit: 94, followsLogin: true }
+// As `pacer gate` writes it down beside a daemon that keeps the file.
+const HELD = { ...FULL, tripIdentity: 'session', tripAccount: 'acme', tripLimit: 94, followsLogin: true, roomFile: ROOM }
 const held = more => ({ window: 'session', label: '5h', models: 'all', limit: 94, percent: 96, refusing: false, until: NOW + 2 * HOUR, ...more })
 /** The file, of the login `acme` and another one. */
 const roomOf = (rev, full = [held()], { active = 'acme' } = {}) => {
@@ -799,6 +800,16 @@ test('news that Pacer had no answer to is asked about again', async () => {
   for (let i = 0; i < 15 * 6 && it.said.length === 0; i++) await look(it)
   assert.equal(it.asked, asked + 1)
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+})
+
+test('Pacer names the file that a pause waits on, and the folder that the plugin is in names none', async () => {
+  // As an older daemon answers, or one that does not keep the file as it should.
+  const { roomFile, ...withoutFile } = HELD
+  assert.equal(roomFile, ROOM)
+  const it = await waiting({ gate: withoutFile })
+  assert.match(await it.tool(), /Stop here/)
+  assert.match(it.child('wait').name, /pacer wait/)
+  assert.equal(it.roomReads, 0)
 })
 
 test('a pause wakes at the reset, also where the file is not written again', async () => {
