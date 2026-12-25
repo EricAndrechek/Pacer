@@ -76,10 +76,17 @@ struct Marked {
     takes: Option<Arc<ManualClock>>,
     /// The number that each answer was asked for with.
     together: Arc<Mutex<Vec<Option<u64>>>>,
+    /// Once set, the next read of the mark finds news, stored 7 s after the clock was read.
+    news_in_mark: Arc<AtomicBool>,
+    clock: Arc<ManualClock>,
 }
 
 impl Looks for Marked {
     fn mark(&self, _: UtcMs) -> Option<String> {
+        if self.news_in_mark.swap(false, Ordering::SeqCst) {
+            self.clock.set(UtcMs(self.clock.now().0 + 7_000));
+            *self.mark.lock().unwrap() = "b".to_owned();
+        }
         Some(self.mark.lock().unwrap().clone())
     }
 
@@ -120,6 +127,7 @@ struct World {
     mark: Arc<Mutex<String>>,
     answered: Arc<AtomicUsize>,
     together: Arc<Mutex<Vec<Option<u64>>>>,
+    news_in_mark: Arc<AtomicBool>,
 }
 
 impl World {
@@ -134,11 +142,14 @@ impl World {
         let mark = Arc::new(Mutex::new("a".to_owned()));
         let answered = Arc::new(AtomicUsize::new(0));
         let together = Arc::new(Mutex::new(vec![]));
+        let news_in_mark = Arc::new(AtomicBool::new(false));
         hub.look_with(Box::new(Marked {
             mark: Arc::clone(&mark),
             answered: Arc::clone(&answered),
             takes: takes_time.then(|| clock.clone()),
             together: Arc::clone(&together),
+            news_in_mark: Arc::clone(&news_in_mark),
+            clock: clock.clone(),
         }));
         Self {
             hub,
@@ -146,6 +157,7 @@ impl World {
             mark,
             answered,
             together,
+            news_in_mark,
         }
     }
 
@@ -278,6 +290,21 @@ fn who_saw_what_there_is_waits_until_there_is_news() {
     assert_eq!(told(&first, SOON), Some(format!("b at {now} for s1")));
     assert_eq!(told(&second, SOON), Some(format!("b at {now} for s2")));
     assert_eq!(world.answered.load(Ordering::SeqCst), 2);
+    assert!(world.is_empty());
+}
+
+/// News stored while the thread reads the mark, after it read the clock, is answered about
+/// a moment after it came: the mark counts every reading, whatever its time, and a look of
+/// the moment before need not see it. (On a shared runner this came about by chance.)
+#[test]
+fn news_found_as_the_mark_is_read_is_answered_about_a_moment_after_it_came() {
+    let world = World::new();
+    let wait = world.ask("since=a&for=60000&session=s1");
+    assert_eq!(told(&wait, A_WHILE), None);
+    world.news_in_mark.store(true, Ordering::SeqCst);
+    world.hub.wake_lobby();
+    let now = NOW + 7_000;
+    assert_eq!(told(&wait, SOON), Some(format!("b at {now} for s1")));
     assert!(world.is_empty());
 }
 

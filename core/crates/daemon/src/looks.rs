@@ -247,6 +247,11 @@ fn keep_lobby(hub: &Hub) {
             }
             (due, next, waiting.next())
         };
+        // About a moment after the mark was read, never before: the mark counts every reading
+        // stored, whatever its time, so news stored between the clock read above and the mark
+        // would otherwise be answered about a moment before it came, and a look of that moment
+        // need not see it. With the clock set back meanwhile, it is `now`, as it was.
+        let at = hub.clock().now().max(now);
         for mut one in due {
             // At the end nobody gets an answer: they see that the connection is closed, and
             // look for themselves. Who went away meanwhile needs none.
@@ -255,7 +260,7 @@ fn keep_lobby(hub: &Hub) {
             // All of them about the one instant at which they were found due: news of a
             // limit comes to every session at once, and what a look says of the limits is
             // then the same for each, so that who answers can work it out once.
-            let reply = hub.look_at(looks, &one.asked, now, Some(together));
+            let reply = hub.look_at(looks, &one.asked, at, Some(together));
             let _ = one.line.patience(TO_WRITE);
             let _ = http::write(one.line.as_mut(), &reply);
         }
