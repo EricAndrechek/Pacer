@@ -286,7 +286,9 @@ fn what_no_widget_shows_differently_is_not_written_again() {
             "account": "0a1b2c3d-0000-4000-8000-000000000001", "model": OPUS, "status": 200,
             "limits": {
                 "unified-5h-utilization": share,
-                "unified-5h-reset": (now / 1000 + 3600).to_string(),
+                // To the minute, as a widget has it: all three readings below are of one 120th
+                // of the window, from a minute and a half before the last whole minute.
+                "unified-5h-reset": ((now / 60_000 + 61) * 60).to_string(),
                 "unified-5h-status": "allowed",
             },
         });

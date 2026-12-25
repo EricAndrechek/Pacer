@@ -214,10 +214,11 @@ fn limits_are_looked_at_once_for_several_questions() {
     assert_eq!(limits(NOW)[0].window.percent, 10.0);
 }
 
-/// Whose each session is, which every look at the limits reads in full, is read once for each
-/// revision.
+/// Whose each session is, which every look at the limits reads in full, is read once, and again
+/// only for news of a link: nearly all that is stored is something else. Read again after every
+/// write, all 33,336 links of a heavy store were read for the next widgets' file.
 #[test]
-fn links_are_read_once_for_each_revision() {
+fn links_are_read_again_only_for_news_of_a_link() {
     let world = World {
         store: MemoryStore::with_id(WriterId::new("w1")),
         keep: Keep::default(),
@@ -239,10 +240,72 @@ fn links_are_read_once_for_each_revision() {
     };
     world.keep.hear(&nothing, midnights());
     assert!(Arc::ptr_eq(&first, &links()), "nothing was stored");
-    world.store([request("r1", 0, "s1")]);
-    assert!(!Arc::ptr_eq(&first, &links()), "of another revision");
+    world.store([request("r1", 0, "s1"), reading("acme", 1, 25)]);
+    assert!(Arc::ptr_eq(&first, &links()), "no link was stored");
     world.store([link("s2", "globex")]);
     assert_eq!(links().len(), 2);
+
+    // Between a commit of the daemon's and its news, any commit may have stored a link: they
+    // are read again then. Those read where the news ends hold.
+    let revision = || world.store.revision().unwrap();
+    let told = |from, changes: Vec<pacer_ports::ChangeSet>| {
+        let topics = changes.into_iter().flat_map(|it| it.topics).collect();
+        let news = News {
+            from,
+            to: revision(),
+            topics,
+            ..News::default()
+        };
+        world.keep.hear(&news, midnights());
+    };
+    let writing = world.keep.writes();
+    let from = revision();
+    let stored = written(&world, vec![link("s3", "acme")]);
+    let between = links();
+    assert_eq!(between.len(), 3);
+    told(from, vec![stored]);
+    drop(writing);
+    assert!(Arc::ptr_eq(&between, &links()), "read where the news ends");
+    // Not those read before the last of its commits stored a link.
+    let writing = world.keep.writes();
+    let from = revision();
+    let first = written(&world, vec![request("r2", 0, "s3")]);
+    let between = links();
+    let then = written(&world, vec![link("s4", "globex")]);
+    told(from, vec![first, then]);
+    drop(writing);
+    assert_eq!(links().len(), 4);
+    assert!(!Arc::ptr_eq(&between, &links()));
+    // And those read between commits of other things hold where their news ends.
+    let writing = world.keep.writes();
+    let from = revision();
+    let first = written(&world, vec![request("r3", 0, "s4")]);
+    let between = links();
+    let then = written(&world, vec![reading("globex", 0, 10)]);
+    told(from, vec![first, then]);
+    drop(writing);
+    assert!(Arc::ptr_eq(&between, &links()), "no link was stored");
+}
+
+/// A link that another process stored, as `pacer import` or a command does with the writer
+/// lock, and the daemon told nothing of: the daemon's next answer has it.
+#[test]
+fn a_link_that_another_process_stored_is_in_the_next_answer() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let links = || world.keep.links(&world.store).unwrap();
+    assert_eq!(links().len(), 1);
+    // Idle, with the links kept.
+    world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert_eq!(links().len(), 1);
+    // Not by the daemon: it is not writing, and no news comes.
+    written(&world, vec![link("s2", "globex")]);
+    assert_eq!(links().len(), 2);
+    let limits = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert!(limits.iter().all(|limit| limit.window.percent >= 0.0));
 }
 
 /// What was said of the sessions since a moment answers for a later one in the same quarter of

@@ -117,7 +117,7 @@ gate and once for a status, however long either takes: they are kept for as long
 revision stays, which one small read tells before each later question (they were kept for a
 second, and on a loaded machine a gate read them three times, 711,966 steps). The daemon keeps
 them the same way, so a status beside it reads none, and nor does a gate that comes after
-another while nothing was stored: the daemon's part of that one is 769 statements and 25,560
+another while no link was stored: the daemon's part of that one is 769 statements and 25,560
 steps. A status reads nothing of the limits. Which
 windows are open is found from one window to the next in the index (40 more statements here, and
 on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each look):
@@ -258,6 +258,16 @@ are known (`what_the_widgets_file_costs`): 673 statements and 22,400 steps on th
 budget 1,350 and 45,000. Most of it is the limits as they are now and how each window filled. It
 does that when the daemon has news, 15 s after the last time at the soonest, and writes the file
 only when a widget would show something else ([widget-file.md](widget-file.md), "When").
+
+None of it is the links that the limits are worked out with: the daemon keeps them until a link is
+stored, and nearly nothing that is stored is one. Until 2026-12-24 every write had them read again,
+so a widgets' file that came first after one read all 33,336 (233,000 steps, five times the
+budget). Over a copy of a real store, fed what real sessions sent in 15 minutes (285 messages of the
+plugin, and their transcripts), the daemon read its 1,551 links 160 times in the last 13 (1.6 ms
+each, 14 times for the widgets' file), and now reads them 7 times. Nor is it the 90 days before
+today again after a look at a folder that found it as it was, as nearly every look does (each
+folder is looked at once a day, and whenever a session begins in it): until then the next file read
+them all, 8,768 statements and 443,770 steps.
 
 ### A cold read (Linux, with `strace`)
 
