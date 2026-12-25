@@ -870,6 +870,62 @@ fn a_live_level_that_is_the_reading_says_it_is_not_an_estimate() {
     assert!(line("pacer_rate_limit_live_basis_info{").contains("basis=\"tier\""));
 }
 
+/// The file that paused sessions wait on is judged as the gate judges (`crate::room`): a window
+/// read under any limit can be over one by its estimate, and then it is full there too.
+#[test]
+fn what_paused_sessions_wait_on_is_judged_on_every_estimate() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 2 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 99.0,
+        is_estimate: true,
+        whole: 99.0,
+        added: 58.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW - 20_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+        logins: None,
+    };
+    let judged = answers.judged().unwrap();
+    let week = judged.windows.iter().find(|window| window.id == "week");
+    let week = week.unwrap_or_else(|| panic!("{judged:?}"));
+    assert_eq!(week.percent, 99.0);
+    assert_eq!(week.live.as_ref().map(|live| live.reading), Some(41.0));
+}
+
 /// The live estimate beside the reading, where the forecaster has one, in every answer that
 /// says it (`core/docs/api.md`, `core/docs/widget-file.md`): `/v1/limits`, `/metrics` and the
 /// widgets' file. None while the requests are read more than a minute late.

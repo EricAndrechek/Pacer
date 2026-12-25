@@ -6,7 +6,8 @@
 //
 // Rules: Pacer absent, old, silent or hanging makes no difference to a session; a pause is what
 // its exit code says, also where it could write nothing down; a wait always has an end; while
-// nobody works, nothing runs.
+// nobody works, nothing runs. Where Pacer's daemon keeps its file of paused sessions, a wait is
+// no process at all, and only `pacer gate` ends it.
 //
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
@@ -40,6 +41,31 @@ const STEP_MS = 4 * MINUTE_MS
 const ENDING_MS = 2_000
 // How often a wait may find the room gone again. More than that is no limit, but a fault.
 const ROUNDS = 3
+// A session waits with no process of its own, on the file in which Pacer says which limits work
+// waits for (`core/docs/gate.md`, "A wait with no process"). It looks at it this often, at some
+// point in the last quarter, so that the sessions that the same news frees ask one after the other.
+// A reading is in the file some 4 s after it came: with this and the spread, room is heard of
+// within 15 s.
+const LOOK_EVERY_MS = 8_000
+// And then each asks `pacer gate` at some point in this time.
+const NEWS_SPREAD_MS = 2_000
+// Pacer writes the file within a second or two of what it is about. Until it holds a new pause,
+// the file is looked at again this often, so many times.
+const AGREE_MS = 2_000
+const AGREE_TRIES = 3
+// The file is written again as a limit resets. Where it is not, Pacer is asked this much later.
+const AFTER_RESET_MS = 30_000
+// Every response says a reset a little differently.
+const SAME_RESET_MS = MINUTE_MS
+// The daemon's socket is looked for this often, and missing at two looks in a row, it is gone:
+// longer than a new one takes to start.
+const DAEMON_LOOK_MS = 30_000
+const DAEMON_AWAY = 2
+// A file that nobody keeps any more says nothing new for good: one that an older daemon left, or
+// one whose keeping failed. With no change for this long Pacer is asked all the same, at some
+// point in this much more or less, so that such a wait is that long at most, not until its reset.
+const QUIET_MS = 15 * MINUTE_MS
+const QUIET_SPREAD_MS = 2 * MINUTE_MS
 
 const MAIN = 'main'
 // Prompts that nobody wrote, or another agent did. Any other is a person's.
@@ -173,8 +199,181 @@ async function until($, pause, argv, ms) {
   }
 }
 
+/** Waits for `ms`, or until the pause ends. Nothing runs meanwhile. */
+function rest($, pause, ms) {
+  return new Promise(resolve => {
+    let isDone = false
+    const waiting = { return: async () => done() }
+    const timer = $.clock.after(ms, () => done())
+    const done = () => {
+      if (isDone) return
+      isDone = true
+      pause.children.delete(waiting)
+      timer.cancel()
+      resolve()
+    }
+    pause.children.add(waiting)
+  })
+}
+
+/**
+ * What tells that the file was written again, which is renamed into place, or nothing where
+ * it is not there: a look at it reads nothing as long as this stays.
+ */
+async function markOf($, file) {
+  try {
+    const { size, mtimeMs } = await $.fs.stat(file)
+    return `${size}@${mtimeMs}`
+  } catch {
+    return undefined
+  }
+}
+
+/** What the file says, if there is one that can be read. */
+async function readRoom($, file) {
+  try {
+    const said = JSON.parse(await $.fs.read(file))
+    if (said?.version === 1 && Number.isInteger(said.rev) && Array.isArray(said.logins)) return said
+  } catch {
+    // As if there were none.
+  }
+  return undefined
+}
+
+/** The line of the login that `pause` is on, and the window it waits for there. */
+function lineOf(said, pause) {
+  const line = said.logins.find(line => line.account === pause.account)
+  return { line, held: line?.full?.find(held => held.window === pause.window) }
+}
+
+/**
+ * Why the window that `pause` waits for may have room: it is used less than where it paused, or
+ * it is of another cycle (T3).
+ */
+function eased(held, pause) {
+  if (held.percent < pause.under && !held.refusing) return 'fell'
+  if (Number.isFinite(held.until) && Math.abs(held.until - pause.until) > SAME_RESET_MS) return 'cycle'
+  return undefined
+}
+
+/**
+ * Why `said` can mean room for `pause`, if it can: its limit is not held any more, it eased, or
+ * the computer moved off its login and it goes along. Only `pacer gate` says that there is room.
+ */
+function news(said, pause) {
+  const { line, held } = lineOf(said, pause)
+  if (!line) return 'gone'
+  const isMoved = pause.wasActive && !line.active && said.logins.some(other => other.active)
+  if (pause.follows && isMoved) return 'switched'
+  return held ? eased(held, pause) : 'released'
+}
+
+/**
+ * Whether the file holds `pause` as its wait would (T2): at the limit it paused at or lower, as
+ * a limit that rises because everyone stopped is no room. Not where Pacer was asked for less
+ * than its own limits (`PACE_MARGIN`), or the file is not of this pause yet.
+ */
+function holds(said, pause) {
+  const { held } = lineOf(said, pause)
+  return held !== undefined && held.limit <= pause.under + 0.05 && !eased(held, pause)
+}
+
+/** The file, once it holds `pause`: nothing if it does not by then, or the pause ended. */
+async function agreed($, pause, file) {
+  for (let tries = 0; pause.state === 'on'; tries++) {
+    const said = await readRoom($, file)
+    if (said && holds(said, pause)) {
+      // A move off the login is news only from the login the file had the computer on.
+      pause.wasActive = lineOf(said, pause).line.active === true
+      return said
+    }
+    if (!said || tries >= AGREE_TRIES) return undefined
+    await rest($, pause, AGREE_MS)
+  }
+  return undefined
+}
+
+/** When Pacer is asked though the file says nothing new: in some 15 minutes. */
+const quietFrom = now => now + QUIET_MS + (Math.random() * 2 - 1) * QUIET_SPREAD_MS
+
+/**
+ * Waits for room in this process, with nothing of its own running: rests on the clock, looks at
+ * the file that Pacer said the pause can be waited out on, and only where that says there may be
+ * room, or has said nothing new for a long time, asks `pacer gate` once. Says how the pause ended,
+ * or nothing where the file cannot be gone by: then `pacer wait` waits, from where this left off.
+ */
+async function inPlace($, pause) {
+  const file = pause.room
+  const isOfFile = file && pause.window && pause.account !== undefined && Number.isFinite(pause.under)
+  if (!isOfFile || !pause.until) return undefined
+  // Pacer's daemon keeps it in its data folder, beside its socket.
+  const socket = file.replace(/[^/]*$/, 'pacer.sock')
+  const ends = (await $.clock.now()) + longestWait(pause)
+  // Too far off to wait for, and what may hold it until then: `pacer wait` says.
+  if (pause.until > ends) return undefined
+  let said = await agreed($, pause, file)
+  // Read before it was, so that a write in between is not missed.
+  let mark
+  let missed = 0
+  let daemonSeen = -Infinity
+  let quietAt = quietFrom(await $.clock.now())
+  while (said && pause.state === 'on') {
+    const seen = said.rev
+    await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
+    if (pause.state !== 'on') break
+    const now = await $.clock.now()
+    const isDue = now >= pause.until + AFTER_RESET_MS
+    // The daemon stopped, and stays away longer than a new one takes to start: nobody keeps the
+    // file now. A crash leaves the socket, and the reset still ends the pause.
+    if (Math.abs(now - daemonSeen) >= DAEMON_LOOK_MS) {
+      daemonSeen = now
+      missed = (await $.fs.exists(socket)) ? 0 : missed + 1
+      if (missed >= DAEMON_AWAY) return undefined
+    }
+    // Most looks: one `stat`, and nothing read.
+    const was = mark
+    mark = await markOf($, file)
+    if (mark === undefined) return undefined
+    if (mark !== was) quietAt = quietFrom(now)
+    if (mark !== was || isDue) said = await readRoom($, file)
+    if (!said) return undefined
+    const isQuiet = now >= quietAt || now < quietAt - QUIET_MS - QUIET_SPREAD_MS
+    if (!isDue && !isQuiet && !(said.rev !== seen && news(said, pause))) continue
+    await rest($, pause, Math.random() * NEWS_SPREAD_MS)
+    if (pause.state !== 'on') break
+    const answer = await ask($, pause.model)
+    // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
+    // of nothing now.
+    if (pause.state !== 'on') break
+    quietAt = quietFrom(await $.clock.now())
+    if (answer === ROOM) return 'over'
+    // No answer: at the reset that is room (T6). Before it, what that means is for `pacer wait`
+    // to judge, by its own rules: that Pacer has no limits of the computer's new login yet, a
+    // refused token, a silence that may pass.
+    if (!answer) return isDue ? 'over' : undefined
+    // Full again, by this limit or another. The work was stopped when it was.
+    Object.assign(pause, { ...answer, since: pause.since })
+    show($)
+    // Pacer says where this pause can be waited out: nowhere, as an older daemon answered or the
+    // file is not kept as it should be, is `pacer wait`.
+    if (answer.room !== file || !pause.until || pause.until > ends) return undefined
+    // The file holds that one too, or soon. If it does not, it and Pacer disagree, and the file
+    // cannot be gone by.
+    said = await agreed($, pause, file)
+    mark = undefined
+  }
+  return pause.state === 'on' ? undefined : pause.state
+}
+
 /** Waits for room, and says how the pause ended. */
 async function outcome($, pause) {
+  const ended = await inPlace($, pause).catch(() => undefined)
+  if (ended !== undefined || pause.state !== 'on') return ended ?? pause.state
+  return byWaiting($, pause)
+}
+
+/** The same with `pacer wait`, a process for each pause. */
+async function byWaiting($, pause) {
   for (let round = 0; round < ROUNDS; round++) {
     const left = (pause.until ?? Infinity) - (await $.clock.now())
     const longest = longestWait(pause)

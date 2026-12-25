@@ -365,6 +365,9 @@ impl Gate<'_> {
             new_session: status == "paused" && self.is_new(&session),
             from_before: false,
             note: format!("{note}{asides}"),
+            room_file: (status == "paused")
+                .then(|| self.known.room_file())
+                .flatten(),
         }
     }
 

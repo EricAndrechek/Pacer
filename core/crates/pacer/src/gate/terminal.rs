@@ -219,6 +219,8 @@ pub struct FromStore {
     /// A daemon answered at the last look. It takes what comes to the inbox, and stores what
     /// says something new.
     daemon_takes: bool,
+    /// Where the daemon that answered then keeps the file that paused sessions wait on.
+    room_file: Option<String>,
     /// Something that the person at the terminal has to know, once.
     complaint: Option<String>,
 }
@@ -236,6 +238,7 @@ impl FromStore {
             links: None,
             seen: None,
             daemon_takes: false,
+            room_file: None,
             complaint: None,
         }
     }
@@ -282,6 +285,7 @@ impl FromStore {
         // the agents had written meanwhile.
         let daemon = pacer.daemon_as_it_is();
         let daemon_takes = daemon.is_some();
+        let room_file = daemon.as_ref().and_then(|about| about.room_file.clone());
         // Before reading, so that what comes meanwhile is news.
         let seen = marks(pacer, daemon_takes, now);
         let last_read = match daemon {
@@ -301,6 +305,7 @@ impl FromStore {
         self.last_read = last_read;
         self.seen = Some(seen);
         self.daemon_takes = daemon_takes;
+        self.room_file = room_file;
         self.looked = Some(now);
         self.owners = None;
         Ok(())
@@ -557,6 +562,10 @@ impl Known for FromStore {
 
     fn complaint(&mut self) -> Option<String> {
         self.complaint.take()
+    }
+
+    fn room_file(&self) -> Option<String> {
+        self.room_file.clone()
     }
 
     fn nothing_read(&self) -> String {

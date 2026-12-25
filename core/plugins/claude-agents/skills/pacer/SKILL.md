@@ -32,11 +32,15 @@ on this computer.
 
 ## 2. Who watches the limit
 
-**Where Pacer's plugin runs, it does.** It looks before each request. Near a
-limit you get a message that begins with `Pacer:`. Do what it says and end your
-turn: another message starts you again when there is room. Subagents get their
-own. You need nothing of sections 3 to 5: no gate before a wave, no wait in the
-background, no clause in a prompt. A `claude -p` with the plugin waits by itself.
+**Where Pacer's plugin runs, it does.** It looks before each request. At a
+prompt, near a limit you get a message that begins with `Pacer:`. Do what it
+says and end your turn: another message starts you again when there is room. A
+subagent is told to end with a report, which starts its parent again. In a
+`claude -p` run, a request waits by itself until there is room: do not end the
+run for a pause. You need nothing of sections 3 to 5: no gate before a wave, no
+clause in a prompt, and no `pacer wait`, neither at the start nor on a pause.
+Where Pacer's daemon runs, the plugin waits inside Claude Code, with no process
+of its own; elsewhere it runs a `pacer wait` for you.
 
 The plugin runs if this skill is called `pacer-agents:pacer` or `pacer:pacer`.
 `pacer doctor` says whether it works here.

@@ -326,6 +326,9 @@ const OTHER: &str = "globex-token-5678";
 fn a_token_is_asked_for_from_the_moment_there_is_one() {
     let home = home();
     let daemon = daemon(&home);
+    wait_for("the file of paused sessions", || {
+        daemon.json("/")["roomFile"].is_string()
+    });
     let port = free();
     set(&daemon, &json!({ "port": port }));
     let with = |token: &str| format!("Authorization: Bearer {token}\r\n");
@@ -353,6 +356,9 @@ fn a_token_is_asked_for_from_the_moment_there_is_one() {
         assert!(about.get("requests").is_none(), "{about}");
         let about: Value = serde_json::from_str(&get(port, "/", &with(right)).1).unwrap();
         assert!(about["requests"]["port"]["/v1/snapshot"].as_u64() > Some(0));
+        // A path of this computer's, where paused sessions wait: for the commands at the socket.
+        assert!(about.get("roomFile").is_none(), "{about}");
+        assert!(daemon.json("/")["roomFile"].is_string());
     };
     is_open(TOKEN);
     let file = home.data().join("api-token");

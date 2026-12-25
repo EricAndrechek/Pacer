@@ -151,6 +151,26 @@ fn what_is_read_first_is_no_budget() {
     }
 }
 
+/// What the plugin does for a session is told as it is, wherever the skill is read first: under
+/// either of the names that it has, for a `claude -p` run too, which a turn that ends ends, and
+/// with a wait of no process only where the daemon keeps the file.
+#[test]
+fn what_the_plugin_does_is_told_as_it_is() {
+    for name in FIRST {
+        let words = text(name).split_whitespace().collect::<Vec<_>>().join(" ");
+        for said in ["`pacer-agents:pacer`", "`pacer:pacer`", "`claude -p`"] {
+            assert!(words.contains(said), "{name} says nothing of {said}");
+        }
+        assert!(!words.contains("it wakes you"), "{name}");
+    }
+    let words = text("SKILL.md")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(words.contains("Where Pacer's daemon runs, the plugin waits inside Claude Code"));
+    assert!(words.contains("A subagent is told to end with a report"));
+}
+
 #[test]
 fn it_runs_the_pacer_beside_it_and_names_only_files_that_are_there() {
     // Where a plugin is changes with each version.

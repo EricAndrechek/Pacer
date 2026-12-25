@@ -41,6 +41,12 @@ pub trait Known {
         None
     }
 
+    /// The file that paused sessions wait on, where the daemon that answered the last look
+    /// keeps it (`core/docs/gate.md`, "A wait with no process"). A pause hands it on.
+    fn room_file(&self) -> Option<String> {
+        None
+    }
+
     /// There is an answer, and no limits in it.
     fn nothing_read(&self) -> String;
 

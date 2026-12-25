@@ -11,9 +11,9 @@ use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
-    Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
-    follow, keep_port, keep_settings_file, keep_widgets, only_one, renew, run_errands, say_alerts,
-    take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, ROOM_FILE, Room, Server,
+    TokenFile, endpoints, follow, keep_port, keep_room, keep_settings_file, keep_widgets, only_one,
+    renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::settings::SettingName;
 use pacer_domain::{LimitId, UtcMs, Zone};
@@ -213,6 +213,23 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
             let what = "The widgets' file is not kept, as a thread cannot be started";
             say(&cannot(what, &error).message);
         }
+    }
+
+    // Beside the socket: the plugin for agents reads it while a session waits, and asks the gate
+    // only when it says that there may be room.
+    let room = places.data.join(ROOM_FILE);
+    let (seen, at) = (room.clone(), room.to_string_lossy().into_owned());
+    let put = move |text: &[u8]| files::put_if_new(&room, text, 0o600);
+    let seen = move || fs::read(&seen).ok();
+    let room = Room {
+        at,
+        put: Box::new(put),
+        seen: Box::new(seen),
+    };
+    if let Err(error) = keep_room(room, &hub) {
+        let what =
+            "Paused sessions wait with a program of their own, as a thread cannot be started";
+        say(&cannot(what, &error).message);
     }
 
     let alerting = Alerting {

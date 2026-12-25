@@ -12,6 +12,7 @@ mod limits;
 mod live;
 mod metrics;
 pub(crate) mod question;
+mod room;
 mod sessions;
 mod set_up;
 mod spend;
@@ -29,6 +30,7 @@ use crate::online::LimitsOnline;
 pub use accounts::Programs;
 pub use early::{Watched, forget_since};
 pub use forecast::Compare;
+pub(crate) use room::Judged;
 pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.
