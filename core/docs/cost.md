@@ -102,8 +102,8 @@ changed).
 | | Statements | Steps | Budget |
 | --- | --- | --- | --- |
 | With a daemon: its own | 0 | 0 | 0 / 0 |
-| With a daemon: the daemon's for it | 781 | 259,016 | 1,570 / 520,000 |
-| Without a daemon | 653 | 245,645 | 1,310 / 500,000 |
+| With a daemon: the daemon's for it | 782 | 259,127 | 1,570 / 520,000 |
+| Without a daemon | 654 | 245,756 | 1,310 / 500,000 |
 | `pacer status` with a verdict on file, without a daemon | 23 | 233,472 | 46 / 470,000 |
 | `pacer status` beside a daemon: the daemon's for it (its own: 0) | 4 | 19 | 12 / 470,000 |
 | All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
@@ -125,9 +125,9 @@ on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each 
 
 A wait asks for its look and then once more, and that is answered when there is news of the
 limits or the logins, or when its rest is over. Until then it does nothing. One thread of the
-daemon keeps all of them: it looks where the store's two tables of limits and logins end, every
-2 s and after each thing that was stored, 16 statements in 6 s however many wait (one wait asked
-its own store 12, thirty of them 360). News of a limit answers all of them, one after the
+daemon keeps all of them: it looks for the newest reading and the newest link to an account,
+at the ends of their two tables, every 2 s and after each thing that was stored, 16 statements
+in 6 s however many wait (one wait asked its own store 12, thirty of them 360). News of a limit answers all of them, one after the
 other, about one instant: what a look says to everybody is read once, and each one's session for
 it, 1,083 statements for thirty where a whole look for each was 7,656
 (`news_of_a_limit_is_worked_out_once_for_all_who_wait`). An answer is its wait's next look when

@@ -1299,7 +1299,7 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
 }
 
 /// With a daemon the gate asks it one question (`/v1/look`) and opens no store: the daemon
-/// ran 781 statements and 259,016 steps for it on 2026-12-24, the links of the store among
+/// ran 782 statements and 259,127 steps for it on 2026-12-24, the links of the store among
 /// them, which it reads once for as long as nothing is stored. Before, the gate ran 586 of
 /// its own on a store it opened, and the daemon 460 more for `/v1/limits`.
 const GATE: [(&str, Budget, Budget); 2] = [

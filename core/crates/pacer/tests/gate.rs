@@ -410,7 +410,8 @@ fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
     }
     plugin(&home, "99-acme-opus", "s1", 99, now() + 7_200);
     gates(&home, 99);
-    assert_eq!(within(wait, 10).0, Some(10));
+    let (exit, out, err) = within(wait, 10);
+    assert_eq!(exit, Some(10), "{out}\n{err}");
 
     // All of it was for the daemon to take, and who asks it hears the same.
     let windows = || {

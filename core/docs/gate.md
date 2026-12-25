@@ -296,7 +296,11 @@ suite fails on any difference.
   [inbox](inbox.md). Not a request: nearly all that is ever stored is requests, several a second
   while agents work, and a wait in every session that read all limits again for each was most of
   what Pacer cost (30 of them took 17% of a core). So what only a transcript tells (the model for
-  `--model auto`) reaches a wait at its next `--interval`. With a daemon the inbox is not looked
+  `--model auto`) reaches a wait at its next `--interval`. Nor anything else that is stored and
+  is no reading and no link to an account, as what a daemon finds in a folder that a session
+  works in: it looks there of its own accord, and each such record had every wait look at once,
+  with all its later looks as much sooner (`only_readings_and_links_are_news_of_the_limits` in
+  the store's tests). With a daemon the inbox is not looked
   at between two looks: the daemon takes what comes within seconds and stores what says something
   new, and most messages say again what was said. A daemon that stops is found at the next
   `--interval`, and each look reads what waits in the inbox all the same.
