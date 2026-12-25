@@ -106,6 +106,9 @@ changed).
 | Without a daemon | 654 | 245,756 | 1,310 / 500,000 |
 | `pacer status` with a verdict on file, without a daemon | 23 | 233,472 | 46 / 470,000 |
 | `pacer status` beside a daemon: the daemon's for it (its own: 0) | 4 | 19 | 12 / 470,000 |
+| Through [`pacer-gate`](gate.md#the-small-program): its own | 0 | 0 | 0 / 0 |
+| Through `pacer-gate`: the daemon's for it | 770 | 25,761 | 1,570 / 520,000 |
+| `pacer status` through `pacer-gate`: the daemon's for it | 4 | 19 | 12 / 470,000 |
 | All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
 | 10 waits told of a limit: the daemon's for all of them | 899–931 | 22,342–22,766 | 1,900 / 46,000 |
 
@@ -171,6 +174,37 @@ One command, by `/usr/bin/time -l` against the same two daemons (five runs each)
 Of what is left, 40 M instructions and 2.1 MB are the program's start (`pacer --version`): it
 links what the rest of it needs of the system, and a program that links none of that and asks
 the same question starts in 11 to 15 M and 1.3 MB.
+
+**Through the small program** (`pacer-gate`, [gate](gate.md#the-small-program)) the daemon runs
+the same gate, with the same look, in its own process, and there is nothing else to it: its rows
+above are a gate's with a daemon. They are of the first gate of the test (on Linux on 2026-12-25;
+the whole program's gate after it was 477 statements and 11,319 steps). What is left of a
+command is the small program, which links the standard library alone: 140 kB resident
+of its own on Linux (glibc, the budget is 400; the whole program had megabytes before it read a
+word). On a Mac on 2026-12-25, release builds, ten runs each beside two daemons over copies of a
+real store, by `/usr/bin/time -l`:
+
+| | `main` | `pacer` | `pacer-gate` |
+| --- | --- | --- | --- |
+| `gate`: instructions | 45.6–47.4 M | 45.6–47.7 M | 16.4–18.3 M |
+| `gate`: peak footprint | 2.36–2.43 MB | 2.34–2.46 MB | 1.33 MB |
+| `status`: instructions | 43.2–44.1 M | 43.3–43.8 M | 16.3–16.9 M |
+| `status`: peak footprint | 2.26–2.39 MB | 2.26–2.34 MB | 1.33 MB |
+| `gate` as the plugin starts it (`PACE_BEGAN`, five runs): instructions | 163.9–166.7 M | 164.3–167.6 M | 16.4–17.9 M |
+| the same: peak footprint | 13.9–14.1 MB | 13.9–14.1 MB | 1.33 MB |
+
+Every answer and exit code was the same in all three. The plugin's gate asks for the login a
+program began with, which only the store and the keychain tell (`PACE_BEGAN` without
+`PACE_OWN_LOGIN`), so the whole program reads its store for it; through `pacer-gate` the daemon
+does, with a connection of its own for each: its CPU was about 9.5 ms for each such gate, against
+5 for another gate through `pacer-gate` and 4.5 for the look of a whole program's.
+
+What is left of the 16.4 M is the start of a program that links the standard library: on the same
+Mac that day an empty `fn main() {}` took 14.7–14.9 M, one that asks the daemon one question
+without the standard library's start (`#![no_main]`) 14.4–14.6 M, an empty C program 10.8–11.0 M,
+and one in C that asks the same 11.7–11.9 M. An empty Rust program with no main of its own and
+nothing of the standard library took 10.7 M, so it seems to be the code that comes with the
+standard library that costs, as it is loaded, more than what of it runs. `pacer-gate` with `#![no_main]` took 15.6 M.
 
 `pacer wait --until-pause` is the same loop and costs the same; a session that arms both has two
 that wait.
