@@ -334,17 +334,18 @@ suite fails on any difference.
   that may mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the
   server does not refuse, `until` is another cycle's, the line is gone, or the computer moved from
   its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate`
-  once. Only the gate ends the pause: room ends it, another pause is waited for in turn, on the
-  file that its verdict names. A gate with no answer before the reset (exit 1, 2 or 4) hands the
-  pause to `pacer wait`, which judges that by its own rules (T6): it is that wait's first look, so
-  that Pacer unreadable there too ends it, and the session wakes as `lost`. At the reset the plugin
-  asks after 30 s whatever the file says, and silence then ends it (T6). Where there is no file, it
-  cannot be read, it does not hold the pause, it goes away, the daemon's socket beside it is gone
-  at two looks for it 30 s apart, or the gate disagrees with it or names no file, the plugin runs
-  `pacer wait` as before, which judges by the gate's file. `pacer doctor` says which of the two a
-  paused session does here. Thirty sessions paused, on a copy of a real store: no process, a
-  twentieth of the CPU, and woken 2 to 10 s after the reading that freed them, against 4 to 62 s
-  ([`cost.md`](cost.md#waits-with-no-process)).
+  once. With no change of the file for 15 minutes, 2 more or less, it asks all the same: a file
+  that nobody keeps any more holds a pause that long at most. Only the gate ends the pause: room
+  ends it, another pause is waited for in turn, on the file that its verdict names. A gate with no
+  answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
+  its own rules (T6): it is that wait's first look, so that Pacer unreadable there too ends it, and
+  the session wakes as `lost`. At the reset the plugin asks after 30 s whatever the file says, and
+  silence then ends it (T6). Where there is no file, it cannot be read, it does not hold the pause,
+  it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
+  disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
+  gate's file. `pacer doctor` says which of the two a paused session does here. Thirty sessions
+  paused, on a copy of a real store: no process, a twentieth of the CPU, and woken 2 to 10 s after
+  the reading that freed them, against 4 to 62 s ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

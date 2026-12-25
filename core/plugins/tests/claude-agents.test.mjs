@@ -26,7 +26,10 @@ const settled = async () => {
   for (let i = 0; i < 20; i++) await new Promise(done => setImmediate(done))
 }
 
-/** A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error. */
+/**
+ * A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error, or what
+ * makes one at the moment it is asked.
+ */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
   const it = { holds: [], now: NOW, gate, files: {}, asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
@@ -37,7 +40,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
   const answer = async (file, code = 10) => {
     it.asked++
     // What it says is what the gate was when it was asked, however long the look takes.
-    const gate = it.gate
+    const gate = typeof it.gate === 'function' ? it.gate() : it.gate
     await it.holds.shift()
     if (gate instanceof Error) {
       it.now += gate.after ?? 0
@@ -847,6 +850,38 @@ test('Pacer names the file that a pause waits on, and the folder that the plugin
   assert.match(await it.tool(), /Stop here/)
   assert.match(it.child('wait').name, /pacer wait/)
   assert.equal(it.roomReads, 0)
+})
+
+test('a file that says nothing new for a quarter of an hour does not hold a pause until its reset', async () => {
+  const random = Math.random
+  Math.random = () => 0.5
+  try {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    const asked = it.asked
+    // The same pause, as the gate says it later.
+    const same = more => () => ({ ...HELD, resetsInSeconds: (NOW + 2 * HOUR - it.now) / 1000, ...more })
+    it.gate = same()
+    // Nothing changes it: perhaps nobody keeps it any more.
+    for (let i = 0; i < 14 * 6; i++) await look(it)
+    assert.equal(it.asked, asked)
+    for (let i = 0; i < 2 * 6 && it.asked === asked; i++) await look(it)
+    assert.equal(it.asked, asked + 1)
+    // Still full: waited for in turn, and asked again a quarter of an hour later.
+    assert.deepEqual([it.children, it.said], [[], []])
+    for (let i = 0; i < 14 * 6; i++) await look(it)
+    assert.equal(it.asked, asked + 1)
+    // An older daemon answers now, which keeps no file.
+    it.gate = same({ roomFile: undefined })
+    for (let i = 0; i < 2 * 6 && it.asked === asked + 1; i++) await look(it)
+    assert.equal(it.asked, asked + 2)
+    assert.match(it.child('wait').name, /pacer wait/)
+    it.gate = 0
+    await it.room()
+    assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  } finally {
+    Math.random = random
+  }
 })
 
 test('a pause wakes at the reset, also where the file is not written again', async () => {

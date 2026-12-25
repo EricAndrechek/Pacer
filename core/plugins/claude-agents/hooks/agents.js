@@ -61,6 +61,11 @@ const SAME_RESET_MS = MINUTE_MS
 // longer than a new one takes to start.
 const DAEMON_LOOK_MS = 30_000
 const DAEMON_AWAY = 2
+// A file that nobody keeps any more says nothing new for good: one that an older daemon left, or
+// one whose keeping failed. With no change for this long Pacer is asked all the same, at some
+// point in this much more or less, so that such a wait is that long at most, not until its reset.
+const QUIET_MS = 15 * MINUTE_MS
+const QUIET_SPREAD_MS = 2 * MINUTE_MS
 
 const MAIN = 'main'
 // Prompts that nobody wrote, or another agent did. Any other is a person's.
@@ -288,11 +293,14 @@ async function agreed($, pause, file) {
   return undefined
 }
 
+/** When Pacer is asked though the file says nothing new: in some 15 minutes. */
+const quietFrom = now => now + QUIET_MS + (Math.random() * 2 - 1) * QUIET_SPREAD_MS
+
 /**
  * Waits for room in this process, with nothing of its own running: rests on the clock, looks at
  * the file that Pacer said the pause can be waited out on, and only where that says there may be
- * room asks `pacer gate` once. Says how the pause ended, or nothing where the file cannot be gone
- * by: then `pacer wait` waits, from where this left off.
+ * room, or has said nothing new for a long time, asks `pacer gate` once. Says how the pause ended,
+ * or nothing where the file cannot be gone by: then `pacer wait` waits, from where this left off.
  */
 async function inPlace($, pause) {
   const file = pause.room
@@ -308,6 +316,7 @@ async function inPlace($, pause) {
   let mark
   let missed = 0
   let daemonSeen = -Infinity
+  let quietAt = quietFrom(await $.clock.now())
   while (said && pause.state === 'on') {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
@@ -325,15 +334,18 @@ async function inPlace($, pause) {
     const was = mark
     mark = await markOf($, file)
     if (mark === undefined) return undefined
+    if (mark !== was) quietAt = quietFrom(now)
     if (mark !== was || isDue) said = await readRoom($, file)
     if (!said) return undefined
-    if (!isDue && !(said.rev !== seen && news(said, pause))) continue
+    const isQuiet = now >= quietAt || now < quietAt - QUIET_MS - QUIET_SPREAD_MS
+    if (!isDue && !isQuiet && !(said.rev !== seen && news(said, pause))) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
     const answer = await ask($, pause.model)
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
     // of nothing now.
     if (pause.state !== 'on') break
+    quietAt = quietFrom(await $.clock.now())
     if (answer === ROOM) return 'over'
     // No answer: at the reset that is room (T6). Before it, what that means is for `pacer wait`
     // to judge, by its own rules: that Pacer has no limits of the computer's new login yet, a
