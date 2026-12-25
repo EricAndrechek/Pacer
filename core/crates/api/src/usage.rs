@@ -1,9 +1,10 @@
 //! `/v1/usage/daily` and `/v1/usage/models`: what was used, by day and by model,
-//! `/v1/usage/compared`: how that is beside one's own days, and `/v1/usage/forecast`: where
-//! today's spend will stand at midnight.
+//! `/v1/usage/compared`: how that is beside one's own days, `/v1/usage/forecast`: where
+//! today's spend will stand at midnight, and `/v1/usage/forecast/month`: where this month's will
+//! at its end.
 
-use pacer_domain::{Day, Usage};
-use serde::Serialize;
+use pacer_domain::{Day, Month, Usage};
+use serde::{Serialize, Serializer};
 
 use crate::accounts::day;
 use crate::{AccountUsage, Moment, Understood, usd};
@@ -184,6 +185,58 @@ pub struct SpendForecast {
     /// `noBetterThanPace`, `failed`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<&'static str>,
+}
+
+/// Where this month's spend will likely stand when it ends.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MonthSpendForecast {
+    pub schema_version: u32,
+    pub generated_at: Moment,
+    pub revision: u64,
+    /// Whose, where one account was asked for: `unattributed` for what nobody is known for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// This month, and when it ends: midnight here, as the next one begins.
+    #[serde(serialize_with = "month")]
+    pub month: Month,
+    pub ends_at: Moment,
+    /// What this month cost so far, of the requests with a price.
+    #[serde(rename = "costUSD")]
+    pub cost_usd: f64,
+    /// Requests of this month with no known price, which are in no cost.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub unpriced: u64,
+    /// `costUSD` carried on at the same pace to `endsAt`, to the cent: no forecast, and there
+    /// whenever `costUSD` is.
+    #[serde(rename = "paceUSD")]
+    pub pace_usd: f64,
+    /// Where it will likely be at `endsAt`, to the cent: never under `costUSD`.
+    #[serde(rename = "atMonthEndUSD", skip_serializing_if = "Option::is_none")]
+    pub at_month_end_usd: Option<f64>,
+    /// Four in five of the earlier forecasts near this share of a month ended within theirs.
+    /// Once there are enough of them.
+    #[serde(rename = "lowUSD", skip_serializing_if = "Option::is_none")]
+    pub low_usd: Option<f64>,
+    #[serde(rename = "highUSD", skip_serializing_if = "Option::is_none")]
+    pub high_usd: Option<f64>,
+    /// Which rule said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// How far its forecasts near this share of a month were from where those thirty days
+    /// ended, as a share of what they cost, on average, the newest counting most: in percent,
+    /// to a tenth. With `atMonthEndUSD`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typical_miss_percent: Option<f64>,
+    /// Why nothing is said, where nothing is: `building`, `unpriced`, `firstMonths`,
+    /// `noBetterThanPace`, `failed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+}
+
+/// `2026-12`.
+fn month<S: Serializer>(month: &Month, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(month)
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)] // as serde calls it

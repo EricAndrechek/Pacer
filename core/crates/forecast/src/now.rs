@@ -28,6 +28,7 @@
 mod fit;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
 
 use pacer_domain::{UtcMs, same_cycle};
 
@@ -223,6 +224,68 @@ pub struct Live {
     /// The reading it starts from.
     pub reading: f64,
     pub read_at: UtcMs,
+    /// What `shown` is cut from: the estimate, or what it was as a reading that agreed with it
+    /// came, where that is more ([`Live::agrees`]).
+    pub said: f64,
+    /// Whether anything was added to the reading, or the window started again: what a reading
+    /// can come in under (the runaway guard). An estimate that only goes on across a reading
+    /// has added nothing yet.
+    pub is_added: bool,
+}
+
+impl Live {
+    /// Whether a reading of `percent`, said in steps of `step`, agrees with this estimate: what
+    /// it said floors or rounds to it. Such a reading does not replace the estimate, which goes
+    /// on from it.
+    pub fn agrees(&self, percent: f64, step: f64) -> bool {
+        let step = if step > 0.0 { step } else { 1.0 };
+        self.is_estimate
+            && percent < 100.0
+            && self.said + 1e-9 >= percent - step / 2.0
+            && self.said < percent + step
+    }
+
+    /// This estimate going on from a newer reading of `percent` that whoever keeps the meters
+    /// has not given them yet: itself where the reading agrees with it, inside the reading's
+    /// step, and nothing where it does not. What is shown is the estimate, and not what the
+    /// reading before held ([`Meters::read`]).
+    pub fn onto(&self, percent: f64, step: f64) -> Option<Self> {
+        if !self.agrees(percent, step) {
+            return None;
+        }
+        let exact = self.exact.max(percent);
+        let said = in_point(self.exact, percent, step);
+        let whole_points = whole(exact).min(100.0);
+        let range = self.range.map(|(low, high)| {
+            let low = low.max(whole(percent)).min(whole_points);
+            (low, high.max(whole_points))
+        });
+        Some(Self {
+            exact,
+            whole: whole_points,
+            shown: cut(said, whole_points),
+            added: whole_points - whole(percent),
+            range,
+            restarted: false,
+            reading: percent,
+            said,
+            ..*self
+        })
+    }
+}
+
+/// `estimate` held inside the point that a reading of `percent` in steps of `step` says: never
+/// under the reading, never at its next step.
+fn in_point(estimate: f64, percent: f64, step: f64) -> f64 {
+    let step = if step > 0.0 { step } else { 1.0 };
+    estimate.min(percent + step - 1e-6).max(percent)
+}
+
+/// What to show of an estimate at `said`, whose whole points are `whole_points`: cut to a
+/// tenth, never rounded up.
+fn cut(said: f64, whole_points: f64) -> f64 {
+    let tenths = (said * 10.0 + 1e-6).floor() / 10.0;
+    tenths.clamp(whole_points, whole_points + 0.9).min(100.0)
 }
 
 /// What was spent, added up: by part, and by family of model.
@@ -357,6 +420,10 @@ struct Hour {
 
 const WATCHED: usize = 5;
 const FAMILIES: usize = 6;
+/// What a fitted hour holds, about: itself, its counts, and a dozen numbers apart.
+const HOUR_BYTES: usize = size_of::<Hour>() + 16 + 12 * size_of::<f64>() + 16;
+/// And a meter without its hours: some kilobytes.
+const OWN_BYTES: usize = 16 * 1024;
 
 impl Hour {
     fn spent(&self) -> f64 {
@@ -398,7 +465,9 @@ struct Seen {
     at: UtcMs,
     percent: f64,
     resets: Option<UtcMs>,
-    spent: Spent,
+    /// What had been spent by then: one copy for all that remember this reading, so that a
+    /// copy of the meter makes none of it.
+    spent: Arc<Spent>,
     /// Of each rule.
     carry: [f64; 3],
 }
@@ -450,7 +519,12 @@ struct Last {
     percent: f64,
     resets: Option<UtcMs>,
     source: usize,
-    spent: Spent,
+    spent: Arc<Spent>,
+    /// Where an estimate stood when it came, which goes on from this reading: what the estimate
+    /// was then, inside the reading's step, where the reading agreed with it ([`Live::agrees`]),
+    /// and what is shown does not go back under it until the next reading; and else the
+    /// reading.
+    kept: Option<f64>,
 }
 
 /// One account's limit.
@@ -466,7 +540,9 @@ struct Meter {
     range: [(f64, f64); 3],
     /// What had been spent when the newest reading's window reset, once it has.
     at_reset: Option<Spent>,
-    hours: VecDeque<Hour>,
+    /// The fitted hours of the 70 days. None changes once it is here, and whoever keeps the
+    /// meters copies them with every change of the store: a copy shares each hour.
+    hours: VecDeque<Arc<Hour>>,
     open: Option<Hour>,
     sums: Sums,
     /// The hour that weights count from.
@@ -476,6 +552,8 @@ struct Meter {
     fitted: u64,
     runaway: u8,
     held_until: Option<u64>,
+    /// When something was spent last.
+    spent_at: UtcMs,
     /// As far as time was taken.
     now: UtcMs,
 }
@@ -550,6 +628,7 @@ impl Meter {
             fitted: 0,
             runaway: 0,
             held_until: None,
+            spent_at: UtcMs(i64::MIN),
             now: UtcMs(i64::MIN),
         }
     }
@@ -588,6 +667,7 @@ impl Meter {
         self.advance(at);
         let family = self.family(family);
         self.spent.add(family, parts);
+        self.spent_at = self.spent_at.max(at);
     }
 
     fn close(&mut self) {
@@ -595,7 +675,7 @@ impl Meter {
         let origin = *self.origin.get_or_insert(hour.number);
         self.sums.add(hour.weight(origin), &hour.a, hour.rise);
         let horizon = hour.number - HORIZON_MS / HOUR_MS;
-        self.hours.push_back(hour);
+        self.hours.push_back(Arc::new(hour));
         while let Some(old) = self.hours.front()
             && old.number < horizon
         {
@@ -681,9 +761,8 @@ impl Meter {
         let percent = reading.percent;
         // Runaway: readings well under what was shown, in a row. One with no estimate to be
         // judged by breaks the row, as one that is not under it does.
-        let is_under = shown.is_some_and(|shown| {
-            shown.is_estimate && whole(percent) <= shown.whole - RUNAWAY_POINTS
-        });
+        let is_under = shown
+            .is_some_and(|shown| shown.is_added && whole(percent) <= shown.whole - RUNAWAY_POINTS);
         self.runaway = if is_under { self.runaway + 1 } else { 0 };
         if self.runaway >= RUNAWAY_READINGS {
             self.held_until = Some(self.fitted + RUNAWAY_HOURS);
@@ -728,12 +807,34 @@ impl Meter {
                 self.sources.len() - 1
             }
         };
-        let spent = self.spent.clone();
+        let spent = Arc::new(self.spent.clone());
         let step = if reading.step > 0.0 {
             reading.step
         } else {
             1.0
         };
+        // A reading does not take an estimate off the screens that stood when it came: the
+        // estimate goes on from here, for as long as something was spent here in the hour
+        // before. Of the window that was read before, or of the one that it started again in.
+        let stood = shown.filter(|shown| {
+            let spent_lately = self.spent_lately(reading.at);
+            let is_its = shown.restarted
+                || self.last.as_ref().is_some_and(|last| {
+                    is_same_window((last.resets, last.at), (reading.resets, reading.at), length)
+                });
+            spent_lately && is_its && shown.is_estimate && percent < 100.0
+        });
+        // Where the reading agrees with it, what is shown does not go back under what the
+        // estimate was as the reading came, held inside the reading's step. Never what was
+        // shown, which can be what the reading before held: held so, a hold went on from
+        // reading to reading, and what was shown stayed at the highest that the estimate had
+        // reached while the readings said that point, for hours. Where it says otherwise, it
+        // is the reading and its carry: what the estimate was with the first cent spent after
+        // it, a moment later, when until then every screen had gone back to the whole reading.
+        let kept = stood.map(|shown| match shown.agrees(percent, step) {
+            true => in_point(shown.exact, percent, step),
+            false => percent,
+        });
         let carry = self.carry(reading, step, bound, &spent);
         let source = &mut self.sources[place];
         let chosen = source.chosen();
@@ -791,7 +892,7 @@ impl Meter {
             at: reading.at,
             percent,
             resets: reading.resets,
-            spent: spent.clone(),
+            spent: Arc::clone(&spent),
             carry,
         });
         while source.recent.len() > 1
@@ -808,6 +909,7 @@ impl Meter {
             resets: reading.resets,
             source: place,
             spent,
+            kept,
         });
         self.at_reset = None;
         if reading.resets.is_some_and(|end| end <= self.now) {
@@ -853,6 +955,11 @@ impl Meter {
 
     fn is_held(&self) -> bool {
         self.held_until.is_some_and(|until| self.fitted < until)
+    }
+
+    /// Whether something was spent here in the hour before `at`, of what it was given.
+    fn spent_lately(&self, at: UtcMs) -> bool {
+        at.0.saturating_sub(self.spent_at.0) <= STANDS_MS
     }
 
     /// The share of the rise that `bound` explains, on this meter's own hours, by the
@@ -1022,6 +1129,15 @@ impl<K: Ord + Clone> Meters<K> {
         self.meters.keys()
     }
 
+    /// What they hold, about, in bytes: the fitted hours, which every copy of them shares, and
+    /// what each copy has of its own (the sums, the misses of each source, and a place for
+    /// every hour).
+    pub fn bytes(&self) -> (usize, usize) {
+        let hours: usize = self.meters.values().map(|it| it.meter.hours.len()).sum();
+        let own = self.meters.len() * OWN_BYTES + hours * size_of::<Arc<Hour>>();
+        (hours * HOUR_BYTES, own)
+    }
+
     /// What a request of `family` cost, at `at`: no earlier than what came before.
     pub fn spend(&mut self, key: &K, at: UtcMs, family: &str, parts: &Parts) {
         if let Some(entry) = self.meters.get_mut(key) {
@@ -1049,6 +1165,14 @@ impl<K: Ord + Clone> Meters<K> {
         for entry in self.meters.values_mut() {
             entry.meter.advance(now);
         }
+    }
+
+    /// Whether something was spent on it in the hour before `at`, of what it was given: only
+    /// then does an estimate go on across a reading of `at`.
+    pub fn spent_lately(&self, key: &K, at: UtcMs) -> bool {
+        self.meters
+            .get(key)
+            .is_some_and(|entry| entry.meter.spent_lately(at))
     }
 
     /// What has been spent on it, all told.
@@ -1131,15 +1255,22 @@ impl<K: Ord + Clone> Meters<K> {
         let restarted = reset.is_some();
         let added = bound.points(rule, &spent);
         let exact = (level + carry + added).max(level);
-        let is_estimate = (restarted || added > 0.0) && level < 100.0;
-        let (whole_points, shown) = match is_estimate {
-            true => {
-                let whole_points = whole(exact).min(100.0);
-                let tenths = (exact * 10.0 + 1e-6).floor() / 10.0;
-                let shown = tenths.clamp(whole_points, whole_points + 0.9).min(100.0);
-                (whole_points, shown)
-            }
+        let is_added = (restarted || added > 0.0) && level < 100.0;
+        // It goes on across a reading, and across one that agreed with it what is shown is
+        // never under what the estimate was as it came. Its whole points are the estimate's
+        // own.
+        let kept = last.kept.filter(|_| !restarted && level < 100.0);
+        let is_estimate = is_added || kept.is_some();
+        let (whole_points, said) = match is_estimate {
+            true => (
+                whole(exact).min(100.0),
+                kept.map_or(exact, |kept| exact.max(kept)),
+            ),
             false => (whole(level), level),
+        };
+        let shown = match is_estimate {
+            true => cut(said, whole_points),
+            false => level,
         };
         // An estimate of the window that was read ends at its reset, where the next one starts
         // from 0: whoever waits for it to stop looks again then, and does not show the old
@@ -1166,6 +1297,8 @@ impl<K: Ord + Clone> Meters<K> {
             restarted,
             reading: last.percent,
             read_at: last.at,
+            said,
+            is_added,
         })
     }
 
@@ -1206,7 +1339,7 @@ impl<K: Ord + Clone> Meters<K> {
             resets: seen.resets,
             adds,
             basis,
-            spent: seen.spent.clone(),
+            spent: Spent::clone(&seen.spent),
             spreads,
         })
     }

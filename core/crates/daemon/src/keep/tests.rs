@@ -214,10 +214,11 @@ fn limits_are_looked_at_once_for_several_questions() {
     assert_eq!(limits(NOW)[0].window.percent, 10.0);
 }
 
-/// Whose each session is, which every look at the limits reads in full, is read once for each
-/// revision.
+/// Whose each session is, which every look at the limits reads in full, is read once, and again
+/// only for news of a link: nearly all that is stored is something else. Read again after every
+/// write, all 33,336 links of a heavy store were read for the next widgets' file.
 #[test]
-fn links_are_read_once_for_each_revision() {
+fn links_are_read_again_only_for_news_of_a_link() {
     let world = World {
         store: MemoryStore::with_id(WriterId::new("w1")),
         keep: Keep::default(),
@@ -239,10 +240,72 @@ fn links_are_read_once_for_each_revision() {
     };
     world.keep.hear(&nothing, midnights());
     assert!(Arc::ptr_eq(&first, &links()), "nothing was stored");
-    world.store([request("r1", 0, "s1")]);
-    assert!(!Arc::ptr_eq(&first, &links()), "of another revision");
+    world.store([request("r1", 0, "s1"), reading("acme", 1, 25)]);
+    assert!(Arc::ptr_eq(&first, &links()), "no link was stored");
     world.store([link("s2", "globex")]);
     assert_eq!(links().len(), 2);
+
+    // Between a commit of the daemon's and its news, any commit may have stored a link: they
+    // are read again then. Those read where the news ends hold.
+    let revision = || world.store.revision().unwrap();
+    let told = |from, changes: Vec<pacer_ports::ChangeSet>| {
+        let topics = changes.into_iter().flat_map(|it| it.topics).collect();
+        let news = News {
+            from,
+            to: revision(),
+            topics,
+            ..News::default()
+        };
+        world.keep.hear(&news, midnights());
+    };
+    let writing = world.keep.writes();
+    let from = revision();
+    let stored = written(&world, vec![link("s3", "acme")]);
+    let between = links();
+    assert_eq!(between.len(), 3);
+    told(from, vec![stored]);
+    drop(writing);
+    assert!(Arc::ptr_eq(&between, &links()), "read where the news ends");
+    // Not those read before the last of its commits stored a link.
+    let writing = world.keep.writes();
+    let from = revision();
+    let first = written(&world, vec![request("r2", 0, "s3")]);
+    let between = links();
+    let then = written(&world, vec![link("s4", "globex")]);
+    told(from, vec![first, then]);
+    drop(writing);
+    assert_eq!(links().len(), 4);
+    assert!(!Arc::ptr_eq(&between, &links()));
+    // And those read between commits of other things hold where their news ends.
+    let writing = world.keep.writes();
+    let from = revision();
+    let first = written(&world, vec![request("r3", 0, "s4")]);
+    let between = links();
+    let then = written(&world, vec![reading("globex", 0, 10)]);
+    told(from, vec![first, then]);
+    drop(writing);
+    assert!(Arc::ptr_eq(&between, &links()), "no link was stored");
+}
+
+/// A link that another process stored, as `pacer import` or a command does with the writer
+/// lock, and the daemon told nothing of: the daemon's next answer has it.
+#[test]
+fn a_link_that_another_process_stored_is_in_the_next_answer() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let links = || world.keep.links(&world.store).unwrap();
+    assert_eq!(links().len(), 1);
+    // Idle, with the links kept.
+    world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert_eq!(links().len(), 1);
+    // Not by the daemon: it is not writing, and no news comes.
+    written(&world, vec![link("s2", "globex")]);
+    assert_eq!(links().len(), 2);
+    let limits = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert!(limits.iter().all(|limit| limit.window.percent >= 0.0));
 }
 
 /// What was said of the sessions since a moment answers for a later one in the same quarter of
@@ -332,6 +395,103 @@ fn a_reset_early_is_the_same_from_what_was_kept() {
         assert_eq!(kept, reset_early(&world, &Keep::default()), "step {nth}");
         assert_eq!(kept, serde_json::json!(expected), "step {nth}");
     }
+}
+
+/// An answer leaves what it heard of each window also where the daemon stored something while
+/// it was made, which under use it nearly always has: left only at the revision it was taken
+/// at, it was lost, and the next answer heard every window from its beginning. Not what a
+/// reading of before what it had heard made wrong meanwhile, nor anything once readings became
+/// another account's.
+#[test]
+fn what_was_heard_of_a_window_is_left_across_a_write() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let heard = |world: &World| world.keep.lock().watched.len();
+    let fresh = |world: &World| reset_early(world, &Keep::default());
+    world.store([link("s1", "acme"), reading("acme", 300, 60)]);
+    world.store([reading("acme", 180, 1)]);
+    world.store([reading("acme", 170, 2)]);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    let windows = heard(&world);
+    assert!(windows > 0);
+    // An answer takes it, and a request and a reading of now are stored before it leaves it.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    assert_eq!(watched.len(), windows);
+    world.store([request("r1", 0, "s1"), reading("acme", 10, 3)]);
+    // Another answer, made meanwhile, goes on from the same.
+    assert_eq!(
+        world
+            .keep
+            .take_watched(&world.store, UtcMs(NOW))
+            .unwrap()
+            .1
+            .len(),
+        windows
+    );
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), windows);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+    // Another computer's reading of hours ago: what was heard of its window is wrong, in the
+    // keep and in the answer's hands.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    world.store([reading("acme", 175, 30)]);
+    assert_eq!(heard(&world), 0);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), 0);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+    // What is taken after that is left.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    world.store([request("r2", 0, "s1")]);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), windows);
+    // And nothing after more was made wrong than anyone remembers.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    for nth in 0..=super::FORGOT_MOST as i64 {
+        world.store([reading("acme", 175 - nth, 4 + nth as u32)]);
+    }
+    assert_eq!(heard(&world), 0);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), 0);
+    assert_eq!(reset_early(&world, &world.keep), fresh(&world));
+    assert_eq!(heard(&world), windows);
+}
+
+/// The readings that sessions store every minute make nothing wrong that an answer heard: an
+/// answer that took longer than more of them than are remembered still leaves what it heard.
+/// Each was counted as something made wrong, and then such an answer left nothing.
+#[test]
+fn readings_of_the_last_hour_leave_what_an_answer_heard() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    let heard = |world: &World| world.keep.lock().watched.len();
+    world.store([link("s1", "acme"), reading("acme", 300, 60)]);
+    world.store([reading("acme", 180, 1)]);
+    world.store([reading("acme", 170, 2)]);
+    // What an answer hears of it, worked out beside this keep.
+    let other = Keep::default();
+    reset_early(&world, &other);
+    let all = other.lock().watched.clone();
+    assert!(!all.is_empty());
+    // An answer takes this keep's, which has heard nothing yet, and readings of the last
+    // minutes are stored before it leaves what it heard.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    assert!(watched.is_empty());
+    for nth in 0..=2 * super::FORGOT_MOST as i64 {
+        world.store([reading("acme", 40 - nth, 4 + nth as u32)]);
+    }
+    world.keep.leave_watched(taken, all.clone());
+    assert_eq!(heard(&world), all.len());
+    // One of before what it heard for good is still heard.
+    let (taken, watched) = world.keep.take_watched(&world.store, UtcMs(NOW)).unwrap();
+    world.store([reading("acme", 175, 50)]);
+    world.keep.leave_watched(taken, watched);
+    assert_eq!(heard(&world), 0);
 }
 
 /// A forecast reads the limits again when they changed, and not when only use did.

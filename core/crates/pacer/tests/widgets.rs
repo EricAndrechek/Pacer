@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Lines, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::history::{history, ms, names, stored, testdata};
 use common::{Daemon, Home, OPUS, PACER, line, wait_for};
@@ -286,7 +286,9 @@ fn what_no_widget_shows_differently_is_not_written_again() {
             "account": "0a1b2c3d-0000-4000-8000-000000000001", "model": OPUS, "status": 200,
             "limits": {
                 "unified-5h-utilization": share,
-                "unified-5h-reset": (now / 1000 + 3600).to_string(),
+                // To the minute, as a widget has it: all three readings below are of one 120th
+                // of the window, from a minute and a half before the last whole minute.
+                "unified-5h-reset": ((now / 60_000 + 61) * 60).to_string(),
                 "unified-5h-status": "allowed",
             },
         });
@@ -312,6 +314,20 @@ fn what_no_widget_shows_differently_is_not_written_again() {
     let daemon = start(&home, &file);
     wait_for("the first reading", || percent() == Some(25.0));
     let number = || fs::metadata(&file).unwrap().ino();
+    // What the start still has to say is written by now or soon: the writer looks every 20 ms,
+    // and the file with the first reading in it may be followed by one with what the read-in
+    // finished after it. Not that, but a reading that changes nothing, is what is tested.
+    let (began, mut settled) = (Instant::now(), (number(), Instant::now()));
+    while settled.1.elapsed() < Duration::from_millis(400) {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the file is never at rest"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if number() != settled.0 {
+            settled = (number(), Instant::now());
+        }
+    }
     let (was, read) = (number(), window().unwrap()["sampledAt"].clone());
 
     said(20_000, "0.25");

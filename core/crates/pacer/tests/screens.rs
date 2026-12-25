@@ -27,7 +27,10 @@ use pacer_domain::{
 };
 use pacer_engine::Rules;
 use pacer_ports::testing::{ManualClock, SetSpend};
-use pacer_ports::{AtMidnight, Batch, Deriver, Secret, SpendOutlook, Spender, Store, WriterRole};
+use pacer_ports::{
+    AtMidnight, AtMonthEnd, Batch, Deriver, MonthOutlook, Secret, SpendOutlook, Spender, Store,
+    WriterRole,
+};
 use pacer_source_claude::{API_WINDOWS, provider};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
@@ -375,6 +378,22 @@ impl Window {
                 days: 16,
             };
             set.set(Spender::Everybody, SpendOutlook::Said(said));
+            // Of everybody, October has a request of no known price, so nothing is said; of the
+            // account, the forecast as it is said.
+            let month = AtMonthEnd {
+                usd: 21.004,
+                range: Some((14.0, 30.5)),
+                rule: "last-four-weeks".to_owned(),
+                typical_miss: Some(0.254_49),
+            };
+            set.set_month(Spender::Everybody, MonthOutlook::Said(month.clone()));
+            // Of one account, the point alone.
+            let account = AccountId::in_realm("anthropic", "bbbbbbbb-2222-4222-8222-0000000000b2");
+            let month = AtMonthEnd {
+                range: None,
+                ..month
+            };
+            set.set_month(Spender::Account(account), MonthOutlook::Said(month));
             Box::new(set)
         });
         hub.tokens_with(Box::new(Desk { now }));

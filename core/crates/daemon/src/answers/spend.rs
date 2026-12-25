@@ -1,10 +1,11 @@
-//! Where today's spend will likely stand at midnight. The Mac app's Today tile and menu show it.
+//! Where today's spend will likely stand at midnight, and this month's at its end. The Mac
+//! app's Today tile and menu show the first; nothing shows the month's yet.
 
-use pacer_api::{Moment, SCHEMA_VERSION, SpendForecast, cents, tenth, usd};
+use pacer_api::{Moment, MonthSpendForecast, SCHEMA_VERSION, SpendForecast, cents, tenth, usd};
 use pacer_domain::{Day, NanoUsd};
 use pacer_ports::{
-    Bucket, Dim, Filter, Grain, QUARTERS_OF_A_DAY, SpendAsk, SpendOutlook, SpendUnsaid, Spender,
-    StoreResult, UsageQuery,
+    Bucket, Dim, Filter, Grain, MonthOutlook, QUARTERS_OF_A_DAY, SpendAsk, SpendOutlook,
+    SpendUnsaid, Spender, StoreResult, UsageQuery,
 };
 
 use super::{Answers, Whose};
@@ -46,6 +47,70 @@ impl Answers<'_> {
         };
         if let Some(outlook) = outlook {
             say(&mut answer, outlook);
+        }
+        Ok(answer)
+    }
+
+    /// `/v1/usage/forecast/month`: of everybody, unless somebody is asked for.
+    pub fn month_forecast(&self, whose: Option<&Whose>) -> StoreResult<MonthSpendForecast> {
+        let revision = self.store.revision()?.0;
+        let today = self.today();
+        let month = today.month();
+        let first = month.first_day();
+        let asked = self.spent_today(whose, today)?;
+        let (mut so_far, mut unpriced) =
+            (asked.quarters.iter().map(|it| it.0).sum(), asked.unpriced);
+        for (_, _, usage) in self.days(whose, Dim::Provider, Some(first), Some(today))? {
+            so_far += usage.cost.all().0;
+            unpriced += usage.unpriced;
+        }
+        let cost_usd = usd(NanoUsd(so_far));
+        // By the clock on the wall, as the forecast takes it, and never nothing: at midnight on
+        // the first nothing was spent, and nothing is the pace.
+        #[allow(clippy::cast_precision_loss)] // days and minutes
+        let gone = (today.0 - first.0) as f64
+            + (self.zone.minute_of_day(self.now) as f64 + 1.0) / (24.0 * 60.0);
+        #[allow(clippy::cast_precision_loss)]
+        let pace = cost_usd * month.days() as f64 / gone;
+        let mut answer = MonthSpendForecast {
+            schema_version: SCHEMA_VERSION,
+            generated_at: Moment(self.now),
+            revision,
+            account: whose.map(Whose::public),
+            month,
+            ends_at: Moment(self.zone.slots_of(month.next().first_day()).from.start()),
+            cost_usd,
+            unpriced,
+            pace_usd: cents(pace.max(cost_usd)),
+            at_month_end_usd: None,
+            low_usd: None,
+            high_usd: None,
+            rule: None,
+            typical_miss_percent: None,
+            why: None,
+        };
+        // So much is known without any forecast.
+        let outlook = if unpriced > 0 {
+            Some(MonthOutlook::Unsaid(SpendUnsaid::Unpriced))
+        } else if let Some(forecaster) = self.keep.spend_forecasts() {
+            let midnights = Midnights::of(self.zone, self.now);
+            let days = self.keep.days_from(self.store, midnights)?;
+            Some(forecaster.at_month_end(&asked, days, self.zone, self.now))
+        } else {
+            None
+        };
+        if let Some(outlook) = outlook {
+            let shown = Shown::over(cost_usd);
+            match outlook {
+                MonthOutlook::Said(said) => {
+                    let (at, range) = shown.said(said.usd, said.range);
+                    answer.at_month_end_usd = Some(at);
+                    (answer.low_usd, answer.high_usd) = range.unzip();
+                    answer.rule = Some(said.rule);
+                    answer.typical_miss_percent = said.typical_miss.map(|miss| tenth(miss * 100.0));
+                }
+                MonthOutlook::Unsaid(why) => answer.why = Some(why.word()),
+            }
         }
         Ok(answer)
     }
@@ -101,28 +166,45 @@ impl Answers<'_> {
 /// As the forecaster says it, to the cent: never under what today cost so far, also once it
 /// is rounded, nor are the ends of its range, and the point is within its range.
 fn say(answer: &mut SpendForecast, outlook: SpendOutlook) {
-    let least = {
-        let near = cents(answer.cost_usd);
-        if near < answer.cost_usd {
-            cents(near + 0.01)
-        } else {
-            near
-        }
-    };
-    let shown = |usd: f64| cents(usd).max(least);
     match outlook {
         SpendOutlook::Said(said) => {
-            let range = said
-                .range
-                .map(|(low, high)| (low.min(said.usd), high.max(said.usd)));
-            answer.at_midnight_usd = Some(shown(said.usd));
-            answer.low_usd = range.map(|(low, _)| shown(low));
-            answer.high_usd = range.map(|(_, high)| shown(high));
+            let (at, range) = Shown::over(answer.cost_usd).said(said.usd, said.range);
+            answer.at_midnight_usd = Some(at);
+            (answer.low_usd, answer.high_usd) = range.unzip();
             answer.rule = Some(said.rule);
             answer.typical_miss_percent = said.typical_miss.map(|miss| tenth(miss * 100.0));
             answer.days = Some(said.days);
         }
         SpendOutlook::Unsaid(why) => answer.why = Some(why.word()),
+    }
+}
+
+/// Dollars of a forecast as they are shown: to the cent, and never under what was spent so far.
+struct Shown {
+    /// The least cent that is not under it.
+    least: f64,
+}
+
+impl Shown {
+    fn over(spent: f64) -> Self {
+        let near = cents(spent);
+        let least = if near < spent {
+            cents(near + 0.01)
+        } else {
+            near
+        };
+        Self { least }
+    }
+
+    /// A point and its range, rounded and then raised, in that order: the point stays within
+    /// its range.
+    fn said(&self, usd: f64, range: Option<(f64, f64)>) -> (f64, Option<(f64, f64)>) {
+        let shown = |usd: f64| cents(usd).max(self.least);
+        // The engine's range is the narrowest span of past misses, which skewed misses leave
+        // without a miss of nothing: the point is then outside it. The API says the point is
+        // between the two, so the range grows to take it in.
+        let range = range.map(|(low, high)| (shown(low.min(usd)), shown(high.max(usd))));
+        (shown(usd), range)
     }
 }
 

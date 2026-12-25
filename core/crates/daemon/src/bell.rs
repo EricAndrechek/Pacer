@@ -45,6 +45,9 @@ pub struct Heard {
     pub lost: Vec<(usize, PlatformError)>,
     /// Too much changed to say what.
     pub too_much: bool,
+    /// Of what changed, some is the only copy of what it says
+    /// ([`is_only_copy`](pacer_ports::UsageSource::is_only_copy)).
+    only_copy: bool,
     /// What was taken before could not be stored yet.
     pub again: bool,
     /// When the first of it came.
@@ -127,8 +130,9 @@ impl Bell {
     }
 
     /// `source` is whose roots the paths are under.
-    pub fn ring(&self, source: usize, change: Result<&[PathBuf], PlatformError>) {
+    pub fn ring(&self, source: usize, only_copy: bool, change: Result<&[PathBuf], PlatformError>) {
         self.hear(|heard| {
+            heard.only_copy |= only_copy && change.is_ok();
             match change {
                 Ok(_) if heard.too_much => {}
                 Ok(paths) => heard.changed.extend(paths.iter().cloned()),
@@ -258,6 +262,14 @@ impl Bell {
         self.0.rung.notify_all();
     }
 
+    /// Whether what was heard should not wait for a long history to be read: it is the only
+    /// copy of what it says, or somebody waits for it.
+    pub fn may_not_wait(&self) -> bool {
+        let heard = self.0.heard.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_sent = !heard.pushed.is_empty() || !heard.missed.is_empty();
+        is_sent || heard.only_copy || heard.hurry
+    }
+
     /// Since when something that changed is not in the store.
     pub fn waiting_since(&self) -> Option<UtcMs> {
         let heard = self.0.heard.lock();
@@ -281,7 +293,7 @@ mod tests {
     }
 
     fn ring(bell: &Bell) {
-        bell.ring(0, Ok(&["/a".into()]));
+        bell.ring(0, false, Ok(&["/a".into()]));
     }
 
     #[test]

@@ -139,6 +139,28 @@ jobs:
       - name: Claude Code plugins
         run: node --test plugins/tests/*.test.mjs
 
+  # Ten minutes of a daemon with nothing to do, as Linux counts what it writes
+  # (core/docs/store-writes.md). Beside the other job, so that it costs no time.
+  idle:
+    name: Core (idle daemon)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: A daemon with nothing to do writes nothing
+        run: cargo test --package pacer --test store_writes --locked -- --ignored
+
   mac:
     name: Core (macOS)
     needs: core
