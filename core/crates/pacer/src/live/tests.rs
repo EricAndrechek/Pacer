@@ -69,6 +69,8 @@ struct World {
     /// requests of.
     alls: Arc<AtomicUsize>,
     parts: Arc<AtomicUsize>,
+    /// From when each part of time was that the requests were read of.
+    starts: Arc<Mutex<Vec<i64>>>,
     /// While false, whoever reads requests waits.
     open: Arc<(Mutex<bool>, Condvar)>,
     live: Live,
@@ -112,11 +114,14 @@ impl World {
         let (alls, parts) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let open = Arc::new((Mutex::new(true), Condvar::new()));
         let (began, read, held) = (Arc::clone(&alls), Arc::clone(&parts), Arc::clone(&open));
+        let starts: Arc<Mutex<Vec<i64>>> = Arc::default();
+        let started = Arc::clone(&starts);
         let counted = move |time: Range<UtcMs>, _most| {
             if time.start.0 < NOW - HORIZON_MS {
                 began.fetch_add(1, Ordering::SeqCst);
             }
             read.fetch_add(1, Ordering::SeqCst);
+            lock(&started).push(time.start.0);
             let mut is_open = lock(&held.0);
             while !*is_open {
                 is_open = held.1.wait(is_open).unwrap();
@@ -151,6 +156,7 @@ impl World {
             told,
             alls,
             parts,
+            starts,
             open,
             live: rests(live),
             level: 10.0,
@@ -198,6 +204,7 @@ impl World {
             holder: 0,
             percent: self.read.1,
             read_at: UtcMs(self.read.0),
+            step: 1.0,
             resets: Some(UtcMs(self.resets)),
             length_ms: WEEK,
             models: models.iter().map(|it| (*it).to_owned()).collect(),
@@ -297,13 +304,49 @@ fn a_level_the_meters_have_not_read_has_no_estimate_until_they_have() {
     until(|| world.ask());
     world.clock.set(UtcMs(NOW + MINUTE));
     world.spend(NOW, 3.0 * DOLLARS_A_POINT);
+    // And three points more from use elsewhere: no estimate here agrees with that reading.
+    world.level += 3.0;
     world.reads(NOW + 30_000);
     assert_eq!(world.ask(), None, "of the reading before");
     world.live.late(UtcMs(NOW));
     let live = until(|| world.ask());
-    assert!(!live.is_estimate, "nothing was spent since: {live:?}");
-    assert_eq!(live.percent, world.read.1);
-    assert_eq!(live.added, 0.0);
+    // Then it goes on from that reading, with nothing added to it yet.
+    assert!(live.is_estimate, "{live:?}");
+    assert_eq!((live.whole, live.added), (world.read.1, 0.0));
+    assert!(live.percent >= world.read.1 && live.percent < world.read.1 + 1.0);
+}
+
+/// A reading that agrees with the estimate does not take it off the screens, neither while the
+/// meters have not read it yet nor once they have: it was dropped and came back some seconds
+/// later with every reading of a limit in use, several times a minute.
+#[test]
+fn an_estimate_goes_on_across_a_reading_that_agrees_with_it() {
+    let mut world = World::new();
+    world.spend(NOW - 2 * MINUTE, 1.0);
+    world.ask();
+    let before = until(|| world.ask());
+    assert!(before.is_estimate, "{before:?}");
+
+    // The same whole points, read half a minute on, which the meters have not taken yet.
+    world.clock.set(UtcMs(NOW + MINUTE));
+    lock(&world.readings).push(reading(NOW + 30_000, before.whole));
+    world.read = (NOW + 30_000, before.whole);
+    let kept = world.ask().unwrap();
+    assert!(kept.is_estimate, "{kept:?}");
+    assert_eq!((kept.percent, kept.whole), (before.percent, before.whole));
+    assert_eq!((kept.added, kept.fed), (0.0, before.fed));
+
+    // And once they have: still an estimate, of the new reading, and not under what it was as
+    // that reading came: nothing was spent since.
+    world.live.late(UtcMs(NOW + 30_000));
+    let after = until(|| world.ask().filter(|it| it.fed.0 > NOW));
+    assert!(after.is_estimate, "{after:?}");
+    assert!(
+        after.percent >= before.percent,
+        "{after:?} after {before:?}"
+    );
+    assert_eq!((after.whole, after.added), (before.whole, 0.0));
+    assert_eq!(after.until, UtcMs(NOW + 30_000 + HOUR));
 }
 
 #[test]
@@ -322,7 +365,8 @@ fn it_stops_an_hour_after_its_reading_unless_the_level_was_said_again() {
     world.clock.set(UtcMs(again));
     world.live.said_again(&[reading(again, world.read.1)]);
     world.read.0 = again;
-    let live = until(|| world.ask().filter(|it| it.until.0 > again));
+    // Until the meters have taken it, the estimate goes on from it, to when it stopped before.
+    let live = until(|| world.ask().filter(|it| it.until.0 > again + 30 * MINUTE));
     assert_eq!(live.until, UtcMs(again + HOUR));
     world.clock.set(UtcMs(again + 45 * MINUTE));
     assert!(world.ask().is_some());
@@ -438,4 +482,250 @@ fn what_came_late_is_read_once_the_rest_is_over() {
     world.live.late(UtcMs(i64::MIN));
     until(|| (world.alls() == 2).then_some(()));
     until(|| world.ask());
+}
+
+/// A world in which `dollars` were spent at `at` and the thread heard of it only after it had
+/// worked everything out, at `now`; and one in which that was there from the start.
+fn late_and_from_the_start(at: i64, dollars: f64, now: i64) -> (World, LiveNow, LiveNow) {
+    let mut world = World::new();
+    world.ask();
+    until(|| world.ask());
+    lock(&world.starts).clear();
+    world.clock.set(UtcMs(now));
+    world.spend(at, dollars);
+    world.live.late(UtcMs(at));
+    let late = until(|| world.ask().filter(|it| it.fed == UtcMs(now)));
+
+    let mut whole = World::new();
+    whole.spend(at, dollars);
+    whole.clock.set(UtcMs(now));
+    whole.ask();
+    let from_the_start = until(|| whole.ask());
+    (world, late, from_the_start)
+}
+
+/// Nearly all that is stored is of the last minutes: then only those are read again, not the
+/// hour before them, which every change of the store read again before, and the answer is
+/// what reading all of it gives.
+#[test]
+fn what_is_stored_of_the_last_minutes_has_only_those_read_again() {
+    let now = NOW + 30_000;
+    let (world, late, from_the_start) = late_and_from_the_start(NOW + 20_000, 2.0, now);
+    assert_eq!(late, from_the_start);
+    let starts = lock(&world.starts).clone();
+    assert!(!starts.is_empty());
+    let earliest = starts.iter().min().copied().unwrap();
+    assert!(
+        earliest >= now - NEAR_MS - NEAR_STEP_MS,
+        "read from {} min before",
+        (now - earliest) / MINUTE
+    );
+    assert_eq!(world.alls(), 1);
+}
+
+/// What is stored of half an hour ago goes on from the meters of an hour ago, as every change
+/// did before: not from the newest, which were fed past it, and not from the start.
+#[test]
+fn what_is_stored_of_within_the_hour_goes_on_from_the_meters_of_an_hour_ago() {
+    let now = NOW + 30_000;
+    let (world, late, from_the_start) = late_and_from_the_start(NOW - 30 * MINUTE, 2.0, now);
+    assert_eq!(late, from_the_start);
+    let earliest = lock(&world.starts).iter().min().copied().unwrap();
+    assert!(earliest < NOW - 30 * MINUTE, "it was read");
+    assert!(
+        earliest >= now - LATE_MS - 2 * STEP_MS,
+        "read from {} min before",
+        (now - earliest) / MINUTE
+    );
+    assert_eq!(world.alls(), 1);
+}
+
+/// And what is stored of hours ago from the newest meters that were fed before it: a day or
+/// two of reading, where it was all 71 days before.
+#[test]
+fn what_is_stored_of_hours_ago_goes_on_from_meters_kept_from_before_it() {
+    let now = NOW + 30_000;
+    let (world, late, from_the_start) = late_and_from_the_start(NOW - 5 * HOUR, 2.0, now);
+    assert_eq!(late, from_the_start);
+    let earliest = lock(&world.starts).iter().min().copied().unwrap();
+    assert!(earliest < NOW - 5 * HOUR, "it was read");
+    assert!(
+        earliest >= now - 3 * 24 * HOUR,
+        "read from {} h before",
+        (now - earliest) / HOUR
+    );
+    assert_eq!(world.alls(), 1);
+}
+
+/// What was said again and is in no store is a reading to the answer only, and only while it
+/// is the newest of its limit. The meters that are kept never take it: they would still have it
+/// once something newer is stored, and answer otherwise than all of it read again does.
+#[test]
+fn what_was_said_again_is_in_none_of_the_meters_that_are_kept() {
+    // The newest reading that is stored is of six minutes before `NOW`. Another source said
+    // two points more three minutes before, and nobody stored that.
+    let said_at = NOW - 3 * MINUTE;
+    let (first, now) = (NOW + 3 * MINUTE, NOW + 4 * MINUTE);
+    let begin = |stored: bool| {
+        let mut world = World::new();
+        world.spend(NOW - 2 * MINUTE, 1.0);
+        let said = reading(said_at, world.read.1 + 2.0);
+        world.live.said_again(&[said]);
+        if stored {
+            world.reads(NOW + 3 * MINUTE + 30_000);
+        }
+        world
+    };
+    let key = (kind().name, Some(account()));
+
+    let mut world = begin(false);
+    world.clock.set(UtcMs(first));
+    world.ask();
+    let fresh = until(|| lock(&world.live.shared.state).fresh.clone());
+    let last = fresh.meters.last_read(&key).unwrap();
+    assert_eq!(last.0, UtcMs(said_at), "it is the newest: a reading");
+    // Then the level is stored again, as it was before: what was said between is no reading
+    // any more.
+    world.reads(NOW + 3 * MINUTE + 30_000);
+    world.clock.set(UtcMs(now));
+    world.live.late(UtcMs(world.read.0));
+    let late = until(|| world.ask().filter(|it| it.fed == UtcMs(now)));
+    // The estimate went on across the reading that agrees with it, with no rise of two points
+    // and no fall after it.
+    assert!(late.is_estimate, "{late:?}");
+    assert_eq!(late.whole, world.read.1);
+
+    let whole = begin(true);
+    whole.clock.set(UtcMs(now));
+    whole.ask();
+    let from_the_start = until(|| whole.ask());
+    assert_eq!(late, from_the_start);
+    assert_eq!(world.alls(), 1);
+}
+
+/// The meters that answer, once they are of `at`.
+fn fresh_at(world: &World, at: i64) -> Option<Arc<Fresh>> {
+    let fresh = lock(&world.live.shared.state).fresh.clone();
+    fresh.filter(|fresh| fresh.at == UtcMs(at))
+}
+
+/// From when the newest meters are, that the meters that answer went on from: they read what
+/// came after it again, with a change at `now`.
+fn read_from(world: &World, now: i64) -> i64 {
+    lock(&world.starts).clear();
+    world.clock.set(UtcMs(now));
+    world.live.late(UtcMs(now));
+    until(|| fresh_at(world, now));
+    lock(&world.starts).iter().max().copied().unwrap()
+}
+
+/// What was said again of a limit that nothing was spent on in the hour before, as of an account
+/// that its sessions switched from, is said again for as long as nobody reads that limit. It
+/// keeps no estimate going, and it does not hold the newest meters back to it: each change
+/// still reads the last minutes, where it read all of the time since that reading, 54 minutes
+/// at 50 minutes after it.
+#[test]
+fn a_reading_said_again_after_nothing_was_spent_holds_nothing_back() {
+    let world = World::new();
+    world.ask();
+    until(|| world.ask());
+    // Two hours with nothing spent, then the level said again 4 minutes ago, never stored.
+    let quiet = NOW + 2 * HOUR;
+    world.clock.set(UtcMs(quiet));
+    world
+        .live
+        .said_again(&[reading(quiet - 4 * MINUTE, world.read.1)]);
+    until(|| fresh_at(&world, quiet));
+    // Then something changes every minute.
+    for minute in 1..=50 {
+        let now = quiet + minute * MINUTE;
+        let from = read_from(&world, now);
+        assert!(
+            now - from <= NEAR_MS + NEAR_STEP_MS,
+            "at {minute} min, read from {} min before",
+            (now - from) / MINUTE
+        );
+    }
+
+    // Where something was spent here in the hour before it, as up to the moment that the
+    // sessions switched, it can keep an estimate going: the meters that answer go on from
+    // before it for as long as it can, an hour, and no longer.
+    let world = World::new();
+    let said = NOW - 4 * MINUTE;
+    world.live.said_again(&[reading(said, world.read.1)]);
+    world.ask();
+    until(|| fresh_at(&world, NOW));
+    for step in 1..=18 {
+        let now = NOW + step * 5 * MINUTE;
+        let from = read_from(&world, now);
+        match now - said <= LATE_MS {
+            true => assert_eq!(from, said, "{step}"),
+            false => assert!(now - from <= NEAR_MS + NEAR_STEP_MS, "{step}"),
+        }
+    }
+}
+
+/// The meters that are kept from further back are few, and further apart the older they are:
+/// what is stored of some hours ago goes on from two days before at most.
+#[test]
+fn few_meters_are_kept_from_further_back() {
+    let rung = |until: i64| Rung {
+        meters: Meters::default(),
+        beliefs: Beliefs::new(),
+        until: UtcMs(until),
+    };
+    let mut settled = Settled {
+        rungs: vec![rung(NOW - HORIZON_MS)],
+        asked: BTreeMap::new(),
+    };
+    // Forty days of the hour's rung taken on a quarter of an hour at a time.
+    let mut at = 0;
+    for step in 0..40 * 24 * 4 {
+        let now = UtcMs(NOW + step * STEP_MS);
+        at = settled.keep(at, now);
+        settled.rungs[at].until = UtcMs(now.0 - LATE_MS);
+        assert_eq!(at + 1, settled.rungs.len());
+        assert!(at <= MOST_FAR, "{at} are kept");
+        let ages: Vec<i64> = settled.rungs.iter().map(|it| now.0 - it.until.0).collect();
+        assert!(ages.is_sorted_by(|a, b| a >= b), "{ages:?}");
+        assert!(at == 0 || ages[0] <= FAR_MOST_MS + STEP_MS, "{ages:?}");
+        // Once ten days have filled them: how long ago the meters are of that something
+        // stored of so long ago goes on from.
+        let from = |late: i64| match settled.before(now.0 - late) {
+            0 => i64::MAX,
+            holds => ages[holds - 1],
+        };
+        if step >= 10 * 24 * 4 {
+            assert!(from(2 * HOUR) <= 2 * 24 * HOUR, "{ages:?}");
+            assert!(from(6 * HOUR) <= 2 * 24 * HOUR, "{ages:?}");
+        }
+    }
+
+    // And where nothing changes for over an hour between bursts of work, through the thread:
+    // then the newest rung becomes the hour's, and the hour's before it stays behind it.
+    for apart in [70 * MINUTE, 2 * HOUR, 3 * HOUR] {
+        let mut world = World::new();
+        world.ask();
+        until(|| lock(&world.live.shared.state).fresh.clone());
+        let mut at = NOW;
+        while at < NOW + 3 * 24 * HOUR {
+            at += apart;
+            world.spend(at - MINUTE, 0.5);
+            world.reads(at - 30_000);
+            world.clock.set(UtcMs(at));
+            world.live.late(UtcMs(at - MINUTE));
+            until(|| {
+                let fresh = lock(&world.live.shared.state).fresh.clone();
+                fresh.filter(|fresh| fresh.at == UtcMs(at))
+            });
+            let rungs = lock(&world.live.shared.state).rungs;
+            assert!(
+                rungs <= MOST_FAR + 2,
+                "{rungs} kept, bursts {apart} ms apart"
+            );
+            // What `core/docs/live-estimate.md` says they hold at most with ten limits, of one.
+            let bytes = world.live.bytes();
+            assert!(bytes < 5_000_000 / 10, "{bytes} B, bursts {apart} ms apart");
+        }
+    }
 }
