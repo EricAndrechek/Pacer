@@ -188,6 +188,11 @@ fn keep(hub: &Hub, one: One) -> Result<(), One> {
     if waiting.all.len() >= room.most() || hub.bell.is_stopping() {
         return Err(one);
     }
+    // The thread sleeps until the first time that is up, or the next glance. Only a time that
+    // is up before all of them needs it to wake, and look at the store once more: after news
+    // everybody who was told asks again at once, and each woke it.
+    let first = waiting.all.iter().map(|one| one.until).min();
+    let is_first = first.is_none_or(|first| one.until < first);
     if !waiting.is_kept {
         let Some(hub) = hub.shared() else {
             return Err(one);
@@ -200,8 +205,9 @@ fn keep(hub: &Hub, one: One) -> Result<(), One> {
     }
     waiting.all.push(one);
     drop(waiting);
-    // Its time may be the first that is up.
-    hub.wake_room();
+    if is_first {
+        hub.wake_room();
+    }
     Ok(())
 }
 

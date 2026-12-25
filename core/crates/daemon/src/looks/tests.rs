@@ -466,6 +466,28 @@ fn so_many_wait_as_the_daemon_may_have_files_open() {
     }
 }
 
+/// After news all who were told ask again at once. The thread is woken by one whose time is
+/// up before everybody else's, and not by the rest: it would look at the store for each.
+#[test]
+fn who_comes_to_wait_wakes_the_thread_only_where_its_time_is_up_first() {
+    let world = World::new();
+    let woken = || world.hub.times().looks;
+    let first = world.ask("since=a&for=60000");
+    let before = woken();
+    assert!(before > 0, "the first wakes it");
+    let _same = world.ask("since=a&for=60000");
+    let _later = world.ask("since=a&for=90000");
+    assert_eq!(woken(), before, "it was woken for a time that is up later");
+    let sooner = world.ask("since=a&for=1000");
+    assert_eq!(woken(), before + 1);
+    assert_eq!(world.waiting(), 4);
+    world.clock.set(UtcMs(NOW + 1_000));
+    world.hub.wake_room();
+    let now = NOW + 1_000;
+    assert_eq!(told(&sooner, SOON), Some(format!("a at {now} for ")));
+    assert_eq!(told(&first, A_WHILE), None);
+}
+
 /// The thread is gone when nobody waits, and there again for the next.
 #[test]
 fn the_next_one_waits_as_the_first_did() {
