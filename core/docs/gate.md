@@ -346,8 +346,11 @@ suite fails on any difference.
   the pause: room ends it, another pause is waited for in turn, on the file that its verdict
   names. A gate with no
   answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
-  its own rules (T6): it is that wait's first look, so that Pacer unreadable there too ends it, and
-  the session wakes as `lost`. At the reset the plugin asks after 30 s whatever the file says, and
+  its own rules. `--hold` with no answer leaves the pause on file, not `unknown` (E2), so that the
+  wait holds it at its limit (T2), and the plugin tells the wait when Pacer last answered for it
+  (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
+  of a wait that was answered (T6), with `--max-age` of patience and silence held until the
+  reset, not the end of it. At the reset the plugin asks after 30 s whatever the file says, and
   silence then ends it (T6). Where there is no file, it cannot be read, it does not hold the pause,
   it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
   disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the

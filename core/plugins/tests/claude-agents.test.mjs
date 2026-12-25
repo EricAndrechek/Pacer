@@ -917,6 +917,20 @@ test('a file that nobody touches for a quarter of an hour is left to `pacer wait
   }
 })
 
+test('a pause that Pacer stops answering for goes to a `pacer wait` that knows it was answered', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  const began = it.now
+  // The computer moves to another login, of which Pacer has read nothing yet.
+  it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  it.gate = argv => (argv.includes('--hold') ? 2 : 0)
+  await look(it)
+  const wait = it.child('wait')
+  assert.match(wait.name, /^\/opt\/bin\/pacer wait /)
+  assert.equal(wait.env.PACE_WAIT_ANSWERED, `${began}`)
+  assert.deepEqual(it.said, [])
+})
+
 test('the level a pause is held at never rises in its cycle, and a new cycle has its own', async () => {
   const it = await waiting()
   assert.match(await it.tool(), /Stop here/)

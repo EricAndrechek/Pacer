@@ -197,7 +197,11 @@ impl Gate<'_> {
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
-                self.record_unknown(None, &not_gating(trouble.name()));
+                // The wait that takes the pause on holds it at its limit (T2): an `unknown` in
+                // its place would leave it nothing to hold.
+                if held.is_none() {
+                    self.record_unknown(None, &not_gating(trouble.name()));
+                }
                 self.tell(&trouble);
                 if trouble.name() == "off" {
                     self.out("pace: no Pacer — proceeding ungated.");

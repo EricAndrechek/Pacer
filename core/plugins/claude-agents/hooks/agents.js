@@ -193,8 +193,8 @@ function settle($, pause, state) {
  * or nothing. A hook has ten seconds of its own and is then skipped. Waiting for a command
  * does not count, waiting for a timer does.
  */
-async function until($, pause, argv, ms) {
-  const child = $.process.spawn({ argv, env: pause.env })
+async function until($, pause, argv, ms, env = pause.env) {
+  const child = $.process.spawn({ argv, env })
   let isLate = false
   const timer = $.clock.after(ms, () => {
     isLate = true
@@ -393,7 +393,10 @@ async function byWaiting($, pause) {
     const left = (pause.until ?? Infinity) - (await $.clock.now())
     const longest = longestWait(pause)
     const wait = [...pause.wait, '--max-wait', `${longest / 1000}`]
-    const ended = await until($, pause, wait, Math.min(left, longest) + LATE_MS)
+    // Pacer answered for this pause: a wait that finds no answer at its first look holds it
+    // as one that was answered would (T6), and does not end at once.
+    const env = { ...pause.env, PACE_WAIT_ANSWERED: `${pause.at}` }
+    const ended = await until($, pause, wait, Math.min(left, longest) + LATE_MS, env)
     if (pause.state !== 'on') return pause.state
     if (ended === 20 && pause.until) return 'far'
     if (ended !== 0 && ended !== 'late') {

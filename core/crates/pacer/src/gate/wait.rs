@@ -20,6 +20,9 @@ use super::words::{human, number, percent, short, stamp};
 use super::{Exit, GO, Gate, NO_PACER, PAUSE, TOO_FAR, exit_of};
 use crate::reports;
 
+/// How far a time that somebody else's clock gave may be ahead of this one's.
+const ANSWER_AHEAD_MS: i64 = 60_000;
+
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
         let before = self.accepted_on_file();
@@ -42,7 +45,20 @@ impl Gate<'_> {
         let window = &self.settings.window;
         let found = held.as_ref();
         let found = found.is_some_and(|held| watches(window, &held.stop.label, &held.stop.id));
-        self.until_over(Wait::new(rules, held), rules.interval, found)
+        let mut wait = Wait::new(rules, held);
+        if self.answered_before() {
+            wait.answered_before();
+        }
+        self.until_over(wait, rules.interval, found)
+    }
+
+    /// Whoever started this wait says that Pacer answered for the pause before, when
+    /// (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): the agents' plugin, which hands on a
+    /// pause it waited out with no process. Not a time to come, as by a clock that was set back.
+    fn answered_before(&self) -> bool {
+        let at = self.env.get("PACE_WAIT_ANSWERED");
+        let at = at.and_then(|at| at.parse::<i64>().ok());
+        at.is_some_and(|at| at > 0 && at <= self.io.now().0 + ANSWER_AHEAD_MS)
     }
 
     fn wait_rules(&self) -> WaitRules {

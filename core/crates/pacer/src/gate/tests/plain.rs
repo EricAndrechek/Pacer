@@ -431,3 +431,72 @@ fn a_held_pause_follows_the_login_as_its_wait_does() {
     let wrong = exact_differences(&case);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// When the pause began, as the agents' plugin tells a wait that it hands a pause on to.
+const ANSWERED: &str = "1768381200000";
+
+/// A pause that was waited out with no process goes to `pacer wait` when Pacer does not answer:
+/// that wait was answered before, and has the patience of one that was (T6). Right after a
+/// switch, while nothing of the new login is read, that is a quarter of an hour.
+#[test]
+fn a_wait_that_takes_a_pause_on_has_the_patience_of_one_that_was_answered() {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str| {
+        let other = if active == acme { glob } else { acme };
+        json!([{"account": active, "active": true, "plan": "max", "sessions": 2},
+            {"account": other, "active": false, "plan": "max", "sessions": 0}])
+    };
+    let five = |account, used| reading(account, &short_limit(), used, 6000, json!({}));
+    let world = json!({"logins": on(acme), "readings": [five(acme, 99)]});
+    let changes = json!([
+        {"at": 60, "world": {"logins": on(glob), "default_login": {"account": glob, "changed_ago": 0}}},
+        {"at": 400, "world": {"readings": [five(acme, 99), five(glob, 10)]}},
+    ]);
+    let gate = json!({"args": ["gate"], "expect": {"exit": 10}});
+    let held = json!({"at": 65, "args": ["gate", "--hold"], "expect": {"exit": 2}});
+    let case = |name: &str, wait: Value| json!({"name": name, "world": world, "changes": changes, "steps": [gate, held, wait]});
+    let answered = json!({"at": 66, "args": ["wait"], "env": {"PACE_WAIT_ANSWERED": ANSWERED},
+    "expect": {"exit": 0, "took": 345, "out": [
+        "pace: Pacer stopped answering (empty) — holding the pause, not resuming.",
+        "pace: account switched (acme0001 → glob0002) — headroom on the new login (5h 10%). \
+         Resume.",
+    ]}});
+    let wrong = exact_differences(&case("answered", answered));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Never answered, as a wait of its own: no answer at the first look ends it.
+    let bare = json!({"at": 66, "args": ["wait"], "expect": {"exit": 2, "out": [
+        "pace: Pacer answered but reported no rate-limit windows yet — it may not have polled \
+         since launch. Proceeding ungated.",
+    ]}});
+    let wrong = exact_differences(&case("bare", bare));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The gate that found no answer leaves the pause on file, and the wait that takes it on holds it
+/// at the limit it began at (T2), though the limit of now rose past the level.
+#[test]
+fn a_wait_that_takes_a_pause_on_holds_it_at_its_limit() {
+    let mut case = rising();
+    case["name"] = json!("handed-on");
+    let mut changes = case["changes"].as_array().unwrap().clone();
+    changes.insert(0, json!({"at": 30, "world": {"pacer": "off"}}));
+    changes.insert(1, json!({"at": 100, "world": {"pacer": "up"}}));
+    case["changes"] = json!(changes);
+    case["steps"] = json!([
+        {"args": ["gate"], "expect": {"exit": 10}},
+        {"at": 40, "args": ["gate", "--hold"], "expect": {"exit": 2, "took": 3, "verdict": {"status": "paused",
+            "account": "acme0001-main", "window": short_limit(), "used": "96", "limit": "94",
+            "resets_in": "7200", "switch": "none"}}},
+        {"at": 43, "args": ["wait"], "env": {"PACE_WAIT_ANSWERED": ANSWERED},
+            "expect": {"exit": 0, "took": 3657, "out": [
+            "pace: Pacer stopped answering (off) — holding the pause until its reset, not resuming.",
+            "pace: 5h at 96% >= safe limit 94% — waiting ~1h 58m for reset (Wed 11:00 AM)…",
+            "pace: 5h at 96% would pass the limit now (99%), but it paused at 94% — holding until \
+             that window resets or falls below it.",
+            "pace: usage fell — 5h at 93%, below the 94% it paused at (5h 93%, 7d 20%). Resume.",
+        ]}},
+    ]);
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

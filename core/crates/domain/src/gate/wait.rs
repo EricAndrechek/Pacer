@@ -144,6 +144,13 @@ impl Wait {
         }
     }
 
+    /// Pacer answered for this pause before the wait began: it takes on a pause that was waited
+    /// out without one, as the agents' plugin does. A first look with no answer is then no end
+    /// of it (T6).
+    pub fn answered_before(&mut self) {
+        self.patience.answer();
+    }
+
     /// Limits that were read but are not judged: those of a login that was just left.
     pub fn saw(&mut self, windows: &[Window]) {
         for window in windows {
