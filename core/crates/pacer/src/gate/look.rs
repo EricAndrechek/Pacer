@@ -331,6 +331,8 @@ pub struct Answerer {
 }
 
 struct Kept {
+    /// The command that asked ([`FromDaemon::by`]).
+    by: String,
     of: UtcMs,
     revision: Revision,
     waiting: Vec<Fact>,
@@ -386,32 +388,41 @@ impl Answerer {
         trial("NO_LOOK").is_none().then_some(answerer)
     }
 
-    /// For one moment, a second, as a command kept it between its questions: while nothing
-    /// was stored, and the same waits to be.
+    /// For one moment, a second, as the command that asked, `by`, keeps it between its
+    /// questions where it reads the store: while nothing was stored, and the same waits to
+    /// be. Not for another command, which would read it for a moment of its own: one a
+    /// moment later, past a reset or a reading that was stored for then, was told of the
+    /// moment before.
     fn owners(
         &self,
         store: &dyn Store,
         links: &[AccountLink],
         waiting: &[Fact],
         now: UtcMs,
+        by: Option<&str>,
     ) -> StoreResult<Arc<Owners>> {
         // Before it is read: what is stored meanwhile makes the next one read again.
         let revision = store.revision()?;
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let is_it = |kept: &&Kept| {
-            kept.revision == revision && is_one_moment(kept.of, now) && kept.waiting == waiting
+            let is_theirs = by == Some(kept.by.as_str());
+            let is_same = kept.revision == revision && kept.waiting == waiting;
+            is_theirs && is_same && is_one_moment(kept.of, now)
         };
         if let Some(kept) = kept.as_ref().filter(is_it) {
             return Ok(Arc::clone(&kept.owners));
         }
         let owners = Owners::read_with(store, links, waiting, &self.agent, now)?;
         let owners = Arc::new(owners);
-        *kept = Some(Kept {
-            of: now,
-            revision,
-            waiting: waiting.to_vec(),
-            owners: Arc::clone(&owners),
-        });
+        if let Some(by) = by {
+            *kept = Some(Kept {
+                by: by.to_owned(),
+                of: now,
+                revision,
+                waiting: waiting.to_vec(),
+                owners: Arc::clone(&owners),
+            });
+        }
         Ok(owners)
     }
 
@@ -449,13 +460,13 @@ impl Answerer {
             let links = answers.keep.links(store)?;
             Ok(Owners::of_logins(&links, waiting, &self.agent, at))
         };
-        let read = |mark: Option<Option<String>>| -> StoreResult<Same> {
+        let read = |mark: Option<Option<String>>, by: Option<&str>| -> StoreResult<Same> {
             // Before reading, so that what comes meanwhile is news.
             let mark = mark.unwrap_or_else(|| self.mark(now));
             let (waiting, complaint) = waiting_in(&self.inbox, true, None);
             let links = answers.keep.links(store)?;
             let logins = Owners::of_logins(&links, &waiting, &self.agent, now);
-            let owners = self.owners(store, &links, &waiting, now)?;
+            let owners = self.owners(store, &links, &waiting, now, by)?;
             Ok(Same {
                 at: now,
                 mark,
@@ -472,7 +483,7 @@ impl Answerer {
         let mut alone = None;
         let same = match together {
             // Read for this one, and kept for nobody.
-            None => alone.insert(read(None)?),
+            None => alone.insert(read(None, given("by").as_deref())?),
             Some(together) => {
                 let mut mark = None;
                 let known = match last.take() {
@@ -486,9 +497,10 @@ impl Answerer {
                     }
                     None => None,
                 };
+                // Theirs, and none of them is the command that asked before.
                 let same = match known {
                     Some(known) => known,
-                    None => read(mark)?,
+                    None => read(mark, None)?,
                 };
                 &mut last.insert((together, same)).1
             }
@@ -601,6 +613,8 @@ pub struct FromDaemon {
     data: PathBuf,
     /// [`Said::program`] of this one: an answer is taken only from a daemon of the same file.
     program: Option<(u64, u64)>,
+    /// Which command asks: the process, and when it began to ask.
+    by: String,
     /// Where the ordinary login is, `~/.claude`.
     ordinary: PathBuf,
     /// The answer to the last look, for the questions of one moment.
@@ -624,11 +638,13 @@ impl FromDaemon {
         if asks_whose || trial("LOOK").as_deref() == Some("off") {
             return None;
         }
+        let by = format!("{}-{}", std::process::id(), clock.now().0);
         Some(Self {
             clock,
             env,
             data,
             program: this_program(),
+            by,
             ordinary: home.join(".claude"),
             last: None,
             early: None,
@@ -667,6 +683,7 @@ impl FromDaemon {
                 }
             }
             What::Limits => {
+                asked.push(pair("by", &self.by));
                 if let Some(id) = self.env.get("CLAUDE_CODE_SESSION_ID") {
                     asked.push(pair("session", id));
                 }
@@ -885,6 +902,37 @@ mod tests {
         let agent = ProviderId::new("agent-a");
         let answerer = Answerer::new(store, Arc::new(inbox), agent).unwrap();
         assert_eq!(answerer.file, opened);
+    }
+
+    /// Whose the limits are is worked out for the moment a command asks about, and kept for
+    /// the questions that command asks next, as it keeps it for itself where it reads the
+    /// store. Another command, a moment later, is told of its own moment: a reading or a
+    /// reset in between is in what it is told, as in what it would read itself.
+    #[test]
+    fn whose_the_limits_are_is_kept_for_the_command_that_asked() {
+        let folder = Folder::new("owners");
+        let store = Arc::new(SqliteStore::open(&folder.0).unwrap());
+        let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let inbox = Inbox::new(folder.0.clone(), store.id().clone(), clock);
+        let agent = ProviderId::new("agent-a");
+        let answerer = Answerer::new(Arc::clone(&store), Arc::new(inbox), agent).unwrap();
+        let owners = |by: Option<&str>, at: i64| {
+            answerer
+                .owners(store.as_ref(), &[], &[], UtcMs(at), by)
+                .unwrap()
+        };
+        let first = owners(Some("1-a"), NOW);
+        assert!(
+            Arc::ptr_eq(&first, &owners(Some("1-a"), NOW + 400)),
+            "not kept"
+        );
+        assert!(
+            !Arc::ptr_eq(&first, &owners(Some("2-b"), NOW + 500)),
+            "another's"
+        );
+        // Nor for anybody who does not say who asks, as all who are answered together.
+        let theirs = owners(None, NOW + 600);
+        assert!(!Arc::ptr_eq(&theirs, &owners(None, NOW + 600)));
     }
 
     /// What a switcher writes: the login it has the machine on, at `at`.
