@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::{Keep, Midnights, Writing};
-use crate::looks::{Looks, Room};
+use crate::looks::{Lobby, Looks};
 use crate::online::LimitsOnline;
 use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
@@ -95,7 +95,7 @@ pub struct Hub {
     /// Who answers `/v1/look`, where the program gave one.
     looks: OnceLock<Box<dyn Looks>>,
     /// Those that wait there for news.
-    room: Room,
+    lobby: Lobby,
     /// This, for a thread that is started from an answer and stays.
     me: Weak<Hub>,
 }
@@ -215,7 +215,7 @@ impl Hub {
             reports: OnceLock::new(),
             asking: Mutex::new(()),
             looks: OnceLock::new(),
-            room: Room::default(),
+            lobby: Lobby::default(),
             me: Weak::clone(me),
         })
     }
@@ -357,14 +357,14 @@ impl Hub {
         self.looks.get().map(Box::as_ref)
     }
 
-    pub(crate) fn room(&self) -> &Room {
-        &self.room
+    pub(crate) fn lobby(&self) -> &Lobby {
+        &self.lobby
     }
 
     /// The daemon may have `open` files at once, as the system says (`None` where it says
     /// nothing): so many may wait at `/v1/look` as leave room for the rest.
     pub fn may_open(&self, open: Option<u64>) {
-        self.room.hold_at_most(crate::looks::room_for(open));
+        self.lobby.hold_at_most(crate::looks::may_wait(open));
     }
 
     /// `None` when it is being dropped.
@@ -373,7 +373,7 @@ impl Hub {
     }
 
     /// Somebody else waits at `/v1/look` now, whose time may be the first that is up.
-    pub(crate) fn wake_room(&self) {
+    pub(crate) fn wake_lobby(&self) {
         self.state().times.looks += 1;
         self.told.notify_all();
     }

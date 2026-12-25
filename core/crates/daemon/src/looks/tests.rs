@@ -167,14 +167,14 @@ impl World {
     }
 
     fn waiting(&self) -> usize {
-        self.hub.room().waiting().all.len()
+        self.hub.lobby().waiting().all.len()
     }
 
     /// The thread that has those who wait is gone, as it is once nobody does.
     fn is_empty(&self) -> bool {
         let began = Instant::now();
         loop {
-            let waiting = self.hub.room().waiting();
+            let waiting = self.hub.lobby().waiting();
             if waiting.all.is_empty() && !waiting.is_kept {
                 return true;
             }
@@ -264,7 +264,7 @@ fn who_saw_what_there_is_waits_until_there_is_news() {
     assert_eq!(world.answered.load(Ordering::SeqCst), 0);
 
     // News of something else, as of requests: the thread looks, and nobody is answered.
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     assert_eq!(told(&first, A_WHILE), None);
     assert_eq!(world.waiting(), 2);
 
@@ -353,10 +353,10 @@ fn when_its_time_is_up_it_is_answered_with_what_there_is() {
     assert_eq!(told(&short, A_WHILE), None);
     // The clock is looked at when somebody comes, and every 2 s.
     world.clock.set(UtcMs(NOW + 4_999));
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     assert_eq!(told(&short, A_WHILE), None);
     world.clock.set(UtcMs(NOW + 5_000));
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     let now = NOW + 5_000;
     assert_eq!(told(&short, SOON), Some(format!("a at {now} for short")));
     assert_eq!(told(&long, A_WHILE), None);
@@ -370,7 +370,7 @@ fn nobody_waits_longer_than_five_minutes() {
     let answer = world.ask("since=a&for=86400000");
     assert_eq!(told(&answer, A_WHILE), None);
     world.clock.set(UtcMs(NOW + LONGEST_WAIT_MS));
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     let now = NOW + LONGEST_WAIT_MS;
     assert_eq!(told(&answer, SOON), Some(format!("a at {now} for ")));
 }
@@ -402,7 +402,7 @@ fn one_more_than_can_wait_is_answered_at_once() {
     assert_eq!(world.waiting(), MOST_WAITING);
     // One thread has all of them, and answers each when there is news.
     world.mark.lock().unwrap().replace_range(.., "b");
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     for answer in &waiting {
         assert_eq!(told(answer, SOON), Some(format!("b at {NOW} for ")));
     }
@@ -419,12 +419,12 @@ fn who_went_away_is_let_go_at_the_next_glance() {
     assert_eq!(told(&went, A_WHILE), None);
     assert_eq!(world.waiting(), 2);
     gone.store(true, Ordering::SeqCst);
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     assert_eq!(told(&went, SOON), Some(String::new()), "it was answered");
     assert_eq!(world.waiting(), 1);
     assert_eq!(told(&stays, A_WHILE), None);
     world.mark.lock().unwrap().replace_range(.., "b");
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     assert_eq!(told(&stays, SOON), Some(format!("b at {NOW} for stays")));
     assert_eq!(world.answered.load(Ordering::SeqCst), 1);
 }
@@ -437,7 +437,7 @@ fn who_waits_while_the_clock_is_set_back_is_answered_with_what_there_is() {
     let answer = world.ask("since=a&for=60000");
     assert_eq!(told(&answer, A_WHILE), None);
     world.clock.set(UtcMs(NOW - 1));
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     let now = NOW - 1;
     assert_eq!(told(&answer, SOON), Some(format!("a at {now} for ")));
     assert!(world.is_empty());
@@ -447,11 +447,11 @@ fn who_waits_while_the_clock_is_set_back_is_answered_with_what_there_is() {
 /// system lets it have, less what it has open besides.
 #[test]
 fn so_many_wait_as_the_daemon_may_have_files_open() {
-    assert_eq!(room_for(None), MOST_WAITING);
-    assert_eq!(room_for(Some(OPEN_FILES)), MOST_WAITING);
+    assert_eq!(may_wait(None), MOST_WAITING);
+    assert_eq!(may_wait(Some(OPEN_FILES)), MOST_WAITING);
     // A service on a Mac that could not ask for more.
-    assert_eq!(room_for(Some(256)), 0);
-    assert_eq!(room_for(Some(BESIDES + 3)), 3);
+    assert_eq!(may_wait(Some(256)), 0);
+    assert_eq!(may_wait(Some(BESIDES + 3)), 3);
 
     let world = World::new();
     world.hub.may_open(Some(BESIDES + 3));
@@ -460,7 +460,7 @@ fn so_many_wait_as_the_daemon_may_have_files_open() {
     let one_more = world.ask("since=a&for=60000&session=late");
     assert_eq!(told(&one_more, SOON), Some(format!("a at {NOW} for late")));
     world.mark.lock().unwrap().replace_range(.., "b");
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     for answer in &waiting {
         assert_eq!(told(answer, SOON), Some(format!("b at {NOW} for ")));
     }
@@ -482,7 +482,7 @@ fn who_comes_to_wait_wakes_the_thread_only_where_its_time_is_up_first() {
     assert_eq!(woken(), before + 1);
     assert_eq!(world.waiting(), 4);
     world.clock.set(UtcMs(NOW + 1_000));
-    world.hub.wake_room();
+    world.hub.wake_lobby();
     let now = NOW + 1_000;
     assert_eq!(told(&sooner, SOON), Some(format!("a at {now} for ")));
     assert_eq!(told(&first, A_WHILE), None);
@@ -497,7 +497,7 @@ fn the_next_one_waits_as_the_first_did() {
         let answer = world.ask(&format!("since={seen}&for=60000"));
         assert_eq!(told(&answer, A_WHILE), None);
         world.mark.lock().unwrap().replace_range(.., mark);
-        world.hub.wake_room();
+        world.hub.wake_lobby();
         assert_eq!(told(&answer, SOON), Some(format!("{mark} at {NOW} for ")));
         assert!(world.is_empty());
     }

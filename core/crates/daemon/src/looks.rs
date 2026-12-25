@@ -55,7 +55,7 @@ const NEAR_MS: i64 = 2_000;
 
 /// So many wait at once at the most. One more is answered at once, as if its time were up.
 /// Each keeps a connection open: fewer where the daemon may not have that many open
-/// ([`room_for`]).
+/// ([`may_wait`]).
 const MOST_WAITING: usize = 512;
 
 /// What a daemon has open besides those who wait: 64 connections at each of its three doors
@@ -69,9 +69,9 @@ pub const OPEN_FILES: u64 = 2 * (MOST_WAITING as u64 + BESIDES);
 /// How many may wait where the daemon may have `open` files at once: a service on a Mac
 /// may have 256 unless it asks for more, and there 512 that waited took every file it could
 /// open. `None` where nobody says.
-pub fn room_for(open: Option<u64>) -> usize {
-    let room = open.map_or(MOST_WAITING as u64, |open| open.saturating_sub(BESIDES));
-    usize::try_from(room).map_or(MOST_WAITING, |room| room.min(MOST_WAITING))
+pub fn may_wait(open: Option<u64>) -> usize {
+    let most = open.map_or(MOST_WAITING as u64, |open| open.saturating_sub(BESIDES));
+    usize::try_from(most).map_or(MOST_WAITING, |most| most.min(MOST_WAITING))
 }
 
 /// The longest that one waits, whatever it asks for: it comes again.
@@ -89,9 +89,9 @@ const TO_WRITE: Duration = Duration::from_secs(1);
 pub const LOOKS: &str = "looks";
 
 /// Those that wait for news, whether their thread runs, and how many may.
-pub(crate) struct Room(Mutex<Waiting>, AtomicUsize);
+pub(crate) struct Lobby(Mutex<Waiting>, AtomicUsize);
 
-impl Default for Room {
+impl Default for Lobby {
     fn default() -> Self {
         Self(Mutex::default(), AtomicUsize::new(MOST_WAITING))
     }
@@ -131,12 +131,12 @@ impl One {
     }
 }
 
-impl Room {
+impl Lobby {
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// As [`room_for`] says.
+    /// As [`may_wait`] says.
     pub(crate) fn hold_at_most(&self, most: usize) {
         self.1.store(most.min(MOST_WAITING), Ordering::Relaxed);
     }
@@ -183,9 +183,9 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<
 
 /// Has `one` wait, unless too many do or nothing can keep them.
 fn keep(hub: &Hub, one: One) -> Result<(), One> {
-    let room = hub.room();
-    let mut waiting = room.waiting();
-    if waiting.all.len() >= room.most() || hub.bell.is_stopping() {
+    let lobby = hub.lobby();
+    let mut waiting = lobby.waiting();
+    if waiting.all.len() >= lobby.most() || hub.bell.is_stopping() {
         return Err(one);
     }
     // The thread sleeps until the first time that is up, or the next glance. Only a time that
@@ -198,7 +198,7 @@ fn keep(hub: &Hub, one: One) -> Result<(), One> {
             return Err(one);
         };
         let thread = thread::Builder::new().name(LOOKS.to_owned());
-        if thread.spawn(move || keep_room(&hub)).is_err() {
+        if thread.spawn(move || keep_lobby(&hub)).is_err() {
             return Err(one);
         }
         waiting.is_kept = true;
@@ -206,13 +206,13 @@ fn keep(hub: &Hub, one: One) -> Result<(), One> {
     waiting.all.push(one);
     drop(waiting);
     if is_first {
-        hub.wake_room();
+        hub.wake_lobby();
     }
     Ok(())
 }
 
 /// Answers those whose time is up or who have not seen what there is now, until nobody waits.
-fn keep_room(hub: &Hub) {
+fn keep_lobby(hub: &Hub) {
     loop {
         // Before looking: what comes while it looks wakes it at once.
         let woken = hub.times();
@@ -222,7 +222,7 @@ fn keep_room(hub: &Hub) {
             .looks()
             .and_then(|looks| hub.in_its_turn(|| looks.mark(now)));
         let (due, next, together) = {
-            let mut waiting = hub.room().waiting();
+            let mut waiting = hub.lobby().waiting();
             // Who went away needs no answer, and keeps no file open for it.
             waiting.all.retain_mut(|one| !one.line.is_gone());
             let is_due = |one: &One| {
@@ -275,7 +275,7 @@ impl Hub {
     /// else than there is, as when news came in two parts and it asks after the second, or
     /// too many wait. Answered by itself, and as one that waited.
     fn look_at_once(&self, looks: &dyn Looks, asked: &[(String, String)]) -> Reply {
-        let alone = self.room().waiting().next();
+        let alone = self.lobby().waiting().next();
         self.look_at(looks, asked, self.clock().now(), Some(alone))
     }
 
