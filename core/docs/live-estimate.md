@@ -180,7 +180,12 @@ shown carries the hold of the reading before. A hold then went on from reading t
 as long as the readings said the same point what was shown was the highest that the estimate had
 reached since they came to it: 42.9 for hours, where the sum said 42.3. The number is never under
 the reading, never at its next step, and never a peak that is past. Held at the estimate as the
-reading came, it goes back where the sum went back, a reading later.
+reading came, it goes back where the sum went back, a reading later. That costs some redrawing:
+side by side on the same store and the same sessions for 9.5 minutes, the number of each limit of
+the account in use was drawn anew 4.7 times a minute, against 3.4 with the ratchet, as it stepped
+back 16 times by a quarter of a point on average (at most 0.4), against 8; it went between the
+estimate and the reading 0.11 times a minute with either. The ratchet's number was the higher a
+tenth to a fifth of the time, by 0.1 to 0.2 on average and at most 0.6.
 
 The guard for readings that come in under the estimate ("When it stands down") counts a reading
 only against an estimate that had added something: one that only went on across a reading has
