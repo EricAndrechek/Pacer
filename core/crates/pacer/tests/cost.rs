@@ -1573,15 +1573,17 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
 }
 
 /// How many wait in [`news_of_a_limit_is_worked_out_once_for_all_who_wait`].
-const WAITS: u64 = 30;
+const WAITS: u64 = 10;
 
 /// What the daemon's thread for all who wait may ask its store to tell [`WAITS`] of them of
 /// one limit that was stored: one look for all of them, and for each what is its own, its
-/// session. 1,083 to 1,098 statements and 24,140 steps on 2026-12-24, where a whole look for
-/// each was 7,656 statements.
+/// session. 899 to 931 statements and 22,342 to 22,766 steps on 2026-12-24, about 820 of the
+/// statements for all of them and 9 for each; a whole look for each is about 255. Thirty were
+/// 1,083 to 1,098 and 24,140 steps, where a whole look for each was 7,656 statements: ten tell
+/// the same, in a third of the processes.
 const NEWS_FOR_ALL: Budget = Budget {
-    statements: 2_200,
-    steps: 48_000,
+    statements: 1_900,
+    steps: 46_000,
 };
 
 /// News of a limit comes to every wait at once, one in each session, and each is answered

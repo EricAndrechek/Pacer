@@ -107,7 +107,7 @@ changed).
 | `pacer status` with a verdict on file, without a daemon | 23 | 233,472 | 46 / 470,000 |
 | `pacer status` beside a daemon: the daemon's for it (its own: 0) | 4 | 19 | 12 / 470,000 |
 | All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
-| 30 waits told of a limit: the daemon's for all of them | 1,083–1,098 | 24,140 | 2,200 / 48,000 |
+| 10 waits told of a limit: the daemon's for all of them | 899–931 | 22,342–22,766 | 1,900 / 46,000 |
 
 Beside a daemon a gate, a status and a wait ask it one question
 ([`/v1/look`](api.md#v1looknowsessionbeganswitchedfolderonlysincefor)) and open no store; where
@@ -129,8 +129,9 @@ daemon keeps all of them: it looks for the newest reading and the newest link to
 at the ends of their two tables, every 2 s and after each thing that was stored, 16 statements
 in 6 s however many wait (one wait asked its own store 12, thirty of them 360). News of a limit answers all of them, one after the
 other, about one instant: what a look says to everybody is read once, and each one's session for
-it, 1,083 statements for thirty where a whole look for each was 7,656
-(`news_of_a_limit_is_worked_out_once_for_all_who_wait`). An answer is its wait's next look when
+it, 1,083 statements for thirty where a whole look for each was 7,656, and 899 to 931 for the
+ten that `news_of_a_limit_is_worked_out_once_for_all_who_wait` starts (about 820 for all of
+them, and 9 for each). An answer is its wait's next look when
 it is less than a second old; on a machine too busy for that the wait asks for a look of its own.
 
 A wait at rest keeps 880 kB of memory of its own on Linux over this test's store (glibc, as CI

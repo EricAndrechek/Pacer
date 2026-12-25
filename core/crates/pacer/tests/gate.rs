@@ -598,34 +598,39 @@ fn a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before() {
 /// then on, as it did before it could ask, and what is told meanwhile is not lost.
 #[test]
 fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
-    for signal in ["-TERM", "-KILL", "-STOP"] {
-        // For a run that fails before it says which.
-        println!("a daemon that gets {signal}");
-        let home = home();
-        home.transcript("acme/s1.jsonl", &many(0..3));
-        plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
-        let daemon = Daemon::start(&home);
-        daemon.wait_until_up_to_date();
-        wait_for("the first reading", || {
-            daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
-        });
-        let before = looks(&daemon);
-        // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
-        let wait = start(&mut home.command("wait --interval 5"));
-        wait_for("the wait to rest", || looks(&daemon) >= before + 2);
-        match signal {
-            "-STOP" => stop_between_two_writes(&home, &daemon),
-            _ => daemon.signal(signal),
+    // Each with a daemon of its own, all at once: one that hangs takes seconds to find out.
+    thread::scope(|scope| {
+        for signal in ["-TERM", "-KILL", "-STOP"] {
+            scope.spawn(move || goes_on_by_itself(signal));
         }
-        thread::sleep(Duration::from_millis(500));
-        plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
-        let (exit, out, err) = within(wait, 20);
-        if signal == "-STOP" {
-            daemon.signal("-CONT");
-        }
-        assert_eq!((exit, err.as_str()), (Some(0), ""), "{signal}: {out}");
-        assert!(out.ends_with("Resume.\n"), "{signal}: {out}");
+    });
+}
+
+fn goes_on_by_itself(signal: &str) {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
+    let wait = start(&mut home.command("wait --interval 5"));
+    wait_for("the wait to rest", || looks(&daemon) >= before + 2);
+    match signal {
+        "-STOP" => stop_between_two_writes(&home, &daemon),
+        _ => daemon.signal(signal),
     }
+    thread::sleep(Duration::from_millis(500));
+    plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+    let (exit, out, err) = within(wait, 20);
+    if signal == "-STOP" {
+        daemon.signal("-CONT");
+    }
+    assert_eq!((exit, err.as_str()), (Some(0), ""), "{signal}: {out}");
+    assert!(out.ends_with("Resume.\n"), "{signal}: {out}");
 }
 
 /// A daemon that takes longer than a wait has patience for to say whether there is news has

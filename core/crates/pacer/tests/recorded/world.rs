@@ -96,10 +96,6 @@ impl World {
         world
     }
 
-    pub fn run(self, case: &Value) -> Vec<String> {
-        self.run_and_tell(case).0
-    }
-
     /// What is different from the record, and all that came of each step, and how often a
     /// daemon was asked for a look.
     pub fn run_and_tell(mut self, case: &Value) -> (Vec<String>, Vec<Map<String, Value>>, u64) {
