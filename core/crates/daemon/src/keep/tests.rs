@@ -287,6 +287,27 @@ fn links_are_read_again_only_for_news_of_a_link() {
     assert!(Arc::ptr_eq(&between, &links()), "no link was stored");
 }
 
+/// A link that another process stored, as `pacer import` or a command does with the writer
+/// lock, and the daemon told nothing of: the daemon's next answer has it.
+#[test]
+fn a_link_that_another_process_stored_is_in_the_next_answer() {
+    let world = World {
+        store: MemoryStore::with_id(WriterId::new("w1")),
+        keep: Keep::default(),
+    };
+    world.store([link("s1", "acme"), reading("acme", 9, 20)]);
+    let links = || world.keep.links(&world.store).unwrap();
+    assert_eq!(links().len(), 1);
+    // Idle, with the links kept.
+    world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert_eq!(links().len(), 1);
+    // Not by the daemon: it is not writing, and no news comes.
+    written(&world, vec![link("s2", "globex")]);
+    assert_eq!(links().len(), 2);
+    let limits = world.keep.limits(&world.store, UtcMs(NOW)).unwrap();
+    assert!(limits.iter().all(|limit| limit.window.percent >= 0.0));
+}
+
 /// What was said of the sessions since a moment answers for a later one in the same quarter of
 /// an hour, and for fewer, as they would be read again.
 #[test]
