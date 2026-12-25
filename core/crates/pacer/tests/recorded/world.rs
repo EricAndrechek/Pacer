@@ -176,7 +176,11 @@ impl World {
             command.env(name, self.at_home(value.as_str().unwrap()));
         }
         if self.small.is_some() {
-            command.env("PACER_TEST_GATE_TOLD", &told);
+            // As long as a busy machine may need: the small program's own patience is a
+            // test of its own (`handed.rs`).
+            command
+                .env("PACER_TEST_GATE_TOLD", &told)
+                .env("PACER_TEST_GATE_HEAD_MS", "10000");
         }
         self.tick();
         let mut child = command.spawn().unwrap();

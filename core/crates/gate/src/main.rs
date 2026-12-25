@@ -100,8 +100,10 @@ const VALUED: [&str; 14] = [
 /// not busy. As long as it gives a look at the limits (`gate/look.rs`).
 const HEAD: Duration = Duration::from_millis(400);
 
-/// For it to run the command, once it said it would. A gate waits at the most a few seconds
-/// for a lock or a reading; one that has not ended by then is run by the whole program.
+/// For it to run the command, once it said it would. A gate can wait for some seconds of its
+/// own: for the lock of its file (a second), for limits that are not there yet (three), for
+/// those of a login just switched to (five). Run again, it would wait as long once more, so
+/// this waits for it; one that has not ended by then is run by the whole program.
 const RUN: Duration = Duration::from_secs(30);
 
 /// What a gate or a status writes is a few lines.

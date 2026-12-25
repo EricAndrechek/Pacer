@@ -71,10 +71,13 @@ fn told(home: &Home) -> Vec<String> {
     lines.map(str::to_owned).collect()
 }
 
-/// `pacer-gate` with these words, in this home.
+/// `pacer-gate` with these words, in this home. It waits for a daemon as long as a test on a
+/// busy machine may need: that it does not wait longer than it should is a test of its own.
 fn small(home: &Home, line: &str) -> Command {
     let mut command = home.command_of(&small_program(), line);
-    command.env("PACER_TEST_GATE_TOLD", told_file(home));
+    command
+        .env("PACER_TEST_GATE_TOLD", told_file(home))
+        .env("PACER_TEST_GATE_HEAD_MS", "10000");
     command
 }
 
@@ -255,7 +258,10 @@ fn a_daemon_that_does_not_answer_in_time_is_not_waited_for() {
                 kept.push(line);
             }
         });
-        let set = [("PACER_TEST_GATE_RUN_MS", "300")];
+        let set = [
+            ("PACER_TEST_GATE_HEAD_MS", "400"),
+            ("PACER_TEST_GATE_RUN_MS", "300"),
+        ];
         let (said, out) = both(&home, "gate --model opus", &set);
         assert_eq!(said, why);
         assert!(out.starts_with("pace: GO"), "{out}");

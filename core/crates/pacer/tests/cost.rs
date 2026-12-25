@@ -1277,7 +1277,8 @@ fn through_the_small_program(engine: &Engine, line: &str, file: &Path) -> (Strin
     let _ = fs::remove_file(&told);
     command
         .env(COUNTS_TO, file)
-        .env("PACER_TEST_GATE_TOLD", &told);
+        .env("PACER_TEST_GATE_TOLD", &told)
+        .env("PACER_TEST_GATE_HEAD_MS", "10000");
     let output = command.output().unwrap();
     let said = String::from_utf8_lossy(&output.stdout).into_owned();
     assert_eq!(output.status.code(), Some(0), "{line}: {said}");

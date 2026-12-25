@@ -107,8 +107,10 @@ It reads the limits as the daemon's own `/v1/look` answers them, at once.
 
 **It starts the whole program in its own place** (`exec`: the same process, words, variables,
 folder and input), which then does what it always did, also where there is no daemon, where none
-answers within 400 ms, where the whole answer is not there within 30 s, where its data folder is
-not a whole path, and where the answer is cut short. The whole program is `pacerd` beside it in
+answers within 400 ms, where the whole answer is not there within 30 s (a gate can wait some
+seconds of its own: for the lock of its file, for limits not there yet, for those of a login just
+switched to, and run again it would wait as long once more), where its data folder is not a whole
+path, and where the answer is cut short. The whole program is `pacerd` beside it in
 Pacer.app and `pacer` elsewhere, found by the small program's own file with every link followed;
 it never runs itself. Without one it says `pace: no Pacer to ask` and ends with 2, as a gate
 without Pacer does. Every case comes out the same: the 162 recorded cases through it, step by step,

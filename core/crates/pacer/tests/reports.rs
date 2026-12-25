@@ -720,7 +720,9 @@ fn a_gate_that_the_daemon_runs_is_counted_once_as_the_whole_programs() {
     let told = home.path("told");
     let gate = |program: &Path, cut: bool| {
         let mut command = makers.command_of(&home, program, "gate --model opus");
-        command.env("PACER_TEST_GATE_TOLD", &told);
+        command
+            .env("PACER_TEST_GATE_TOLD", &told)
+            .env("PACER_TEST_GATE_HEAD_MS", "10000");
         if cut {
             command.env("PACER_TEST_RUN_UNSAID", "1");
         }
