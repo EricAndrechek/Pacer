@@ -12,7 +12,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ROOM, ask, begins } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins, isPausedOnFile } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -193,12 +193,20 @@ function kept({ children, looking, isWatched, told, ...pause }) {
   return JSON.parse(JSON.stringify({ ...pause, told: [...told], isWatched: !!isWatched }))
 }
 
-/** The pauses of before a reload of this plugin: those that were waited for are again. */
+/**
+ * The pauses of before a reload of this plugin: those that were waited for are again. Only those
+ * that still stand, and of those in force only the ones that Pacer's verdict on file still holds:
+ * what Claude Code keeps for a session outlives one that was killed, and a session resumed after
+ * its pause ended must not be told later that there is room again. The rest are dropped.
+ */
 async function rearm($) {
   const { value } = await $.state.get(KEPT)
+  const now = await $.clock.now()
   for (const { told, isWatched, ...was } of Array.isArray(value) ? value : []) {
     if (typeof was?.model !== 'string' || pauses.has(was.model)) continue
     const pause = { ...was, told: new Set(told), children: new Set() }
+    if (!stands(pause, now)) continue
+    if (pause.state === 'on' && !(await isPausedOnFile($, pause.model))) continue
     pauses.set(pause.model, pause)
     if (pause.state === 'on' && isWatched) void watch(pause)
   }

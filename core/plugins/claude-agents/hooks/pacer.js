@@ -51,6 +51,27 @@ async function written($, file, since) {
   return undefined
 }
 
+/** Where `pacer gate` writes down what it says of `model` in this session. */
+async function fileOf($, model) {
+  const session = await $.session.id()
+  const home = await $.env.get('HOME')
+  return `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
+}
+
+/**
+ * Whether what `pacer gate` last wrote down of `model` in this session is a pause. A pause that a
+ * reload finds kept is waited for again only where it is: what Claude Code keeps for a session
+ * outlives one that was killed, and a pause that ended meanwhile must wake nobody.
+ */
+export async function isPausedOnFile($, model) {
+  try {
+    const said = JSON.parse(await $.fs.read(await fileOf($, model)))
+    return said?.status === 'paused' && (typeof said.model !== 'string' || said.model === model)
+  } catch {
+    return false
+  }
+}
+
 /**
  * A run begins. It has the login that is there now, whatever the session that it goes on with
  * was last heard on. A token in its environment counts more than the login file, and Claude
@@ -85,8 +106,7 @@ export async function ask($, model, { isHeld = false } = {}) {
     pacer ??= await find($)
     const session = await $.session.id()
     // A file of its own: the agent may run `pacer gate` too, with other settings.
-    const home = await $.env.get('HOME')
-    const file = `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
+    const file = await fileOf($, model)
     const about = ['--model', model, '--state', file]
     // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
     const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }

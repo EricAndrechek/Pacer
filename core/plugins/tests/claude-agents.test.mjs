@@ -994,6 +994,27 @@ test('a reload of the plugin waits out the pause it was waiting for, and wakes t
   assert.deepEqual([it.said.length, it.line, it.timers], [1, undefined, []])
 })
 
+// The third review: what Claude Code keeps for a session outlives one that was killed. Resumed
+// later, it must not wake into a pause that ended meanwhile, or one that Pacer no longer holds.
+test('a reload waits again only for a pause that still stands, and that Pacer still holds', async () => {
+  for (const what of ['ended on file', 'past its reset']) {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    const asked = it.asks.at(-1)
+    const file = asked[asked.indexOf('--state') + 1]
+    if (what === 'ended on file') it.files[file] = JSON.stringify({ status: 'go' })
+    else it.now += 3 * HOUR
+    it.gate = 0
+    await it.reload()
+    // Room, as a pause that was waited for would hear of it.
+    it.files[ROOM] = roomOf(2, [])
+    await look(it)
+    await it.pass(3 * HOUR)
+    assert.deepEqual([it.said, it.children, it.line], [[], [], undefined], what)
+    assert.deepEqual(it.state['pacer-agents/pauses'].value, [], what)
+  }
+})
+
 test('a reload finds a pause that `pacer wait` waits for, and one that was lifted', async () => {
   const it = await waiting({ room: undefined })
   assert.match(await it.tool(), /Stop here/)

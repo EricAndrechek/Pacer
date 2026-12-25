@@ -366,7 +366,10 @@ suite fails on any difference.
   gate's file. `pacer doctor` says which of the two a paused session does here. The plugin keeps
   the pauses in the session's state (`$.state`, its contract in `types/index.d.ts`), so that a
   reload of it, which starts it with no timer of before, waits out again those that it was
-  waiting out, either way, and wakes the session as it would have. Thirty sessions
+  waiting out, either way, and wakes the session as it would have. What Claude Code keeps for a
+  session outlives one that was killed and is resumed later: only a pause that still stands, and
+  that the gate's verdict on file still holds as a pause for that model, is waited for again; the
+  rest are dropped and wake nobody. Thirty sessions
   paused, on a copy of a real store: no process, a sixteenth of the CPU, and woken 5 to 12 s after
   the reading that freed them, against 4 to 63 s ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
