@@ -308,8 +308,11 @@ suite fails on any difference.
 - **A wait asks once for each change** (no vector): beside a daemon it asks for its look, and
   then once more, saying what it saw and how long it rests. That is answered when something is
   stored that limits or logins are read from, or when its time is up, with the next look in it;
-  until then the wait does nothing at all, and has no store open. A daemon that ends closes the
-  connection, and the wait goes on by reading the store. One that hangs is found out 3 s after
+  until then the wait does nothing at all, and has no store open. It takes that look only while
+  a switcher's heartbeat says what it said when the wait asked (the login, and whether it is
+  fresh): where the machine went to another login meanwhile, it asks a look of its own
+  (`an_answer_asked_for_before_the_switcher_moved_is_not_the_next_look`). A daemon that ends
+  closes the connection, and the wait goes on by reading the store. One that hangs is found out 3 s after
   the rest that the wait asked for is over, and the wait reads the store from then on.
   Where a wait asks only whether there is news (`only=mark`) and gets no answer in 400 ms, the
   store's own mark tells, as the store tells everything that a daemon does not: an answer that

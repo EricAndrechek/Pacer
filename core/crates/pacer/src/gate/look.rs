@@ -596,8 +596,9 @@ pub struct FromDaemon {
     ordinary: PathBuf,
     /// The answer to the last look, for the questions of one moment.
     last: Option<Said>,
-    /// What came with the news that a rest waited for: the next look, if it is soon.
-    early: Option<Said>,
+    /// What came with the news that a rest waited for: the next look, if it is soon, and the
+    /// login that a switcher's heartbeat said when it was asked for ([`Self::switched`]).
+    early: Option<(Said, Option<String>)>,
     /// A look at the limits was answered: what waits to be stored counts from then on, for
     /// the logins too.
     looked: bool,
@@ -635,7 +636,14 @@ impl FromDaemon {
         (Path::new(folder) != self.ordinary).then_some(folder)
     }
 
-    fn question(&self, what: What, now: Option<UtcMs>) -> String {
+    /// The login that a switcher's heartbeat says the machine is going to, at `now`: none
+    /// where there is no switcher, or what it wrote is old.
+    fn switched(&self, now: UtcMs) -> Option<String> {
+        rotation::read(&self.env, now).map(|beat| beat.active)
+    }
+
+    /// `switched` is what [`Self::switched`] says, for a look at the limits.
+    fn question(&self, what: What, now: Option<UtcMs>, switched: Option<&str>) -> String {
         let pair = pacer_client::pair;
         let mut asked = vec![];
         if let Some(UtcMs(now)) = now {
@@ -656,9 +664,8 @@ impl FromDaemon {
                 if let Some(began) = self.env.get("PACE_BEGAN") {
                     asked.push(pair("began", began));
                 }
-                let read_at = now.unwrap_or_else(|| self.clock.now());
-                if let Some(beat) = rotation::read(&self.env, read_at) {
-                    asked.push(pair("switched", &beat.active));
+                if let Some(switched) = switched {
+                    asked.push(pair("switched", switched));
                 }
             }
         }
@@ -692,7 +699,9 @@ impl FromDaemon {
     }
 
     fn ask(&mut self, what: What, now: UtcMs) -> Option<&Said> {
-        let said = self.asked(&self.question(what, Some(now)), patience())?;
+        let switched = (what == What::Limits).then(|| self.switched(now)).flatten();
+        let question = self.question(what, Some(now), switched.as_deref());
+        let said = self.asked(&question, patience())?;
         self.take(said, what);
         self.last.as_ref()
     }
@@ -707,10 +716,15 @@ impl FromDaemon {
     /// `None` wherever no daemon answers: then the store is read.
     pub fn limits(&mut self, now: UtcMs) -> Option<Limits> {
         let early = self.early.take();
-        let early =
-            early.filter(|said| said.limits.is_some() && is_one_moment(UtcMs(said.at), now));
+        // Asked for when the rest began, which can be minutes before: where a switcher has
+        // moved the machine to another login since, or stopped saying where, it is a look for
+        // the login of then.
+        let early = early.filter(|(said, switched)| {
+            let is_soon = said.limits.is_some() && is_one_moment(UtcMs(said.at), now);
+            is_soon && *switched == self.switched(now)
+        });
         match early {
-            Some(said) => self.take(said, What::Limits),
+            Some((said, _)) => self.take(said, What::Limits),
             None => {
                 self.ask(What::Limits, now)?;
             }
@@ -757,7 +771,7 @@ impl FromDaemon {
 
     /// Whether there may be more to know than at the last look. `None` without a daemon.
     pub fn has_news(&mut self) -> Option<bool> {
-        let asked = self.question(What::Mark, Some(self.clock.now()));
+        let asked = self.question(What::Mark, Some(self.clock.now()), None);
         let said = self.asked(&asked, patience())?;
         Some(said.mark != self.seen)
     }
@@ -774,10 +788,11 @@ impl FromDaemon {
         let seen = self.seen.clone()?;
         let most = most.max(1);
         let pair = pacer_client::pair;
+        let switched = self.switched(self.clock.now());
         let asked = [
             pair("since", &seen),
             format!("for={most}"),
-            self.question(What::Limits, None),
+            self.question(What::Limits, None, switched.as_deref()),
         ];
         let patience = Duration::from_millis(most.unsigned_abs()) + PAST;
         let Some(said) = self.asked(&asked.join("&"), patience) else {
@@ -787,7 +802,7 @@ impl FromDaemon {
         };
         let is_news = said.mark.as_deref() != Some(seen.as_str());
         // It is the look that follows, too.
-        self.early = Some(said);
+        self.early = Some((said, switched));
         Some(is_news)
     }
 
@@ -803,5 +818,77 @@ impl FromDaemon {
     /// Where what Claude Code tells of the limits is left for Pacer.
     pub fn inbox(&self) -> PathBuf {
         self.data.join(INBOX)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use pacer_ports::testing::ManualClock;
+
+    use super::*;
+    use crate::gate::words::stamp;
+
+    /// 2026-03-07 12:00 UTC.
+    const NOW: i64 = 1_772_884_800_000;
+
+    /// A folder of its own, gone with it.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let name = format!("pacer-look-{}-{name}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What a switcher writes: the login it has the machine on, at `at`.
+    fn beat(path: &Path, active: &str, at: i64) {
+        let beat = serde_json::json!({ "updatedAt": stamp(UtcMs(at)), "active": active });
+        fs::write(path, beat.to_string()).unwrap();
+    }
+
+    /// A wait asks for the news after its look when its rest begins, with the login that a
+    /// switcher said then, and the answer can come minutes later. Taken for its next look after
+    /// the switcher moved the machine to another login, a session whose login nobody knows
+    /// was judged by the login it left: GO where the new one is full. Then it asks again, of
+    /// the login of now. (Nothing answers here, so that a look not taken is none at all.)
+    #[test]
+    fn an_answer_asked_for_before_the_switcher_moved_is_not_the_next_look() {
+        let folder = Folder::new("switched");
+        let rotation = folder.0.join("rotation.json");
+        let env: Env = [("PACE_ROTATION".to_owned(), rotation.display().to_string())]
+            .into_iter()
+            .collect();
+        let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let data = folder.0.join("data");
+        let mut daemon = FromDaemon::new(clock, env, data, &folder.0).unwrap();
+        let said = Said {
+            at: NOW,
+            limits: Some(LimitsSaid::default()),
+            ..Said::default()
+        };
+        let mut early = |switched: Option<&str>| {
+            daemon.early = Some((said.clone(), switched.map(str::to_owned)));
+            daemon.limits(UtcMs(NOW)).is_some()
+        };
+
+        beat(&rotation, "acme", NOW);
+        assert!(early(Some("acme")), "the switcher said the same");
+        assert!(!early(Some("globex")), "it moved to another login since");
+        assert!(!early(None), "it began to say where");
+        // What it said is too old to count now.
+        beat(&rotation, "acme", NOW - 60 * 60_000);
+        assert!(!early(Some("acme")), "it stopped saying where");
+        assert!(early(None), "nobody said anything, then or now");
     }
 }
