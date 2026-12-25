@@ -31,7 +31,7 @@ const settled = async () => {
  * makes one at the moment it is asked.
  */
 async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
-  const it = { holds: [], now: NOW, gate, files: {}, touches: {}, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+  const it = { holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
   it.socket = !!room
@@ -52,12 +52,12 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     it.files[file] = typeof gate === 'string' ? gate : JSON.stringify({ status: 'paused', ...gate })
     return { exitCode: code }
   }
-  const $ = {
+  const host = {
     clock: {
       now: async () => it.now,
       sleep: async ms => void (it.slept += ms),
       after: (ms, work) => {
-        const timer = { at: it.now + ms, work, cancel: () => it.timers.splice(it.timers.indexOf(timer), 1) }
+        const timer = { at: it.now + ms, work, cancel: () => it.timers.includes(timer) && it.timers.splice(it.timers.indexOf(timer), 1) }
         it.timers.push(timer)
         return timer
       },
@@ -102,15 +102,56 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     },
     prompt: { submit: async ({ text }) => void it.said.push(text) },
     session: { authorize: async () => login && { kind: login }, id: async () => 'abcdef01-2345', model: async () => MODEL },
+    // Held by Claude Code for the session, as JSON: a reload of the plugin finds it.
+    state: {
+      get: async ({ plugin, key }) => it.state[`${plugin}/${key}`] ?? { value: undefined, version: 0 },
+      set: async ({ plugin, key }, value) => {
+        const was = it.state[`${plugin}/${key}`]
+        it.state[`${plugin}/${key}`] = { value: JSON.parse(JSON.stringify(value)), version: (was?.version ?? 0) + 1 }
+        return { isSet: true, version: it.state[`${plugin}/${key}`].version }
+      },
+    },
     ui: { status: text => void (it.line = text), log: text => void it.logged.push(text) },
   }
-
+  // What a load of the plugin is given. After a reload the one before answers nothing: its timers
+  // do not go off, and its calls never end.
+  const given = load =>
+    Object.fromEntries(
+      Object.entries(host).map(([noun, calls]) => [
+        noun,
+        Object.fromEntries(
+          Object.entries(calls).map(([name, call]) => [
+            name,
+            (...args) => {
+              if (load === it.load) return call(...args)
+              if (noun === 'clock' && name === 'after') return { cancel: () => {} }
+              return noun === 'ui' ? undefined : new Promise(() => {})
+            },
+          ]),
+        ),
+      ]),
+    )
+  let $
+  let hooks
   // A copy of its own, as a session has: the modules keep what they know.
-  const copy = mkdtempSync(join(copies, 'hooks-'))
-  cpSync(HOOKS, copy, { recursive: true })
-  const { register } = await import(join(copy, 'agents.js'))
-  const hooks = {}
-  register((event, ...rest) => (hooks[event] = rest.at(-1)))
+  const load = async () => {
+    const copy = mkdtempSync(join(copies, 'hooks-'))
+    cpSync(HOOKS, copy, { recursive: true })
+    const { register } = await import(join(copy, 'agents.js'))
+    $ = given(it.load)
+    hooks = {}
+    register((event, ...rest) => (hooks[event] = rest.at(-1)))
+  }
+  await load()
+  /** A reload of the plugin, as when its files change: a new copy, which starts again. */
+  it.reload = async () => {
+    it.load++
+    it.timers.length = 0
+    it.children.length = 0
+    await load()
+    await hooks['session.start']($, { isInteractive }, async () => {})
+    await settled()
+  }
 
   it.child = word => it.children.find(child => child.name.includes(word))
   /** The daemon says that it still keeps the file, which says nothing new. */
@@ -929,6 +970,43 @@ test('a pause that Pacer stops answering for goes to a `pacer wait` that knows i
   assert.match(wait.name, /^\/opt\/bin\/pacer wait /)
   assert.equal(wait.env.PACE_WAIT_ANSWERED, `${began}`)
   assert.deepEqual(it.said, [])
+})
+
+test('a reload of the plugin waits out the pause it was waiting for, and wakes the session', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  const line = it.line
+  await it.reload()
+  assert.equal(it.line, line)
+  // It was told: not again.
+  it.gate = holding(it)
+  assert.equal(await it.tool(), undefined)
+  await kept(it, 30)
+  assert.deepEqual([it.said, it.children], [[], []])
+  // Used less than where it paused.
+  it.files[ROOM] = roomOf(2, [held({ percent: 93 })])
+  it.gate = 0
+  await look(it)
+  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.equal(it.line, undefined)
+  // And a reload after it finds nothing to wait for.
+  await it.reload()
+  assert.deepEqual([it.said.length, it.line, it.timers], [1, undefined, []])
+})
+
+test('a reload finds a pause that `pacer wait` waits for, and one that was lifted', async () => {
+  const it = await waiting({ room: undefined })
+  assert.match(await it.tool(), /Stop here/)
+  assert.ok(it.child('wait'))
+  await it.reload()
+  // Waited for again, as one that was answered.
+  assert.equal(it.child('wait').env.PACE_WAIT_ANSWERED, `${NOW}`)
+  await it.go()
+  await it.reload()
+  assert.deepEqual([it.children, it.line], [[], undefined])
+  // The same pause does not come back until its reset.
+  it.gate = HELD
+  assert.equal(await it.tool(), undefined)
 })
 
 test('the level a pause is held at never rises in its cycle, and a new cycle has its own', async () => {

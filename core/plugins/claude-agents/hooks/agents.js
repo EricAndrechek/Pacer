@@ -101,6 +101,10 @@ const looks = new Map()
 const pauses = new Map()
 // Whether this session has sent a request. Its first answer tells which login it is on.
 let hasBegun = false
+// The pauses, as Claude Code keeps them for the session: a reload of this plugin starts it with
+// none of the above, and no timer of before goes off again. A pause that was waited for is
+// waited for again, and wakes the session as it would have.
+const KEPT = { plugin: 'pacer-agents', key: 'pauses' }
 
 // Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
 const longestWait = pause => (attended && pause.until ? SESSION_WAITS_MS : RUN_WAITS_MS)
@@ -174,10 +178,32 @@ async function newPause($, model) {
   return pause
 }
 
-/** The line under the prompt. */
+/** The line under the prompt, and the pauses where a reload finds them. */
 function show($) {
   const pause = [...pauses.values()].find(it => it.state === 'on')
   $.ui.status(pause && (attended ? words.line(pause) : words.runWaits(pause)))
+  try {
+    void $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {})
+  } catch {
+    // A Claude Code without it loses them at a reload.
+  }
+}
+
+/** What a reload needs of a pause, as plain data: no children, no look under way. */
+function kept({ children, looking, isWatched, told, ...pause }) {
+  return JSON.parse(JSON.stringify({ ...pause, told: [...told], isWatched: !!isWatched }))
+}
+
+/** The pauses of before a reload of this plugin: those that were waited for are again. */
+async function rearm($) {
+  const { value } = await $.state.get(KEPT)
+  for (const { told, isWatched, ...was } of Array.isArray(value) ? value : []) {
+    if (typeof was?.model !== 'string' || pauses.has(was.model)) continue
+    const pause = { ...was, told: new Set(told), children: new Set() }
+    pauses.set(pause.model, pause)
+    if (pause.state === 'on' && isWatched) void watch(pause)
+  }
+  show($)
 }
 
 function settle($, pause, state) {
@@ -458,9 +484,10 @@ function say($, text) {
 
 /** Waits out a pause in the background, then starts the turn that was put off. */
 async function watchPause($, pause) {
-  show($)
-  if (pause.isWatched) return
+  const isWatched = pause.isWatched
   pause.isWatched = true
+  show($)
+  if (isWatched) return
   const began = await $.clock.now()
   // `pacer wait` ends at once for a reset that is too far off, unless a nearer limit is full
   // too, or an account switcher has not answered the limit yet. Only then is there a wait to
@@ -524,6 +551,7 @@ export const register = on => {
       const app = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
       attended = e.isInteractive || /^claude-(vscode|desktop)/.test(app)
       watch = pause => watchPause($, pause)
+      await rearm($).catch(() => {})
       if (attended) {
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
       } else {

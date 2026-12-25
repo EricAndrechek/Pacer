@@ -355,7 +355,10 @@ suite fails on any difference.
   not reset: that one is waited for in turn (T4), by `pacer wait`. Where there is no file, it cannot be read, it does not hold the pause,
   it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
   disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
-  gate's file. `pacer doctor` says which of the two a paused session does here. Thirty sessions
+  gate's file. `pacer doctor` says which of the two a paused session does here. The plugin keeps
+  the pauses in the session's state (`$.state`, its contract in `types/index.d.ts`), so that a
+  reload of it, which starts it with no timer of before, waits out again those that it was
+  waiting out, either way, and wakes the session as it would have. Thirty sessions
   paused, on a copy of a real store: no process, a sixteenth of the CPU, and woken 5 to 12 s after
   the reading that freed them, against 4 to 63 s ([`cost.md`](cost.md#waits-with-no-process)).
 - **A session that was resumed** is a new program. It has the login that was there when it began,
