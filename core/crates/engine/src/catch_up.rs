@@ -156,7 +156,8 @@ pub struct News {
     /// When the earliest new reading of a limit was read. One can come hours after that, from
     /// another computer.
     pub read: Option<UtcMs>,
-    /// How many folders were looked at: projects may have other names now.
+    /// How many folders were found otherwise than at the last look of them: projects may have
+    /// other names now.
     pub looked: usize,
 }
 

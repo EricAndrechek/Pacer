@@ -170,10 +170,11 @@ struct Kept {
     /// Up to when the answers that took `watched` heard readings for good, at the latest: an
     /// hour before the time of each ([`Keep::take_watched`]).
     settled_to: Option<UtcMs>,
-    /// These two are of this revision only. Every limit is worked out with all the links,
-    /// once a second while somebody asks.
-    links: Option<Arc<Vec<AccountLink>>>,
-    /// What [`sessions_now`] said: several answers ask after each write.
+    /// Every link to an account, which every limit is worked out with, once a second while
+    /// somebody asks; and the revision they were read at. They hold until news of a link
+    /// ([`Keep::hear`]), and nearly nothing that is stored is one.
+    links: Option<(Revision, Arc<Vec<AccountLink>>)>,
+    /// What [`sessions_now`] said: several answers ask after each write. Of this revision only.
     sessions: Vec<SessionsSince>,
 }
 
@@ -223,12 +224,11 @@ impl Kept {
     }
 
     /// What of this the history says, and no write changes but as its news tells: all but what
-    /// is of one revision only.
+    /// is of one revision only. The links say which one they are of.
     fn of_history(self) -> Self {
         Self {
             accounts: None,
             limits: None,
-            links: None,
             sessions: Vec::new(),
             ..self
         }
@@ -315,11 +315,21 @@ impl Keep {
         kept.roll(midnights);
         let midnight = midnights.today;
         // A pass that took things in may have stored nothing (a statusline that only repeats a
-        // level, transcript lines with no new fact), and every change to links or sessions moves
-        // the revision: what was read at it holds.
+        // level, transcript lines with no new fact), and every change to sessions moves the
+        // revision: what was read at it holds.
         if others || news.from != news.to {
-            kept.links = None;
             kept.sessions.clear();
+        }
+        // Every link that is stored, or moved by a clock that was ahead, is news of the
+        // accounts. So the links read since the last news hold where this one ends, unless it
+        // tells of a link; and those read where it ends, whatever it tells. Read again after
+        // every write, all 33,336 links of a heavy store were read for the next widgets' file,
+        // or whatever asked for the limits first: 233,000 steps, after each request.
+        let linked = news.topics.contains(&Topic::Accounts);
+        let hold = |of: Revision| of == news.to || (!linked && of < news.to);
+        kept.links = kept.links.take().filter(|(of, _)| hold(*of));
+        if let Some((of, _)) = &mut kept.links {
+            *of = news.to;
         }
         // Or somebody gave one a name.
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
@@ -477,17 +487,22 @@ impl Keep {
         Ok((limits, newest))
     }
 
-    /// What [`pacer_ports::Views::account_links`] says, which only a write changes.
+    /// What [`pacer_ports::Views::account_links`] says, which only a link changes.
     pub fn links(&self, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
         Self::links_in(&mut *self.current(store)?, store)
     }
 
     fn links_in(kept: &mut Kept, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
-        if let Some(links) = &kept.links {
+        // Not those of before a commit of the daemon's that it has not told of yet: that may
+        // have stored a link.
+        if let Some((of, links)) = &kept.links
+            && *of == kept.revision
+        {
             return Ok(Arc::clone(links));
         }
-        let links = Arc::new(store.account_links()?.value);
-        kept.links = Some(Arc::clone(&links));
+        let read = store.account_links()?;
+        let links = Arc::new(read.value);
+        kept.links = Some((read.as_of, Arc::clone(&links)));
         Ok(links)
     }
 

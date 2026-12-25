@@ -30,7 +30,7 @@ code answered from, for the tests of whoever reads it.
   | `costUSD`, and each model's and project's part | the cent |
   | `totalTokens` | three digits (15.3 million) |
   | `resetsAt`, `firstActiveAt`, `lastActiveAt` | the minute |
-  | `points[].at` | the 120th of the window that it is in |
+  | `points[].at` | the 120th of the window that it is in, counted from `resetsAt` to the minute less `lengthSeconds` |
   | `sampledAt` | not at all: no widget shows when a limit was read |
   | `liveUntil` | see below |
   | everything else (names, ids, which windows and days there are, `isActive`, `liveIsEstimate`, `afterGap`) | any change |
