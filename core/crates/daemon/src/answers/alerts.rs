@@ -7,7 +7,7 @@ use pacer_alerts::{Budget, Elsewhere, Level, Limit, Login, Memory, Spent, Sums, 
 use pacer_api::usd;
 use pacer_domain::{AccountId, Day, LimitScope, UtcMs};
 use pacer_engine::SetUp;
-use pacer_engine::limits::{LimitNow, levels_elsewhere, limits_now_with};
+use pacer_engine::limits::{LimitNow, levels_elsewhere};
 use pacer_ports::{Dim, StoreResult};
 
 use super::Answers;
@@ -29,11 +29,13 @@ impl Answers<'_> {
     ) -> StoreResult<Vec<Limit>> {
         let known = self.keep.accounts(self.store, self.now)?;
         let current = known.current().map(|current| &current.account);
+        // As every answer of this moment has them: they are judged after each change to them,
+        // which is when every screen asks for them too, and working them out is a dozen
+        // statements for each limit there is.
+        let every = self.keep.limits(self.store, self.now)?;
         // Of several logins that nobody named, it is the one that was heard last.
-        let links = self.keep.links(self.store)?;
-        let every = limits_now_with(self.store, &links, self.now)?;
         let mut limits: BTreeMap<_, &LimitNow> = BTreeMap::new();
-        for limit in &every {
+        for limit in every.iter() {
             let reading = &limit.reading;
             let (agent, account) = (reading.provider.clone(), reading.account.clone());
             let key = (agent, account, reading.identity());

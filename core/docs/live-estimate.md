@@ -15,7 +15,8 @@ the daemon, for every screen and for `pacer`.
 
 - **Never a reading.** It is not stored, not in `/v1/limits/readings`, not in the burn (B1 to B4),
   not in what the forecasts or the alerts learn from, and nothing that it said is ever read back as
-  something that happened. A new reading replaces it at once.
+  something that happened. A new reading is what it is built on from then, at once: what was
+  added to the reading before is gone ("Across a reading").
 - **Never under the reading** it is built on (0 after a reset), and never over 100.
 - **Never a guess about other computers.** It adds only what this computer's requests cost. Use
   elsewhere shows when the next reading comes.
@@ -131,6 +132,65 @@ the old window's number as the new one's when nothing came across the reset (the
 (`resetEarlyAt`) was read low, so the newest reading is already the low one, and the estimate starts
 from it as from any other.
 
+### Across a reading
+
+Until 2026-12-24 every reading took the estimate off the screens: each showed the whole reading,
+and the estimate again with the next request, seconds later. A limit in use is read with every
+answer of every session, so with some thirty sessions at work a screen went between the two six
+times a minute for each limit of their account (nine to ten, looked at twice a second), showed an
+estimate a quarter to a half of the time, and the number that it drew went back each time and
+then forward again. Now it goes between them when the estimate starts, and no more.
+
+Now an estimate goes on across a reading, where one stood when the reading came, something was
+spent here in the hour before it, and the reading is of the same window (or of the one that the
+estimate had already started again in) and under 100:
+
+- **The sum is the new reading's**, as after any reading: its level, the carry as that reading
+  moved it, and what was spent since. Its whole points, `liveWholePercentage`, are what the gate
+  and the alerts judge, and the range is about them. None of those can tell that the estimate
+  went on: the replay's numbers are the same to the last digit.
+- **Where the reading agrees with it, what is shown does not go back under the estimate as the
+  reading came.** A reading of `p`, said in steps of `step` (a point, where its source says no
+  finer), agrees with an estimate that said `e` where `p − step/2 ≤ e < p + step`: `e` floors to
+  `p`, or rounds to it. `livePercentage` is then the larger of the sum and what the estimate was
+  as the reading came, held inside the reading's step (from `p` to just under `p + step`), cut to
+  a tenth as ever. Once the sum has passed that, it is the sum alone, and the next reading holds
+  what the estimate is as it comes: never what was shown, which can be what the reading before
+  held, so no hold goes on from one reading to the next.
+- **Where it says otherwise, it is the reading and its carry**, at once: what the estimate was
+  with the first cent spent after that reading, and nothing of what was shown before.
+- **`liveIsEstimate` stays true**, and `liveAddedPoints` is 0 until a whole point is added again.
+- **It stops as any estimate does:** an hour after that reading (`liveUntil`), or at the reset.
+  And with nothing spent here for an hour the next reading is the reading again: a computer that
+  does nothing shows readings.
+
+A reading that `/v1/limits` has and the meters have not taken yet (they do within the second) is
+gone on from alike where it agrees; where it says otherwise there is no estimate until they have.
+
+Why the hour of spend, and why a hold at all, on the 70 days of the owner's store (2026-12-24):
+181,760 readings met an estimate, and 176,542 of them (97%) agreed with it. Of those, 1,209 came
+with nothing spent here in the hour before: the estimate of a computer that had stopped, which
+would have gone on from reading to reading for as long as another computer kept the limit read.
+And at 86,651 of the 175,333 that it went on across (49%), the sum from the new reading was under
+what was shown, by 1.6 tenths on average: without the rule the number would have stepped back at
+every second reading, which is what a screen showed before, only smaller.
+
+Why not what was shown (the owner's decision, 2026-12-24): the first build held that, and what was
+shown carries the hold of the reading before. A hold then went on from reading to reading, and for
+as long as the readings said the same point what was shown was the highest that the estimate had
+reached since they came to it: 42.9 for hours, where the sum said 42.3. The number is never under
+the reading, never at its next step, and never a peak that is past. Held at the estimate as the
+reading came, it goes back where the sum went back, a reading later. That costs some redrawing:
+side by side on the same store and the same sessions for 9.5 minutes, the number of each limit of
+the account in use was drawn anew 4.7 times a minute, against 3.4 with the ratchet, as it stepped
+back 16 times by a quarter of a point on average (at most 0.4), against 8; it went between the
+estimate and the reading 0.11 times a minute with either. The ratchet's number was the higher a
+tenth to a fifth of the time, by 0.1 to 0.2 on average and at most 0.6.
+
+The guard for readings that come in under the estimate ("When it stands down") counts a reading
+only against an estimate that had added something: one that only went on across a reading has
+said nothing of its own yet.
+
 ## When it stands down
 
 Then there is no estimate, and every screen shows the reading.
@@ -161,11 +221,11 @@ reading.
 
 | Field | |
 | --- | --- |
-| `livePercentage` | The number to show. With `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, so its whole part is `liveWholePercentage`, at most 100. Without, the reading, whole: nothing counted was spent since |
-| `liveIsEstimate` | Whether it is an estimate rather than the reading |
+| `livePercentage` | The number to show. With `liveIsEstimate`, the estimate cut (never rounded up) to a tenth, so its whole part is `liveWholePercentage`, at most 100; after a reading that agreed with it, never under what the estimate was as that reading came, until the next one ("Across a reading"). Without, the reading, whole |
+| `liveIsEstimate` | Whether it is an estimate rather than the reading. It is the reading where nothing was spent since it and no estimate stood when it came, at 100, and where nothing was spent here in the hour before it |
 | `liveWholePercentage` | The whole points the estimate has reached: what the gate and the alerts judge |
 | `liveAsOf` | How far what was spent is in it: when the requests were taken in last, less how late they were read (`dataSource.ingestLagSeconds`), as the app had it. The gate's L5 pads from it. Before the review of 2026-12-23 it was when the answer was made, which made an estimate on spend not taken in yet look new |
-| `liveAddedPoints` | `liveWholePercentage` less the reading, or less 0 after a reset |
+| `liveAddedPoints` | `liveWholePercentage` less the reading, or less 0 after a reset. 0 with `liveIsEstimate` just after a reading that the estimate went on across |
 | `liveBasis` | `own` (this account's rates, on 24 hours with a rise or spend or more), `young` (on fewer), `tier` (borrowed). 0.9's `early`, a fit made in the middle of a day, has no counterpart, as every hour is fitted. There can be new ones; the gate takes any other word as not `own` |
 | `liveUntil` | New: when it stops on its own, with nothing new: an hour after its reading, or the reset of the window that was read, whichever comes first; once that window has reset, the end of the new one |
 | `liveRule` | New: the rule the record chose, `per-model`, `per-kind` or `pooled`. There can be new ones |
@@ -176,7 +236,7 @@ reading.
 
 **When it says that something changed.** An estimate moves with every request. The topic `limits`
 of `/v1/changes` comes at once when an estimate starts or stops, reaches a new whole point, or a
-reading replaces it; when only the tenth moved, at most every 15 s (0.9's pace for its screens).
+reading moves it; when only the tenth moved, at most every 15 s (0.9's pace for its screens).
 
 ### The widgets' file
 
@@ -247,8 +307,18 @@ for every source, holds 2 from 20 to 40%/h (question 10).
 - **Each hour** of each account and limit folds into the weighted sums and the three rules are
   fitted again: least squares of at most six columns, microseconds.
 - **Each answer** is a sum of at most six products per window: `/v1/limits` costs what it did.
-- **Memory:** some 10 kB for each account and limit (the sums, 200 misses for each of four ages of
-  a reading for the range), and the ring.
+- **Memory:** some 16 kB for each account and limit (the sums, 200 misses for each of four ages of
+  a reading for the range), and the ring; and its fitted hours, at most 1,680 of them in 70 days,
+  some 170 bytes each, which every copy of the meters shares. The thread keeps up to five copies
+  beside the one that answers (below): each is the 16 kB and a pointer for every hour, 30 kB at
+  most. With ten limits that is under 5 MB, under 3 MB of it the hours, and the daemon holds
+  what it did before there were copies to go on from (a footprint of 52 MB against 53 MB five
+  minutes into ten under some thirty sessions, and 44 MB against 42 MB at their end), as the copy
+  that answers no longer has hours of its own. Until the review of 2026-12-24 the five could
+  become more: where nothing changed for over an hour, the newest copy became the hour's and the
+  hour's before it was kept as one further back, and only a copy made the oldest go. Bursts of
+  work 70 minutes apart left 65 copies after three days, 2 hours apart 39, 3 hours apart 27, with
+  only the 9 days to bound them.
 - **Years of history are never walked.** At start, the last 70 days are read once on a thread of
   their own, like the forecasts' history; until then there is no estimate. On the replayed store
   that is 335,819 readings and 1,082,363 requests of all accounts; a Python prototype replayed all
@@ -259,9 +329,31 @@ for every source, holds 2 from 20 to 40%/h (question 10).
   beside them, 40 ms at a time with twice that of rest (`turns.rs`: a third of a core at most for
   all of them together), and after all was read it is not read again for nine times as long as
   that took; what is stored late or asked otherwise meanwhile goes on from what there is. What
-  has it read again is only something stored of more than an hour ago, as the store says how far
-  back each change reaches (`Reached`): a session saying whose it is, which every session does
-  when it starts, reaches nothing unless requests or readings became another account's by it.
+  has it read again is only something stored of days ago, as the store says how far back each
+  change reaches (`Reached`): a session saying whose it is, which every session does when it
+  starts, reaches nothing unless requests or readings became another account's by it.
+- **Each change reads only what came after the meters that it goes on from.** The thread keeps
+  the meters as they were at several moments, each fed with all that was stored of before its
+  moment and nothing else: of 5 minutes ago (taken on in steps of a minute), of an hour ago (in
+  steps of a quarter of an hour), and up to three from before that, each several times as old as
+  the next and none older than 9 days. The meters that answer are a copy of the newest that
+  still holds, taken on to now. Nearly everything is stored of the last minutes, so a change
+  reads the requests and readings of 5 to 6 minutes, or back to a reading said again that holds
+  the newest copy back (below), an hour at most; something stored of 20 minutes ago reads an
+  hour; of 3 hours ago, the hours since the copy before it, and not the 70 days. Before
+  2026-12-24 there was one such copy, of an hour ago, and every change read the requests of 60 to
+  75 minutes again: after the first read, 15 s of a core in nine minutes under some thirty
+  sessions, most of what the daemon did, against 1 s now.
+- **What a session says again goes to the copy that answers, and to none that is kept.** Nobody
+  stores a reading that says the same as the one before, so it can be gone, or no longer the
+  newest, the next time: a kept copy that took one would answer otherwise than one that read
+  everything from the start. The newest kept copy is taken on only as far as the first of them
+  that still counts and can keep an estimate going: one of the last hour, of a limit on which
+  something was spent here in the hour before it. One that cannot is gone past, and the answer
+  goes on from the reading that it said again, minutes before it with nothing spent between.
+  Until the review of 2026-12-24 every one held the copy back, and the last that a session said
+  of a limit is said again until somebody reads that limit again: after a switch to another
+  account, that can be days, and every change read back to it, 54 minutes at 50 minutes after it.
 - **Nothing is stored.** The state is worked out from facts and can be thrown away.
 
 ## Where it lives
@@ -451,3 +543,22 @@ The owner took each answer above (2026-12-23). Two more came from the build:
     down shows the reading, which is further off still; what it changes is only that the gate pads
     the reading for its burn (L3). Where the estimate stands there, it goes by `young` rates, which
     L5 pads a point more (the gate, above). The switch was taken out of the replay and the product.
+
+And two from the work on what it costs (2026-12-24). He took the first, without what it was built
+with first; the second is not his yet:
+
+12. **Should an estimate stay on the screens across a reading that agrees with it, for as long as
+    this computer spent something in the hour before that reading?** Yes ("Across a reading"). 97
+    in 100 of the readings that met an estimate in 70 days agreed with it, and each of them took it
+    off every screen for some seconds. It was built showing no less than it showed before the
+    reading, which made a ratchet: what was shown carried the hold of the reading before, and
+    stayed at the highest the estimate had reached while the readings said that point. **No
+    ratchet** (2026-12-24): what is shown is the estimate as the reading came, held inside the
+    reading's point, and from the next reading on that one's; never under the reading, never at
+    its next step, never a peak that is past.
+13. **And across a reading that says otherwise, as the reading and its carry at once, where it was
+    the whole reading until the next request?** Yes. It is the number that the next request showed
+    in any case. Going on only across readings that agree, the week of the account in use still
+    showed the bare reading 6% of the time and went between the two 0.7 times a minute; across
+    every reading, never, on five minutes each beside the daemon of before on the same input. To
+    go back to the first alone is one line of `Meter::read`.
