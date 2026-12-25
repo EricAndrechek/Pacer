@@ -1,10 +1,11 @@
 //! Requests as rows, and rows as the requests they were.
 
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 use pacer_domain::{Extras, ProviderId, Request, RequestId, Tokens, TurnId, UtcMs, settle};
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, Row, params, params_from_iter};
+use rusqlite::{CachedStatement, Connection, Row, Statement, params, params_from_iter};
 use serde_json::Value;
 
 use crate::error::{Result, UNREADABLE};
@@ -267,6 +268,34 @@ impl Reader {
         self.settled(db, counted)
     }
 
+    /// The statement of [`Self::counted_between`], for whoever asks it of many rows of
+    /// `usage` in a row: found once, and not for each of them. `BETWEEN` works the time of a
+    /// request out once, where two comparisons did twice, for each request of 70 days when
+    /// the live estimates start.
+    ///
+    /// By `at` alone, which is the time it is counted at: where a counted copy has `settled`,
+    /// that is its own time too (`counting.rs`: [`settle`] keeps the time of the copy that it
+    /// makes the request of, and only that copy is counted), so `coalesce(settled, at)`, as
+    /// `sums.rs` and [`Self::last_in`] have it, is the same here.
+    pub fn counted_between_in(db: &Connection) -> Result<CachedStatement<'_>> {
+        Ok(db.prepare_cached(select!("used = ?1 AND at BETWEEN ?2 AND ?3 ORDER BY n"))?)
+    }
+
+    /// What is counted in a row of `usage` and was made in `time`, in the order it was stored
+    /// in: each request as [`settle`] makes it. Only those are read.
+    pub fn counted_between(
+        &mut self,
+        db: &Connection,
+        select: &mut Statement<'_>,
+        used: i64,
+        time: &Range<UtcMs>,
+    ) -> Result<Vec<Stored>> {
+        // Up to its end and not at it, in whole milliseconds.
+        let last = time.end.0.saturating_sub(1);
+        let counted = self.rows(db, select, &[used, time.start.0, last])?;
+        self.settled(db, counted)
+    }
+
     /// The last request that is counted in a row of `usage`: several, when they were made at
     /// one moment, and none where there are only totals.
     pub fn last_in(&mut self, db: &Connection, used: i64) -> Result<Vec<Request>> {
@@ -295,6 +324,15 @@ impl Reader {
 
     fn all(&mut self, db: &Connection, sql: &str, values: &[i64]) -> Result<Vec<Stored>> {
         let mut select = db.prepare_cached(sql)?;
+        self.rows(db, &mut select, values)
+    }
+
+    fn rows(
+        &mut self,
+        db: &Connection,
+        select: &mut Statement<'_>,
+        values: &[i64],
+    ) -> Result<Vec<Stored>> {
         let mut rows = select.query(params_from_iter(values))?;
         let mut all = Vec::new();
         while let Some(row) = rows.next()? {

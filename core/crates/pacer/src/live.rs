@@ -7,10 +7,13 @@
 //! waits. Until it is there, there is no estimate, and whoever asked is told once there is.
 //!
 //! What was heard or used in the last hour can still change: a reading is stored up to an
-//! hour after it was heard, and a request once its transcript is read. So the meters are kept
-//! settled to an hour ago, and each time the store changes, what came since is read again and
-//! taken on a copy of them, which answers. What comes later than that hour has all of it read
-//! again. Nothing is stored: all of it is worked out from facts.
+//! hour after it was heard, and a request once its transcript is read, which is mostly some
+//! seconds after it was made. So the meters are kept as they were at several moments
+//! ([`Rung`]): five minutes ago, an hour ago, and a few times further back. Each time the
+//! store changes, what came since the newest of them is read again and taken on a copy of it,
+//! which answers; what was stored of before that goes on from the newest that was fed before
+//! it, and only what is of before all of them has all of it read again. Nothing is stored:
+//! all of it is worked out from facts.
 //!
 //! Reading all of it is seconds of a core, so it is never done at one go nor often: the thread
 //! makes way for what the person works with, works in its turn with the daemon's other threads
@@ -49,8 +52,21 @@ pub const LIVE: &str = "live";
 /// Readings and requests stored so long after they were heard or made are read again with
 /// what is new; what is later has all of it read again.
 const LATE_MS: i64 = 60 * 60 * 1000;
-/// The settled meters are taken on in steps of at least this.
+/// The meters of an hour ago are taken on in steps of at least this.
 const STEP_MS: i64 = 15 * 60 * 1000;
+/// The newest meters that are kept are of so long ago: nearly all that is stored is of later,
+/// and that much is read again with each change. Of an hour ago, as before there were these,
+/// every change read the requests of 60 to 75 minutes again, and that was two thirds of all
+/// that the daemon did under thirty sessions.
+const NEAR_MS: i64 = 5 * 60 * 1000;
+/// And they are taken on in steps of at least this.
+const NEAR_STEP_MS: i64 = 60 * 1000;
+/// Meters of before the hour's are kept where the next older are so many times as old.
+const FAR: i64 = 6;
+/// At most so many of them: each is a copy of all the meters, which shares their fitted hours.
+const MOST_FAR: usize = 3;
+/// And none of longer ago: to go on from older ones is an eighth of reading all of it again.
+const FAR_MOST_MS: i64 = 9 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Only the tenth moved: said at most so often.
 const TENTHS_MS: i64 = 15 * 1000;
@@ -120,6 +136,8 @@ struct State {
     asked: BTreeMap<Key, Asked>,
     /// What answers: the meters taken on to `at`, and the limits they are of.
     fresh: Option<Arc<Fresh>>,
+    /// How many copies of them the thread keeps beside ([`Rung`]).
+    rungs: usize,
     /// The earliest that a reading or a request was stored of since the thread last read.
     late: Option<i64>,
     /// Something changed since the thread last read.
@@ -322,20 +340,29 @@ impl Live {
     }
 
     pub fn said_again(&self, readings: &[LimitReading]) {
+        let hour = self.shared.clock.now().0 - LATE_MS;
         let mut state = lock(&self.shared.state);
+        // What is said again now and was not before is a reading of its own time to the copy
+        // that answers, and the newest meters that are kept, which it goes on from, can be past
+        // that time. Of over an hour ago it starts no estimate.
+        let is_new = |said: &&LimitReading| said.at.0 >= hour && !state.said_again.contains(said);
+        if let Some(new) = readings.iter().filter(is_new).map(|said| said.at.0).min() {
+            state.late = Some(state.late.map_or(new, |late| late.min(new)));
+        }
         state.said_again = readings.to_vec();
         state.changed = true;
         drop(state);
         self.wake_if_asked();
     }
 
-    /// What it holds, about: some kilobytes a limit.
+    /// What it holds, about: the meters that answer and the copies that are kept of them,
+    /// which share their fitted hours.
     pub fn bytes(&self) -> usize {
         let state = lock(&self.shared.state);
-        state
-            .fresh
-            .as_ref()
-            .map_or(0, |fresh| fresh.meters.keys().count() * 16 * 1024)
+        state.fresh.as_ref().map_or(0, |fresh| {
+            let (shared, own) = fresh.meters.bytes();
+            shared + own * (1 + state.rungs)
+        })
     }
 
     fn wake_if_asked(&self) {
@@ -346,14 +373,25 @@ impl Live {
 }
 
 /// What is said of `estimate`, of a limit that `/v1/limits` has at `ask`, with what was spent
-/// by `fed`. Where the meters have not read that level yet, nothing until they have: the next
-/// work does. After a reset with no reading since, `/v1/limits` still has the level of the
+/// by `fed`. After a reset with no reading since, `/v1/limits` still has the level of the
 /// window that ended, and the estimate starts from 0.
+///
+/// Where `/v1/limits` has a reading that the meters have not taken yet, the estimate goes on
+/// from it if it agrees with it ([`Estimate::onto`]): dropped until the next work, every
+/// reading of a limit in use took the estimate off every screen for some seconds, several
+/// times a minute. Where the reading says otherwise, nothing until the meters have read it.
 fn said(estimate: &Estimate, ask: &LiveAsk, fed: UtcMs) -> Option<LiveNow> {
-    let is_its = estimate.restarted || (estimate.reading - ask.percent).abs() < 1e-9;
-    if !is_its || ask.read_at > estimate.read_at {
-        return None;
-    }
+    let onto;
+    let estimate = if ask.read_at > estimate.read_at {
+        onto = estimate.onto(ask.percent, ask.step)?;
+        &onto
+    } else {
+        let is_its = estimate.restarted || (estimate.reading - ask.percent).abs() < 1e-9;
+        if !is_its {
+            return None;
+        }
+        estimate
+    };
     Some(LiveNow {
         percent: estimate.shown,
         is_estimate: estimate.is_estimate,
@@ -367,13 +405,105 @@ fn said(estimate: &Estimate, ask: &LiveAsk, fed: UtcMs) -> Option<LiveNow> {
     })
 }
 
-/// The meters, settled to an hour before the store was read, and what they are of.
-struct Settled {
+/// The meters as they were at a moment, fed with all that was before it: what to go on from
+/// when something is stored of that moment or later.
+#[derive(Clone)]
+struct Rung {
     meters: Meters<Key>,
     /// Of the readings that the meters took.
     beliefs: Beliefs,
     until: UtcMs,
+}
+
+/// The meters at several moments, the earliest first, and what they are of: the last of
+/// [`NEAR_MS`] ago, the one before it of an hour ago, and those before that further back.
+struct Settled {
+    rungs: Vec<Rung>,
     asked: BTreeMap<Key, Asked>,
+}
+
+impl Settled {
+    /// How many of the rungs hold when something was stored of `late`: those fed before it.
+    fn before(&self, late: i64) -> usize {
+        self.rungs.partition_point(|rung| rung.until.0 <= late)
+    }
+
+    /// Whether going on from the first `holds` rungs reads far more again than an hour: some
+    /// of the later ones go, and the last that holds is of long before the hour's.
+    fn is_far(&self, holds: usize, now: UtcMs) -> bool {
+        let last = holds.checked_sub(1).and_then(|last| self.rungs.get(last));
+        holds < self.rungs.len()
+            && last.is_none_or(|rung| rung.until.0 < now.0 - LATE_MS - 2 * STEP_MS)
+    }
+
+    /// Before the hour's rung, at `at`, is taken on: a copy of it stays where it is, if the
+    /// rung before it is [`FAR`] times as old, or there is none. Of those before the hour's,
+    /// none stays that is older than [`FAR_MOST_MS`], and where they are more than
+    /// [`MOST_FAR`], the one goes that is least missed: whose neighbours are nearest each
+    /// other for their age. So they are further apart the older they are. Where the hour's
+    /// rung is then.
+    ///
+    /// They can be more without a copy: where nothing changed for over an hour, the newest
+    /// rung is the hour's next, and the hour's before it stays where it was. Culled only after
+    /// a copy, bursts of work 70 minutes apart left one more each time, 60 after three days.
+    fn keep(&mut self, at: usize, now: UtcMs) -> usize {
+        let age = |rung: &Rung| now.0.saturating_sub(rung.until.0).max(1);
+        let is_old = |rung: &&Rung| age(rung) > FAR_MOST_MS;
+        let old = self.rungs.iter().take(at).take_while(is_old).count();
+        self.rungs.drain(..old);
+        let at = at - old;
+        let rung = &self.rungs[at];
+        let before = at.checked_sub(1).map(|before| &self.rungs[before]);
+        let is_near = before.is_some_and(|before| age(before) < age(rung).saturating_mul(FAR));
+        // Those before the hour's.
+        let mut far = at;
+        if !is_near && !is_old(&rung) {
+            self.rungs.insert(at, rung.clone());
+            far += 1;
+        }
+        while far > MOST_FAR {
+            // How many times as old the one before a rung is as the one after it. Never the
+            // oldest, nor the newest, which can have been just made.
+            let apart = |middle: &usize| {
+                let (older, newer) = (&self.rungs[middle - 1], &self.rungs[middle + 1]);
+                age(older) as f64 / age(newer) as f64
+            };
+            let least = (1..far - 1).min_by(|a, b| apart(a).total_cmp(&apart(b)));
+            self.rungs.remove(least.unwrap_or(0));
+            far -= 1;
+        }
+        far
+    }
+
+    /// The hour's rung, the newest that is of an hour before `now` or before, taken on to it
+    /// by `feed` a day at a time, the last part of an hour ago at most; and a copy of it as the
+    /// newest where there is none after it. `feed` takes a rung on to a moment, or gives up:
+    /// then false.
+    fn take_hour_on(
+        &mut self,
+        now: UtcMs,
+        mut feed: impl FnMut(&mut Rung, UtcMs) -> StoreResult<bool>,
+    ) -> StoreResult<bool> {
+        let hour = UtcMs(now.0 - LATE_MS);
+        let of_hour = |rung: &Rung| rung.until <= hour;
+        let mut at = self.rungs.iter().rposition(of_hour).unwrap_or(0);
+        while hour.0 - self.rungs[at].until.0 >= STEP_MS {
+            at = self.keep(at, now);
+            // The newest rung is made of the hour's again each time that is taken on: what it
+            // was fed that no store has, or missed of what one has, is gone within this step.
+            self.rungs.truncate(at + 1);
+            let rung = &mut self.rungs[at];
+            let to = UtcMs((rung.until.0 + DAY_MS).min(hour.0));
+            if !feed(rung, to)? {
+                return Ok(false);
+            }
+        }
+        if at + 1 == self.rungs.len() {
+            let copy = self.rungs[at].clone();
+            self.rungs.push(copy);
+        }
+        Ok(true)
+    }
 }
 
 fn work_out(shared: &Shared, wake: &Receiver<()>) {
@@ -412,15 +542,31 @@ fn work_out(shared: &Shared, wake: &Receiver<()>) {
         let mut rest = Duration::ZERO;
         if changed {
             let late = [late, owed.take().flatten()].into_iter().flatten().min();
-            let stale = settled.as_ref().is_none_or(|settled| {
-                settled.asked != asked || late.is_some_and(|late| late < settled.until.0)
-            });
-            // All of it is read once per change, and not again while the rest after the last
-            // time lasts: until then what there is goes on, as it was asked and without what
-            // came late.
-            let again = stale && watch.time() >= all_from;
-            let from = if again { None } else { settled.take() };
             let now = shared.clock.now();
+            // How many of the rungs still hold: none where the limits are asked about
+            // otherwise, and else those fed before what came late.
+            let holds =
+                settled
+                    .as_ref()
+                    .map_or(0, |settled| match (settled.asked == asked, late) {
+                        (false, _) => 0,
+                        (true, None) => settled.rungs.len(),
+                        (true, Some(late)) => settled.before(late),
+                    });
+            let stale = settled
+                .as_ref()
+                .is_none_or(|settled| holds == 0 || settled.is_far(holds, now));
+            // All of it, or what is far more than an hour of it, is read once per change, and
+            // not again while the rest after the last time lasts: until then what there is
+            // goes on, as it was asked and without what came late.
+            let again = stale && watch.time() >= all_from;
+            let from = match (stale, again) {
+                (true, false) => settled.take(),
+                _ => settled.take().filter(|_| holds > 0).map(|mut settled| {
+                    settled.rungs.truncate(holds);
+                    settled
+                }),
+            };
             let before = turns::worked();
             let work = || match (again, from) {
                 (false, None) => Ok(Caught::Nothing),
@@ -442,8 +588,11 @@ fn work_out(shared: &Shared, wake: &Receiver<()>) {
             }
             match worked {
                 Ok(Ok(Caught::Up(kept, fresh))) => {
+                    let mut state = lock(&shared.state);
+                    state.rungs = kept.rungs.len();
+                    state.fresh = Some(Arc::new(fresh));
+                    drop(state);
                     settled = Some(kept);
-                    lock(&shared.state).fresh = Some(Arc::new(fresh));
                     owed = (stale && !again).then_some(late);
                 }
                 // Asked otherwise meanwhile: what there was still answers.
@@ -535,8 +684,8 @@ enum Caught {
     Nothing,
 }
 
-/// The meters taken on to `now`: those settled, unless there are none, taken on to an hour
-/// before, and a copy of them taken on to now.
+/// The meters taken on to `now`: the rungs there are, or else one of before all that is read,
+/// taken on to an hour and to five minutes before, and a copy of the newest taken on to now.
 fn catch_up(
     shared: &Shared,
     settled: Option<Settled>,
@@ -545,41 +694,41 @@ fn catch_up(
     now: UtcMs,
 ) -> StoreResult<Caught> {
     let anew = settled.is_none();
-    let mut settled = match settled {
-        Some(settled) => settled,
-        None => {
-            let mut meters = Meters::default();
-            for (key, asked) in asked {
-                meters.add(key.clone(), &key.0, asked.plan.as_deref(), asked.length_ms);
-            }
-            let from = UtcMs(now.0 - HORIZON_MS - DAY_MS);
-            Settled {
-                meters,
-                beliefs: Beliefs::new(),
-                until: from,
-                asked: asked.clone(),
-            }
+    let mut settled = settled.unwrap_or_else(|| {
+        let mut meters = Meters::default();
+        for (key, asked) in asked {
+            meters.add(key.clone(), &key.0, asked.plan.as_deref(), asked.length_ms);
         }
-    };
-    let until = UtcMs(now.0 - LATE_MS);
-    // The settled meters are taken on a day at a time, the last part of an hour ago at most.
-    while until.0 - settled.until.0 >= STEP_MS {
+        let rung = Rung {
+            meters,
+            beliefs: Beliefs::new(),
+            until: UtcMs(now.0 - HORIZON_MS - DAY_MS),
+        };
+        Settled {
+            rungs: vec![rung],
+            asked: asked.clone(),
+        }
+    });
+    let hour_on = settled.take_hour_on(now, |rung, to| {
         if anew && lock(&shared.state).asked != *asked {
-            return Ok(Caught::Nothing);
+            return Ok(false);
         }
-        let to = UtcMs((settled.until.0 + DAY_MS).min(until.0));
-        let from = settled.until;
-        let taken = (&mut settled.meters, &mut settled.beliefs);
-        feed(shared, taken, asked, from..to, &[])?;
-        settled.meters.advance(to);
-        settled.until = to;
+        take_on(shared, rung, asked, to)?;
+        Ok(true)
+    })?;
+    if !hour_on {
+        return Ok(Caught::Nothing);
     }
-    let (mut fresh, mut beliefs) = (settled.meters.clone(), settled.beliefs.clone());
+    // The newest rung, taken on to five minutes ago, from the store alone as the hour's is.
+    let newest = settled.rungs.len() - 1;
+    let rung = &mut settled.rungs[newest];
+    take_near_on(shared, rung, asked, said_again, now)?;
+    let (mut fresh, mut beliefs) = (rung.meters.clone(), rung.beliefs.clone());
     feed(
         shared,
         (&mut fresh, &mut beliefs),
         asked,
-        settled.until..UtcMs(now.0 + 1),
+        rung.until..UtcMs(now.0 + 1),
         said_again,
     )?;
     fresh.advance(now);
@@ -590,6 +739,99 @@ fn catch_up(
             at: now,
         },
     ))
+}
+
+/// Takes `rung` on to `to`, from the store alone.
+fn take_on(
+    shared: &Shared,
+    rung: &mut Rung,
+    asked: &BTreeMap<Key, Asked>,
+    to: UtcMs,
+) -> StoreResult<()> {
+    if to > rung.until {
+        let taken = (&mut rung.meters, &mut rung.beliefs);
+        feed(shared, taken, asked, rung.until..to, &[])?;
+        rung.meters.advance(to);
+        rung.until = to;
+    }
+    Ok(())
+}
+
+/// Takes the newest rung on to five minutes before `now`, in steps of at least a minute, but
+/// not past a reading said again that is the newest of its limit ([`held_in`]) where it can keep
+/// an estimate going: it is of the last hour, and something was spent here in the hour before
+/// it. Then the copy that answers takes it, and a rung that did would have it for good.
+///
+/// One that cannot is gone past, and the answer goes on from the reading that it said again,
+/// a few minutes before it: nothing was spent between them. Held back by such a one too, the
+/// newest rung stayed behind for as long as nobody read that limit again, as for an account
+/// that its sessions had switched from, and every change read all of the time since: 54
+/// minutes at 50 minutes after it, where it is otherwise 5.
+fn take_near_on(
+    shared: &Shared,
+    rung: &mut Rung,
+    asked: &BTreeMap<Key, Asked>,
+    said_again: &[LimitReading],
+    now: UtcMs,
+) -> StoreResult<()> {
+    let near = UtcMs(now.0 - NEAR_MS);
+    let held = held_in(shared, asked, said_again, rung.until..near, now)?;
+    // Where one is, it is decided on whatever the step: a rung that came to it from further
+    // back decides the same, and the answer does not depend on which.
+    if held.is_empty() && near.0 - rung.until.0 < NEAR_STEP_MS {
+        return Ok(());
+    }
+    for (at, key) in held {
+        take_on(shared, rung, asked, at)?;
+        if at.0 >= now.0 - LATE_MS && rung.meters.spent_lately(key, at) {
+            return Ok(());
+        }
+    }
+    take_on(shared, rung, asked, near)
+}
+
+/// The readings in `time` that were said again and are the newest of their limit, which no
+/// store has, the earliest first, with the limit asked about that each is of. Such a one is a
+/// reading to the copy that answers, in its place among the requests, and only until something
+/// newer is stored ([`feed`]): a rung that took it would have it for good, and answer otherwise
+/// than one that read all of it from the store.
+fn held_in<'a>(
+    shared: &Shared,
+    asked: &'a BTreeMap<Key, Asked>,
+    said_again: &[LimitReading],
+    time: Range<UtcMs>,
+    now: UtcMs,
+) -> StoreResult<Vec<(UtcMs, &'a Key)>> {
+    let mut held = vec![];
+    for (key, asked) in asked {
+        let said =
+            |said: &&LimitReading| asked.limits.contains(&said.limit()) && time.contains(&said.at);
+        // Nearly always none: what is said again is of the last seconds.
+        let Some(first) = said_again.iter().filter(said).map(|said| said.at).min() else {
+            continue;
+        };
+        let mut newest: Option<UtcMs> = None;
+        for limit in &asked.limits {
+            let mut from = first;
+            loop {
+                let Readings {
+                    readings,
+                    more_from,
+                } = (shared.page)(limit, from..UtcMs(now.0 + 1), PAGE)?;
+                newest = newest.max(readings.iter().map(|it| it.at).max());
+                turns::breathe();
+                match more_from {
+                    Some(more) => from = more,
+                    None => break,
+                }
+            }
+        }
+        let is_newest = |at: &UtcMs| newest.is_none_or(|newest| *at > newest);
+        let its = said_again.iter().filter(said).map(|said| said.at);
+        held.extend(its.filter(is_newest).map(|at| (at, key)));
+    }
+    held.sort();
+    Ok(held)
 }
 
 /// A believed reading of one limit.

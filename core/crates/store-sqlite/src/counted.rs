@@ -17,6 +17,9 @@ const ROOM: usize = 16_384;
 
 /// See [`pacer_ports::Views::counted`]. The rows of `usage` are found by their quarter hours,
 /// and each request in them as it is counted: a request is in the quarter hour of its time.
+/// Of those, only the requests of `time` are read: a live estimate asks for the last minutes
+/// with every change of the store, and read whole, the quarter hours they are in were up to
+/// four times as much.
 pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<CountedPage> {
     crate::answers::are_counted(db)?;
     let mut page = CountedPage::default();
@@ -43,6 +46,7 @@ pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<Coun
     let room = most.min(ROOM);
     page.requests.reserve(room + room / 4);
     let mut reader = Reader::default();
+    let mut counted = Reader::counted_between_in(db)?;
     let mut accounts: HashMap<i64, Option<AccountId>> = HashMap::new();
     let mut last_slot = None;
     for row in rows {
@@ -63,7 +67,7 @@ pub fn counted(db: &Connection, time: &Range<UtcMs>, most: usize) -> Result<Coun
                 known
             }
         };
-        for stored in reader.counted_in(db, used, 0, i64::MAX)? {
+        for stored in reader.counted_between(db, &mut counted, used, time)? {
             if time.contains(&stored.request.at) {
                 page.requests.push(CountedRequest {
                     account: account.clone(),
