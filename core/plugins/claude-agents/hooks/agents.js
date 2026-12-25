@@ -61,13 +61,17 @@ const SAME_RESET_MS = MINUTE_MS
 // longer than a new one takes to start.
 const DAEMON_LOOK_MS = 30_000
 const DAEMON_AWAY = 2
-// A file that nobody keeps any more says nothing new for good: one that an older daemon left, or
-// one whose keeping failed. With no change for this long Pacer is asked all the same, at some
-// point in this much more or less, so that such a wait is that long at most, not until its reset.
+// The daemon touches the file every few minutes while it keeps it. One that nobody keeps any more
+// says nothing new for good: one that a daemon left that ended without a word, or whose keeping
+// failed. With no change for this long the pause goes to `pacer wait`, at some point in this much
+// more or less: asked then, a bare `pacer gate` would judge by a limit that rose as everyone
+// stopped (T2).
 const QUIET_MS = 15 * MINUTE_MS
 const QUIET_SPREAD_MS = 2 * MINUTE_MS
 
 const MAIN = 'main'
+// What Pacer is asked while a pause stands: whether that pause is over as its wait would judge it.
+const HELD = Object.freeze({ isHeld: true })
 // Prompts that nobody wrote, or another agent did. Any other is a person's.
 const MACHINES = [
   'auto-continuation',
@@ -137,15 +141,26 @@ async function stillOn($, pause) {
   if (pause?.state !== 'on') return undefined
   const now = await $.clock.now()
   if (now >= pause.at && now - pause.at < FRESH_MS) return pause
-  pause.looking ??= ask($, pause.model).finally(() => void (pause.looking = undefined))
+  pause.looking ??= ask($, pause.model, HELD).finally(() => void (pause.looking = undefined))
   const said = await pause.looking
   if (pause.state !== 'on') return undefined
   if (said === ROOM) return void settle($, pause, 'over')
   if (!said) return pause
-  // Full again, by this limit or another. The work was stopped when it was.
-  Object.assign(pause, { ...said, since: pause.since })
-  show($)
+  retake($, pause, said)
   return pause
+}
+
+/**
+ * Takes on what Pacer says of a pause that stands: full again, by this limit or another. The work
+ * was stopped when it was. The same limit of the same login, in the same cycle, stays held at the
+ * level it paused at, never a higher one: a limit that rises because everyone stopped is no room
+ * (T2).
+ */
+function retake($, pause, said) {
+  const isSame = said.account === pause.account && said.window === pause.window && Math.abs(said.until - pause.until) <= SAME_RESET_MS
+  const isHeld = isSame && Number.isFinite(pause.under) && !(said.under < pause.under)
+  Object.assign(pause, { ...said, since: pause.since, under: isHeld ? pause.under : said.under })
+  show($)
 }
 
 async function newPause($, model) {
@@ -293,14 +308,15 @@ async function agreed($, pause, file) {
   return undefined
 }
 
-/** When Pacer is asked though the file says nothing new: in some 15 minutes. */
+/** When a file that says nothing new is given up on: in some 15 minutes. */
 const quietFrom = now => now + QUIET_MS + (Math.random() * 2 - 1) * QUIET_SPREAD_MS
 
 /**
  * Waits for room in this process, with nothing of its own running: rests on the clock, looks at
  * the file that Pacer said the pause can be waited out on, and only where that says there may be
- * room, or has said nothing new for a long time, asks `pacer gate` once. Says how the pause ended,
- * or nothing where the file cannot be gone by: then `pacer wait` waits, from where this left off.
+ * room asks `pacer gate --hold` once, which judges the pause as its wait would. Says how the pause
+ * ended, or nothing where the file cannot be gone by, as when nobody touched it for a long time:
+ * then `pacer wait` waits, from where this left off.
  */
 async function inPlace($, pause) {
   const file = pause.room
@@ -330,7 +346,7 @@ async function inPlace($, pause) {
       missed = (await $.fs.exists(socket)) ? 0 : missed + 1
       if (missed >= DAEMON_AWAY) return undefined
     }
-    // Most looks: one `stat`, and nothing read.
+    // Most looks: one `stat`, and nothing read. The daemon touches the file every few minutes.
     const was = mark
     mark = await markOf($, file)
     if (mark === undefined) return undefined
@@ -338,10 +354,11 @@ async function inPlace($, pause) {
     if (mark !== was || isDue) said = await readRoom($, file)
     if (!said) return undefined
     const isQuiet = now >= quietAt || now < quietAt - QUIET_MS - QUIET_SPREAD_MS
-    if (!isDue && !isQuiet && !(said.rev !== seen && news(said, pause))) continue
+    if (!isDue && isQuiet) return undefined
+    if (!isDue && !(said.rev !== seen && news(said, pause))) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
-    const answer = await ask($, pause.model)
+    const answer = await ask($, pause.model, HELD)
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
     // of nothing now.
     if (pause.state !== 'on') break
@@ -351,9 +368,7 @@ async function inPlace($, pause) {
     // to judge, by its own rules: that Pacer has no limits of the computer's new login yet, a
     // refused token, a silence that may pass.
     if (!answer) return isDue ? 'over' : undefined
-    // Full again, by this limit or another. The work was stopped when it was.
-    Object.assign(pause, { ...answer, since: pause.since })
-    show($)
+    retake($, pause, answer)
     // Pacer says where this pause can be waited out: nowhere, as an older daemon answered or the
     // file is not kept as it should be, is `pacer wait`.
     if (answer.room !== file || !pause.until || pause.until > ends) return undefined
@@ -388,13 +403,11 @@ async function byWaiting($, pause) {
     await until($, pause, ['sleep', `${Math.ceil(Math.random() * SPREAD_S)}`], 2 * SPREAD_S * 1000)
     if (pause.state !== 'on') return pause.state
     // The wait said there is room: a look that fails now takes nothing back of that.
-    const said = await ask($, pause.model)
+    const said = await ask($, pause.model, HELD)
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): not armed again.
     if (pause.state !== 'on') return pause.state
     if (!said || said === ROOM) return 'over'
-    // Filled again, by this limit or another. The work was stopped when it was.
-    Object.assign(pause, { ...said, since: pause.since })
-    show($)
+    retake($, pause, said)
   }
   return 'lost'
 }

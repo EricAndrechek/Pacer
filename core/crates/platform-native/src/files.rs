@@ -239,6 +239,14 @@ fn put_beside(
     written
 }
 
+/// Gives a file that is there the time of now, and changes nothing in it: that it is still
+/// kept, to whoever looks at when it was written. One that is not there is not made.
+#[allow(clippy::disallowed_methods)] // the time a file has, which is the system's own
+pub fn touch(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_modified(std::time::SystemTime::now())
+}
+
 /// Makes a folder and those above it, for the person alone.
 pub fn make_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;

@@ -316,3 +316,118 @@ fn a_wait_ends_with_the_program_that_started_it() {
     ));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A pause at 94 with 96% used. Everyone stopped, so the burn decays and the limit of now
+/// rises past 96: a bare gate says go, and the pause is not over (T2). The agents' plugin
+/// asks `gate --hold` while it waits a pause out with no wait of its own.
+fn rising() -> Value {
+    let five = |used, burn| {
+        reading(
+            "acme0001-main",
+            &short_limit(),
+            used,
+            7200,
+            json!({"half_hour_burn": burn}),
+        )
+    };
+    let week = reading("acme0001-main", &long_limit(), 20, 320000, json!({}));
+    json!({"world": {"readings": [five(96, 60), week]}, "changes": [
+        {"at": 60, "world": {"readings": [five(96, 5), week]}},
+        {"at": 1800, "world": {"readings": [five(96, 0), week]}},
+        {"at": 3700, "world": {"readings": [five(93, 0), week]}},
+    ]})
+}
+
+#[test]
+fn a_held_pause_ends_only_on_room_that_its_wait_would_call_room() {
+    let mut case = rising();
+    case["name"] = json!("held");
+    let paused = |resets_in: i64| {
+        json!({"status": "paused", "account": "acme0001-main",
+        "window": short_limit(), "used": "96", "limit": "94", "resets_in": resets_in.to_string(), "switch": "none"})
+    };
+    let held = |left: &str, now: i64| {
+        [
+            format!("pace: PAUSE — 5h at 96% >= safe limit 94%, resets in {left} (Wed 11:00 AM)."),
+            format!(
+                "pace: 5h at 96% would pass the limit now ({now}%), but it paused at 94% — \
+                 holding until that window resets or falls below it."
+            ),
+        ]
+    };
+    case["steps"] = json!([
+        {"args": ["gate"], "expect": {"exit": 10, "verdict": paused(7200), "out": [
+            "pace: PAUSE — 5h at 96% >= safe limit 94%, resets in 2h 0m (Wed 11:00 AM).",
+        ]}},
+        // Another file, so that the pause stays on this one: the limit of now is no pause.
+        {"at": 900, "args": ["gate", "--state", "~/.claude/pace/bare.json"], "expect": {"exit": 0,
+            "out": ["pace: GO — 5h 96%, 7d 20% (safe limit 5h 98%, 7d 98%)."]}},
+        {"args": ["gate", "--hold"], "expect": {"exit": 10, "out": held("1h 45m", 98),
+            "verdict": paused(6300)}},
+        {"at": 1800, "args": ["gate", "--hold"], "expect": {"exit": 10, "out": held("1h 30m", 99),
+            "verdict": paused(5400)}},
+        {"at": 3600, "args": ["gate", "--hold"], "expect": {"exit": 10, "out": held("1h 0m", 99),
+            "verdict": paused(3600)}},
+        // Used less than where it paused.
+        {"at": 3700, "args": ["gate", "--hold"], "expect": {"exit": 0,
+            "out": ["pace: GO — 5h 93%, 7d 20% (safe limit 5h 99%, 7d 98%)."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T10:16:40Z"}}},
+    ]);
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// After a switch a held pause is judged as its wait judges it (A1 to A3).
+#[test]
+fn a_held_pause_follows_the_login_as_its_wait_does() {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str| {
+        let other = if active == acme { glob } else { acme };
+        json!([{"account": active, "active": true, "plan": "max", "sessions": 2},
+            {"account": other, "active": false, "plan": "max", "sessions": 0}])
+    };
+    let five = |account, used, burn| {
+        reading(
+            account,
+            &short_limit(),
+            used,
+            6000,
+            json!({"half_hour_burn": burn}),
+        )
+    };
+    let before = json!([five(acme, 99, 60), five(glob, 60, 0)]);
+    let case = json!({"name": "held-switch", "world": {"logins": on(acme), "readings": before},
+    "changes": [
+        // The login moved, and Pacer has read nothing of the new one yet (A3).
+        {"at": 60, "world": {"default_login": {"account": glob, "changed_ago": 0}}},
+        // Now it has, and it is short of room for the 60%/h that everyone who goes on brings
+        // along (A2): what the old login burnt is read as it is, as a wait reads it.
+        {"at": 90, "world": {"logins": on(glob), "readings": [five(acme, 99, 60), five(glob, 80, 0)]}},
+        {"at": 150, "world": {"readings": [five(acme, 99, 60), five(glob, 78, 0)]}},
+    ],
+    "steps": [
+        {"args": ["gate"], "expect": {"exit": 10, "out": [
+            format!("pace: PAUSE — 5h at 99% >= safe limit 94%, resets in 1h 40m (Wed 10:40 AM). {WHOSE}"),
+            "other logins: 1 with room (5h 60%) — a switch to one ends this pause",
+        ]}},
+        // No answer, for a wait to take on: the pause stays on file for it.
+        {"at": 65, "args": ["gate", "--hold"], "expect": {"exit": 2, "out": [
+            "pace: the login changed, and Pacer has no limits of the new one yet. Proceeding ungated.",
+        ], "verdict": {"status": "paused", "account": acme, "window": short_limit(), "used": "99",
+            "limit": "94", "resets_in": "6000", "switch": "possible"}}},
+        {"at": 90, "args": ["gate", "--hold"], "expect": {"exit": 10, "out": [
+            format!("pace: PAUSE — 5h at 80% on glob0002 is 19 points below its 99% limit, short of \
+                the 20 a resume needs, resets in 1h 40m (Wed 10:41 AM). {WHOSE}"),
+            "pace: account switched (acme0001 → glob0002), but 5h at 80% on glob0002 is 19 points \
+             below its 99% limit, short of the 20 a resume needs (20m at the old login's 60%/h) — \
+             holding for more room or its reset in ~1h 40m (Wed 10:41 AM).",
+        ], "verdict": {"status": "paused", "account": glob, "window": short_limit(), "used": "80",
+            "limit": "79", "resets_in": "6000", "switch": "none"}}},
+        {"at": 150, "args": ["gate", "--hold"], "expect": {"exit": 0, "out": [
+            format!("pace: GO — 5h 78% (safe limit 5h 99%). {WHOSE}"),
+        ], "verdict": {"status": "go", "go_until": "2026-01-14T09:17:30Z"}}},
+    ]});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

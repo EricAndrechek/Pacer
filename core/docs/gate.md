@@ -29,7 +29,8 @@ Arguments, with their environment variables: `--model NAME|auto|all`
 `--cap N|safe`, `--margin N` (`PACE_MARGIN`), `--eta 90m|2h|45s|N`,
 `--max-age S` (900), `--retries N` (3; `PACE_RETRIES`), `--state FILE`
 (`PACE_STATE`, `PACE_RUN`), `--pacing gate|informed` (`PACER_PACING`). For
-`status`, `--no-refresh`. For `wait`, `--interval S` (15, at least 5),
+`gate`, `--hold`: a pause on file is judged as a wait holds it ("A wait with no process",
+below). For `status`, `--no-refresh`. For `wait`, `--interval S` (15, at least 5),
 `--max-wait S` (21600), `--switch-grace S` (600), `--resume-headroom N|auto`
 (`PACE_RESUME_HEADROOM`), `--until-pause`, `--through-next-pause`, `--end-with-parent`
 (`PACE_END_WITH_PARENT`): it ends with exit 30 when the program that started it has
@@ -317,8 +318,9 @@ suite fails on any difference.
   higher limit than `limit` sees its own room. `rev` goes up by one with each change. With the time
   alone it changes only at a held window's reset and, where a live estimate holds one, as that
   estimate stops counting, 15 minutes after its reading (L5): it is looked at then. At rest it is
-  not written. It stays when the daemon stops, and the next one goes on from it, so that an update
-  wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said
+  not written, but touched every 5 minutes while it holds a window, so that a session can tell a
+  file that is kept from one that nobody keeps. It stays when the daemon stops, and the next one
+  goes on from it, so that an update wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said
   once in the log; a fault in the thread that keeps it starts the keeping again from what the file
   says; and the look of every hour puts back a file that somebody took away.
 
@@ -333,10 +335,16 @@ suite fails on any difference.
   number of its own: its size and time, and only when they changed what it says. At a new `rev`
   that may mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the
   server does not refuse, `until` is another cycle's, the line is gone, or the computer moved from
-  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate`
-  once. With no change of the file for 15 minutes, 2 more or less, it asks all the same: a file
-  that nobody keeps any more holds a pause that long at most. Only the gate ends the pause: room
-  ends it, another pause is waited for in turn, on the file that its verdict names. A gate with no
+  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate
+  --hold` once. That is one look of the wait that holds the pause on file (T2 to T4, A1, A2): room
+  is only what that wait would call room, as a limit that rises because everyone stopped is not,
+  and a pause that stands is written down again at the limit it began at. While the login moved
+  and nothing of the new one is read (A3) it has no answer (exit 2). Every look that the plugin
+  makes while a pause stands is one of these, also at a tool's result or a prompt: a bare gate
+  judges by the limit of now. With no change of the file for 15 minutes, 2 more or less, not even
+  a touch, nobody keeps it: the pause goes to `pacer wait`, and nobody is asked. Only the gate ends
+  the pause: room ends it, another pause is waited for in turn, on the file that its verdict
+  names. A gate with no
   answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
   its own rules (T6): it is that wait's first look, so that Pacer unreadable there too ends it, and
   the session wakes as `lost`. At the reset the plugin asks after 30 s whatever the file says, and

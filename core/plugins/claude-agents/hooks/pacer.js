@@ -68,6 +68,7 @@ export async function begins($) {
  * in Pacer's file of paused sessions, and the level that is room again; `follows`, that the
  * session goes along when the computer's login changes; `room`, that file, where the daemon that
  * answered keeps it.
+ * `isHeld`: a pause stands, and the answer is the one that its wait would give.
  * `ROOM` when Pacer says there is room, or no limit of Pacer's is on this session. Nothing when
  * Pacer is absent, broken, slow or has no answer, or is left alone for a while: that says
  * nothing of the limit, so that it ends no pause.
@@ -75,7 +76,7 @@ export async function begins($) {
  * this can be another. `before` is the login that the session used before it was resumed,
  * where Pacer cannot tell whether it has that one now.
  */
-export async function ask($, model) {
+export async function ask($, model, { isHeld = false } = {}) {
   const now = await $.clock.now()
   if (now >= leaveAlone.from && now < leaveAlone.until) return undefined
   try {
@@ -89,7 +90,10 @@ export async function ask($, model) {
     const about = ['--model', model, '--state', file]
     // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
     const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
-    const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
+    // While a pause stands it is judged as its wait would hold it: at the limit it began at, as a
+    // limit that rises because everyone stopped is no room (T2).
+    const hold = isHeld ? ['--hold'] : []
+    const { exitCode } = await $.process.run([pacer, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode === 0) return ROOM
     if (exitCode !== 10) return undefined

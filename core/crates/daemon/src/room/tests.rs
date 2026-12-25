@@ -8,7 +8,7 @@ use pacer_domain::gate::{Live, Window};
 use pacer_domain::{Fact, Switcher, WriterId, Zone};
 use pacer_engine::News;
 use pacer_ports::testing::{FlatRules, ManualClock, MemoryStore};
-use pacer_ports::{Batch, Store, StoreError, Views, WriterRole};
+use pacer_ports::{Batch, Clock, Store, StoreError, Views, WriterRole};
 
 use super::*;
 use crate::hub::Parts;
@@ -410,6 +410,7 @@ impl World {
             at: AT.to_owned(),
             put: written.put(),
             seen: Box::new(|| None),
+            touch: written.touch(&self.clock),
         };
         keep_room_with(room, &self.hub, QUICK, look).unwrap();
     }
@@ -447,12 +448,14 @@ fn polled(account: &str, at: i64, percent: u32, ends: i64) -> Fact {
 }
 
 /// What was written, as `files::put_if_new` writes it: only what is not there already. And
-/// how often it was asked to, as each time opens the file, and how many times more it fails.
+/// how often it was asked to, as each time opens the file, how many times more it fails, and
+/// when it was touched.
 #[derive(Clone, Default)]
 struct Written(
     Arc<Mutex<Vec<Vec<u8>>>>,
     Arc<Mutex<usize>>,
     Arc<Mutex<usize>>,
+    Arc<Mutex<Vec<UtcMs>>>,
 );
 
 /// Where the daemon says the file is.
@@ -515,6 +518,22 @@ impl Written {
 
     fn asked(&self) -> usize {
         *self.1.lock().unwrap()
+    }
+
+    /// As `files::touch` does: of a file that is not there, an error.
+    fn touch(&self, clock: &Arc<ManualClock>) -> Touch {
+        let (written, clock) = (self.clone(), Arc::clone(clock));
+        Box::new(move || {
+            if written.0.lock().unwrap().is_empty() {
+                return Err(io::Error::from(io::ErrorKind::NotFound));
+            }
+            written.3.lock().unwrap().push(clock.now());
+            Ok(())
+        })
+    }
+
+    fn touched(&self) -> Vec<UtcMs> {
+        self.3.lock().unwrap().clone()
     }
 
     fn all(&self) -> Vec<RoomFile> {
@@ -670,4 +689,41 @@ fn line_name<'a>(judged: &'a Judged, of: &str) -> &'a str {
     let windows = judged.windows.iter();
     let mut named = windows.filter(|window| window.account.contains(of));
     named.next().map(|window| window.account.as_str()).unwrap()
+}
+
+/// While a window is held, the file is touched every five minutes, though nothing in it changes:
+/// a session that waits on it gives up a file that nobody touched for a quarter of an hour. One
+/// that is not there any more is put back.
+#[test]
+fn a_file_that_holds_a_window_is_touched_every_five_minutes() {
+    let world = World::new();
+    world.store(vec![reading("acme", NOW - 3 * MINUTE, 99, NOW + 2 * HOUR)]);
+    let written = Written::default();
+    world.keep(&written, look(|_| None).0);
+    assert_eq!(written.until(1).len(), 1);
+    // Requests only, which change nothing here, and wake the thread up. A look rests a second
+    // after it is made.
+    let at = |minutes: i64, seconds: i64, count: usize| {
+        let now = NOW + minutes * MINUTE + seconds * 1000;
+        world.clock.set(UtcMs(now));
+        let id = format!("r{minutes}-{seconds}");
+        let request = testing::request(&WriterId::new("w1"), &id, now, None);
+        world.store(vec![request.into()]);
+        let began = Instant::now();
+        while written.touched().len() < count && began.elapsed() < Duration::from_secs(5) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(1500));
+        written.touched()
+    };
+    assert_eq!(at(4, 59, 0), vec![]);
+    assert_eq!(at(5, 1, 1), vec![UtcMs(NOW + 5 * MINUTE + 1000)]);
+    assert_eq!(at(9, 0, 1).len(), 1);
+    assert_eq!(at(10, 2, 2).len(), 2);
+    assert_eq!(written.all().len(), 1);
+    // Taken away: it cannot be touched, and is put back.
+    written.take_away();
+    assert_eq!(at(15, 3, 2).len(), 2);
+    assert_eq!(written.until(1).len(), 1);
+    world.hub.stop();
 }
