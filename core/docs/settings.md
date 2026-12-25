@@ -446,7 +446,9 @@ file and comes back out as it was (a test does that).
   Only against a record can Pacer tell what somebody changed. Before it writes the file it puts in
   the record what it is about to write, so a file that says that is its own, also where Pacer ended
   before it could write that it had, as a daemon that is stopped can: what was set after it is not
-  taken back by it.
+  taken back by it. Where the file is not there, as one that was
+  deleted, the record is of no disk, so no file that is there later matches it, nor the older
+  record of the same place: the store holds.
 - **Without a record, the store holds.** Of a file that Pacer has no record of, as one that a link
   leads to now and did not before, one on another disk, or somebody's dotfiles from another
   computer, nobody can say whether it is older or newer than the store. It fills only what the

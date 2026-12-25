@@ -1,5 +1,5 @@
 use std::fs;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use pacer_domain::settings::SettingName;
 use pacer_domain::{Extras, StoreFile, UtcMs, WriterId};
@@ -199,6 +199,58 @@ fn a_file_that_a_pacer_ended_before_recording_takes_nothing_back() {
     place.set(reset(), Some(json!({ "on": true })));
     let (_, times) = place.look(&mut place.keeping());
     assert_eq!(times, 0);
+    assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
+    assert!(place.text().contains("[alert.reset]\non = true\n"));
+}
+
+/// What a look is about to write is in the record before the file is, so a Pacer that ends
+/// between the two leaves a record that knows the file as its own.
+#[test]
+fn what_is_about_to_be_written_is_recorded_before_the_file() {
+    let place = Place::new();
+    let records = place.here().data.join(super::super::LAST);
+    place.set(reset(), Some(json!({ "on": true })));
+    place.look(&mut place.keeping());
+    place.set(reset(), Some(json!({ "on": false })));
+    let seen = Arc::new(Mutex::new(None));
+    let (file, kept, at) = (place.file(), Arc::clone(&seen), records.clone());
+    let mut keeping = place.keeping().before_write(move || {
+        let record: serde_json::Value =
+            serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        let on_disk = fs::read_to_string(&file).unwrap();
+        *kept.lock().unwrap() = Some((record["files"][0]["writing"].clone(), on_disk));
+    });
+    place.look(&mut keeping);
+    let (writing, before) = seen.lock().unwrap().take().expect("it wrote");
+    // The file was not yet what it was about to be.
+    assert!(before.contains("on = true"), "{before}");
+    assert_eq!(writing, json!(place.text()));
+    assert!(place.text().contains("on = false"));
+}
+
+/// Records outlive the file. One that was deleted and made anew by a Pacer that ended before
+/// its record of that must not take the old record of the same place for its own: a setting
+/// made since would be taken back by what the new file says.
+#[test]
+fn a_file_that_was_deleted_and_made_anew_by_a_pacer_that_ended_takes_nothing_back() {
+    let place = Place::new();
+    let records = place.here().data.join(super::super::LAST);
+    place.set(reset(), Some(json!({ "on": true })));
+    place.look(&mut place.keeping());
+    fs::remove_file(place.file()).unwrap();
+    place.set(reset(), Some(json!({ "on": false })));
+    // The records as they are when the Pacer ends, between its record and its write.
+    let ended = Arc::new(Mutex::new(String::new()));
+    let (kept, at) = (Arc::clone(&ended), records.clone());
+    let mut keeping = place
+        .keeping()
+        .before_write(move || *kept.lock().unwrap() = fs::read_to_string(&at).unwrap());
+    place.look(&mut keeping);
+    assert!(place.text().contains("[alert.reset]\non = false\n"));
+    fs::write(&records, ended.lock().unwrap().as_str()).unwrap();
+    // Then at the daemon's API.
+    place.set(reset(), Some(json!({ "on": true })));
+    place.look(&mut place.keeping());
     assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
     assert!(place.text().contains("[alert.reset]\non = true\n"));
 }

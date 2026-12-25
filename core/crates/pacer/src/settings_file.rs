@@ -80,6 +80,10 @@ pub struct Keeping {
     /// Done between the two reads of a file that is to be taken in, where a test says it.
     #[cfg(test)]
     meanwhile: Option<Box<dyn FnMut() + Send>>,
+    /// Done after the record of what is about to be written and before the file is, where a
+    /// test says it.
+    #[cfg(test)]
+    before_write: Option<Box<dyn FnMut() + Send>>,
 }
 
 /// Of every file that Pacer has a record of.
@@ -126,6 +130,8 @@ impl Keeping {
             settle: SETTLE,
             #[cfg(test)]
             meanwhile: None,
+            #[cfg(test)]
+            before_write: None,
         }
     }
 
@@ -147,6 +153,13 @@ impl Keeping {
     fn meanwhile(mut self, meanwhile: impl FnMut() + Send + 'static) -> Self {
         self.settle = Duration::ZERO;
         self.meanwhile = Some(Box::new(meanwhile));
+        self
+    }
+
+    /// Doing `before_write` between the record of a write and the write.
+    #[cfg(test)]
+    fn before_write(mut self, before_write: impl FnMut() + Send + 'static) -> Self {
+        self.before_write = Some(Box::new(before_write));
         self
     }
 
@@ -381,9 +394,12 @@ impl Keeping {
         // First what is about to be written, then the file, then that it was. Ended between
         // the two, as a daemon that was stopped is, the record said what the file said before,
         // and the next look took what this wrote for somebody's change: a setting made since
-        // was taken back by a file that said what was set before it (2026-12-24). A file that
-        // was not there has no record to be out of step with.
-        if !is_same && place.text.is_some() {
+        // was taken back by a file that said what was set before it (2026-12-24). Also where the
+        // file is not there: records outlive it, and the record of the file that was there
+        // before would match the one that this makes. Of a file that is not there the record
+        // has no disk, so nothing that is there later matches it, and a Pacer that ended
+        // before the last record has the store hold, which loses nothing.
+        if !is_same {
             let at = real(&place.path);
             self.remember(Last {
                 device: device(&at),
@@ -437,7 +453,11 @@ impl Keeping {
         shown
     }
 
-    fn replace(&self, place: &OwnPlace, new: &str) -> Result<(), Kept> {
+    fn replace(&mut self, place: &OwnPlace, new: &str) -> Result<(), Kept> {
+        #[cfg(test)]
+        if let Some(before_write) = self.before_write.as_mut() {
+            before_write();
+        }
         if place.text.is_none()
             && let Some(folder) = place.path.parent()
         {
