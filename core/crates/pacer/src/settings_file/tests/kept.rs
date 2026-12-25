@@ -178,6 +178,31 @@ fn a_record_is_read_again_at_each_look() {
     assert!(place.text().contains("[alert.reset]\non = false\n"));
 }
 
+/// A Pacer that ends between the file and its record of it, as a daemon that is stopped can,
+/// leaves a file that says what it wrote. That is nobody's change: what was set after it is not
+/// taken back by it.
+#[test]
+fn a_file_that_a_pacer_ended_before_recording_takes_nothing_back() {
+    let place = Place::new();
+    let records = place.here().data.join(super::super::LAST);
+    place.set(reset(), Some(json!({ "on": true })));
+    place.look(&mut place.keeping());
+    let before = fs::read_to_string(&records).unwrap();
+    place.set(reset(), Some(json!({ "on": false })));
+    place.look(&mut place.keeping());
+    assert!(place.text().contains("[alert.reset]\non = false\n"));
+    // As a look that ended after the file and before the record that it wrote it.
+    let mut ended: serde_json::Value = serde_json::from_str(&before).unwrap();
+    ended["files"][0]["writing"] = json!(place.text());
+    fs::write(&records, ended.to_string()).unwrap();
+    // Then at the daemon's API, and no daemon to write it in the file.
+    place.set(reset(), Some(json!({ "on": true })));
+    let (_, times) = place.look(&mut place.keeping());
+    assert_eq!(times, 0);
+    assert_eq!(place.said()["alert.reset"], json!({ "on": true }));
+    assert!(place.text().contains("[alert.reset]\non = true\n"));
+}
+
 /// A shell with other variables than the daemon names another file. Its record is of that
 /// one, and the daemon's of its own stays.
 #[test]
