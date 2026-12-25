@@ -191,10 +191,17 @@ impl Gate<'_> {
         if self.file.of_session {
             self.file.prune_sessions(self.io.now());
         }
+        // Asked by whoever waits a pause out with no wait of its own: the pause is judged as
+        // the wait would hold it (T2), not by the limit of now.
+        let held = self.asked.hold.then(|| self.held_on_file()).flatten();
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
-                self.record_unknown(None, &not_gating(trouble.name()));
+                // The wait that takes the pause on holds it at its limit (T2): an `unknown` in
+                // its place would leave it nothing to hold.
+                if held.is_none() {
+                    self.record_unknown(None, &not_gating(trouble.name()));
+                }
                 self.tell(&trouble);
                 if trouble.name() == "off" {
                     self.out("pace: no Pacer — proceeding ungated.");
@@ -202,6 +209,9 @@ impl Gate<'_> {
                 return Err(exit_of(&trouble));
             }
         };
+        if let Some(held) = held {
+            return self.hold(held, &sight);
+        }
         self.check_window(&sight, true)?;
         let sight = self.catch_up_with_login(sight);
         let Some(stop) = pause(&sight.binding, self.settings.bar()) else {
@@ -363,6 +373,9 @@ impl Gate<'_> {
             new_session: status == "paused" && self.is_new(&session),
             from_before: false,
             note: format!("{note}{asides}"),
+            room_file: (status == "paused")
+                .then(|| self.known.room_file())
+                .flatten(),
         }
     }
 

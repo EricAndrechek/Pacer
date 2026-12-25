@@ -3,6 +3,7 @@
 //! was done is known.
 
 use std::collections::BTreeSet;
+use std::env;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -14,6 +15,7 @@ use pacer_update::Version;
 use serde::{Deserialize, Serialize};
 
 use super::mark::Mark;
+use super::service::own_path;
 use super::{carried, moment};
 use crate::open::VERSION;
 
@@ -51,6 +53,12 @@ pub struct Record {
 pub struct Copies {
     pub version: String,
     pub mark: String,
+    /// The program that brought them, by the path of it that an update leaves in place (as
+    /// Homebrew's link is, and not a version's own folder). Only that program renews them after
+    /// an update: a build for development, a worktree's, or a second Pacer beside the first runs
+    /// with the same data folder and must not put its own copies in the place of that one's.
+    /// Empty in a record from before it was written down: then only setup brings them.
+    pub program: String,
     /// The path of each below the data folder, and its mark. One with another mark is
     /// somebody's own by now. While they are being replaced, both marks are here.
     pub files: BTreeSet<(String, String)>,
@@ -76,11 +84,20 @@ impl Copies {
         Self {
             version: VERSION.to_owned(),
             mark: carried::MARK.to_owned(),
+            program: this_program().unwrap_or_default(),
             files: carried::files()
                 .into_iter()
                 .map(|(path, text)| (path, mark(&text)))
                 .collect(),
         }
+    }
+
+    /// Whether they are this program's, brought by it: its version and files, and its path, by
+    /// whatever name that was written down.
+    pub fn are_of_this_program(&self) -> bool {
+        let new = Self::of_this_program();
+        (&self.version, &self.mark, &self.files) == (&new.version, &new.mark, &new.files)
+            && is_this(&self.program)
     }
 
     /// Whether nobody has changed one. Those that are missing are only written again.
@@ -96,6 +113,19 @@ impl Copies {
 
 fn mark(text: &[u8]) -> String {
     Mark::new().add(text).text()
+}
+
+/// The path of this program that is written down as whose the copies are.
+fn this_program() -> Option<String> {
+    own_path().ok()?.into_os_string().into_string().ok()
+}
+
+/// Whether `program`, written down before, leads to the file that runs now. After an update
+/// in place it leads to the new one, and so does Homebrew's link.
+fn is_this(program: &str) -> bool {
+    let running = env::current_exe().and_then(fs::canonicalize);
+    let there = fs::canonicalize(program);
+    !program.is_empty() && matches!((running, there), (Ok(running), Ok(there)) if running == there)
 }
 
 impl Record {
@@ -178,23 +208,28 @@ pub fn leave(data: &Path, only: File) {
 /// small file is read when there is nothing to do, so every command can ask for it: in a
 /// container no daemon does.
 ///
-/// If somebody has changed one, all of them stay: they belong together. Nothing is said of
-/// that, nor when it fails. The old copies go on working, and `pacer doctor` sees them.
+/// Only the program that brought them does it (`Copies::program`): any other one that is run
+/// with this data folder leaves them as they are. If somebody has changed one, all of them stay:
+/// they belong together. Nothing is said of that, nor when it fails. The old copies go on
+/// working, and `pacer doctor` sees them.
 pub fn refresh(data: &Path) {
     let _ = try_refresh(data);
 }
 
 fn try_refresh(data: &Path) -> io::Result<()> {
-    let is_behind =
-        |record: &Record| record.copies.version != VERSION || record.copies.mark != carried::MARK;
-    if !Record::read(data)?.as_ref().is_some_and(is_behind) {
+    // Its own path is looked at only when a version differs: most commands find none.
+    let is_due = |record: &Record| {
+        let copies = &record.copies;
+        (copies.version != VERSION || copies.mark != carried::MARK) && is_this(&copies.program)
+    };
+    if !Record::read(data)?.as_ref().is_some_and(is_due) {
         return Ok(());
     }
     let Some(_only) = only_one(data)? else {
         return Ok(());
     };
     // Read again: it may have been another one that had the right until now.
-    let Some(mut record) = Record::read(data)?.filter(is_behind) else {
+    let Some(mut record) = Record::read(data)?.filter(is_due) else {
         return Ok(());
     };
     // Of two programs on one computer the newer one decides, or they would take turns.
@@ -268,6 +303,45 @@ mod tests {
             record.write(&data).unwrap();
         }
         fs::remove_dir_all(data).unwrap();
+    }
+
+    /// A build for development, a worktree's, or a second Pacer beside the first: another
+    /// program file than the one that brought the copies. And a record from before that was
+    /// written down, whose copies are of nobody that is known.
+    #[test]
+    fn another_program_leaves_the_copies_alone() {
+        for (name, program) in [("other", Some("pacer-of-another")), ("unknown", None)] {
+            let data = with_an_older_one(name);
+            let mut record = Record::read(&data).unwrap().unwrap();
+            record.copies.program = match program {
+                Some(file) => {
+                    let file = data.join(file);
+                    fs::write(&file, "another program").unwrap();
+                    file.display().to_string()
+                }
+                None => String::new(),
+            };
+            record.write(&data).unwrap();
+            let before = every_file(&data);
+            refresh(&data);
+            assert_eq!(every_file(&data), before, "{name}");
+            fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    /// Below `folder`, each file with what is in it.
+    fn every_file(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut found = vec![];
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(every_file(&path));
+            } else {
+                found.push((path.clone(), fs::read(&path).unwrap()));
+            }
+        }
+        found.sort();
+        found
     }
 
     fn new_index() -> String {

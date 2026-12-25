@@ -51,6 +51,27 @@ async function written($, file, since) {
   return undefined
 }
 
+/** Where `pacer gate` writes down what it says of `model` in this session. */
+async function fileOf($, model) {
+  const session = await $.session.id()
+  const home = await $.env.get('HOME')
+  return `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
+}
+
+/**
+ * Whether what `pacer gate` last wrote down of `model` in this session is a pause. A pause that a
+ * reload finds kept is waited for again only where it is: what Claude Code keeps for a session
+ * outlives one that was killed, and a pause that ended meanwhile must wake nobody.
+ */
+export async function isPausedOnFile($, model) {
+  try {
+    const said = JSON.parse(await $.fs.read(await fileOf($, model)))
+    return said?.status === 'paused' && (typeof said.model !== 'string' || said.model === model)
+  } catch {
+    return false
+  }
+}
+
 /**
  * A run begins. It has the login that is there now, whatever the session that it goes on with
  * was last heard on. A token in its environment counts more than the login file, and Claude
@@ -64,7 +85,11 @@ export async function begins($) {
 
 /**
  * The pause `model` is in: its limit and when that resets, if Pacer could write them down, and
- * the command that waits for it.
+ * the command that waits for it. `account`, `window` and `under` are the limit's login, its name
+ * in Pacer's file of paused sessions, and the level that is room again; `follows`, that the
+ * session goes along when the computer's login changes; `room`, that file, where the daemon that
+ * answered keeps it.
+ * `isHeld`: a pause stands, and the answer is the one that its wait would give.
  * `ROOM` when Pacer says there is room, or no limit of Pacer's is on this session. Nothing when
  * Pacer is absent, broken, slow or has no answer, or is left alone for a while: that says
  * nothing of the limit, so that it ends no pause.
@@ -72,7 +97,7 @@ export async function begins($) {
  * this can be another. `before` is the login that the session used before it was resumed,
  * where Pacer cannot tell whether it has that one now.
  */
-export async function ask($, model) {
+export async function ask($, model, { isHeld = false } = {}) {
   const now = await $.clock.now()
   if (now >= leaveAlone.from && now < leaveAlone.until) return undefined
   try {
@@ -81,12 +106,14 @@ export async function ask($, model) {
     pacer ??= await find($)
     const session = await $.session.id()
     // A file of its own: the agent may run `pacer gate` too, with other settings.
-    const home = await $.env.get('HOME')
-    const file = `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
+    const file = await fileOf($, model)
     const about = ['--model', model, '--state', file]
     // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
     const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
-    const { exitCode } = await $.process.run([pacer, 'gate', ...about], { env, timeoutMs: LOOK_TAKES_MS })
+    // While a pause stands it is judged as its wait would hold it: at the limit it began at, as a
+    // limit that rises because everyone stopped is no room (T2).
+    const hold = isHeld ? ['--hold'] : []
+    const { exitCode } = await $.process.run([pacer, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode === 0) return ROOM
     if (exitCode !== 10) return undefined
@@ -99,7 +126,11 @@ export async function ask($, model) {
     // As everywhere else in Pacer: enough to tell one's own logins apart.
     const before = said.loginFromBefore === true ? plain(`${said.tripAccount}`).slice(0, 8) : undefined
     const wait = [pacer, 'wait', ...about]
-    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env }
+    // Which limit it is, as Pacer's file of paused sessions names it, the level under which there
+    // is room again, and where that file is: Pacer says, not the folder this plugin is in.
+    const room = typeof said.roomFile === 'string' && said.roomFile.startsWith('/') ? said.roomFile : undefined
+    const of = { account: said.tripAccount, window: said.tripIdentity, under: said.tripLimit, follows: said.followsLogin !== false, room }
+    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of }
   } catch {
     const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
     leaveAlone = { from: now, until: now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }

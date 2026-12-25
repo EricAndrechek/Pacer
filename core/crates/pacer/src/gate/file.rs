@@ -46,6 +46,8 @@ pub struct Verdict {
     /// tells whether it has that one now.
     pub from_before: bool,
     pub note: String,
+    /// Of a pause: the file that it can be waited out on, where a daemon keeps that.
+    pub room_file: Option<String>,
 }
 
 /// The window a pause is for.
@@ -105,6 +107,14 @@ impl Verdict {
         }
         if self.from_before {
             members.push(("loginFromBefore", "true".to_owned()));
+        }
+        // Only as it is: a path that would not go into the file whole is none.
+        let room = self
+            .room_file
+            .as_deref()
+            .filter(|path| plain(path) == *path);
+        if let Some(path) = room {
+            members.push(("roomFile", text(path)));
         }
         let members = members.into_iter();
         members

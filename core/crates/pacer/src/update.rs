@@ -82,6 +82,8 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
 /// The files that `pacer setup` wrote from inside the old program are written again from
 /// inside this one. Some put a new version there and tell nobody (Homebrew, a person), and
 /// in a container no daemon starts: so the commands that people and agents type call it too.
+/// Only where this is the program that wrote them, by its path: any other one that runs with
+/// the same data folder, as a build for development does, leaves them alone (`setup::refresh`).
 pub fn after_an_update() {
     if let Ok(here) = open::locations() {
         setup::refresh(&here.data);

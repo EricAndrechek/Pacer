@@ -235,7 +235,12 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             false => hub.about(),
         };
         // Who asks what is for whoever may ask the rest: at a port with a token, who has it.
-        about.requests = rules.receive(&request).is_ok().then(counted::so_far);
+        let guest = rules.receive(&request).ok();
+        about.requests = guest.is_some().then(counted::so_far);
+        // A path of this computer's, for the commands of its owner at the socket.
+        if guest != Some(Guest::Owner) {
+            about.room_file = None;
+        }
         Reply::json(&about)
     } else {
         match rules.receive(&request) {

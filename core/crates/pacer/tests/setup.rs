@@ -445,7 +445,8 @@ fn after_an_update_the_files_follow() {
     fs::write(&market, read(&market).replace(name, "pacer-readings-old")).unwrap();
     let record = home.path("data/setup.json");
     let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
-    json["copies"] = serde_json::json!({ "version": "0.0.1", "mark": "old" });
+    let program = json["copies"]["program"].clone();
+    json["copies"] = serde_json::json!({ "version": "0.0.1", "mark": "old", "program": program });
     fs::write(&record, json.to_string()).unwrap();
 
     text(&home, "usage");
@@ -454,6 +455,43 @@ fn after_an_update_the_files_follow() {
     assert!(old.is_dir(), "a session that runs may still use it");
     let shown = text(&home, YES);
     assert!(shown.contains("nothing had to be changed"), "{shown}");
+}
+
+/// Another program file that runs with the same data folder: a build for development, a
+/// worktree's, a second Pacer beside the first. An update is due, but what setup brought is not
+/// its to renew: it leaves every byte as it was. The program that brought it renews it.
+#[test]
+fn another_program_leaves_what_setup_brought_alone() {
+    let home = Home::new();
+    text(&home, YES);
+    // As an older version of this program left it.
+    let record = home.path("data/setup.json");
+    let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
+    json["copies"]["version"] = "0.0.1".into();
+    json["copies"]["mark"] = "old".into();
+    fs::write(&record, json.to_string()).unwrap();
+    // And one file is missing, which an update writes again.
+    let plugins = home.path("data/plugins");
+    let readings = fs::read_dir(&plugins)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path());
+    let readings = readings.filter(|path| path.to_string_lossy().contains("pacer-readings-"));
+    let hooks = readings.collect::<Vec<_>>()[0].join("hooks/hooks.json");
+    fs::remove_file(&hooks).unwrap();
+    let before = (all(&plugins), read(&record));
+
+    let other = home.path("elsewhere/bin/pacer");
+    common::put_program(Path::new(common::PACER), &other);
+    for line in ["gate", "usage", "update --finish"] {
+        home.command_of(&other, line).output().unwrap();
+        assert_eq!((all(&plugins), read(&record)), before, "{line}");
+    }
+
+    home.command("gate").output().unwrap();
+    assert!(hooks.is_file());
+    let json: Value = serde_json::from_str(&read(&record)).unwrap();
+    assert_eq!(json["copies"]["version"], env!("CARGO_PKG_VERSION"));
 }
 
 #[test]

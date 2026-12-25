@@ -58,6 +58,9 @@ pub struct Options {
     /// Ends when the program that started it has ended, which `wait` cannot learn
     /// otherwise: nothing is left to read what it says.
     pub end_with_parent: bool,
+    /// A `gate` judges the pause on file as a wait holds it (T2), for whoever waits it out
+    /// without a wait of its own.
+    pub hold: bool,
 }
 
 /// `--resume-headroom`
@@ -173,6 +176,7 @@ impl Options {
             through_next_pause: false,
             until_pause: false,
             end_with_parent: env.get("PACE_END_WITH_PARENT").is_some(),
+            hold: false,
         };
         while let Some(word) = words.next()? {
             let flag = match word {
@@ -192,6 +196,10 @@ impl Options {
                 }
                 Long("until-pause") => {
                     asked.until_pause = true;
+                    continue;
+                }
+                Long("hold") => {
+                    asked.hold = true;
                     continue;
                 }
                 Long(flag) => format!("--{flag}"),
