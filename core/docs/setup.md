@@ -139,11 +139,18 @@ run go on with the folder they began with; the one before the last is deleted.
 
 **After an update** `setup::refresh(data)` brings the copies to the version of the program, from
 `update::after_an_update`: when the daemon starts, after `pacer update` and the install script, and
-before `pacer usage` and the commands of the gate, as Homebrew tells nobody and a container has no
-daemon. It reads one small file when there is nothing to do. `setup.json` has a mark of each copy: if
-somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. Of two
-versions on one computer, the newer one's copies stay. The service's unit is not among them: what is
-in it comes from the shell setup runs in, so `pacer setup` renews it.
+before `pacer usage`, a bare `pacer` and the commands of the gate, as Homebrew tells nobody and a
+container has no daemon. It reads one small file when there is nothing to do. Only the program that
+brought the copies renews them: `setup.json` names it by the path of it that an update leaves in
+place (Homebrew's link, not a version's own folder, as the service has it), and a program that this
+path does not lead to leaves every byte as it was, whatever its version. That is a build for
+development, a worktree's, or a second Pacer beside the first (Homebrew's beside the app's): each can
+run with the same data folder, and they used to write their own copies in turn, at any command. A
+record from before the path was written down is renewed by `pacer setup` alone, which writes it;
+`pacer setup` from another program makes the copies that one's. `setup.json` has a mark of each copy:
+if somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. An older
+version at that path does not put back its copies. The service's unit is not among them: what is in
+it comes from the shell setup runs in, so `pacer setup` renews it.
 
 ## The service
 
