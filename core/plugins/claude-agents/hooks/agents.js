@@ -308,8 +308,6 @@ async function inPlace($, pause) {
   let mark
   let missed = 0
   let daemonSeen = -Infinity
-  // News that Pacer had no answer to is asked about again, at each look while it stands.
-  let isUnanswered = false
   while (said && pause.state === 'on') {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
@@ -327,21 +325,20 @@ async function inPlace($, pause) {
     const was = mark
     mark = await markOf($, file)
     if (mark === undefined) return undefined
-    if (mark !== was || isDue || isUnanswered) said = await readRoom($, file)
+    if (mark !== was || isDue) said = await readRoom($, file)
     if (!said) return undefined
-    const isNew = said.rev !== seen || isUnanswered
-    if (!isDue && !(isNew && news(said, pause))) continue
+    if (!isDue && !(said.rev !== seen && news(said, pause))) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
     const answer = await ask($, pause.model)
+    // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
+    // of nothing now.
     if (pause.state !== 'on') break
     if (answer === ROOM) return 'over'
-    // Silent: at the reset that is room (T6), and before it says nothing.
-    isUnanswered = !answer
-    if (!answer) {
-      if (isDue) return 'over'
-      continue
-    }
+    // No answer: at the reset that is room (T6). Before it, what that means is for `pacer wait`
+    // to judge, by its own rules: that Pacer has no limits of the computer's new login yet, a
+    // refused token, a silence that may pass.
+    if (!answer) return isDue ? 'over' : undefined
     // Full again, by this limit or another. The work was stopped when it was.
     Object.assign(pause, { ...answer, since: pause.since })
     show($)

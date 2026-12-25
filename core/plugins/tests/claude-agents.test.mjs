@@ -787,19 +787,56 @@ test('a pause ends only where Pacer says there is room, and `pacer wait` waits w
   assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
 })
 
-test('news that Pacer had no answer to is asked about again', async () => {
+for (const code of [1, 2, 4]) {
+  test(`news that Pacer has no answer to (exit ${code}) is for \`pacer wait\` to judge`, async () => {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    it.files[ROOM] = roomOf(2, [])
+    it.gate = code
+    await look(it)
+    const asked = it.asked
+    assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait /)
+    // Not asked again at each look: its rules say how long to wait for an answer.
+    for (let i = 0; i < 10; i++) await look(it)
+    assert.deepEqual([it.asked, it.said], [asked, []])
+    it.gate = 0
+    await it.room()
+    assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  })
+}
+
+// Measured on 2026-12-24: the gate said 2 at every look for two hours, and nobody woke.
+test('a move to a login that Pacer knows no limits of yet wakes the session, as `pacer wait` did', async () => {
+  const it = await waiting()
+  assert.match(await it.tool(), /Stop here/)
+  it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  // No windows yet for the new login.
+  it.gate = 2
+  await look(it)
+  const asked = it.asked
+  for (let i = 0; i < 10; i++) await look(it)
+  assert.equal(it.asked, asked)
+  // `pacer wait` has no answer at its first look either.
+  await it.child('wait').end(2)
+  assert.deepEqual(it.said, [words.wake.lost({ since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.timers], [[], []])
+})
+
+test('a pause that ended while Pacer was asked is not taken up again by its answer', async () => {
   const it = await waiting()
   assert.match(await it.tool(), /Stop here/)
   it.files[ROOM] = roomOf(2, [])
-  it.gate = 1
+  // Full again by another limit, as the user goes on anyway.
+  it.gate = { ...HELD, tripWindow: '7d', tripIdentity: 'week', resetsInSeconds: 5 * 3600 }
+  let answer
+  it.holds.push(new Promise(done => (answer = done)))
   await look(it)
-  const asked = it.asked
-  assert.deepEqual([it.said, it.children], [[], []])
-  // Pacer is left alone for a while after that, and then asked again.
-  it.gate = 0
-  for (let i = 0; i < 15 * 6 && it.said.length === 0; i++) await look(it)
-  assert.equal(it.asked, asked + 1)
-  assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  assert.equal(await it.go(), words.lifted({ limit: '5h', when: '12:00 PM' }))
+  answer()
+  await settled()
+  // The pause that was lifted, as it was.
+  assert.deepEqual(it.said, [words.wake.lifted({ ...FULL, limit: '5h', when: '12:00 PM', since: '10:00 AM' })])
+  assert.deepEqual([it.children, it.timers], [[], []])
 })
 
 test('Pacer names the file that a pause waits on, and the folder that the plugin is in names none', async () => {
