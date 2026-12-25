@@ -444,6 +444,33 @@ mod tests {
         fs::metadata(path).expect("there").mode() & 0o777
     }
 
+    /// The daemon says that it still keeps a file that says nothing new.
+    #[test]
+    fn a_touch_changes_the_time_and_nothing_else() {
+        let folder = Folder::new();
+        let path = folder.file("room.json", "kept", 0o600);
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(long_ago))
+            .expect("an old time");
+        touch(&path).expect("touched");
+        let modified = fs::metadata(&path)
+            .and_then(|it| it.modified())
+            .expect("a time");
+        assert!(modified > long_ago);
+        assert_eq!(fs::read_to_string(&path).expect("text"), "kept");
+        assert_eq!(mode(&path), 0o600);
+        // One that was taken away is not made again.
+        fs::remove_file(&path).expect("taken away");
+        assert_eq!(
+            touch(&path).map_err(|it| it.kind()),
+            Err(ErrorKind::NotFound)
+        );
+        assert!(folder.names().is_empty());
+    }
+
     #[test]
     fn a_link_stays_and_the_file_behind_it_changes() {
         let folder = Folder::new();
