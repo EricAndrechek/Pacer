@@ -62,6 +62,7 @@ pub fn run(task: Task, words: Vec<OsString>) -> u8 {
         store: FromStore::new(clock.clone(), env.clone(), None),
         by_store: false,
         stood_in: false,
+        inbox: None,
     };
     let mut io = Screen { clock };
     answer(task, &mut words, &env, &mut io, &mut known, &zone).0
@@ -588,6 +589,8 @@ struct Either {
     /// The store was opened for something that the daemon did not say in time, and is not
     /// needed once it answers again.
     stood_in: bool,
+    /// When anything was last left in the inbox, as of the last look that the daemon answered.
+    inbox: Option<SystemTime>,
 }
 
 impl Either {
@@ -595,12 +598,20 @@ impl Either {
     fn daemon(&mut self) -> Option<&mut FromDaemon> {
         self.daemon.as_mut().filter(|_| !self.by_store)
     }
+
+    /// When anything was last left where Claude Code tells of the limits, or taken from there.
+    fn inbox_changed(&self) -> Option<SystemTime> {
+        let inbox = self.daemon.as_ref()?.inbox();
+        fs::metadata(inbox).and_then(|about| about.modified()).ok()
+    }
 }
 
 impl Known for Either {
     fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble> {
         let told = self.daemon.as_mut().and_then(|daemon| daemon.limits(now));
         if let Some(limits) = told {
+            // What it was told of, and what it was not: what comes after is news of it.
+            self.inbox = self.inbox_changed();
             // It answers again: the store that stood in for it can go.
             let by_store = std::mem::take(&mut self.by_store);
             if std::mem::take(&mut self.stood_in) || by_store {
@@ -644,8 +655,13 @@ impl Known for Either {
         // says everything else then. Taken for news, every command that waits looked at once
         // whenever the daemon took a moment longer, and each look after that came as much
         // sooner. Should it be gone, the next look at the `--interval` finds that, as ever.
+        // What it is told meanwhile it does not store: that is seen where it is left, as
+        // where no daemon runs.
         let seen = daemon.seen().map(str::to_owned);
         self.stood_in = true;
+        if self.inbox_changed() != self.inbox {
+            return true;
+        }
         let now = self.store.mark();
         now.is_none() || now != seen
     }

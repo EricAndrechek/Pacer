@@ -686,6 +686,36 @@ fn a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none() {
     assert_eq!(asked, expected);
 }
 
+/// What is told while the daemon does not say whether there is news it does not store, and
+/// the store's mark stays as it was: then the wait sees that something came where Claude Code
+/// leaves it, as it sees that where no daemon runs, and looks. Before, it looked at its
+/// `--interval`, an hour here.
+#[test]
+fn a_wait_sees_what_is_told_while_the_daemon_does_not_say() {
+    const NINE: i64 = common::limits::NINE;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 99, NINE + 2 * 3_600_000, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let mut wait = world.start("wait --interval 3600", "");
+    assert_eq!(world.asleep_until(&mut wait), Some(NINE + 2_000));
+    stop_between_two_writes(&world.home, &daemon);
+    // A second later, while the wait still sleeps.
+    world.pass(1_000);
+    world.answer("s1", "acme", 3, NINE + 5 * 3_600_000, &json!({}));
+    world.pass(1_000);
+    let next = world.asleep_until(&mut wait);
+    daemon.signal("-CONT");
+    assert_eq!(next, None, "it went on waiting");
+    let (exit, out) = common::limits::said(wait);
+    assert_eq!(exit, Some(0), "{out}");
+    assert!(out.ends_with("Resume.\n"), "{out}");
+}
+
 /// All who wait for the same news are answered together, and what is the same for all of them
 /// is read once (`news_of_a_limit_is_worked_out_once_for_all_who_wait` counts it). Each is
 /// told what it would be told alone: the limits, the logins and the mark as the daemon tells

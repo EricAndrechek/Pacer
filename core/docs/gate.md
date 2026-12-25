@@ -322,7 +322,9 @@ suite fails on any difference.
   Where a wait asks only whether there is news (`only=mark`) and gets no answer in 400 ms, the
   store's own mark tells, as the store tells everything that a daemon does not: an answer that
   is late is no news, and no look comes sooner for it
-  (`a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none`).
+  (`a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none`). The inbox tells too,
+  where what is told waits while that daemon stores nothing: anything left there since its last
+  look is news, as where no daemon runs (`a_wait_sees_what_is_told_while_the_daemon_does_not_say`).
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a
