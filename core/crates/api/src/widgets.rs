@@ -185,9 +185,16 @@ impl WidgetWindow {
             .map(|at| minute_of(Moment(UtcMs(at.0.0 + MINUTE_MS / 2))));
         self.sampled_at = nowhen;
         self.live_until = self.live_until.map(|_| nowhen);
-        let each = (self.length_seconds * 1000 / WIDGET_POINTS).max(1);
+        // Its 120ths begin where it does (its reset as shown, less its length), and not where the
+        // clock's do: the 120ths of a week that began at 18:20 are 84 minutes apart from 18:20.
+        // Told apart by the clock's, two readings of one 120th were other whenever one of the
+        // clock's began between them, and the file was written for nothing a widget shows.
+        let length = self.length_seconds * 1000;
+        let each = (length / WIDGET_POINTS).max(1);
+        let start = self.resets_at.map_or(0, |at| at.0.0 - length);
         for point in &mut self.points {
-            point.at = Moment(UtcMs(point.at.0.0.div_euclid(each) * each));
+            let place = (point.at.0.0 - start).div_euclid(each);
+            point.at = Moment(UtcMs(start + place * each));
             point.used_percent = point.used_percent.round();
         }
     }
@@ -334,6 +341,29 @@ mod tests {
             it.session.as_mut().unwrap().last_active_at = Moment(UtcMs(NOW + 5_000));
         }));
         assert!(is_other(|it| it.label = "Globex".to_owned()));
+    }
+
+    /// A week that began at 18:20 has its 120ths 84 minutes apart from then, and the clock's
+    /// fall elsewhere: one of them begins at 15:12.
+    #[test]
+    fn a_point_is_told_apart_by_the_120th_of_its_own_window() {
+        let week = |at: i64| {
+            with(|it| {
+                let window = &mut it.windows[0];
+                window.length_seconds = 7 * 24 * 3600;
+                window.resets_at = Some(Moment(UtcMs(NOW + 3 * HOUR_MS + 20 * MINUTE_MS)));
+                window.points[0].at = Moment(UtcMs(at));
+            })
+        };
+        let other = |at: i64, written: i64| {
+            week(at).shows_other_than(&week(written), UtcMs(NOW), 2 * MINUTE_MS)
+        };
+        // 14:08 to 15:32 is one of its 120ths.
+        let clocks = NOW + 12 * MINUTE_MS;
+        assert!(!other(clocks + 10_000, clocks - 10_000));
+        let next = NOW + 32 * MINUTE_MS;
+        assert!(!other(next - 1, NOW - 52 * MINUTE_MS));
+        assert!(other(next, next - 1));
     }
 
     #[test]

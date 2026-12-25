@@ -80,6 +80,10 @@ pub struct Keeping {
     /// Done between the two reads of a file that is to be taken in, where a test says it.
     #[cfg(test)]
     meanwhile: Option<Box<dyn FnMut() + Send>>,
+    /// Done after the record of what is about to be written and before the file is, where a
+    /// test says it.
+    #[cfg(test)]
+    before_write: Option<Box<dyn FnMut() + Send>>,
 }
 
 /// Of every file that Pacer has a record of.
@@ -109,6 +113,10 @@ struct Last {
     /// file is changed again or they are turned on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     held_off: BTreeSet<String>,
+    /// What was about to be put in its place. A file that says this is one Pacer wrote, whose
+    /// record a Pacer that ended between the two writes did not make: not somebody's change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    writing: Option<String>,
 }
 
 impl Keeping {
@@ -122,6 +130,8 @@ impl Keeping {
             settle: SETTLE,
             #[cfg(test)]
             meanwhile: None,
+            #[cfg(test)]
+            before_write: None,
         }
     }
 
@@ -143,6 +153,13 @@ impl Keeping {
     fn meanwhile(mut self, meanwhile: impl FnMut() + Send + 'static) -> Self {
         self.settle = Duration::ZERO;
         self.meanwhile = Some(Box::new(meanwhile));
+        self
+    }
+
+    /// Doing `before_write` between the record of a write and the write.
+    #[cfg(test)]
+    fn before_write(mut self, before_write: impl FnMut() + Send + 'static) -> Self {
+        self.before_write = Some(Box::new(before_write));
         self
     }
 
@@ -198,7 +215,15 @@ impl Keeping {
     /// The record of the file at `place`, which is on `disk`.
     fn last(&self, place: &OwnPlace, disk: Option<u64>) -> Option<Last> {
         let mut all = self.records().files.into_iter();
-        all.find(|last| last.real == place.path && (place.text.is_none() || last.device == disk))
+        let mut last = all.find(|last| {
+            last.real == place.path && (place.text.is_none() || last.device == disk)
+        })?;
+        if let Some(writing) = last.writing.take()
+            && place.text.as_deref() == Some(writing.as_bytes())
+        {
+            last.text = writing;
+        }
+        Some(last)
     }
 
     fn remember(&self, last: Last) {
@@ -354,8 +379,39 @@ impl Keeping {
             None => document.to_string(),
         };
         shown.problems = found.problems;
+        // Where it is now that it is there: a folder that was made for it, or one that the name
+        // only leads to, is named as the next look names it.
+        let real = |place: &Path| fs::canonicalize(place).unwrap_or_else(|_| place.to_owned());
+        // The switches of reports that `text` says yes to.
+        let yes = |text: &str| {
+            let said = form::read(text, &mine.called).unwrap_or_default();
+            let said = said.values.into_values();
+            let yes = said.filter(|said| is_switch(&said.name) && is_yes(&said.value));
+            yes.map(|said| said.name.key()).collect::<Vec<_>>()
+        };
         let mut is_written = false;
-        let kept = match new == text && place.text.is_some() {
+        let is_same = new == text && place.text.is_some();
+        // First what is about to be written, then the file, then that it was. Ended between
+        // the two, as a daemon that was stopped is, the record said what the file said before,
+        // and the next look took what this wrote for somebody's change: a setting made since
+        // was taken back by a file that said what was set before it (2026-12-24). Also where the
+        // file is not there: records outlive it, and the record of the file that was there
+        // before would match the one that this makes. Of a file that is not there the record
+        // has no disk, so nothing that is there later matches it, and a Pacer that ended
+        // before the last record has the store hold, which loses nothing.
+        if !is_same {
+            let at = real(&place.path);
+            self.remember(Last {
+                device: device(&at),
+                real: at,
+                computer: mine.called.clone(),
+                text: text.clone(),
+                wrote_yes: wrote_yes.iter().cloned().chain(yes(&new)).collect(),
+                held_off: held_off.clone(),
+                writing: Some(new.clone()),
+            });
+        }
+        let kept = match is_same {
             true => text,
             false => match self.replace(&place, &new) {
                 Ok(()) => {
@@ -375,11 +431,7 @@ impl Keeping {
             .extend(form::taken(&kept, &id, &computer, &mine.called));
         let now = form::read(&kept, &mine.called).unwrap_or_default();
         if is_written {
-            let yes = now.values.values().filter(|said| is_switch(&said.name));
-            wrote_yes.extend(
-                yes.filter(|said| is_yes(&said.value))
-                    .map(|it| it.name.key()),
-            );
+            wrote_yes.extend(yes(&kept));
         }
         for key in &held_off {
             let said = stored.values.get(key).map(|said| &said.name);
@@ -388,9 +440,7 @@ impl Keeping {
                 .problems
                 .extend(said.map(|name| form::put_back(name, line)));
         }
-        // Where it is now that it is there: a folder that was made for it, or one that the name
-        // only leads to, is named as the next look names it.
-        let real = fs::canonicalize(&place.path).unwrap_or(place.path);
+        let real = real(&place.path);
         self.remember(Last {
             device: device(&real),
             real,
@@ -398,11 +448,16 @@ impl Keeping {
             text: kept,
             wrote_yes,
             held_off,
+            writing: None,
         });
         shown
     }
 
-    fn replace(&self, place: &OwnPlace, new: &str) -> Result<(), Kept> {
+    fn replace(&mut self, place: &OwnPlace, new: &str) -> Result<(), Kept> {
+        #[cfg(test)]
+        if let Some(before_write) = self.before_write.as_mut() {
+            before_write();
+        }
         if place.text.is_none()
             && let Some(folder) = place.path.parent()
         {
