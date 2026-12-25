@@ -925,7 +925,10 @@ fn scratch(command: &mut Command, home: &Home) {
     command
         .env("PACER_CONFIG_DIR", home.path(".config/pacer"))
         .env("XDG_CONFIG_HOME", home.path(".config"))
-        .env("PACER_SOCKET", home.data().join("pacer.sock"));
+        .env("PACER_SOCKET", home.data().join("pacer.sock"))
+        // A command gives the daemon 400 ms for a look and then reads the store itself. What
+        // is counted here is the same however long this machine takes.
+        .env("PACER_TEST_LOOK_PATIENCE_MS", "120000");
 }
 
 /// A home with a copy of a made store, where every account was just told of, and a transcript
@@ -1255,6 +1258,15 @@ fn an_answer_asked_again_runs_no_statement() {
     }
 }
 
+/// What a command did to a store of its own, as it wrote it to `file`. One that opened none
+/// wrote no file.
+fn of_its_own(file: &Path) -> Counts {
+    match file.exists() {
+        true => Counts::read(file, 0, |_| true).unwrap().0,
+        false => Counts::default(),
+    }
+}
+
 /// `pacer gate`, with a daemon and without: the statements of its own process, and of the
 /// daemon's threads that answer it.
 fn gate(shape: Shape) -> [(Counts, Counts); 2] {
@@ -1270,29 +1282,36 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
             output.status.code() == Some(0) && said.starts_with("pace: GO"),
             "{said}"
         );
-        let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
-        // Nothing counted: the program was built without the store's feature `testing`.
-        assert!(own.statements > 0, "the gate counted nothing");
-        (own, engine.since(|thread| thread == pacer_daemon::GUEST))
+        (
+            of_its_own(&file),
+            engine.since(|thread| thread == pacer_daemon::GUEST),
+        )
     };
     let with = gate(&mut engine, "gate-with.tsv");
     engine.daemon.signal("-TERM");
     let _ = engine.daemon.process.wait();
     let without = gate(&mut engine, "gate-without.tsv");
     assert_eq!(without.1.statements, 0, "the daemon is gone");
+    // Nothing counted: the program was built without the store's feature `testing`.
+    assert!(without.0.statements > 0, "the gate counted nothing");
+    assert!(with.1.statements > 0, "the daemon counted nothing");
     [with, without]
 }
 
+/// With a daemon the gate asks it one question (`/v1/look`) and opens no store: the daemon
+/// ran 782 statements and 259,127 steps for it on 2026-12-24, the links of the store among
+/// them, which it reads once for as long as nothing is stored. Before, the gate ran 586 of
+/// its own on a store it opened, and the daemon 460 more for `/v1/limits`.
 const GATE: [(&str, Budget, Budget); 2] = [
     (
         "with a daemon",
         Budget {
-            statements: 1_180,
-            steps: 500_000,
+            statements: 0,
+            steps: 0,
         },
         Budget {
-            statements: 940,
-            steps: 500_000,
+            statements: 1_570,
+            steps: 520_000,
         },
     ),
     (
@@ -1340,11 +1359,11 @@ fn what_a_gate_costs() {
 }
 
 /// Workstream 4: a gate reads only the links it needs, so that its cost does not grow with
-/// them. On 2026-12-24 it read every link of the store, and with a daemon so did the daemon
-/// for it: 492,957 steps in all with 33,336 links, and 59,388 with a tenth of them; without a
+/// them. On 2026-12-24 it read every link of the store, or beside a daemon the daemon did
+/// for it: 258,997 steps with 33,336 links, and 11,436 with a tenth of them; without a
 /// daemon 246,692 and 30,505.
 #[test]
-#[ignore = "workstream 4 (a gate reads its own links): 492,957 steps with a daemon today"]
+#[ignore = "workstream 4 (a gate reads its own links): 258,997 steps with a daemon today"]
 fn a_gate_reads_as_much_of_many_links_as_of_few() {
     for ((what, _, _), ((long, long_daemon), (short, short_daemon))) in GATE
         .into_iter()
@@ -1376,10 +1395,19 @@ const STATUS: Budget = Budget {
     steps: 470_000,
 };
 
+/// Beside a daemon it asks that which login the machine is on, and opens no store: 4
+/// statements and 19 steps of the daemon's on 2026-12-24, which has the links from the gate
+/// before. Where something was stored since, it reads them once more, in one statement: the
+/// steps are those of a status without a daemon.
+const STATUS_BESIDE: Budget = Budget {
+    statements: 12,
+    steps: STATUS.steps,
+};
+
 #[test]
 fn what_a_status_costs() {
-    let engine = Engine::start(HEAVY);
-    let run = |line: &str, file: &Path| {
+    let mut engine = Engine::start(HEAVY);
+    let run = |engine: &Engine, line: &str, file: &Path| {
         let mut command = engine.home.command(line);
         scratch(&mut command, &engine.home);
         let output = command.env(COUNTS_TO, file).output().unwrap();
@@ -1387,10 +1415,43 @@ fn what_a_status_costs() {
         assert_eq!(output.status.code(), Some(0), "{line}: {said}");
         said
     };
-    let said = run("gate --model opus", &engine.home.path("gate.tsv"));
+    let said = run(&engine, "gate --model opus", &engine.home.path("gate.tsv"));
+    assert!(said.starts_with("pace: GO"), "{said}");
+    // Beside a daemon it asks that which login the machine is on, and opens no store. The
+    // daemon reads as little for it as the command did: the links, and nothing of the limits.
+    engine.since(|_| true);
+    let file = engine.home.path("status-beside.tsv");
+    let said = run(&engine, "status --model opus", &file);
+    assert!(said.starts_with("go"), "{said}");
+    let own = of_its_own(&file);
+    assert_eq!(own.statements, 0, "it read a store:\n{}", own.dearest(4));
+    let daemon = engine.since(|thread| thread == pacer_daemon::GUEST);
+    let why = || daemon.dearest(4);
+    within(
+        "a status beside a daemon: the daemon's statements",
+        daemon.statements,
+        STATUS_BESIDE.statements,
+        why,
+    );
+    within(
+        "a status beside a daemon: the daemon's steps",
+        daemon.all.steps,
+        STATUS_BESIDE.steps,
+        why,
+    );
+    let of_limits = daemon
+        .each
+        .keys()
+        .filter(|sql| sql.contains("FROM reading"));
+    assert_eq!(of_limits.count(), 0, "it read the limits:\n{}", why());
+
+    // And without one, from the store.
+    engine.daemon.signal("-TERM");
+    let _ = engine.daemon.process.wait();
+    let said = run(&engine, "gate --model opus", &engine.home.path("gate.tsv"));
     assert!(said.starts_with("pace: GO"), "{said}");
     let file = engine.home.path("status.tsv");
-    let said = run("status --model opus", &file);
+    let said = run(&engine, "status --model opus", &file);
     assert!(said.starts_with("go"), "{said}");
     let (own, _) = Counts::read(&file, 0, |_| true).unwrap();
     let why = || own.dearest(4);
@@ -1410,10 +1471,12 @@ fn what_a_status_costs() {
     );
 }
 
-/// What a `pacer wait` that has nothing to wait out may do in six seconds between two looks,
-/// while a daemon beside it stores what agents write: one question to the store each 2 s, and
-/// nothing else. There is one in every session, all day. Now 12: three glances of four.
-const WAIT_AT_REST: u64 = 24;
+/// What the daemon may ask its store in six seconds for all the commands that wait at it for
+/// news (`pacer wait`, one in every session, all day), while it stores what agents write and
+/// nothing of the limits: where the store's two tables of limits and logins end, every 2 s and
+/// after each thing it stored. However many wait, one thread asks for all of them: 16 on
+/// 2026-12-24, where one wait asked its own store 12, and thirty of them 360.
+const WAITS_AT_REST: u64 = 32;
 
 /// A look reads the limits of every login. Fewer statements than this in a while is none.
 const A_LOOK: u64 = 100;
@@ -1421,44 +1484,57 @@ const A_LOOK: u64 = 100;
 /// A wait is told of news about the limits within seconds, and of nothing else: nearly all
 /// that a store is ever told is requests, several a second while agents work. On 2026-12-24
 /// it looked again for each: 22 full looks a minute in every session on the owner's Mac, 17%
-/// of a core for 30 of them.
+/// of a core for 30 of them. Then it asked the store two small questions every 2 s, in every
+/// session. Now it asks the daemon once and sleeps until that answers: it opens no store, and
+/// the daemon's one thread for all who wait looks where the limits end.
 #[test]
 fn a_wait_looks_again_for_limits_and_not_for_requests() {
-    let engine = Engine::with_inbox(HEAVY);
-    let home = &engine.home;
-    let file = home.path("wait.tsv");
+    let mut engine = Engine::with_inbox(HEAVY);
+    let file = engine.home.path("wait.tsv");
     // Only what is new makes it look again in this test: the interval is an hour.
-    let mut command = home.command("wait --through-next-pause --model opus --interval 3600");
-    scratch(&mut command, home);
+    let mut command = engine
+        .home
+        .command("wait --through-next-pause --model opus --interval 3600");
+    scratch(&mut command, &engine.home);
     let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+    engine.since(|_| true);
     let mut wait = Ended(quiet.env(COUNTS_TO, &file).spawn().unwrap());
-    let counted = |from: u64| Counts::read(&file, from, |_| true).unwrap();
-    let glances = |counts: &Counts| {
+    let of_waits = |thread: &str| thread == pacer_daemon::LOOKS;
+    let marks = |engine: &Engine| {
+        let (counts, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
         let marks = counts.each.iter().filter(|(sql, _)| sql.contains("max(n)"));
         marks.map(|(_, (times, _))| *times).sum::<u64>()
     };
-    // The first look asks it once, and each glance after it again.
-    common::wait_for("the wait to rest", || glances(&counted(0).0) >= 2);
-    let (_, from) = counted(0);
+    // The daemon answers its first look, and then keeps it waiting with the others: their
+    // thread asks where the limits end when it begins, and then every 2 s.
+    common::wait_for("the wait to rest", || marks(&engine) >= 2);
+    let first = engine.since(|thread| thread == pacer_daemon::GUEST);
+    assert!(first.statements > A_LOOK, "no look: {}", first.dearest(4));
 
-    let store = SqliteStore::open(&home.data()).unwrap();
+    let store = SqliteStore::open(&engine.home.data()).unwrap();
     let before = store.revision().unwrap();
     let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let at = moment(i64::try_from(at.as_millis()).unwrap());
     for n in 0..3 {
         let line = common::line(&at[..19], &format!("more-{n}"), MODELS[0].0, "/work");
-        home.transcript("-work/today.jsonl", &[line]);
+        engine.home.transcript("-work/today.jsonl", &[line]);
         thread::sleep(Duration::from_secs(2));
     }
     assert_ne!(store.revision().unwrap(), before, "no request was stored");
-    let (resting, from) = counted(from);
+    let (for_waits, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
+    let answered = engine.since(|thread| thread == pacer_daemon::GUEST);
     within(
-        "a wait at rest, 6 s with requests stored: statements",
-        resting.statements,
-        WAIT_AT_REST,
-        || resting.dearest(4),
+        "all who wait, 6 s with requests stored: the daemon's statements for them",
+        for_waits.statements,
+        WAITS_AT_REST,
+        || for_waits.dearest(4),
     );
+    // It asked nothing meanwhile.
+    assert_eq!(answered.statements, 0, "{}", answered.dearest(4));
     assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    // It has no store open: megabytes of it in every session, when it had.
+    let own = of_its_own(&file);
+    assert_eq!(own.statements, 0, "it read a store:\n{}", own.dearest(4));
     #[cfg(target_os = "linux")]
     within(
         "a wait at rest: memory of its own that is resident, kB",
@@ -1467,7 +1543,8 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
         String::new,
     );
 
-    // A limit that some session was just told of, with room: the daemon stores it.
+    // A limit that some session was just told of, with room: the daemon stores it, and
+    // answers the wait with a look.
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let now = i64::try_from(now.as_secs()).unwrap();
     let message = serde_json::json!({
@@ -1484,13 +1561,117 @@ fn a_wait_looks_again_for_limits_and_not_for_requests() {
             "unified-5h-reset": (now + 7_200).to_string(),
         },
     });
-    let inbox = home.data().join("inbox");
+    let inbox = engine.home.data().join("inbox");
     fs::write(inbox.join("plugin-1-another.json"), message.to_string()).unwrap();
-    common::wait_for("the wait to look at the new limit", || {
-        counted(from).0.statements > A_LOOK
+    common::wait_for("the wait to be told of the new limit", || {
+        let (counts, _) = Counts::read(&engine.counts, engine.read, of_waits).unwrap();
+        counts.statements > A_LOOK
     });
     assert!(wait.0.try_wait().unwrap().is_none(), "the wait ended");
+    assert_eq!(of_its_own(&file).statements, 0, "it read a store");
     wait.0.kill().unwrap();
+}
+
+/// How many wait in [`news_of_a_limit_is_worked_out_once_for_all_who_wait`].
+const WAITS: u64 = 10;
+
+/// What the daemon's thread for all who wait may ask its store to tell [`WAITS`] of them of
+/// one limit that was stored: one look for all of them, and for each what is its own, its
+/// session. 899 to 931 statements and 22,342 to 22,766 steps on 2026-12-24, about 820 of the
+/// statements for all of them and 9 for each; a whole look for each is about 255. Thirty were
+/// 1,083 to 1,098 and 24,140 steps, where a whole look for each was 7,656 statements: ten tell
+/// the same, in a third of the processes.
+const NEWS_FOR_ALL: Budget = Budget {
+    statements: 1_900,
+    steps: 46_000,
+};
+
+/// News of a limit comes to every wait at once, one in each session, and each is answered
+/// with a look. What a look says of the limits and of who is signed in where is the same for
+/// all of them, so the daemon works that out once, and for each only what its session is.
+#[test]
+fn news_of_a_limit_is_worked_out_once_for_all_who_wait() {
+    let mut engine = Engine::with_inbox(HEAVY);
+    let sessions = &made(HEAVY).sessions;
+    let asked = |engine: &Engine| {
+        let asked = &engine.daemon.json("/")["requests"]["socket"]["/v1/look"];
+        asked.as_u64().unwrap_or(0)
+    };
+    // Sessions that the store knows, as those of people are. Only what is new makes them
+    // look again here: the interval is an hour.
+    let waits: Vec<_> = (0..WAITS)
+        .map(|nth| {
+            let mut command = engine
+                .home
+                .command("wait --through-next-pause --model opus --interval 3600");
+            scratch(&mut command, &engine.home);
+            let session = &sessions[usize::try_from(nth).unwrap() * 7].id;
+            command.env("CLAUDE_CODE_SESSION_ID", session);
+            let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+            Ended(quiet.spawn().unwrap())
+        })
+        .collect();
+    // Each asks for its look and then for the news after it, and then nothing.
+    common::wait_for("all of them to rest", || asked(&engine) >= 2 * WAITS);
+    let mut resting = asked(&engine);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = asked(&engine);
+        if now == resting {
+            break;
+        }
+        resting = now;
+    }
+    engine.since(|_| true);
+
+    // A limit that one of the sessions was just told of, as most news is: of an account and
+    // a session that the store knows, so that the readings are all that is new. The daemon
+    // stores them, and answers each of those who wait with a look.
+    let told = &sessions[0];
+    let message = plugin_message(
+        &account(told.account),
+        now_ms(),
+        &told.id,
+        MODELS[told.model].0,
+    );
+    let inbox = engine.home.data().join("inbox");
+    fs::write(inbox.join("plugin-1-told.json"), message).unwrap();
+    // Each one that was answered asks for the news after that. On a busy machine an answer
+    // can be a second old before its wait takes it: that one asks for a look of its own
+    // then, which a guest's thread answers. Until nobody asks any more.
+    common::wait_for("all of them to be told", || {
+        asked(&engine) >= resting + WAITS
+    });
+    let mut again = asked(&engine);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = asked(&engine);
+        if now == again {
+            break;
+        }
+        again = now;
+    }
+    let told = engine.since(|thread| thread == pacer_daemon::LOOKS);
+    let asks = again - resting;
+    println!("cost: {WAITS} waits were told of a limit, and asked {asks} times after it");
+    for wait in &waits {
+        let pid = wait.0.id().to_string();
+        let lives = Command::new("kill").args(["-0", &pid]).status().unwrap();
+        assert!(lives.success(), "a wait ended");
+    }
+    let why = || told.dearest(6);
+    within(
+        "all who wait told of a limit: the daemon's statements for them",
+        told.statements,
+        NEWS_FOR_ALL.statements,
+        why,
+    );
+    within(
+        "all who wait told of a limit: the daemon's steps for them",
+        told.all.steps,
+        NEWS_FOR_ALL.steps,
+        why,
+    );
 }
 
 /// A process of a test, which ends with it however the test ends.
@@ -1503,12 +1684,13 @@ impl Drop for Ended {
     }
 }
 
-/// What a wait at rest may keep in memory of its own, in kB: twice the 2,300 that three runs
-/// measured on Linux on 2026-12-24, over this test's small store. On a Mac a release build
-/// held 18 MB over a real store in each of 30 sessions before it let go between looks, most of
-/// it what its last look had read, and 15 MB since.
+/// What a wait at rest may keep in memory of its own, in kB: twice the 880 that three runs
+/// measured on Linux with glibc on 2026-12-24 (864 to 888; with musl 176), asleep at a daemon
+/// with no store open. With one open it kept 2,300 over this test's small store, and on a Mac
+/// a release build held 18 MB over a real store in each of 30 sessions before it let go
+/// between looks, most of it what its last look had read, and 15 MB since.
 #[cfg(target_os = "linux")]
-const WAIT_RESIDENT_KB: u64 = 4_600;
+const WAIT_RESIDENT_KB: u64 = 1_800;
 
 /// The memory that a process has in use and that no file is behind: Linux only, where the
 /// kernel says.

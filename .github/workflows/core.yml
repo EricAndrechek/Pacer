@@ -32,8 +32,9 @@ jobs:
     name: Core (Linux)
     runs-on: ubuntu-24.04
     # 15 was outgrown by the cost tests (cost.rs: strace and a cold read), which took the
-    # job to 14 min 57 s on 2026-12-24.
-    timeout-minutes: 25
+    # job to 14 min 57 s on 2026-12-24, and 25 by the tests beside a daemon, which took it
+    # to 24 min 2 s the same day.
+    timeout-minutes: 35
     outputs:
       mac: ${{ steps.mac.outputs.needed }}
     defaults:

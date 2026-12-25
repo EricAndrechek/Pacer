@@ -54,7 +54,7 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, or adds or takes away a login's token. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, adds or takes away a login's token, or is [a command's look](#v1looknowsessionbeganswitchedfolderonlysincefor). |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -769,6 +769,43 @@ app it is always so.
 ```json
 { "schemaVersion": 1, "carried": true }
 ```
+
+### `/v1/look?now=&session=&began=&switched=&folder=&only=&since=&for=`
+
+For Pacer's own commands, [`gate`, `status` and `wait`](gate.md): all that one look at the limits
+needs, in one answer, so that the command opens no store. There is such a command waiting in every
+session, and each of them read the store itself for every look. **At the socket alone** (403 at a
+port): it tells whose each session is. It is no API for others: its fields are the gate's own, they
+change with the program, and a command takes an answer only from a daemon that is the very file
+it was started from, and that keeps the store in its own data folder (`program`, `file`). Every
+build of one version says that version, and a branch's beside the one installed, or the one from
+before an update, may read the store otherwise. In Pacer.app `pacer` is a link to the daemon's
+`pacerd`, and on Linux the service starts the one program there is. From any other daemon, from
+one without this route (404), and from one that does not answer within 400 ms, it reads the store
+as before.
+
+| Asked with | |
+| --- | --- |
+| `now` | The moment the command means, in milliseconds: its own clock's, taken where it is within 2 s of the daemon's. Everything in the answer is about that moment, as if the command had read the store then. |
+| `session`, `began` | The session to tell of (`CLAUDE_CODE_SESSION_ID`), and when the program that asks began (`PACE_BEGAN`), for one that has a login of its own. |
+| `switched` | The login that an account switcher's heartbeat says the machine is going to. |
+| `folder` | Where this session's login is, unless that is `~/.claude`: `profile` is the login of that folder. |
+| `by` | Which command asks (its process, and when it began to ask). Whose the limits are is worked out for the moment it asks about, and kept for what that command asks within the second after, as it keeps it where it reads the store itself; another command is told of its own moment. |
+| `only=logins` | Only `defaultLogin` and `profile`: what `status` asks, to see whether the verdict on file is still about this login. Nothing of the limits is read. With `with=waiting`, by what waits in the inbox too. |
+| `only=mark` | Only `mark`. |
+| `since`, `for` | **Waits.** `since` is the `mark` of the answer before, and `for` a number of milliseconds. While the mark stays as it was, nothing is answered: the connection is held, by one thread for all of them, until something is stored that the limits or the logins are read from (a reading, a link to an account; not a request), or the time is up. Then the answer is a whole look about that moment, the same moment for all who are answered together: the limits and the logins are read once for them, and what is stored meanwhile is news past the `mark` they are told (`at` is that moment, and can be up to a quarter of a second before the answer for one that asked just after the others). At most five minutes, and at most 512 at once, fewer where the daemon may not have that many files open (it asks for 1,536 as it starts; a service that launchd starts has 256 unless it asks, and 256 of them are left for the rest): one more is answered at once, as is one whose mark is another, and one whose time is up by a clock that was set back past when it asked. One that closes its end while it waits is let go within 2 s, without an answer. When the daemon ends, the connection closes without an answer. |
+
+| Field | |
+| --- | --- |
+| `version`, `program`, `file` | The program that answers: its version, and its own file and that of its store as the system numbers them (device and inode). |
+| `at` | The moment it is about, in milliseconds. |
+| `mark` | Moves with every change to what limits and logins are read from: for `since`. A word, and nothing to read anything from. |
+| `limits` with `windows[]`, `logins[]` | Every limit that stands and every login, as the gate judges them: how full, when it resets, how fast it fills, when it was read last and what is estimated since. |
+| `session` | Of the session asked about, where anything is known: its login, since when, its models, and what may still be counted for another login. |
+| `defaultLogin` with `account`, `changed` | The login that the machine is on, and since when. |
+| `profile` | The login of `folder`. |
+| `complaint` | A sentence for whoever runs the command, as that the plugin is newer than Pacer. |
+| `roomFile` | With the limits: where the daemon keeps the file that paused sessions wait on, while it keeps it as it should be, as `/` says it ([`gate.md`](gate.md), "A wait with no process"). A gate that pauses writes it into its verdict. |
 
 ### `/v1/store`
 

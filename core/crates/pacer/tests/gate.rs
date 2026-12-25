@@ -38,7 +38,16 @@ fn plugin(home: &Home, name: &str, session: &str, percent: i64, resets: i64) {
     plugin_ago(home, 0, name, session, percent, resets);
 }
 
+/// Seconds before now of which a reading is that a lower one follows ([`plugin_ago`]).
+const EARLIER: i64 = 2;
+
 /// The same of one that came so many seconds ago.
+///
+/// A message is of the second in which its file was written, at the latest, and of two
+/// readings of one limit at one instant the store keeps the higher. So a test that tells of
+/// a limit and then of room there tells the first [`EARLIER`]: where it is quick, both are
+/// written within a second, the room never counted, and whoever waited for it waited for
+/// good.
 fn plugin_ago(home: &Home, ago: i64, name: &str, session: &str, percent: i64, resets: i64) {
     let week = now() + 3 * DAY;
     let message = json!({
@@ -95,16 +104,22 @@ fn start(command: &mut Command) -> Child {
     piped.spawn().unwrap()
 }
 
-/// Its exit code and what it printed, if it is done within this many seconds.
-fn within(child: Child, seconds: u64) -> (Option<i32>, String, String) {
+/// Its exit code and what it printed, if it is done within this many seconds. One that is
+/// not is ended, and the test fails with what it said until then: a command that never ends
+/// held the whole run until its time was up, and said nothing.
+fn within(mut child: Child, seconds: u64) -> (Option<i32>, String, String) {
     let began = Instant::now();
-    let output = child.wait_with_output().unwrap();
+    let most = Duration::from_secs(seconds);
+    while began.elapsed() < most && child.try_wait().unwrap().is_none() {
+        thread::sleep(Duration::from_millis(50));
+    }
     let took = began.elapsed();
-    assert!(
-        took < Duration::from_secs(seconds),
-        "{took:?}: {:?}",
-        said(&output)
-    );
+    let is_late = child.try_wait().unwrap().is_none();
+    if is_late {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!is_late && took < most, "{took:?}: {:?}", said(&output));
     said(&output)
 }
 
@@ -399,8 +414,12 @@ fn a_pause_says_where_it_can_be_waited_out_where_a_daemon_keeps_that() {
     wait_for("the file of paused sessions", || {
         daemon.json("/")["roomFile"].as_str().map(str::to_owned) == at
     });
+    let (looked, read) = (looks(&daemon), asked(&daemon, "/v1/limits"));
     assert!(gate(&home).starts_with("pace: PAUSE"));
     assert_eq!(room_file(), at);
+    // The daemon answered the gate's look, and the gate read no store.
+    assert!(looks(&daemon) > looked, "the daemon was not asked");
+    assert_eq!(asked(&daemon, "/v1/limits"), read, "the store was read");
     let kept: Value = serde_json::from_slice(&fs::read(&room).unwrap()).unwrap();
     let full = kept["logins"].as_array().unwrap().iter();
     let full: Vec<_> = full
@@ -428,7 +447,8 @@ fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
     }
     plugin(&home, "99-acme-opus", "s1", 99, now() + 7_200);
     gates(&home, 99);
-    assert_eq!(within(wait, 10).0, Some(10));
+    let (exit, out, err) = within(wait, 10);
+    assert_eq!(exit, Some(10), "{out}\n{err}");
 
     // All of it was for the daemon to take, and who asks it hears the same.
     let windows = || {
@@ -463,6 +483,422 @@ fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
             .count(),
         0
     );
+}
+
+/// How often the daemon was asked for a look, by anybody.
+fn looks(daemon: &Daemon) -> u64 {
+    asked(daemon, "/v1/look")
+}
+
+/// How often it was asked once a wait that began after `before` asks nothing more: for its
+/// look, in one question or two, and then for the news that comes after.
+fn at_rest(daemon: &Daemon, before: u64) -> u64 {
+    wait_for("the wait to ask", || looks(daemon) >= before + 2);
+    let mut asked = looks(daemon);
+    loop {
+        thread::sleep(Duration::from_millis(1_500));
+        let now = looks(daemon);
+        if now == asked {
+            return asked;
+        }
+        asked = now;
+    }
+}
+
+/// A wait beside a daemon asks it for a look, and then once more for the news that comes
+/// after: it sleeps until that is answered, and asks nothing in between, whatever is stored
+/// that is no limit. There is one in every session. Before, each looked at the store every
+/// 2 s. What it is told then is its next look, and no look is asked for, by any of the thirty
+/// sessions that are told of a limit at once. By the clock on the wall, as people's waits go:
+/// where a test gives the time, a wait only asks now and again whether there is news.
+#[test]
+fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    let wait = start(&mut home.command("wait --interval 3600"));
+    let resting = at_rest(&daemon, before);
+
+    // Requests are stored, and it is told nothing.
+    let stored = || daemon.json("/v1/limits")["revision"].as_u64().unwrap();
+    let revision = stored();
+    home.transcript("acme/s1.jsonl", &many(3..9));
+    wait_for("the requests to be stored", || stored() > revision);
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(looks(&daemon), resting, "it asked again with nothing new");
+
+    // A limit given back early: the answer to what it asked last, and its next look.
+    let told = Instant::now();
+    plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+    let (exit, out, err) = within(wait, 10);
+    assert_eq!((exit, err.as_str()), (Some(0), ""), "{out}");
+    assert!(
+        out.contains("waiting") && out.ends_with("Resume.\n"),
+        "{out}"
+    );
+    // Not after the 2 s of a glance at the store: when the daemon had stored it.
+    println!("told of room after {:?}", told.elapsed());
+    // Where this machine took over a second to hand it the answer the wait asked for one of
+    // its own, as it must (below): that three times in a row is none.
+    let taken = looks(&daemon) == resting
+        || (1..3).any(|round| {
+            // The limit is told 2 s before it is, and that must be after the room before.
+            thread::sleep(Duration::from_secs(3));
+            plugin_ago(
+                &home,
+                EARLIER,
+                &format!("{round}-full"),
+                "s1",
+                99,
+                now() + 7_200,
+            );
+            wait_for("the limit", || {
+                daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+            });
+            let before = looks(&daemon);
+            let wait = start(&mut home.command("wait --interval 3600"));
+            let resting = at_rest(&daemon, before);
+            plugin(&home, &format!("{round}-room"), "s1", 3, now() + 5 * 3_600);
+            let (exit, out, err) = within(wait, 10);
+            assert_eq!((exit, err.as_str()), (Some(0), ""), "{out}");
+            looks(&daemon) == resting
+        });
+    assert!(taken, "no answer was taken for the next look");
+}
+
+/// An answer that is over a second old when the wait takes it, as on a machine too busy to
+/// hand it over, is no look: the wait asks for one of its own, and what that says counts. Here
+/// it is told of room, and takes that seconds later (`PACER_TEST_LOOK_TAKEN_AFTER_MS`), when
+/// the limit is full again.
+#[test]
+fn a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin_ago(&home, EARLIER, "1-full", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let daemon = &daemon;
+    let is_at = |percent: i64| {
+        let percent = format!("\"usedPercent\" : {percent}");
+        move || daemon.get("/v1/snapshot").contains(&percent)
+    };
+    wait_for("the limit", is_at(99));
+    let before = looks(daemon);
+    // Long enough for the daemon to take in two messages: a Mac tells it of a file seconds
+    // after it was written, and a shared runner took 5 s.
+    let late = Duration::from_secs(15);
+    let mut command = home.command("wait --interval 3600");
+    let command = command.env(
+        "PACER_TEST_LOOK_TAKEN_AFTER_MS",
+        late.as_millis().to_string(),
+    );
+    let mut wait = start(command);
+    at_rest(daemon, before);
+
+    // Room, which it is told of as soon as it is stored, and the limit again in the second
+    // after it.
+    plugin(&home, "2-room", "s1", 3, now() + 5 * 3_600);
+    wait_for("the room", is_at(3));
+    let told = Instant::now();
+    let second = now();
+    while now() == second {
+        thread::sleep(Duration::from_millis(20));
+    }
+    plugin(&home, "3-full", "s1", 99, now() + 5 * 3_600);
+    wait_for("the limit again", is_at(99));
+    let took = told.elapsed();
+    assert!(
+        took < late,
+        "the limit came after the answer was taken: {took:?}"
+    );
+    let asked = looks(daemon);
+
+    // It looked again when it took the answer, saw the limit, and waits.
+    thread::sleep(late + Duration::from_millis(1_500) - took);
+    let ended = wait.try_wait().unwrap();
+    let _ = wait.kill();
+    let (exit, out, _) = within(wait, 5);
+    assert!(
+        ended.is_none(),
+        "it went on by room that was gone: {exit:?} {out}"
+    );
+    assert!(looks(daemon) > asked, "it asked for no look of its own");
+}
+
+/// The daemon ends, or hangs, while a wait sleeps at it: the wait reads the store itself from
+/// then on, as it did before it could ask, and what is told meanwhile is not lost. One that
+/// hangs is found out when the wait's rest is over, or at the longest that a wait holds one
+/// question, a minute: with an `--interval` of an hour it was found out an hour later. Here a
+/// test has it hold one for 4 s (`PACER_TEST_LOOK_HELD_MS`).
+#[test]
+fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
+    // Each with a daemon of its own, all at once: one that hangs takes seconds to find out.
+    thread::scope(|scope| {
+        for signal in ["-TERM", "-KILL", "-STOP", "-STOP for long"] {
+            scope.spawn(move || goes_on_by_itself(signal));
+        }
+    });
+}
+
+fn goes_on_by_itself(signal: &str) {
+    let (signal, line, held) = match signal.split_once(' ') {
+        Some((signal, _)) => (signal, "wait --interval 3600", "4000"),
+        // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
+        None => (signal, "wait --interval 5", "60000"),
+    };
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    let mut command = home.command(line);
+    let wait = start(command.env("PACER_TEST_LOOK_HELD_MS", held));
+    wait_for("the wait to rest", || looks(&daemon) >= before + 2);
+    match signal {
+        "-STOP" => stop_between_two_writes(&home, &daemon),
+        _ => daemon.signal(signal),
+    }
+    thread::sleep(Duration::from_millis(500));
+    plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+    let (exit, out, err) = within(wait, 20);
+    if signal == "-STOP" {
+        daemon.signal("-CONT");
+    }
+    assert_eq!(
+        (exit, err.as_str()),
+        (Some(0), ""),
+        "{signal} {line}: {out}"
+    );
+    assert!(out.ends_with("Resume.\n"), "{signal} {line}: {out}");
+}
+
+/// A daemon that takes longer than a wait has patience for to say whether there is news has
+/// not said that there is: then the store says, as it says everything else that the daemon
+/// does not. Taken for news, the wait looked at once, whenever a busy daemon took a moment
+/// longer, and each look after that came as much sooner: one recorded case in a hundred came
+/// out a second or two apart beside a daemon on a loaded machine.
+#[test]
+fn a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none() {
+    const NINE: i64 = common::limits::NINE;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 99, NINE + 2 * 3_600_000, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    // Stored, so that the daemon's storing it is not the news.
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let before = looks(&daemon);
+    // It looks, and then every 15 s. In between it asks every 2 s whether there is news.
+    let mut wait = world.start("wait", "");
+    let mut asked = vec![world.asleep_until(&mut wait)];
+    assert_eq!(asked, [Some(NINE + 2_000)]);
+    assert!(looks(&daemon) > before, "the daemon was not asked");
+
+    // The daemon answers nothing while the wait asks for the first time.
+    stop_between_two_writes(&world.home, &daemon);
+    world.pass(2_000);
+    asked.push(world.asleep_until(&mut wait));
+    daemon.signal("-CONT");
+    while asked.last().is_some_and(|last| *last < Some(NINE + 15_000)) {
+        world.pass(asked.last().unwrap().unwrap() - world.now);
+        asked.push(world.asleep_until(&mut wait));
+    }
+    wait.kill().unwrap();
+    wait.wait().unwrap();
+    // The next look is 15 s after the first, and not after one that came in between.
+    let every_2_s = (1..=7).map(|nth| Some(NINE + nth * 2_000));
+    let expected: Vec<_> = every_2_s.chain([Some(NINE + 15_000)]).collect();
+    assert_eq!(asked, expected);
+}
+
+/// What is told while the daemon does not say whether there is news it does not store, and
+/// the store's mark stays as it was: then the wait sees that something came where Claude Code
+/// leaves it, as it sees that where no daemon runs, and looks. Before, it looked at its
+/// `--interval`, an hour here.
+#[test]
+fn a_wait_sees_what_is_told_while_the_daemon_does_not_say() {
+    const NINE: i64 = common::limits::NINE;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 99, NINE + 2 * 3_600_000, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    wait_for("the first reading", || {
+        daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+    });
+    let mut wait = world.start("wait --interval 3600", "");
+    assert_eq!(world.asleep_until(&mut wait), Some(NINE + 2_000));
+    stop_between_two_writes(&world.home, &daemon);
+    // A second later, while the wait still sleeps.
+    world.pass(1_000);
+    world.answer("s1", "acme", 3, NINE + 5 * 3_600_000, &json!({}));
+    world.pass(1_000);
+    let next = world.asleep_until(&mut wait);
+    daemon.signal("-CONT");
+    assert_eq!(next, None, "it went on waiting");
+    let (exit, out) = common::limits::said(wait);
+    assert_eq!(exit, Some(0), "{out}");
+    assert!(out.ends_with("Resume.\n"), "{out}");
+}
+
+/// All who wait for the same news are answered together, and what is the same for all of them
+/// is read once (`news_of_a_limit_is_worked_out_once_for_all_who_wait` counts it). Each is
+/// told what it would be told alone: the limits, the logins and the mark as the daemon tells
+/// anybody about that moment, and its own session.
+#[test]
+fn who_is_answered_with_others_is_told_what_it_would_be_told_alone() {
+    const NINE: i64 = common::limits::NINE;
+    const HOUR: i64 = common::limits::HOUR;
+    let mut world = common::limits::World::new();
+    world.answer("s1", "acme", 40, NINE + 2 * HOUR, &json!({}));
+    world.answer("s2", "globex", 50, NINE + 3 * HOUR, &json!({}));
+    let mut command = world.home.command("daemon");
+    command.env("PACER_TEST_DAEMON_CLOCK", world.home.path("clock"));
+    let daemon = Daemon::started(command, &world.home);
+    // How full the shorter window of each account is.
+    let percents = |look: &Value| {
+        let windows = look["limits"]["windows"].as_array().unwrap().iter();
+        let short = windows.filter(|window| window["lengthMs"] == 5 * HOUR);
+        let percents = short.map(|window| window["percent"].as_f64().unwrap());
+        percents.collect::<Vec<_>>()
+    };
+    // Stored, so that the daemon's storing them is not the news.
+    wait_for("the first readings", || {
+        percents(&daemon.json("/v1/look")) == [40.0, 50.0]
+    });
+    // And whatever else it stores of them, as whose they are: its clock stands, so that
+    // nothing comes after.
+    let mark_now = || daemon.json("/v1/look?only=mark")["mark"].clone();
+    let mut mark = mark_now();
+    loop {
+        thread::sleep(Duration::from_secs(1));
+        let next = mark_now();
+        if std::mem::replace(&mut mark, next.clone()) == next {
+            break;
+        }
+    }
+    let mark = mark.as_str().unwrap().to_owned();
+    let before = looks(&daemon);
+    let sessions = ["s1", "s2", "s3", "s1"];
+    let told = thread::scope(|scope| {
+        let wait = |session| {
+            let path = format!("/v1/look?since={mark}&for=600000&session={session}");
+            let daemon = &daemon;
+            scope.spawn(move || daemon.json(&path))
+        };
+        let waits = sessions.map(wait);
+        wait_for("all of them to wait", || looks(&daemon) >= before + 4);
+        // Not answered at once, as one that saw something else is.
+        thread::sleep(Duration::from_millis(300));
+        assert!(waits.iter().all(|wait| !wait.is_finished()));
+        world.pass(5_000);
+        world.answer("s2", "globex", 61, NINE + 3 * HOUR, &json!({}));
+        waits.map(|wait| wait.join().unwrap())
+    });
+    for (session, told) in sessions.iter().zip(&told) {
+        assert_eq!(told["at"], NINE + 5_000, "{told:#}");
+        assert_ne!(told["mark"], json!(mark), "{told:#}");
+        assert_eq!(percents(told), [40.0, 61.0], "not the news: {told:#}");
+        let alone = daemon.json(&format!("/v1/look?now={}&session={session}", told["at"]));
+        assert_eq!(*told, alone, "{session}");
+    }
+    // Each its own session, on its own login, and one that nothing is known of.
+    assert_ne!(told[0]["session"], told[1]["session"], "{:#}", told[0]);
+    assert_eq!(told[0]["session"], told[3]["session"]);
+    assert_eq!(told[0]["limits"], told[1]["limits"]);
+    assert_eq!(told[0]["limits"], told[2]["limits"]);
+    assert!(!told[0]["session"].is_null() && !told[1]["session"].is_null());
+
+    // Who waited and asks a little later, with what it saw before the news, is told the
+    // same about the same moment: nothing was stored since. Later than that, about its own.
+    let late = format!("/v1/look?since={mark}&for=600000&session=s2");
+    world.pass(249);
+    assert_eq!(daemon.json(&late), told[1]);
+    world.pass(1);
+    let later = daemon.json(&late);
+    assert_eq!(later["at"], NINE + 5_250);
+    assert_eq!(later, daemon.json("/v1/look?session=s2"));
+}
+
+/// How often the daemon was asked for `path` at its socket, by anybody.
+fn asked(daemon: &Daemon, path: &str) -> u64 {
+    let asked = &daemon.json("/")["requests"]["socket"][path];
+    asked.as_u64().unwrap_or(0)
+}
+
+/// A command takes a look only from a daemon of the very file it was started from: one of
+/// another build says the same version and may read the store otherwise, as a branch's
+/// beside the one installed, or the one from before an update. Beside such a daemon, and
+/// beside an older one that has no looks (404), it reads the store itself, and asks the
+/// daemon only what a store cannot tell (`/v1/limits`), as before there were looks. A link
+/// to the program is the program: the app's `pacer` is one to its `pacerd`.
+#[test]
+fn a_command_takes_a_look_only_from_a_daemon_of_its_own_program() {
+    let ways = ["a link to it", "another file", "no looks"];
+    thread::scope(|scope| {
+        for way in ways {
+            scope.spawn(move || {
+                let home = home();
+                home.transcript("acme/s1.jsonl", &many(0..3));
+                plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
+                let program = home.path("elsewhere/pacer");
+                let daemon = match way {
+                    "a link to it" => {
+                        fs::create_dir_all(program.parent().unwrap()).unwrap();
+                        std::os::unix::fs::symlink(common::PACER, &program).unwrap();
+                        Daemon::start(&home)
+                    }
+                    "another file" => {
+                        common::put_program(std::path::Path::new(common::PACER), &program);
+                        Daemon::of(&program, &home)
+                    }
+                    _ => {
+                        let mut command = home.command("daemon");
+                        command.env("PACER_TEST_NO_LOOK", "1");
+                        Daemon::started(command, &home)
+                    }
+                };
+                daemon.wait_until_up_to_date();
+                wait_for("the first reading", || {
+                    daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+                });
+                let (looks, limits) = (asked(&daemon, "/v1/look"), asked(&daemon, "/v1/limits"));
+                let command = |line| match way {
+                    "a link to it" => home.command_of(&program, line),
+                    _ => home.command(line),
+                };
+                let (exit, out, _) = said(&command("gate --model opus").output().unwrap());
+                assert_eq!(exit, Some(10), "{way}: {out}");
+                assert!(out.contains("99%"), "{way}: {out}");
+                assert!(
+                    asked(&daemon, "/v1/look") > looks,
+                    "{way}: it was not asked"
+                );
+                let read_the_store = asked(&daemon, "/v1/limits") > limits;
+                assert_eq!(read_the_store, way != "a link to it", "{way}");
+
+                // A wait goes on by the store, and hears of room all the same.
+                let wait = start(&mut command("wait --interval 3600"));
+                thread::sleep(Duration::from_millis(500));
+                plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+                let (exit, out, err) = within(wait, 15);
+                assert_eq!((exit, err.as_str()), (Some(0), ""), "{way}: {out}");
+                assert!(out.ends_with("Resume.\n"), "{way}: {out}");
+            });
+        }
+    });
 }
 
 #[test]

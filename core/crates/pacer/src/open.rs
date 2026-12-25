@@ -178,7 +178,7 @@ impl Pacer {
     }
 
     pub fn for_daemon() -> Result<Self, Failure> {
-        Self::open(For::Daemon, Arc::new(SystemClock))
+        Self::open(For::Daemon, crate::clock::of_daemon())
     }
 
     fn open(what: For, clock: Arc<dyn Clock>) -> Result<Self, Failure> {

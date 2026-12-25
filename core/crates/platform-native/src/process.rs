@@ -24,6 +24,42 @@ pub fn keep_memory_private() {
     }
 }
 
+/// Lets this process have up to `most` files open at once, as far as the system lets it
+/// without a person, and says how many it may have now. A service that launchd starts on a
+/// Mac may have 256 unless it asks, and systemd's 1,024, while the most they may ask for is
+/// far more. `None` where nobody says.
+pub fn open_files_up_to(most: u64) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a whole `rlimit`, which the call fills in.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+            return None;
+        }
+        let want = most.min(limit.rlim_max);
+        if limit.rlim_cur < want {
+            let raised = libc::rlimit {
+                rlim_cur: want,
+                rlim_max: limit.rlim_max,
+            };
+            // SAFETY: it reads a whole `rlimit`. A Mac refuses more than a process may have
+            // (`kern.maxfilesperproc`), and the limit stays as it was.
+            if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raw const raised) } == 0 {
+                limit.rlim_cur = want;
+            }
+        }
+        Some(limit.rlim_cur)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = most;
+        None
+    }
+}
+
 /// How much memory this process has now and the most it ever had, in megabytes. On a Mac
 /// that is the footprint Activity Monitor shows as Memory; on Linux the resident set and
 /// its peak. Elsewhere nothing says it.
@@ -162,6 +198,18 @@ impl Stopwatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A process may ask for no more than the system lets it have: what it gets is as much as
+    /// it asked for, or all there is, and it keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_may_have_more_files_open_where_it_asks() {
+        let now = open_files_up_to(0).unwrap();
+        assert!(now > 0);
+        let more = open_files_up_to(now + 64).unwrap();
+        assert!(more >= now, "{more} < {now}");
+        assert_eq!(open_files_up_to(0), Some(more), "it gave some back");
+    }
 
     #[test]
     fn chance_is_different_each_time() {

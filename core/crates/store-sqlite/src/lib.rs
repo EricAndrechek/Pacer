@@ -24,7 +24,7 @@ use pacer_ports::{
     SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views,
     WriterRole,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 mod answers;
 mod clock;
@@ -67,9 +67,18 @@ const ANOTHER_STORE: StoreError = StoreError::Failed {
     code: None,
 };
 
-/// See [`SqliteStore::limits_mark`]. Two that are equal saw the same readings and records.
+/// See [`SqliteStore::limits_mark`]. Two that are equal saw the same readings and links.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LimitsMark(i64, i64, Option<i64>);
+
+/// As one word, for who tells another program what it saw.
+impl std::fmt::Display for LimitsMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(readings, links, later) = self;
+        write!(f, "{readings}.{links}")?;
+        later.map_or(Ok(()), |later| write!(f, ".{later}"))
+    }
+}
 
 pub struct SqliteStore {
     folder: PathBuf,
@@ -78,6 +87,9 @@ pub struct SqliteStore {
     /// The file that was opened ([`file::number`]).
     opened: Option<(u64, u64)>,
     readers: Mutex<Vec<(Reader, limits::Readings)>>,
+    /// Where the records ended when [`SqliteStore::limits_mark`] last looked, and the newest
+    /// link to an account among them: only what came since is looked at then.
+    links_end: Mutex<Option<(i64, i64)>>,
 }
 
 impl SqliteStore {
@@ -105,6 +117,7 @@ impl SqliteStore {
             // Before it is read: where another one takes its place now, that is noticed.
             opened: file::number(&file::path(folder)).ok(),
             readers: Mutex::default(),
+            links_end: Mutex::default(),
         };
         // An older store opens too: a writer can bring it up to date.
         let (id, found) = store.read("opening the store", |db, _| {
@@ -118,6 +131,12 @@ impl SqliteStore {
             was_older: found < SCHEMA,
             ..store
         })
+    }
+
+    /// The disk and number of the file that was opened, which is read from for as long as
+    /// this is open, whatever lies at its path later. `None` where nobody said.
+    pub fn opened(&self) -> Option<(u64, u64)> {
+        self.opened
     }
 
     /// Whether it was of an older Pacer when it was opened. Nothing can be read before
@@ -168,10 +187,15 @@ impl SqliteStore {
     }
 
     /// What moves whenever something is stored that the limits or the logins are read from: a
-    /// reading, or one of the facts there are few of, as a link to an account is. A request
-    /// moves neither, and nearly all that is ever stored is requests. For who waits for news
-    /// of the limits and looks every few seconds, in every session: the ends of two tables,
-    /// however much is in them.
+    /// reading, or a link to an account. A request moves neither, and nearly all that is ever
+    /// stored is requests. For who waits for news of the limits and looks every few seconds,
+    /// in every session: the ends of two tables, however much is in them.
+    ///
+    /// Nor does any other record move it. A daemon stores those of its own accord: what it
+    /// finds in a folder that a session works in, what the machine is. While every record
+    /// counted, each of them had everybody who waits look at once, whose later looks then all
+    /// came as much sooner. The newest link is found among the records that came since the last
+    /// time, which are few, and from the end of the table the first time.
     ///
     /// While something is dated later than `now`, as by a clock that was ahead, every change to
     /// the store moves it: such a date is put right where it is
@@ -182,12 +206,43 @@ impl SqliteStore {
                        coalesce((SELECT max(n) FROM record), 0)";
             let mut select = db.prepare_cached(sql)?;
             let (readings, records) = select.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let links = self.newest_link(db, records)?;
             let later = match clock::is_any_later(db, now)? {
                 true => Some(db.query_row("SELECT changes FROM meta", [], |row| row.get(0))?),
                 false => None,
             };
-            Ok(LimitsMark(readings, records, later))
+            Ok(LimitsMark(readings, links, later))
         })
+    }
+
+    /// The number of the newest link to an account, 0 without one, in a table whose newest
+    /// record is `end`. By the table's own order and no index: the one by kind is in order of
+    /// time, and would have every link read.
+    fn newest_link(&self, db: &Connection, end: i64) -> Result<i64> {
+        let mut known = self
+            .links_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let links = match *known {
+            Some((before, links)) if before == end => links,
+            Some((before, links)) if before < end => {
+                let sql = "SELECT max(n) FROM record NOT INDEXED \
+                           WHERE n > ?1 AND kind = 'account'";
+                let mut select = db.prepare_cached(sql)?;
+                let newer: Option<i64> = select.query_row([before], |row| row.get(0))?;
+                newer.unwrap_or(links)
+            }
+            // The first time, or after records were taken away.
+            _ => {
+                let sql = "SELECT n FROM record NOT INDEXED \
+                           WHERE kind = 'account' ORDER BY n DESC LIMIT 1";
+                let mut select = db.prepare_cached(sql)?;
+                let newest: Option<i64> = select.query_row([], |row| row.get(0)).optional()?;
+                newest.unwrap_or(0)
+            }
+        };
+        *known = Some((end, links));
+        Ok(links)
     }
 
     /// Gives back the pages that its connections keep of what they read, up to 2 MB each, and
