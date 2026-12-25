@@ -16,9 +16,11 @@ use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Owners, Session};
 use pacer_engine::{Progress, State, Work};
 use pacer_platform_native::{Locations, local_zone};
 use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, WriterRole};
+use pacer_source_claude::Inbox;
 use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, Trouble};
+use super::look::FromDaemon;
 use super::{Env, Exit, Task, answer, rotation, state_file};
 use crate::clock::clock;
 use crate::online::login_at;
@@ -32,8 +34,9 @@ const MOMENT: i64 = 1_000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 pub fn run(task: Task, words: Vec<OsString>) -> u8 {
-    if let Ok(places) = Locations::find()
-        && let Err(refused) = crate::open::root_in_the_home_of_another(&places)
+    let places = Locations::find();
+    if let Ok(places) = &places
+        && let Err(refused) = crate::open::root_in_the_home_of_another(places)
     {
         // Nothing is written, and nothing is judged: the work goes on.
         let _ = writeln!(
@@ -49,7 +52,18 @@ pub fn run(task: Task, words: Vec<OsString>) -> u8 {
     // No window that can be slept to resets later.
     let zone = local_zone(UtcMs(now - DAY), UtcMs(now + 60 * DAY));
     let mut words = lexopt::Parser::from_args(words);
-    let mut known = FromStore::new(clock.clone(), env.clone(), None);
+    // The daemon is asked first, where one may answer: it has the store open, and this then
+    // opens none.
+    let daemon = places
+        .ok()
+        .and_then(|places| FromDaemon::new(clock.clone(), env.clone(), places.data, &places.home));
+    let mut known = Either {
+        daemon,
+        store: FromStore::new(clock.clone(), env.clone(), None),
+        by_store: false,
+        stood_in: false,
+        inbox: None,
+    };
     let mut io = Screen { clock };
     answer(task, &mut words, &env, &mut io, &mut known, &zone).0
 }
@@ -117,18 +131,37 @@ impl Io for Screen {
     /// same pace from there on, all of them would look together for good, and at a reset all
     /// would let their sessions go on in one instant. So each rests up to a quarter less than
     /// it was asked to, and up to 2 s past the moment it waits for, by a share of its own.
-    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
+    ///
+    /// Where the daemon tells of news there are no short sleeps: this one sleeps until the
+    /// daemon answers, which is when there is news or when the time is up by the clock on
+    /// the wall, as the daemon measures it in short sleeps for all who wait.
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
         let UtcMs(began) = self.now();
         let until = rests_until(began, seconds, or_at, own_share());
+        // Where a test gives the time, nothing waits by another clock.
+        let mut is_told = !crate::clock::is_given();
         loop {
             let UtcMs(now) = self.now();
             // A clock set back must not make it longer.
             if now >= until || now < began {
                 return;
             }
-            let left = (until - now).min(GLANCE);
+            let left = until - now;
+            if is_told {
+                match known.news_within(left) {
+                    Some(true) => return,
+                    // The time is up, or the longest that the daemon lets anyone wait. One
+                    // that answers sooner with nothing new is not asked again in a row.
+                    Some(false) => {
+                        is_told = self.now().0 - now >= left.min(GLANCE);
+                        continue;
+                    }
+                    None => is_told = false,
+                }
+            }
+            let left = left.min(GLANCE);
             self.clock.sleep(Duration::from_millis(left.unsigned_abs()));
-            if news() {
+            if known.has_news() {
                 return;
             }
         }
@@ -210,6 +243,23 @@ impl FromStore {
         }
     }
 
+    /// The store is not asked for a while, as a daemon answers again: nothing of it stays.
+    fn close(&mut self) {
+        *self = Self::new(self.clock.clone(), self.env.clone(), None);
+        pacer_platform_native::memory::give_back();
+    }
+
+    /// The store's mark of now as the daemon would say it ([`SqliteStore::limits_mark`]), for
+    /// who was told the last one by a daemon that does not say this one. `None` where the
+    /// store cannot tell either.
+    ///
+    /// [`SqliteStore::limits_mark`]: pacer_store_sqlite::SqliteStore::limits_mark
+    fn mark(&mut self) -> Option<String> {
+        let now = self.clock.now();
+        let mark = self.open().ok()?.store.limits_mark(now).ok()?;
+        Some(mark.to_string())
+    }
+
     fn open(&mut self) -> Result<&Pacer, Trouble> {
         if self.pacer.is_none() {
             let opened = Pacer::for_limits(self.clock.clone());
@@ -246,28 +296,10 @@ impl FromStore {
             Some(_) => Ok(false),
             None => take_in(pacer),
         };
-        let mut complaint = taken.as_ref().err().map(|why| {
+        let complaint = taken.as_ref().err().map(|why| {
             format!("the latest limits could not be stored: {why}. They count all the same.")
         });
-        let mut waiting = vec![];
-        if taken != Ok(true) {
-            match pacer.inbox.waiting() {
-                Ok(facts) => waiting = facts,
-                Err(why) => {
-                    complaint = Some(format!(
-                        "the latest limits could not be read: {why}. Judged by what was read \
-                         before."
-                    ));
-                }
-            }
-        }
-        if pacer.inbox.has_newer() {
-            complaint.get_or_insert(
-                "Pacer is older than its plugin for Claude Code, and cannot read what that says \
-                 of the limits. Update Pacer."
-                    .to_owned(),
-            );
-        }
+        let (waiting, complaint) = waiting_in(&pacer.inbox, taken != Ok(true), complaint);
         self.complaint = self.complaint.take().or(complaint);
         self.waiting = waiting;
         self.last_read = last_read;
@@ -350,6 +382,34 @@ impl FromStore {
     }
 }
 
+/// What was told of the limits and is not stored yet, which is `read` unless all of it was
+/// just taken in, and what somebody has to know of it: `complaint`, or what is wrong here.
+pub(super) fn waiting_in(
+    inbox: &Inbox,
+    read: bool,
+    mut complaint: Option<String>,
+) -> (Vec<Fact>, Option<String>) {
+    let mut waiting = vec![];
+    if read {
+        match inbox.waiting() {
+            Ok(facts) => waiting = facts,
+            Err(why) => {
+                complaint = Some(format!(
+                    "the latest limits could not be read: {why}. Judged by what was read before."
+                ));
+            }
+        }
+    }
+    if inbox.has_newer() {
+        complaint.get_or_insert(
+            "Pacer is older than its plugin for Claude Code, and cannot read what that says of \
+             the limits. Update Pacer."
+                .to_owned(),
+        );
+    }
+    (waiting, complaint)
+}
+
 /// Every link to an account that the store has, and the revision it had them at.
 type Links = (Revision, Vec<AccountLink>);
 
@@ -407,7 +467,7 @@ fn take_in(pacer: &Pacer) -> Result<bool, String> {
 
 /// When a limit that did not move was read last is nothing that the store can tell, and nor is
 /// what the daemon estimates of it since (L5).
-fn look_again(window: &mut Window, last_read: &[LastRead], now: UtcMs) {
+pub(super) fn look_again(window: &mut Window, last_read: &[LastRead], now: UtcMs) {
     let is_it = |read: &&LastRead| {
         let account = read.account.as_deref().unwrap_or_default();
         // What waits to be taken in can have moved it since.
@@ -429,7 +489,7 @@ fn look_again(window: &mut Window, last_read: &[LastRead], now: UtcMs) {
     }
 }
 
-fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
+pub(super) fn is_one_moment(before: UtcMs, now: UtcMs) -> bool {
     (0..MOMENT).contains(&(now.0 - before.0))
 }
 
@@ -509,16 +569,139 @@ impl Known for FromStore {
     }
 
     fn nothing_read(&self) -> String {
-        let inbox = self.pacer.as_ref().map(|pacer| pacer.inbox.folder());
-        let missing = inbox.filter(|inbox| !inbox.is_dir());
-        match missing {
-            Some(inbox) => format!(
-                "pace: Pacer is not set up to hear of limits: there is no {}. Proceeding ungated.",
-                inbox.display()
-            ),
-            None => "pace: Pacer knows no limits that stand now. Claude Code tells them with each \
-                     answer, when Pacer's plugin or statusline step is on. Proceeding ungated."
-                .to_owned(),
+        nothing_read_in(self.pacer.as_ref().map(|pacer| pacer.inbox.folder()))
+    }
+}
+
+/// `inbox` is where what Claude Code tells of the limits is left for Pacer, if anyone looked.
+fn nothing_read_in(inbox: Option<&Path>) -> String {
+    let missing = inbox.filter(|inbox| !inbox.is_dir());
+    match missing {
+        Some(inbox) => format!(
+            "pace: Pacer is not set up to hear of limits: there is no {}. Proceeding ungated.",
+            inbox.display()
+        ),
+        None => "pace: Pacer knows no limits that stand now. Claude Code tells them with each \
+                 answer, when Pacer's plugin or statusline step is on. Proceeding ungated."
+            .to_owned(),
+    }
+}
+
+/// What Pacer knows, from the daemon where one answers and from the store where none does:
+/// an older daemon, one that hangs, and none at all are the same, and then everything is as
+/// it was before a daemon could be asked.
+struct Either {
+    daemon: Option<FromDaemon>,
+    store: FromStore,
+    /// The store told of the limits at the last look, as no daemon did.
+    by_store: bool,
+    /// The store was opened for something that the daemon did not say in time, and is not
+    /// needed once it answers again.
+    stood_in: bool,
+    /// When anything was last left in the inbox, as of the last look that the daemon answered.
+    inbox: Option<SystemTime>,
+}
+
+impl Either {
+    /// The daemon, unless the last look found that it does not answer.
+    fn daemon(&mut self) -> Option<&mut FromDaemon> {
+        self.daemon.as_mut().filter(|_| !self.by_store)
+    }
+
+    /// When anything was last left where Claude Code tells of the limits, or taken from there.
+    fn inbox_changed(&self) -> Option<SystemTime> {
+        let inbox = self.daemon.as_ref()?.inbox();
+        fs::metadata(inbox).and_then(|about| about.modified()).ok()
+    }
+}
+
+impl Known for Either {
+    fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble> {
+        let told = self.daemon.as_mut().and_then(|daemon| daemon.limits(now));
+        if let Some(limits) = told {
+            // What it was told of, and what it was not: what comes after is news of it.
+            self.inbox = self.inbox_changed();
+            // It answers again: the store that stood in for it can go.
+            let by_store = std::mem::take(&mut self.by_store);
+            if std::mem::take(&mut self.stood_in) || by_store {
+                self.store.close();
+            }
+            return Ok(limits);
+        }
+        self.by_store = true;
+        self.store.limits(now)
+    }
+
+    fn session(&mut self, id: &str, now: UtcMs) -> Option<Session> {
+        match self.daemon().and_then(|daemon| daemon.session(id, now)) {
+            Some(session) => session,
+            None => self.store.session(id, now),
+        }
+    }
+
+    fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {
+        match self.daemon().and_then(|daemon| daemon.default_login(now)) {
+            Some(login) => login,
+            None => self.store.default_login(now),
+        }
+    }
+
+    fn profile(&mut self, folder: &str) -> Option<String> {
+        match self.daemon().and_then(|daemon| daemon.profile(folder)) {
+            Some(login) => login,
+            None => self.store.profile(folder),
+        }
+    }
+
+    fn has_news(&mut self) -> bool {
+        let Some(daemon) = self.daemon() else {
+            return self.store.has_news();
+        };
+        if let Some(news) = daemon.has_news() {
+            return news;
+        }
+        // It does not say in time, as while it is busy, or it is gone: the store says, as it
+        // says everything else then. Taken for news, every command that waits looked at once
+        // whenever the daemon took a moment longer, and each look after that came as much
+        // sooner. Should it be gone, the next look at the `--interval` finds that, as ever.
+        // What it is told meanwhile it does not store: that is seen where it is left, as
+        // where no daemon runs.
+        let seen = daemon.seen().map(str::to_owned);
+        self.stood_in = true;
+        if self.inbox_changed() != self.inbox {
+            return true;
+        }
+        let now = self.store.mark();
+        now.is_none() || now != seen
+    }
+
+    fn news_within(&mut self, most: i64) -> Option<bool> {
+        self.daemon()?.news_within(most)
+    }
+
+    fn let_go(&mut self) {
+        if let Some(daemon) = &mut self.daemon {
+            daemon.let_go();
+        }
+        self.store.let_go();
+    }
+
+    fn complaint(&mut self) -> Option<String> {
+        let told = self.daemon.as_mut().and_then(FromDaemon::complaint);
+        told.or_else(|| self.store.complaint())
+    }
+
+    fn room_file(&self) -> Option<String> {
+        match self.daemon.as_ref().filter(|_| !self.by_store) {
+            Some(daemon) => daemon.room_file(),
+            None => self.store.room_file(),
+        }
+    }
+
+    fn nothing_read(&self) -> String {
+        match self.daemon.as_ref().filter(|_| !self.by_store) {
+            Some(daemon) => nothing_read_in(Some(&daemon.inbox())),
+            None => self.store.nothing_read(),
         }
     }
 }

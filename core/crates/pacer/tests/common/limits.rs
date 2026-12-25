@@ -1,24 +1,33 @@
 //! A home whose limits are told by the inbox, and a clock of its own.
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
-use super::Home;
+use super::{Daemon, Home};
 
 pub const MINUTE: i64 = 60_000;
 pub const HOUR: i64 = 60 * MINUTE;
 /// 2026-01-14T09:00:00Z.
 pub const NINE: i64 = 1_768_381_200_000;
 
+/// Names how the tests of a suite are run once more beside a daemon ([`beside_a_daemon`]):
+/// `route`, where the daemon answers each look, or `store`, where the command reads the
+/// store beside it as before there was such a route.
+const BESIDE: &str = "PACER_TEST_BESIDE";
+
 /// A home with a clock of its own.
 pub struct World {
+    /// The daemon that a suite is run beside, from the first command on, unless the test
+    /// has started one of its own by then. Before the home, which it is ended before.
+    beside: OnceCell<Option<Daemon>>,
     pub home: Home,
     pub now: i64,
     /// More of the environment of every command.
@@ -35,10 +44,15 @@ impl World {
     pub fn at(now: i64) -> Self {
         let home = Home::new();
         fs::create_dir_all(home.data().join("inbox")).unwrap();
+        let mut env = BTreeMap::new();
+        if std::env::var(BESIDE).as_deref() == Ok("store") {
+            env.insert("PACER_TEST_LOOK", "off".to_owned());
+        }
         let mut world = Self {
+            beside: OnceCell::new(),
             home,
             now,
-            env: BTreeMap::new(),
+            env,
             began: now,
             told: 0,
         };
@@ -86,7 +100,21 @@ impl World {
         file.set_modified(UNIX_EPOCH + at).unwrap();
     }
 
+    /// Starts the daemon that the suite is run beside, if it is and none answers here yet.
+    fn beside(&self) {
+        self.beside.get_or_init(|| {
+            let is_asked = std::env::var_os(BESIDE).is_some();
+            let has_one = self.home.data().join("pacer.sock").exists();
+            (is_asked && !has_one).then(|| {
+                let mut command = self.home.command("daemon");
+                command.env("PACER_TEST_DAEMON_CLOCK", self.home.path("clock"));
+                Daemon::started(command, &self.home)
+            })
+        });
+    }
+
     pub fn start(&self, line: &str, session: &str) -> Child {
+        self.beside();
         // What another asked before is no sign of this one.
         let _ = fs::remove_file(self.asked());
         let mut command = self.home.command(line);
@@ -109,13 +137,20 @@ impl World {
     /// own choosing, the clock can pass before it sleeps, and it then sleeps for good: this
     /// clock moves only when it is told to.
     pub fn asleep(&self, child: &mut Child) -> bool {
+        self.asleep_until(child).is_some()
+    }
+
+    /// The same, and the time that it asked this clock for.
+    pub fn asleep_until(&self, child: &mut Child) -> Option<i64> {
         let start = Instant::now();
         loop {
-            if fs::remove_file(self.asked()).is_ok() {
-                return true;
+            // Written beside it and moved here, so it is whole.
+            if let Ok(until) = fs::read_to_string(self.asked()) {
+                fs::remove_file(self.asked()).unwrap();
+                return Some(until.parse().unwrap());
             }
             if child.try_wait().unwrap().is_some() {
-                return false;
+                return None;
             }
             assert!(start.elapsed() < WAIT, "not asleep in {WAIT:?}");
             thread::sleep(Duration::from_millis(2));
@@ -169,4 +204,33 @@ fn all_of(from: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<u8
         }
         bytes
     })
+}
+
+/// Runs every test of this suite again, twice, each beside a daemon that goes by the test's
+/// clock: once it answers each look in one question, and once the command reads the store
+/// beside it. What a test expects is what it expects without a daemon, so all three come
+/// out the same. `but` are the tests that cannot be run so, each with its reason beside it
+/// where it is named.
+pub fn beside_a_daemon(but: &[&str]) {
+    if std::env::var_os(BESIDE).is_some() {
+        return;
+    }
+    for way in ["route", "store"] {
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        again.env(BESIDE, way).args(["--test-threads=2"]);
+        for name in but.iter().chain(&["beside_a_daemon"]) {
+            again.args(["--skip", name]);
+        }
+        let done = again.output().unwrap();
+        let said = String::from_utf8_lossy(&done.stdout);
+        assert!(
+            done.status.success(),
+            "beside a daemon, by the {way}:\n{said}"
+        );
+        let ran = said
+            .lines()
+            .rev()
+            .find(|line| line.starts_with("test result: "));
+        println!("by the {way}: {}", ran.unwrap_or_default());
+    }
 }

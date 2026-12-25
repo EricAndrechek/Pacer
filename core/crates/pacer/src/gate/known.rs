@@ -24,6 +24,14 @@ pub trait Known {
         false
     }
 
+    /// Sleeps until there may be news, `most` milliseconds at the longest, where something
+    /// tells it of news: then whether there is. `None` where nothing does, without having
+    /// slept: who rests then sleeps by the clock and asks [`Self::has_news`] now and again.
+    fn news_within(&mut self, most: i64) -> Option<bool> {
+        let _ = most;
+        None
+    }
+
     /// Nothing is asked for a while, as between two looks of a wait: what was kept to answer
     /// the questions of one moment can go.
     fn let_go(&mut self) {}
@@ -86,10 +94,10 @@ pub trait Io {
     fn now(&self) -> UtcMs;
     /// Waits for so many seconds.
     fn sleep(&mut self, seconds: f64);
-    /// The same, but it may come back as soon as there is something new to read, and
+    /// The same, but it may come back as soon as `known` has something new to read, and
     /// when `or_at` comes.
-    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, news: &mut dyn FnMut() -> bool) {
-        let _ = (or_at, news);
+    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
+        let _ = (or_at, known);
         self.sleep(seconds as f64);
     }
     /// The process that started this one, where there is such a thing. It changes when

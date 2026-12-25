@@ -212,9 +212,17 @@ vector by hand, with the reason below.
   app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
   `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
 - **An option and its value** can be one word, `--cap=90`, which was a wrong option on the Mac.
-- **Where limits come from** (no vector) The Mac asks its app. The core reads its store
-  and the [inbox](inbox.md), with a daemon or without, and never waits for one: a
-  daemon that does not answer costs a fifth of a second. While somebody else
+- **Where limits come from** (no vector) The Mac asks its app. The core asks its daemon one
+  question for each look ([`/v1/look`](api.md#v1looknowsessionbeganswitchedfolderonlysincefor)),
+  which answers what the command would have read, from the store it has open and by the same
+  code, about the moment the command names: every recorded case comes out the same to the
+  byte either way (`recorded_cases_come_out_the_same_from_a_daemon_as_from_a_store`). The
+  command then opens no store. Without a daemon, beside one of another program file (another
+  build, or the one from before an update: every build says the same version) or of another
+  data folder, beside one that does not answer within 400 ms, and for a program that began with
+  a login it does not call its own (`PACE_BEGAN` without `PACE_OWN_LOGIN`: only the store and
+  the keychain tell whose), it reads its store and the [inbox](inbox.md) itself, and never
+  waits for a daemon: one that does not answer costs a fifth of a second more. While somebody else
   stores readings, or they cannot be stored, they count from where they wait. Nor does it
   have the daemon store first what it heard (`/?fresh`): each time that was a write, after
   which every answer is made again, and with a `pacer wait` in each session the daemon did
@@ -275,24 +283,58 @@ vector by hand, with the reason below.
   either, so a first request goes.
 - **A clock that is set back** while the plugin waits or leaves Pacer alone: what it heard later than
   now counts for nothing, and it asks again at once.
-- **A computer that sleeps during a wait** (no vector): `wait` sleeps 2 s at a time at most, each
-  measured against the clock on the wall, as a sleep of the system does not count while the
-  computer sleeps. So it looks again within 2 s of news about the limits, every `--interval`, at
-  the reset it waits for, and within 2 s of waking. A reset that came
-  between a look and the rest after it is not rested for: it looks again at once. A look judges
-  its limits at the moment they were read, not at a later one.
+- **A computer that sleeps during a wait** (no vector): time is measured against the clock on
+  the wall, 2 s at a time at most, as a sleep of the system does not count while the computer
+  sleeps. Beside a daemon the daemon does that, in one thread for every wait there is, and a
+  wait itself sleeps until it is answered; without one each wait sleeps 2 s at a time. So it
+  looks again when there is news about the limits (as soon as the daemon has stored it, and
+  within 2 s without one), every `--interval`, at the reset it waits for, and within 2 s of
+  waking. A reset that came between a look and the rest after it is not rested for: it looks
+  again at once. A look judges its limits at the moment they were read, not at a later one.
 - **What is news to a wait** (no vector): a reading of a limit or a word on who is signed in
   that the store has since the last look, and without a daemon whatever came to the
   [inbox](inbox.md). Not a request: nearly all that is ever stored is requests, several a second
   while agents work, and a wait in every session that read all limits again for each was most of
   what Pacer cost (30 of them took 17% of a core). So what only a transcript tells (the model for
-  `--model auto`) reaches a wait at its next `--interval`. With a daemon the inbox is not looked
+  `--model auto`) reaches a wait at its next `--interval`. Nor anything else that is stored and
+  is no reading and no link to an account, as what a daemon finds in a folder that a session
+  works in: it looks there of its own accord, and each such record had every wait look at once,
+  with all its later looks as much sooner (`only_readings_and_links_are_news_of_the_limits` in
+  the store's tests). With a daemon the inbox is not looked
   at between two looks: the daemon takes what comes within seconds and stores what says something
   new, and most messages say again what was said. A daemon that stops is found at the next
   `--interval`, and each look reads what waits in the inbox all the same.
+- **A wait asks once for each change** (no vector): beside a daemon it asks for its look, and
+  then once more, saying what it saw and how long it rests. That is answered when something is
+  stored that limits or logins are read from, or when its time is up, with the next look in it;
+  until then the wait does nothing at all, and has no store open. It takes that look while it is
+  less than a second old, and asks one of its own otherwise
+  (`a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before`), and only while a
+  switcher's heartbeat says what it said when the wait asked (the login, and whether it is
+  fresh): where the machine went to another login meanwhile, it asks a look of its own too
+  (`an_answer_asked_for_before_the_switcher_moved_is_not_the_next_look`). A daemon that ends
+  closes the connection, and the wait goes on by reading the store. One that hangs is found out
+  3 s after the rest that the wait asked for is over, and the wait reads the store from then on.
+  A wait asks for 57 s at the most, and waits a minute for the answer: a longer rest, as of
+  `--interval 3600`, asks again, and a daemon that hangs keeps it from the store no longer
+  (`a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone`).
+  Where a wait asks only whether there is news (`only=mark`) and gets no answer in 400 ms, the
+  store's own mark tells, as the store tells everything that a daemon does not: an answer that
+  is late is no news, and no look comes sooner for it
+  (`a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none`). The inbox tells too,
+  where what is told waits while that daemon stores nothing: anything left there since its last
+  look is news, as where no daemon runs (`a_wait_sees_what_is_told_while_the_daemon_does_not_say`).
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
-  So the waits of thirty sessions do not all look, and all go on, in the same instant.
+  So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a
+  limit all of them hear at once, from the daemon's one thread, one after the other: about one
+  instant, and what a look says to everybody (the limits, the logins, the mark that was read
+  before them) is read once for all of them. Each one's session is read for it. One that
+  waited and asks up to a quarter of a second later, having seen something older, as when
+  news came in two parts, is told the same about that instant while nothing more was stored
+  that a look is read from (`who_is_answered_with_others_is_told_what_it_would_be_told_alone`).
+  A wait takes such an answer for its next look when it is less than a second old, and asks
+  for a look of its own otherwise.
 - **A wait with no process** (no vector). Where the daemon runs, the agents' plugin waits inside
   Claude Code, and starts no `pacer wait`: thirty paused sessions were thirty waits, 15 to 18 MB
   and some 1,800 wake-ups an hour each. The daemon keeps `room.json` in the data folder (mode
@@ -323,8 +365,9 @@ vector by hand, with the reason below.
   says; and the look of every hour puts back a file that somebody took away.
 
   While the daemon keeps it as it should be (written since it began, and neither its last look nor
-  its last write failed), `/` says where it is (`roomFile`, at the socket only), and a gate that
-  pauses beside it writes that into the verdict of the pause (`"roomFile"`). The plugin waits on
+  its last write failed), `/` says where it is (`roomFile`, at the socket only), and so does each
+  look it answers ([`/v1/look`](api.md)), and a gate that pauses beside it writes that into the
+  verdict of the pause (`"roomFile"`). The plugin waits on
   the file that the verdict names, and on no other: with none, as beside an older daemon, it runs
   `pacer wait`. It uses it for a pause only where it holds that pause as its wait would (the window
   of the gate's `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the

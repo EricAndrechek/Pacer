@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [LOGIN_LEAD]=3600)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [BURN7_KEEP]=7200 [LOGIN_LEAD]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -473,7 +473,7 @@ gap_warn_due() {
   [ $(( $1 - missing_since )) -ge "$GAP_WARN_SECS" ] && [ $(( $1 - gap_said )) -ge 600 ] || return 1
   gap_said=$1
 }
-last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
+last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; last_burn7=""; last_burn7_at=0; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
 declare -A REPAIR_STOPPED=()
 # cswap's own word for a live credential that is not the marked account's.
 foreign_credential() { cswap status 2>/dev/null | grep -q 'live credential belongs to another account'; }
@@ -797,6 +797,13 @@ while :; do
   if [ "$hold_said" = 1 ] && [ -n "$hold_burn7" ] \
      && awk -v h="$hold_burn7" -v b="${burn7:-0}" 'BEGIN { exit !(h > b) }'; then
     burn7=$hold_burn7; burn7_src="since the hold began"
+  fi
+  # Pacer has no weekly burn for a while after a login's week resets. Every
+  # session follows the login, so the pace just before it still holds; reading
+  # unknown as 0 made 97% of a week look like room (2026-12-25 20:06Z).
+  if [ -n "$burn7" ]; then last_burn7=$burn7; last_burn7_at=$now
+  elif [ -n "$last_burn7" ] && [ $(( now - last_burn7_at )) -le "$BURN7_KEEP" ]; then
+    burn7=$last_burn7; burn7_src="last known"
   fi
   [ -n "$burn7" ] || burn7_src=unknown
   # The active's 7d in tenths against its decimal limit, when Pacer's estimate

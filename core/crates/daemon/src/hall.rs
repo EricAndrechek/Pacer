@@ -111,4 +111,8 @@ impl Line for Guest {
     fn settle(&mut self) {
         self.place.leave();
     }
+
+    fn keep(&mut self) -> Option<Box<dyn Line>> {
+        self.line.keep()
+    }
 }

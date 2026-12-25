@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use pacer_api::{
@@ -21,6 +21,7 @@ use serde_json::Value;
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
 use crate::keep::{Keep, Midnights, Writing};
+use crate::looks::{Lobby, Looks};
 use crate::online::LimitsOnline;
 use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
@@ -91,6 +92,12 @@ pub struct Hub {
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
     asking: Mutex<()>,
+    /// Who answers `/v1/look`, where the program gave one.
+    looks: OnceLock<Box<dyn Looks>>,
+    /// Those that wait there for news.
+    lobby: Lobby,
+    /// This, for a thread that is started from an answer and stays.
+    me: Weak<Hub>,
 }
 
 /// How often there was something to tell.
@@ -118,6 +125,8 @@ pub(crate) struct Times {
     pub touched: u64,
     /// What the settings file has that cannot be used is different, or where it is.
     pub file: u64,
+    /// Somebody began to wait at `/v1/look`.
+    pub looks: u64,
 }
 
 #[derive(Default)]
@@ -194,7 +203,7 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
 
 impl Hub {
     pub fn new(parts: Parts) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             bell: Bell::new(Arc::clone(&parts.clock)),
             parts,
             keep: Keep::default(),
@@ -205,6 +214,9 @@ impl Hub {
             tokens: OnceLock::new(),
             reports: OnceLock::new(),
             asking: Mutex::new(()),
+            looks: OnceLock::new(),
+            lobby: Lobby::default(),
+            me: Weak::clone(me),
         })
     }
 
@@ -335,6 +347,37 @@ impl Hub {
         let _ = self.on_disk.set(look);
     }
 
+    /// Who answers `/v1/look`, said once before anybody asks. Without it there is no such
+    /// route, and a command reads the store itself.
+    pub fn look_with(&self, looks: Box<dyn Looks>) {
+        let _ = self.looks.set(looks);
+    }
+
+    pub(crate) fn looks(&self) -> Option<&dyn Looks> {
+        self.looks.get().map(Box::as_ref)
+    }
+
+    pub(crate) fn lobby(&self) -> &Lobby {
+        &self.lobby
+    }
+
+    /// The daemon may have `open` files at once, as the system says (`None` where it says
+    /// nothing): so many may wait at `/v1/look` as leave room for the rest.
+    pub fn may_open(&self, open: Option<u64>) {
+        self.lobby.hold_at_most(crate::looks::may_wait(open));
+    }
+
+    /// `None` when it is being dropped.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
+        self.me.upgrade()
+    }
+
+    /// Somebody else waits at `/v1/look` now, whose time may be the first that is up.
+    pub(crate) fn wake_lobby(&self) {
+        self.state().times.looks += 1;
+        self.told.notify_all();
+    }
+
     /// Who keeps the tokens that limits are asked for with, for `/v1/tokens`. Said once,
     /// before anybody asks.
     pub fn tokens_with(&self, desk: Box<dyn TokenDesk>) {
@@ -463,6 +506,11 @@ impl Hub {
     /// Writes down whether notices are shown here, as [`About::notices`] has it.
     pub(crate) fn notices(&self, word: Option<&'static str>) {
         self.state().notices = word.map(Into::into);
+    }
+
+    /// The file that paused sessions wait on, while it is kept as it should be.
+    pub(crate) fn room_file(&self) -> Option<String> {
+        self.state().room_file.clone()
     }
 
     /// Writes down whether the file that paused sessions wait on is kept as it should be, as
@@ -736,6 +784,24 @@ impl Hub {
             Refused::Reply(reply) => reply,
             Refused::Store(error) => self.unanswered(&error),
         })
+    }
+
+    /// One answer after the other, about `now`: the moment that who asks means, which is the
+    /// clock's but for a moment.
+    pub(crate) fn in_turn_at<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        self.with(now, ask)
+    }
+
+    /// What reads the store for no answer, in its turn all the same: every reader at once
+    /// has megabytes of its own.
+    pub(crate) fn in_its_turn<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        read()
+    }
+
+    pub(crate) fn not_answered(&self, error: &StoreError) -> Reply {
+        self.unanswered(error)
     }
 
     /// One answer after the other. What went wrong is for the caller to say.

@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pacer_domain::{
-    AccountId, AccountLink, Evidence, Extras, Fact, LimitReading, ProviderId, Request, SessionId,
-    SourceId, UtcMs, WriterId,
+    AccountId, AccountLink, Evidence, Extras, Fact, FolderObservation, FolderState, LimitReading,
+    ProviderId, Request, SessionId, SourceId, UtcMs, WriterId,
 };
 use pacer_ports::testing::FlatRules;
 use pacer_ports::{Batch, Ledger, Rederive, Store, WriterRole};
@@ -326,6 +326,56 @@ fn the_open_limits_are_found_however_many_readings_tell_of_them() {
         "steps with 10 readings of a window and with 20,000"
     );
     assert!(few < 600, "{few} steps");
+}
+
+/// What a daemon finds in a folder that a session works in, as it looks there of its own
+/// accord.
+fn folder_seen(folder: &str, at: i64) -> Fact {
+    FolderObservation {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        at: UtcMs(at),
+        folder: folder.to_owned(),
+        state: FolderState::Gone,
+        temporary: false,
+        repository: None,
+        extras: Extras::default(),
+    }
+    .into()
+}
+
+/// What everybody who waits looks for every 2 s moves with a reading and with a link to an
+/// account, which the limits and the logins are read from, and with nothing else. While every
+/// record moved it, a daemon that had looked at a session's folder had every wait look at
+/// once, and all its later looks came as much sooner: one recorded case in six ended a second
+/// late beside a daemon on a loaded machine.
+#[test]
+fn only_readings_and_links_are_news_of_the_limits() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let mark = |store: &SqliteStore| store.limits_mark(UtcMs(START + 24 * 60 * MINUTE));
+    let mark = |store: &SqliteStore| mark(store).unwrap();
+    let mut writer = Writer::of(folder.path());
+    writer.apply(worked("s1", START));
+    let before = mark(&store);
+
+    writer.apply(vec![request("s1", START + 40 * MINUTE)]);
+    assert_eq!(mark(&store), before, "a request");
+    writer.apply(vec![folder_seen("/w/acme", START + 41 * MINUTE)]);
+    assert_eq!(mark(&store), before, "what is in a folder");
+
+    writer.apply(vec![link("s2", "globex", START + 42 * MINUTE)]);
+    let linked = mark(&store);
+    assert_ne!(linked, before, "a link to an account");
+    writer.apply(vec![folder_seen("/w/globex", START + 43 * MINUTE)]);
+    assert_eq!(mark(&store), linked, "what is in a folder, after a link");
+    // Whoever looks for the first time finds the same, from the end of the table.
+    let another = SqliteStore::open(folder.path()).unwrap();
+    assert_eq!(mark(&another), linked);
+
+    writer.apply(vec![reading("s2", START + 44 * MINUTE, Some("globex"))]);
+    assert_ne!(mark(&store), linked, "a reading");
+    assert_eq!(mark(&another), mark(&store));
 }
 
 /// A plugin says whose a session is with nearly every answer. Where that is what was known, it

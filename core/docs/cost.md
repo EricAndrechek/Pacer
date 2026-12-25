@@ -101,41 +101,82 @@ changed).
 
 | | Statements | Steps | Budget |
 | --- | --- | --- | --- |
-| With a daemon: its own | 586–589 | 245,145–245,198 | 1,180 / 500,000 |
-| With a daemon: the daemon's for it | 460 | 14,371–14,449 | 940 / 500,000 |
-| Without a daemon | 642–655 | 245,553 | 1,310 / 500,000 |
-| `pacer status` with a verdict on file | 23 | 233,365 | 46 / 470,000 |
-| `pacer wait` at rest, 6 s while requests are stored | 12 | 219 | 24 |
+| With a daemon: its own | 0 | 0 | 0 / 0 |
+| With a daemon: the daemon's for it | 782 | 259,127 | 1,570 / 520,000 |
+| Without a daemon | 654 | 245,756 | 1,310 / 500,000 |
+| `pacer status` with a verdict on file, without a daemon | 23 | 233,472 | 46 / 470,000 |
+| `pacer status` beside a daemon: the daemon's for it (its own: 0) | 4 | 19 | 12 / 470,000 |
+| All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
+| 10 waits told of a limit: the daemon's for all of them | 899–931 | 22,342–22,766 | 1,900 / 46,000 |
 
-The steps are the links of this store (33,336, about 233,000 steps), read once for a gate and once
-for a status, however long either takes: they are kept for as long as the store's revision stays,
-which one small read tells before each later question (they were kept for a second, and on a loaded
-machine a gate read them three times, 711,966 steps). With a daemon, the daemon reads them too
-(about 233,000 steps more of its own) when a link was stored since it last did. A status reads
-nothing of the limits. Which windows are open is found from one window to the next in the index (40 more
-statements here, and on a store with 22,353 readings of 26 open windows 313,302 steps fewer for
-each gate, status and look of a wait): `the_open_limits_are_found_however_many_readings_tell_of_them`
-in the store's tests holds that. A wait at rest asks the store two small questions every 2 s, and
-looks again only for news of the limits or the logins, not for requests.
+Beside a daemon a gate, a status and a wait ask it one question
+([`/v1/look`](api.md#v1looknowsessionbeganswitchedfolderonlysincefor)) and open no store; where
+it does not answer within 400 ms they read the store as before, which is the row without a
+daemon. The steps are the links of this store (33,336, about 233,000 steps), read once for a
+gate and once for a status, however long either takes: they are kept for as long as the store's
+revision stays, which one small read tells before each later question (they were kept for a
+second, and on a loaded machine a gate read them three times, 711,966 steps). The daemon keeps
+them the same way, so a status beside it reads none, and nor does a gate that comes after
+another while no link was stored: the daemon's part of that one is 769 statements and 25,560
+steps. A status reads nothing of the limits. Which
+windows are open is found from one window to the next in the index (40 more statements here, and
+on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each look):
+`the_open_limits_are_found_however_many_readings_tell_of_them` in the store's tests holds that.
 
-A wait at rest keeps 2,300 kB of memory of its own on Linux over this test's store (three runs;
-the budget is 4,600). On a Mac under real use on 2026-12-24, release builds, 30 waits beside one
-daemon over a copy of a real store, 30 minutes side by side with `main`:
+A wait asks for its look and then once more, and that is answered when there is news of the
+limits or the logins, or when its rest is over. Until then it does nothing. One thread of the
+daemon keeps all of them: it looks for the newest reading and the newest link to an account,
+at the ends of their two tables, every 2 s and after each thing that was stored, 16 statements
+in 6 s however many wait (one wait asked its own store 12, thirty of them 360). News of a limit answers all of them, one after the
+other, about one instant: what a look says to everybody is read once, and each one's session for
+it, 1,083 statements for thirty where a whole look for each was 7,656, and 899 to 931 for the
+ten that `news_of_a_limit_is_worked_out_once_for_all_who_wait` starts (about 820 for all of
+them, and 9 for each). An answer is its wait's next look when
+it is less than a second old; on a machine too busy for that the wait asks for a look of its own.
 
-| 30 waits | `main` | Now |
+A wait at rest keeps 880 kB of memory of its own on Linux over this test's store (glibc, as CI
+builds it, three runs: 864 to 888; 176 with musl; the budget is 1,800). It was 2,300 while it
+kept a store open. On a Mac under real use on 2026-12-24 (32 sessions), release builds, 29
+waits beside one daemon over a copy of a real store, 30 minutes side by side with `main`; every
+wait said the same on both sides, as did 120 gates and statuses, and no command read the store
+for want of an answer:
+
+| 29 waits | `main` | Now |
 | --- | --- | --- |
-| Of a core, together | 16.2% | 6.2% |
-| Footprint, each | 18.0 MB | 15.3 MB |
-| Wake-ups an hour, each (the look at the store every 2 s) | 1,806 | 1,849 |
-| The worst 2 s of all together | 51% of a core | 53% |
-| The middle 2 s | 17.8% | 2.6% |
+| Of a core, together | 2.41% | 0.12% |
+| Footprint, each | 8.2 MB | 3.0 MB |
+| Resident, each | 10.9 MB | 5.9 MB |
+| Wake-ups an hour, each | 1,915 | 0 |
+| Instructions an hour, each | 30,299 M | 543 M |
+| The worst 2 s of all together | 15.7% of a core | 1.0% |
+| The middle 2 s | 1.76% | 0.09% |
+| The daemon beside them | 2.74% | 2.70% |
 
-When a reading is stored, about 200 times an hour there, all thirty look within the same 2 s:
-0.35 s of a core then, and 0.94 s at the most. That is what is left of the worst 2 s, and a reset
-that many wait for is the same once. `pacer wait --until-pause` is the same loop and costs the
-same; a session that arms both pays twice.
+The daemon's row is of 20 minutes more, with the look that is read once for all who are told
+together. In those 30 minutes it read one for each, and was at 3.63% against `main`'s 3.11%; the
+two of them side by side for 12 minutes were at 2.57% and 2.25%, and the thread that answers
+the waits at 0.92% and 0.68% of a core (sampled for 90 s). What is left of news is the one look:
+every limit as the daemon tells it, and whose the limits are, which is read again whenever
+anything was stored.
 
-The daemon beside them was at 26 to 31% of a core, against under 1% with nobody asking: an answer
+One command, by `/usr/bin/time -l` against the same two daemons (five runs each):
+
+| | `main` | Now |
+| --- | --- | --- |
+| `pacer gate`: instructions | 156–159 M | 46–49 M |
+| `pacer gate`: peak footprint | 12.8–13.8 MB | 2.4–2.5 MB |
+| `pacer status`: instructions | 71–73 M | 43–44 M |
+| `pacer status`: peak footprint | 5.6–5.7 MB | 2.3–2.4 MB |
+
+Of what is left, 40 M instructions and 2.1 MB are the program's start (`pacer --version`): it
+links what the rest of it needs of the system, and a program that links none of that and asks
+the same question starts in 11 to 15 M and 1.3 MB.
+
+`pacer wait --until-pause` is the same loop and costs the same; a session that arms both has two
+that wait.
+
+That morning a daemon beside thirty waits was at 26 to 31% of a core, against under 1% with
+nobody asking: an answer
 that fell between one of its own commits and the news of it told the forecasts that anything might
 have changed, and the live estimate read its 70 days again, about 5 s of a core, 14 times in three
 and a half minutes. Its own writes no longer do that
@@ -144,8 +185,8 @@ tests): 7.7% against 15.1% in ten minutes side by side. What is left of it is th
 every link to an account that is stored, one or two a minute there.
 
 **Waits for workstream 4** (a gate reads its own links): what it costs does not grow with the
-links. Today it reads every link of the store, and with a daemon so does the daemon for it:
-492,957 steps in all against 59,388 with a tenth of the links; without a daemon 246,692 against
+links. Today it reads every link of the store, or beside a daemon the daemon does for it:
+258,997 steps against 11,436 with a tenth of the links; without a daemon 246,692 against
 30,505.
 
 ### Waits with no process
