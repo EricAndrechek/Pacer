@@ -16,12 +16,14 @@ use std::sync::{Mutex, OnceLock};
 
 use serde_json::{Map, Value};
 
-/// What came of each case from the store, in the order of [`cases`]: what is different from
-/// the record, and all that came of each step. Worked out once, for both tests here: from a
-/// daemon each case comes out the same as this.
-fn from_the_store() -> &'static [(String, Vec<String>, Vec<Map<String, Value>>)] {
-    static FROM_THE_STORE: OnceLock<Vec<(String, Vec<String>, Vec<Map<String, Value>>)>> =
-        OnceLock::new();
+/// What came of one case: its name, what is different from the record, and all that came of
+/// each step.
+type Came = (String, Vec<String>, Vec<Map<String, Value>>);
+
+/// What came of each case from the store, in the order of [`cases`]. Worked out once, for
+/// both tests here: from a daemon each case comes out the same as this.
+fn from_the_store() -> &'static [Came] {
+    static FROM_THE_STORE: OnceLock<Vec<Came>> = OnceLock::new();
     FROM_THE_STORE.get_or_init(|| {
         let all = cases();
         each_case(&all, |case| {

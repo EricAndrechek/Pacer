@@ -415,6 +415,7 @@ mod tests {
     /// answered as before when it is.
     #[cfg(unix)]
     #[test]
+    #[allow(clippy::disallowed_methods)] // how long a read waits
     fn a_connection_whose_other_end_was_closed_is_gone() {
         use std::os::unix::net::UnixStream;
         let (mut here, mut there) = UnixStream::pair().unwrap();
