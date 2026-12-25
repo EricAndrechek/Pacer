@@ -471,7 +471,9 @@ fn at_rest(daemon: &Daemon, before: u64) -> u64 {
 /// A wait beside a daemon asks it for a look, and then once more for the news that comes
 /// after: it sleeps until that is answered, and asks nothing in between, whatever is stored
 /// that is no limit. There is one in every session. Before, each looked at the store every
-/// 2 s.
+/// 2 s. What it is told then is its next look, and no look is asked for, by any of the thirty
+/// sessions that are told of a limit at once. By the clock on the wall, as people's waits go:
+/// where a test gives the time, a wait only asks now and again whether there is news.
 #[test]
 fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
     let home = home();
@@ -505,12 +507,91 @@ fn a_wait_beside_a_daemon_sleeps_until_it_is_told_of_a_limit() {
     );
     // Not after the 2 s of a glance at the store: when the daemon had stored it.
     println!("told of room after {:?}", told.elapsed());
-    // One look more at the most, where this machine took over a second to hand it the answer.
-    assert!(
-        looks(&daemon) <= resting + 1,
-        "{}",
-        looks(&daemon) - resting
+    // Where this machine took over a second to hand it the answer the wait asked for one of
+    // its own, as it must (below): that three times in a row is none.
+    let taken = looks(&daemon) == resting
+        || (1..3).any(|round| {
+            // The limit is told 2 s before it is, and that must be after the room before.
+            thread::sleep(Duration::from_secs(3));
+            plugin_ago(
+                &home,
+                EARLIER,
+                &format!("{round}-full"),
+                "s1",
+                99,
+                now() + 7_200,
+            );
+            wait_for("the limit", || {
+                daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+            });
+            let before = looks(&daemon);
+            let wait = start(&mut home.command("wait --interval 3600"));
+            let resting = at_rest(&daemon, before);
+            plugin(&home, &format!("{round}-room"), "s1", 3, now() + 5 * 3_600);
+            let (exit, out, err) = within(wait, 10);
+            assert_eq!((exit, err.as_str()), (Some(0), ""), "{out}");
+            looks(&daemon) == resting
+        });
+    assert!(taken, "no answer was taken for the next look");
+}
+
+/// An answer that is over a second old when the wait takes it, as on a machine too busy to
+/// hand it over, is no look: the wait asks for one of its own, and what that says counts. Here
+/// it is told of room, and takes that seconds later (`PACER_TEST_LOOK_TAKEN_AFTER_MS`), when
+/// the limit is full again.
+#[test]
+fn a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before() {
+    let home = home();
+    home.transcript("acme/s1.jsonl", &many(0..3));
+    plugin_ago(&home, EARLIER, "1-full", "s1", 99, now() + 7_200);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let daemon = &daemon;
+    let is_at = |percent: i64| {
+        let percent = format!("\"usedPercent\" : {percent}");
+        move || daemon.get("/v1/snapshot").contains(&percent)
+    };
+    wait_for("the limit", is_at(99));
+    let before = looks(daemon);
+    // Long enough for the daemon to take in two messages: a Mac tells it of a file seconds
+    // after it was written.
+    let late = Duration::from_secs(if cfg!(target_os = "macos") { 12 } else { 5 });
+    let mut command = home.command("wait --interval 3600");
+    let command = command.env(
+        "PACER_TEST_LOOK_TAKEN_AFTER_MS",
+        late.as_millis().to_string(),
     );
+    let mut wait = start(command);
+    at_rest(daemon, before);
+
+    // Room, which it is told of as soon as it is stored, and the limit again in the second
+    // after it.
+    plugin(&home, "2-room", "s1", 3, now() + 5 * 3_600);
+    wait_for("the room", is_at(3));
+    let told = Instant::now();
+    let second = now();
+    while now() == second {
+        thread::sleep(Duration::from_millis(20));
+    }
+    plugin(&home, "3-full", "s1", 99, now() + 5 * 3_600);
+    wait_for("the limit again", is_at(99));
+    let took = told.elapsed();
+    assert!(
+        took < late,
+        "the limit came after the answer was taken: {took:?}"
+    );
+    let asked = looks(daemon);
+
+    // It looked again when it took the answer, saw the limit, and waits.
+    thread::sleep(late + Duration::from_millis(1_500) - took);
+    let ended = wait.try_wait().unwrap();
+    let _ = wait.kill();
+    let (exit, out, _) = within(wait, 5);
+    assert!(
+        ended.is_none(),
+        "it went on by room that was gone: {exit:?} {out}"
+    );
+    assert!(looks(daemon) > asked, "it asked for no look of its own");
 }
 
 /// The daemon ends, or hangs, while a wait sleeps at it: the wait reads the store itself from

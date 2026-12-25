@@ -801,6 +801,12 @@ impl FromDaemon {
             return Some(true);
         };
         let is_news = said.mark.as_deref() != Some(seen.as_str());
+        // As on a machine too busy to hand the answer over at once, for a test: it is taken
+        // for the next look only while it is less than a second old ([`Self::limits`]).
+        let late = trial("LOOK_TAKEN_AFTER_MS").and_then(|ms| ms.parse().ok());
+        if let Some(late) = late {
+            self.clock.sleep(Duration::from_millis(late));
+        }
         // It is the look that follows, too.
         self.early = Some((said, switched));
         Some(is_news)
