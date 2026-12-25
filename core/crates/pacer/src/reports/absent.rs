@@ -17,6 +17,14 @@ pub fn begin() {}
 
 pub fn end(_code: u8) {}
 
+pub fn handed_on(
+    _word: &str,
+    _code: u8,
+    _ms: u64,
+    _variable: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) {
+}
+
 pub fn pause_ended(_end: &End) {}
 
 pub fn feedback(_text: &str, _verdict: Option<&str>) -> Passed {

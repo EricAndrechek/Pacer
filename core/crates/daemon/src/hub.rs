@@ -20,6 +20,8 @@ use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
+#[cfg(unix)]
+use crate::commands::{Commands, Running};
 use crate::keep::{Keep, Midnights, Writing};
 use crate::looks::{Lobby, Looks};
 use crate::online::LimitsOnline;
@@ -96,6 +98,12 @@ pub struct Hub {
     looks: OnceLock<Box<dyn Looks>>,
     /// Those that wait there for news.
     lobby: Lobby,
+    /// Who runs a command that a small program hands on (`/v1/run`), where the program gave one.
+    #[cfg(unix)]
+    commands: OnceLock<Box<dyn Commands>>,
+    /// How many of them run now.
+    #[cfg(unix)]
+    running: Running,
     /// This, for a thread that is started from an answer and stays.
     me: Weak<Hub>,
 }
@@ -216,6 +224,10 @@ impl Hub {
             asking: Mutex::new(()),
             looks: OnceLock::new(),
             lobby: Lobby::default(),
+            #[cfg(unix)]
+            commands: OnceLock::new(),
+            #[cfg(unix)]
+            running: Running::default(),
             me: Weak::clone(me),
         })
     }
@@ -359,6 +371,23 @@ impl Hub {
 
     pub(crate) fn lobby(&self) -> &Lobby {
         &self.lobby
+    }
+
+    /// Who runs the commands that are handed on at `/v1/run`, said once before anybody asks.
+    /// Without it there is no such route, and the small program runs the whole one.
+    #[cfg(unix)]
+    pub fn run_with(&self, commands: Box<dyn Commands>) {
+        let _ = self.commands.set(commands);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn commands(&self) -> Option<&dyn Commands> {
+        self.commands.get().map(Box::as_ref)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn running(&self) -> &Running {
+        &self.running
     }
 
     /// The daemon may have `open` files at once, as the system says (`None` where it says

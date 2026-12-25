@@ -113,6 +113,56 @@ fn recorded_cases_come_out_the_same_from_a_daemon_as_from_a_store() {
     assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
 }
 
+/// Through the small program that agents start for a gate and a status (`pacer-gate`), beside
+/// the daemon: it hands on each gate and status, which the daemon runs, and has the whole
+/// program run the rest. All that came of each step is the same as from the store, to the
+/// byte, as beside a daemon: what was printed, the exit code, how long it took, and the files.
+#[test]
+#[cfg_attr(
+    not(feature = "online"),
+    ignore = "a look is the same without `online`, and the store is run in this pass too"
+)]
+fn recorded_cases_come_out_the_same_through_the_small_program() {
+    let cases = cases();
+    let from_the_store = from_the_store();
+    assert_eq!(cases.len(), from_the_store.len());
+    let found = each_case(&cases, |case| {
+        world::World::through_the_small_program(case).run_and_tell_all(case)
+    });
+    let (mut ran, mut handed, mut whole, mut wrong) = (0, 0, 0, vec![]);
+    let both = from_the_store.iter().zip(found);
+    for ((name, _, from_store), (differences, through, _, told)) in both {
+        wrong.extend(differences);
+        for (nth, (store, small)) in from_store.iter().zip(&through).enumerate() {
+            if store != small {
+                let (store, small) = (Value::from(store.clone()), Value::from(small.clone()));
+                wrong.push(format!(
+                    "{name}, step {nth}: from the store {store}\n  through the small program {small}"
+                ));
+            }
+        }
+        for (nth, (word, said)) in told.iter().enumerate() {
+            let is_handed_on = ["gate", "status"].contains(&word.as_str());
+            match said.as_str() {
+                "ran" if is_handed_on => handed += 1,
+                // Words that only the whole program knows, which it says are wrong.
+                "whole: not a command that is handed on" => whole += 1,
+                _ => wrong.push(format!("{name}, step {nth}: {word}, {said}")),
+            }
+        }
+        ran += 1;
+    }
+    wrong.sort();
+    println!("{ran} cases: {handed} steps run by the daemon, {whole} by the whole program");
+    assert!(ran > 150 || std::env::var_os("PACER_GATE_CASE").is_some());
+    assert!(
+        handed >= ran,
+        "{handed} steps run by the daemon in {ran} cases"
+    );
+    let number = wrong.len();
+    assert!(wrong.is_empty(), "{number} in {ran}\n{}", wrong.join("\n"));
+}
+
 /// `PACER_GATE_CASES` names another folder with some, and
 /// `PACER_GATE_CASE` a part of the names of the ones to run.
 fn cases() -> Vec<Value> {

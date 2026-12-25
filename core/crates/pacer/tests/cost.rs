@@ -35,7 +35,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "linux")]
 use common::wait_for;
-use common::{Daemon, Home};
+use common::{Daemon, Home, small_program};
 use pacer_domain::{
     AccountId, Fact, LimitReading, Request, RequestId, SessionId, UtcMs, WindowKind, WriterId,
 };
@@ -1267,9 +1267,29 @@ fn of_its_own(file: &Path) -> Counts {
     }
 }
 
-/// `pacer gate`, with a daemon and without: the statements of its own process, and of the
-/// daemon's threads that answer it.
-fn gate(shape: Shape) -> [(Counts, Counts); 2] {
+/// `line` through the small program that agents start for a gate and a status
+/// (`pacer-gate`), which the daemon runs: what it wrote, and, on Linux, the memory of its own
+/// that was resident when it was done, in kB.
+fn through_the_small_program(engine: &Engine, line: &str, file: &Path) -> (String, u64) {
+    let mut command = engine.home.command_of(&small_program(), line);
+    scratch(&mut command, &engine.home);
+    let told = engine.home.path("told");
+    let _ = fs::remove_file(&told);
+    command
+        .env(COUNTS_TO, file)
+        .env("PACER_TEST_GATE_TOLD", &told);
+    let output = command.output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{line}: {said}");
+    let told = fs::read_to_string(&told).unwrap();
+    let (how, resident) = told.trim_end().split_once('\t').unwrap();
+    assert_eq!(how, "ran", "{line}");
+    (said, resident.parse().unwrap_or(0))
+}
+
+/// `pacer gate`, with a daemon, through the small program beside one, and without: the
+/// statements of its own process, and of the daemon's threads that answer it.
+fn gate(shape: Shape) -> [(Counts, Counts); 3] {
     let mut engine = Engine::start(shape);
     let gate = |engine: &mut Engine, name: &str| {
         let file = engine.home.path(name);
@@ -1287,6 +1307,16 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
             engine.since(|thread| thread == pacer_daemon::GUEST),
         )
     };
+    // First, as the daemon has read nothing for a look yet: it runs the same gate, with the
+    // same look, and the program after it is asked the same again.
+    let file = engine.home.path("gate-through.tsv");
+    engine.since(|_| true);
+    let (said, _) = through_the_small_program(&engine, "gate --model opus", &file);
+    assert!(said.starts_with("pace: GO"), "{said}");
+    let through = (
+        of_its_own(&file),
+        engine.since(|thread| thread == pacer_daemon::GUEST),
+    );
     let with = gate(&mut engine, "gate-with.tsv");
     engine.daemon.signal("-TERM");
     let _ = engine.daemon.process.wait();
@@ -1295,16 +1325,31 @@ fn gate(shape: Shape) -> [(Counts, Counts); 2] {
     // Nothing counted: the program was built without the store's feature `testing`.
     assert!(without.0.statements > 0, "the gate counted nothing");
     assert!(with.1.statements > 0, "the daemon counted nothing");
-    [with, without]
+    assert!(through.1.statements > 0, "the daemon counted nothing");
+    [with, through, without]
 }
 
 /// With a daemon the gate asks it one question (`/v1/look`) and opens no store: the daemon
 /// ran 782 statements and 259,127 steps for it on 2026-12-24, the links of the store among
 /// them, which it reads once for as long as nothing is stored. Before, the gate ran 586 of
 /// its own on a store it opened, and the daemon 460 more for `/v1/limits`.
-const GATE: [(&str, Budget, Budget); 2] = [
+///
+/// Through the small program that agents start (`pacer-gate`), the daemon runs the same gate,
+/// with the same look, and there is nothing else to it: nothing of its own.
+const GATE: [(&str, Budget, Budget); 3] = [
     (
         "with a daemon",
+        Budget {
+            statements: 0,
+            steps: 0,
+        },
+        Budget {
+            statements: 1_570,
+            steps: 520_000,
+        },
+    ),
+    (
+        "through the small program",
         Budget {
             statements: 0,
             steps: 0,
@@ -1327,8 +1372,28 @@ const GATE: [(&str, Budget, Budget); 2] = [
     ),
 ];
 
+/// What the small program that agents start for a gate and a status has resident of its own
+/// when it is done (`pacer-gate`, `crates/gate`): the standard library, its words and the
+/// answer. The whole program had megabytes before it read a word.
+#[cfg(target_os = "linux")]
+const SMALL_RESIDENT_KB: u64 = 1_000;
+
 #[test]
 fn what_a_gate_costs() {
+    #[cfg(target_os = "linux")]
+    {
+        let engine = Engine::start(HEAVY);
+        let file = engine.home.path("gate-through.tsv");
+        let (said, resident) = through_the_small_program(&engine, "gate --model opus", &file);
+        assert!(said.starts_with("pace: GO"), "{said}");
+        println!("cost: the small program: {resident} kB resident of its own");
+        within(
+            "a gate through the small program: memory of its own that is resident, kB",
+            resident,
+            SMALL_RESIDENT_KB,
+            String::new,
+        );
+    }
     for ((what, own_budget, daemon_budget), (own, daemon)) in GATE.into_iter().zip(gate(HEAVY)) {
         let why = || format!("{}\nthe daemon:\n{}", own.dearest(4), daemon.dearest(4));
         within(
@@ -1444,6 +1509,36 @@ fn what_a_status_costs() {
         .keys()
         .filter(|sql| sql.contains("FROM reading"));
     assert_eq!(of_limits.count(), 0, "it read the limits:\n{}", why());
+
+    // Through the small program that agents start, the daemon runs it, as little: what the
+    // status asks it is asked in the same thread.
+    engine.since(|_| true);
+    let file = engine.home.path("status-through.tsv");
+    let (said, resident) = through_the_small_program(&engine, "status --model opus", &file);
+    assert!(said.starts_with("go"), "{said}");
+    assert!(!file.exists(), "it read a store");
+    let daemon = engine.since(|thread| thread == pacer_daemon::GUEST);
+    let why = || daemon.dearest(4);
+    within(
+        "a status through the small program: the daemon's statements",
+        daemon.statements,
+        STATUS_BESIDE.statements,
+        why,
+    );
+    within(
+        "a status through the small program: the daemon's steps",
+        daemon.all.steps,
+        STATUS_BESIDE.steps,
+        why,
+    );
+    #[cfg(target_os = "linux")]
+    within(
+        "a status through the small program: memory of its own that is resident, kB",
+        resident,
+        SMALL_RESIDENT_KB,
+        String::new,
+    );
+    let _ = resident;
 
     // And without one, from the store.
     engine.daemon.signal("-TERM");

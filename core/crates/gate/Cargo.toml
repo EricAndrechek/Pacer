@@ -1,0 +1,20 @@
+[package]
+name = "pacer-gate"
+description = "The small program that sessions start for `pacer gate` and `pacer status`: it has the daemon run them, or runs the whole program."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# The standard library alone: most of what a gate cost was starting a large program
+# (`core/docs/cost.md`, "A gate beside a daemon").
+[[bin]]
+name = "pacer-gate"
+path = "src/main.rs"
+test = false
+doctest = false
+bench = false
+
+[lints]
+workspace = true
