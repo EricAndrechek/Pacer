@@ -88,6 +88,7 @@ impl Looks for Marked {
         answers: &Answers<'_>,
         asked: &[(String, String)],
         together: Option<u64>,
+        _: &Beside,
     ) -> StoreResult<String> {
         self.answered.fetch_add(1, Ordering::SeqCst);
         self.together.lock().unwrap().push(together);

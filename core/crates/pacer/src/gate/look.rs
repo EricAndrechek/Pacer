@@ -14,7 +14,7 @@ use std::time::Duration;
 use pacer_api::SOCKET;
 use pacer_client::each_read;
 use pacer_daemon::answers::Answers;
-use pacer_daemon::{LONGEST_WAIT_MS, Looks};
+use pacer_daemon::{Beside, LONGEST_WAIT_MS, Looks};
 use pacer_domain::gate::{Counts, Live, Window};
 use pacer_domain::{AccountLink, Fact, ProviderId, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Login, Owners, Session};
@@ -91,6 +91,11 @@ pub struct Said {
     profile: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     complaint: Option<String>,
+    /// The file that paused sessions wait on, while the daemon keeps it as it should be
+    /// (`core/docs/gate.md`, "A wait with no process"): a pause hands it on, as it does
+    /// where the store was read beside that daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    room_file: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -574,6 +579,7 @@ impl Looks for Answerer {
         answers: &Answers<'_>,
         asked: &[(String, String)],
         together: Option<u64>,
+        beside: &Beside,
     ) -> StoreResult<String> {
         let given = |name: &str| {
             let found = asked.iter().rev().find(|(known, _)| known == name);
@@ -591,7 +597,11 @@ impl Looks for Answerer {
             Some(MARK) => said.mark = self.mark(answers.now),
             // Who asks for the logins alone waits for no news, and is told no mark.
             Some(LOGINS) => self.logins(answers, &given, &mut said)?,
-            _ => self.look(answers, &given, together, &mut said)?,
+            _ => {
+                self.look(answers, &given, together, &mut said)?;
+                // As it is now, whoever was answered with the same before.
+                said.room_file.clone_from(&beside.room_file);
+            }
         }
         // Nothing in it that cannot be written. Who gets nothing reads the store itself.
         Ok(serde_json::to_string(&said).unwrap_or_default())
@@ -628,6 +638,8 @@ pub struct FromDaemon {
     /// The mark at the last look.
     seen: Option<String>,
     complaint: Option<String>,
+    /// [`Said::room_file`] of the last look.
+    room_file: Option<String>,
 }
 
 impl FromDaemon {
@@ -651,6 +663,7 @@ impl FromDaemon {
             looked: false,
             seen: None,
             complaint: None,
+            room_file: None,
         })
     }
 
@@ -720,6 +733,7 @@ impl FromDaemon {
             self.looked = true;
             self.seen.clone_from(&said.mark);
             self.complaint = self.complaint.take().or_else(|| said.complaint.clone());
+            self.room_file.clone_from(&said.room_file);
         }
         self.last = Some(said);
     }
@@ -847,6 +861,12 @@ impl FromDaemon {
 
     pub fn complaint(&mut self) -> Option<String> {
         self.complaint.take()
+    }
+
+    /// Where the daemon that answered the last look keeps the file that paused sessions wait
+    /// on, if it keeps it as it should be.
+    pub fn room_file(&self) -> Option<String> {
+        self.room_file.clone()
     }
 
     /// Where what Claude Code tells of the limits is left for Pacer.

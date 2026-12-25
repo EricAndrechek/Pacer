@@ -61,7 +61,7 @@ pub use follow::{Follow, follow};
 pub use hub::{AskSwitcher, Hub, OnDisk, Parts};
 pub use intake::{Intake, is_free, take_telemetry};
 pub use keep::{Keep, Midnights, Writing};
-pub use looks::{LONGEST_WAIT_MS, LOOKS, Looks, OPEN_FILES};
+pub use looks::{Beside, LONGEST_WAIT_MS, LOOKS, Looks, OPEN_FILES};
 pub use online::LimitsOnline;
 pub use port::keep_port;
 pub use renew::{Renew, StoreIsGone, renew};

@@ -508,6 +508,11 @@ impl Hub {
         self.state().notices = word.map(Into::into);
     }
 
+    /// The file that paused sessions wait on, while it is kept as it should be.
+    pub(crate) fn room_file(&self) -> Option<String> {
+        self.state().room_file.clone()
+    }
+
     /// Writes down whether the file that paused sessions wait on is kept as it should be, as
     /// [`About::room_file`] has it.
     pub(crate) fn keeps_room(&self, file: Option<&str>) {

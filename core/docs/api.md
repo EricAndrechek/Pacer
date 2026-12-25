@@ -805,6 +805,7 @@ as before.
 | `defaultLogin` with `account`, `changed` | The login that the machine is on, and since when. |
 | `profile` | The login of `folder`. |
 | `complaint` | A sentence for whoever runs the command, as that the plugin is newer than Pacer. |
+| `roomFile` | With the limits: where the daemon keeps the file that paused sessions wait on, while it keeps it as it should be, as `/` says it ([`gate.md`](gate.md), "A wait with no process"). A gate that pauses writes it into its verdict. |
 
 ### `/v1/store`
 

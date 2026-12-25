@@ -34,13 +34,22 @@ pub trait Looks: Send + Sync {
     /// else's. What a look says to everybody may be read once for them, with the mark that
     /// was read before it: what is stored meanwhile is news past that mark. Who waited and
     /// is answered by itself has a number of its own, and `None` is a command that asks about
-    /// a moment of its own.
+    /// a moment of its own. `beside` is what the daemon says of itself beside the look.
     fn answer(
         &self,
         answers: &Answers<'_>,
         asked: &[(String, String)],
         together: Option<u64>,
+        beside: &Beside,
     ) -> StoreResult<String>;
+}
+
+/// What the daemon keeps that a look hands on.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Beside {
+    /// The file that paused sessions wait on, while it is kept as it should be
+    /// ([`pacer_api::About::room_file`]).
+    pub room_file: Option<String>,
 }
 
 /// The moment that who asks means, in milliseconds: its own clock's, which is this
@@ -287,7 +296,12 @@ impl Hub {
         now: UtcMs,
         together: Option<u64>,
     ) -> Reply {
-        match self.in_turn_at(now, |answers| looks.answer(answers, asked, together)) {
+        let beside = Beside {
+            room_file: self.room_file(),
+        };
+        match self.in_turn_at(now, |answers| {
+            looks.answer(answers, asked, together, &beside)
+        }) {
             Ok(body) => Reply {
                 status: 200,
                 kind: JSON,

@@ -365,8 +365,9 @@ suite fails on any difference.
   says; and the look of every hour puts back a file that somebody took away.
 
   While the daemon keeps it as it should be (written since it began, and neither its last look nor
-  its last write failed), `/` says where it is (`roomFile`, at the socket only), and a gate that
-  pauses beside it writes that into the verdict of the pause (`"roomFile"`). The plugin waits on
+  its last write failed), `/` says where it is (`roomFile`, at the socket only), and so does each
+  look it answers ([`/v1/look`](api.md)), and a gate that pauses beside it writes that into the
+  verdict of the pause (`"roomFile"`). The plugin waits on
   the file that the verdict names, and on no other: with none, as beside an older daemon, it runs
   `pacer wait`. It uses it for a pause only where it holds that pause as its wait would (the window
   of the gate's `tripAccount` and `tripIdentity` is in `full`, at a `limit` no higher than the

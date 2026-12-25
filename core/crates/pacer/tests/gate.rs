@@ -414,8 +414,12 @@ fn a_pause_says_where_it_can_be_waited_out_where_a_daemon_keeps_that() {
     wait_for("the file of paused sessions", || {
         daemon.json("/")["roomFile"].as_str().map(str::to_owned) == at
     });
+    let (looked, read) = (looks(&daemon), asked(&daemon, "/v1/limits"));
     assert!(gate(&home).starts_with("pace: PAUSE"));
     assert_eq!(room_file(), at);
+    // The daemon answered the gate's look, and the gate read no store.
+    assert!(looks(&daemon) > looked, "the daemon was not asked");
+    assert_eq!(asked(&daemon, "/v1/limits"), read, "the store was read");
     let kept: Value = serde_json::from_slice(&fs::read(&room).unwrap()).unwrap();
     let full = kept["logins"].as_array().unwrap().iter();
     let full: Vec<_> = full

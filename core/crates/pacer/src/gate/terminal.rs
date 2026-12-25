@@ -691,6 +691,13 @@ impl Known for Either {
         told.or_else(|| self.store.complaint())
     }
 
+    fn room_file(&self) -> Option<String> {
+        match self.daemon.as_ref().filter(|_| !self.by_store) {
+            Some(daemon) => daemon.room_file(),
+            None => self.store.room_file(),
+        }
+    }
+
     fn nothing_read(&self) -> String {
         match self.daemon.as_ref().filter(|_| !self.by_store) {
             Some(daemon) => nothing_read_in(Some(&daemon.inbox())),
