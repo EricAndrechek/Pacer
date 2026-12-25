@@ -72,6 +72,11 @@ pub trait Commands: Send + Sync {
         look: &dyn Fn(&str) -> Option<String>,
         began: &mut dyn FnMut() -> bool,
     ) -> Result<Ran, NotHere>;
+
+    /// What it ran was told to whoever asked, whole. Only then is it a run: where the
+    /// connection ends before that, whoever asked runs it again by itself, and that one is the
+    /// run that counts.
+    fn told(&self, asked: &Asked, ran: &Ran);
 }
 
 /// What a small program says it was asked and started with.
@@ -164,6 +169,8 @@ impl Asked {
 pub struct Ran {
     pub said: Vec<(Stream, Vec<u8>)>,
     pub code: u8,
+    /// How long it took, from being asked to the end, in milliseconds.
+    pub took: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,7 +270,9 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, request: &mut Request) -> i
         Ok(ran) => {
             line.patience(http::PATIENCE)?;
             line.write_all(&frames(&ran))?;
-            line.flush()
+            line.flush()?;
+            commands.told(&asked, &ran);
+            Ok(())
         }
         Err(refusal) if !has_begun => http::write(line, &Reply::text(refusal.status, refusal.why)),
         // It ran, and ends without saying how: whoever asked runs it again by itself.
@@ -361,6 +370,7 @@ mod tests {
                 (Stream::Out, b"pace: GO.\n".to_vec()),
             ],
             code: 10,
+            took: 3,
         };
         assert_eq!(
             frames(&ran),

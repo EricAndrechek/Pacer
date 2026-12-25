@@ -152,6 +152,16 @@ if somebody has changed one, all of them stay, nothing is said, and `pacer docto
 version at that path does not put back its copies. The service's unit is not among them: what is in
 it comes from the shell setup runs in, so `pacer setup` renews it.
 
+## The small program beside it
+
+`pacer-gate` is beside the program: in Pacer.app beside `pacerd` (and a link to it beside every
+link to that), from Homebrew beside `pacer`, and where `install/build-mac.sh` and `cargo build` put
+them. The Linux release is one file for now, and there agents ask that. It is for agents alone: the skill's `pacer` script asks it for a gate and a status,
+and the plugin's hook for its gate, wherever it is beside the program they found, and it has the
+daemon run them ([gate](gate.md#the-small-program)). Where it is not there they ask the program, as
+before. Setup writes nothing for it: it is found beside the program, and it finds the program
+beside itself.
+
 ## The service
 
 A unit of the person's own systemd. It gets the variables of the shell setup runs in that decide which

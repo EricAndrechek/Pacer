@@ -40,7 +40,7 @@ FILTER=APIVectorTests`.
 
 - `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token),
   `POST` and `DELETE` for [the tokens of logins](#v1tokens), `PUT` for [the app's switches](#v1reportscarried),
-  and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
+  `POST` for [a command of the gate](#post-v1run), and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -54,7 +54,7 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, adds or takes away a login's token, or is [a command's look](#v1looknowsessionbeganswitchedfolderonlysincefor). |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, adds or takes away a login's token, or is [a command's look](#v1looknowsessionbeganswitchedfolderonlysincefor) or [a command](#post-v1run). |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -806,6 +806,35 @@ as before.
 | `profile` | The login of `folder`. |
 | `complaint` | A sentence for whoever runs the command, as that the plugin is newer than Pacer. |
 | `roomFile` | With the limits: where the daemon keeps the file that paused sessions wait on, while it keeps it as it should be, as `/` says it ([`gate.md`](gate.md), "A wait with no process"). A gate that pauses writes it into its verdict. |
+
+### `POST /v1/run`
+
+For [`pacer-gate`](gate.md#the-small-program) alone: it runs a `gate` or a `status` in the daemon,
+as the program file it was started beside would have run it, and says what that wrote and how it
+ended. **At the socket alone**, also with a token (403 at a port), and **for the user the daemon
+runs as**, by what the system says of the other end (`getpeereid`, `SO_PEERCRED`; 403 for anybody
+else, and for root). It is no API for others: what is asked and answered changes with the program.
+
+What is asked is records, each ended by a NUL byte: first `pacer-run 1`, then `program DEV INO`
+(the whole program's file), `pid N`, `parent N` (where there is one), `folder PATH` (where it was
+started), `names A B …` (the variables that it looked for), a `word W` for each word after the
+program's name, and a `set NAME=VALUE` for each of those that is set. At most 256 kB, with a
+`Content-Length`.
+
+| Status | |
+| --- | --- |
+| 200 | It runs. The head comes before it does, so that the small program knows that nothing else will; the rest comes when it has ended. |
+| 400 | Not such records, or the connection ended before it began. |
+| 403 | At a port, or from somebody else. |
+| 404 | This daemon runs no commands. |
+| 405 | Not `POST`. |
+| 409 | It would not come out the same here: another program file, other places, zone or test variables, a relative path, or another command or option ([gate](gate.md#the-small-program)). The small program runs the whole one. |
+| 503 | 16 run at the moment, or the daemon is ending. |
+
+After a 200 come frames: `out LEN` and a newline and that many bytes, written to stdout; `err LEN`
+the same for stderr; at the end `exit CODE` and a newline, and then the connection closes. Where
+it closes before that, the command ran and its answer is lost, and the small program runs the
+whole one.
 
 ### `/v1/store`
 

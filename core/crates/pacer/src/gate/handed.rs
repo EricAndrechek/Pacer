@@ -246,11 +246,6 @@ impl Commands for HandedOn {
             clock,
         };
         let code = judge(task, words, started, &mut io, Asks::Here(look));
-        let word = match task {
-            Task::Status => "status",
-            _ => "gate",
-        };
-        reports::handed_on(word, code, took.ms(), &variable);
         // As a daemon that ended or was cut off once it had run it, for a test.
         if trial("RUN_UNSAID").is_some() {
             return Err(NotHere::elsewhere("Cut off\n"));
@@ -258,7 +253,14 @@ impl Commands for HandedOn {
         Ok(Ran {
             said: io.said,
             code,
+            took: took.ms(),
         })
+    }
+
+    fn told(&self, asked: &Asked, ran: &Ran) {
+        let variable = |name: &str| asked.variable(name).cloned();
+        let word = asked.words.first().and_then(|word| word.to_str());
+        reports::handed_on(word.unwrap_or_default(), ran.code, ran.took, &variable);
     }
 }
 
