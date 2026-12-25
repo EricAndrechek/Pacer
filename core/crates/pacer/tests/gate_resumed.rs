@@ -239,5 +239,11 @@ fn everything_here_comes_out_the_same_beside_a_daemon() {
         // It writes what a daemon saw of the login file and when, for three cases. A daemon
         // that runs sees the file for itself and writes that down, at a moment of its own.
         "a_login_that_was_renewed_since_is_the_same",
+        // It writes whose the logins are into the daemon's own file while a wait runs, and
+        // moves the clock. A daemon that runs asks for the limits at that very moment, reaches
+        // nobody, and writes the file as it knows it, without the accounts: where that came
+        // before the wait's look, on Linux in one run of twelve, the wait never heard whose
+        // the login is and waited for good.
+        "a_wait_goes_on_once_the_login_is_known",
     ]);
 }
