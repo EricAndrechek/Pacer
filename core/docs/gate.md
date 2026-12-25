@@ -218,7 +218,8 @@ suite fails on any difference.
   which answers what the command would have read, from the store it has open and by the same
   code, about the moment the command names: every recorded case comes out the same to the
   byte either way (`recorded_cases_come_out_the_same_from_a_daemon_as_from_a_store`). The
-  command then opens no store. Without a daemon, beside one of another version or of another
+  command then opens no store. Without a daemon, beside one of another program file (another
+  build, or the one from before an update: every build says the same version) or of another
   data folder, beside one that does not answer within 400 ms, and for a program that began with
   a login it does not call its own (`PACE_BEGAN` without `PACE_OWN_LOGIN`: only the store and
   the keychain tell whose), it reads its store and the [inbox](inbox.md) itself, and never

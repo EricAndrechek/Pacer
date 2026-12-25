@@ -450,8 +450,7 @@ fn with_a_daemon_no_verdict_is_older_than_what_was_told_before() {
 
 /// How often the daemon was asked for a look, by anybody.
 fn looks(daemon: &Daemon) -> u64 {
-    let asked = &daemon.json("/")["requests"]["socket"]["/v1/look"];
-    asked.as_u64().unwrap_or(0)
+    asked(daemon, "/v1/look")
 }
 
 /// How often it was asked once a wait that began after `before` asks nothing more: for its
@@ -666,6 +665,75 @@ fn who_is_answered_with_others_is_told_what_it_would_be_told_alone() {
     let later = daemon.json(&late);
     assert_eq!(later["at"], NINE + 5_250);
     assert_eq!(later, daemon.json("/v1/look?session=s2"));
+}
+
+/// How often the daemon was asked for `path` at its socket, by anybody.
+fn asked(daemon: &Daemon, path: &str) -> u64 {
+    let asked = &daemon.json("/")["requests"]["socket"][path];
+    asked.as_u64().unwrap_or(0)
+}
+
+/// A command takes a look only from a daemon of the very file it was started from: one of
+/// another build says the same version and may read the store otherwise, as a branch's
+/// beside the one installed, or the one from before an update. Beside such a daemon, and
+/// beside an older one that has no looks (404), it reads the store itself, and asks the
+/// daemon only what a store cannot tell (`/v1/limits`), as before there were looks. A link
+/// to the program is the program: the app's `pacer` is one to its `pacerd`.
+#[test]
+fn a_command_takes_a_look_only_from_a_daemon_of_its_own_program() {
+    let ways = ["a link to it", "another file", "no looks"];
+    thread::scope(|scope| {
+        for way in ways {
+            scope.spawn(move || {
+                let home = home();
+                home.transcript("acme/s1.jsonl", &many(0..3));
+                plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
+                let program = home.path("elsewhere/pacer");
+                let daemon = match way {
+                    "a link to it" => {
+                        fs::create_dir_all(program.parent().unwrap()).unwrap();
+                        std::os::unix::fs::symlink(common::PACER, &program).unwrap();
+                        Daemon::start(&home)
+                    }
+                    "another file" => {
+                        common::put_program(std::path::Path::new(common::PACER), &program);
+                        Daemon::of(&program, &home)
+                    }
+                    _ => {
+                        let mut command = home.command("daemon");
+                        command.env("PACER_TEST_NO_LOOK", "1");
+                        Daemon::started(command, &home)
+                    }
+                };
+                daemon.wait_until_up_to_date();
+                wait_for("the first reading", || {
+                    daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
+                });
+                let (looks, limits) = (asked(&daemon, "/v1/look"), asked(&daemon, "/v1/limits"));
+                let command = |line| match way {
+                    "a link to it" => home.command_of(&program, line),
+                    _ => home.command(line),
+                };
+                let (exit, out, _) = said(&command("gate --model opus").output().unwrap());
+                assert_eq!(exit, Some(10), "{way}: {out}");
+                assert!(out.contains("99%"), "{way}: {out}");
+                assert!(
+                    asked(&daemon, "/v1/look") > looks,
+                    "{way}: it was not asked"
+                );
+                let read_the_store = asked(&daemon, "/v1/limits") > limits;
+                assert_eq!(read_the_store, way != "a link to it", "{way}");
+
+                // A wait goes on by the store, and hears of room all the same.
+                let wait = start(&mut command("wait --interval 3600"));
+                thread::sleep(Duration::from_millis(500));
+                plugin(&home, "2-acme-opus", "s1", 3, now() + 5 * 3_600);
+                let (exit, out, err) = within(wait, 15);
+                assert_eq!((exit, err.as_str()), (Some(0), ""), "{way}: {out}");
+                assert!(out.ends_with("Resume.\n"), "{way}: {out}");
+            });
+        }
+    });
 }
 
 #[test]

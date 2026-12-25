@@ -775,9 +775,13 @@ For Pacer's own commands, [`gate`, `status` and `wait`](gate.md): all that one l
 needs, in one answer, so that the command opens no store. There is such a command waiting in every
 session, and each of them read the store itself for every look. **At the socket alone** (403 at a
 port): it tells whose each session is. It is no API for others: its fields are the gate's own, they
-change with the program, and a command takes an answer only from a daemon of its own version
-that keeps the store in its own data folder (`version`, `file`). From any other, from one without
-this route (404), and from one that does not answer within 400 ms, it reads the store as before.
+change with the program, and a command takes an answer only from a daemon that is the very file
+it was started from, and that keeps the store in its own data folder (`program`, `file`). Every
+build of one version says that version, and a branch's beside the one installed, or the one from
+before an update, may read the store otherwise. In Pacer.app `pacer` is a link to the daemon's
+`pacerd`, and on Linux the service starts the one program there is. From any other daemon, from
+one without this route (404), and from one that does not answer within 400 ms, it reads the store
+as before.
 
 | Asked with | |
 | --- | --- |
@@ -791,7 +795,7 @@ this route (404), and from one that does not answer within 400 ms, it reads the 
 
 | Field | |
 | --- | --- |
-| `version`, `file` | The program that answers, and the file of its store as the system numbers it (device and inode). |
+| `version`, `program`, `file` | The program that answers: its version, and its own file and that of its store as the system numbers them (device and inode). |
 | `at` | The moment it is about, in milliseconds. |
 | `mark` | Moves with every change to what limits and logins are read from: for `since`. A word, and nothing to read anything from. |
 | `limits` with `windows[]`, `logins[]` | Every limit that stands and every login, as the gate judges them: how full, when it resets, how fast it fills, when it was read last and what is estimated since. |

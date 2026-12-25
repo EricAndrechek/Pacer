@@ -53,6 +53,12 @@ impl Program {
         &self.path
     }
 
+    /// Device and number of the file it was started from: two programs with the same are
+    /// one build, whatever their version says.
+    pub fn file(&self) -> (u64, u64) {
+        self.file
+    }
+
     /// Another version lies where this one was started from: an update by us, by a
     /// person in another window or by a package manager. Whoever runs for long asks
     /// this now and then, finishes its work and ends, and is started again as the new

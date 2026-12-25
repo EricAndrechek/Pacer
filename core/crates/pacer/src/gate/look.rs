@@ -21,6 +21,7 @@ use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Login, Owners, Se
 use pacer_ports::{Clock, Revision, Store, StoreResult};
 use pacer_source_claude::Inbox;
 use pacer_store_sqlite::SqliteStore;
+use pacer_update::Program;
 use serde::{Deserialize, Serialize};
 
 use super::terminal::{is_one_moment, look_again, waiting_in};
@@ -48,8 +49,14 @@ fn patience() -> Duration {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Said {
-    /// Of the Pacer that answers. Another version may read the store differently.
+    /// Of the Pacer that answers, for whoever reads the answer.
     version: String,
+    /// The file of the program that answers, as the system numbers it. Two builds of one
+    /// version can read the store differently, as a branch's and the one installed: an
+    /// answer is taken only from the very program that asks, which on a Mac is `pacerd`
+    /// behind its link `pacer`, and on Linux the one program for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    program: Option<(u64, u64)>,
     /// The file of its store, as the system numbers it: another than the one in the
     /// folder of who asks is another store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -290,12 +297,18 @@ fn file_in(data: &Path) -> Option<(u64, u64)> {
     }
 }
 
+/// The file of this program, as the system numbers it ([`Said::program`]).
+fn this_program() -> Option<(u64, u64)> {
+    Program::running().ok().map(|program| program.file())
+}
+
 /// The daemon's side: answers each look from the store that it has open.
 pub struct Answerer {
     store: Arc<SqliteStore>,
     inbox: Arc<Inbox>,
     agent: ProviderId,
     file: Option<(u64, u64)>,
+    program: Option<(u64, u64)>,
     /// Whose the limits are, as it was last read: most of the work of a look, and the same
     /// for everybody who asks about one moment while nothing was stored.
     kept: Mutex<Option<Kept>>,
@@ -354,6 +367,7 @@ impl Answerer {
     ) -> Option<Self> {
         let answerer = Self {
             file: file_in(data),
+            program: this_program(),
             store,
             inbox,
             agent,
@@ -547,6 +561,7 @@ impl Looks for Answerer {
         let only = given("only");
         let mut said = Said {
             version: VERSION.to_owned(),
+            program: self.program,
             file: self.file,
             at: answers.now.0,
             ..Said::default()
@@ -575,6 +590,8 @@ pub struct FromDaemon {
     clock: Arc<dyn Clock>,
     env: Env,
     data: PathBuf,
+    /// [`Said::program`] of this one: an answer is taken only from a daemon of the same file.
+    program: Option<(u64, u64)>,
     /// Where the ordinary login is, `~/.claude`.
     ordinary: PathBuf,
     /// The answer to the last look, for the questions of one moment.
@@ -601,6 +618,7 @@ impl FromDaemon {
             clock,
             env,
             data,
+            program: this_program(),
             ordinary: home.join(".claude"),
             last: None,
             early: None,
@@ -650,16 +668,18 @@ impl FromDaemon {
         asked.join("&")
     }
 
-    /// What the daemon of this version that keeps the store here says, if one does. Where
-    /// there is no socket nobody is asked.
+    /// What the daemon of this very program that keeps the store here says, if one does.
+    /// Where there is no socket nobody is asked.
     fn asked(&self, question: &str, patience: Duration) -> Option<Said> {
         if !self.data.join(SOCKET).exists() {
             return None;
         }
         let answer = pacer_client::look(&self.data, question, patience)?;
         let said: Said = serde_json::from_str(&answer).ok()?;
-        let is_ours = said.version == VERSION && said.file.is_some();
-        (is_ours && said.file == file_in(&self.data)).then_some(said)
+        // Every build says the same version, and the version said nothing.
+        let is_ours = said.program.is_some() && said.program == self.program;
+        let is_here = said.file.is_some() && said.file == file_in(&self.data);
+        (is_ours && is_here).then_some(said)
     }
 
     fn take(&mut self, said: Said, what: What) {
