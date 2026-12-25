@@ -696,6 +696,17 @@ else
   fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "hold: the weekly burn keeps its floor" "$fb"
 fi
 
+# With no weekly burn from Pacer, the last known one stands in for BURN7_KEEP.
+kl=$(sed -n '/^  if \[ -n "$burn7" \]; then last_burn7=/,/^  fi/p' "$ROT")
+kb=$(for c in "'' 29 6400" "'' 29 900" "4 29 900" "'' '' 0"; do
+  bash -c "set -- $c; now=9000; BURN7_KEEP=7200; burn7=\$1; last_burn7=\$2; last_burn7_at=\$3; $kl
+  printf '%s/%s ' \"\${burn7:-none}\" \"\${last_burn7:-none}\""; done)
+if [ "$kb" = "29/29 none/29 4/4 none/none " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "weekly burn: last known, for a while" "$kb"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "weekly burn: last known, for a while" "$kb"
+fi
+
 # The loop that switches: its targets were judged before the switch, so they
 # can name the account now active. The heartbeat must leave it out.
 hbw=$(PACE_ROTATION=$T/hbw.json bash -c 'DRY=0; hb_pass=1; hold_said=0; hb_targets="acc3acc0 acc1acc0"; '"$(sed -n '/^HEARTBEAT=/p;/^write_heartbeat()/,/^}/p' "$ROT")"'
