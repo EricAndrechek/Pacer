@@ -133,6 +133,12 @@ impl SqliteStore {
         })
     }
 
+    /// The disk and number of the file that was opened, which is read from for as long as
+    /// this is open, whatever lies at its path later. `None` where nobody said.
+    pub fn opened(&self) -> Option<(u64, u64)> {
+        self.opened
+    }
+
     /// Whether it was of an older Pacer when it was opened. Nothing can be read before
     /// somebody who may write has brought it up to date.
     pub fn was_older(&self) -> bool {

@@ -372,14 +372,10 @@ const A_LITTLE_LATER_MS: i64 = 250;
 
 impl Answerer {
     /// `None` where a test asks for a daemon without it, as an older one is.
-    pub fn new(
-        data: &Path,
-        store: Arc<SqliteStore>,
-        inbox: Arc<Inbox>,
-        agent: ProviderId,
-    ) -> Option<Self> {
+    pub fn new(store: Arc<SqliteStore>, inbox: Arc<Inbox>, agent: ProviderId) -> Option<Self> {
         let answerer = Self {
-            file: file_in(data),
+            // Not what lies at the path now: something else may since it was opened.
+            file: store.opened().filter(|_| cfg!(unix)),
             program: this_program(),
             store,
             inbox,
@@ -870,6 +866,25 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// A daemon says which store it answers for, and that is the one it opened: one put at its
+    /// path since is another, and a command that opens that one reads it.
+    #[test]
+    fn a_daemon_answers_for_the_store_it_opened() {
+        let folder = Folder::new("opened");
+        let store = Arc::new(SqliteStore::open(&folder.0).unwrap());
+        let opened = file_in(&folder.0);
+        assert!(opened.is_some() || cfg!(not(unix)));
+        let path = folder.0.join("store.sqlite");
+        fs::rename(&path, folder.0.join("moved.sqlite")).unwrap();
+        fs::write(&path, b"").unwrap();
+        assert_ne!(file_in(&folder.0), opened);
+        let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
+        let inbox = Inbox::new(folder.0.clone(), store.id().clone(), clock);
+        let agent = ProviderId::new("agent-a");
+        let answerer = Answerer::new(store, Arc::new(inbox), agent).unwrap();
+        assert_eq!(answerer.file, opened);
     }
 
     /// What a switcher writes: the login it has the machine on, at `at`.
