@@ -121,6 +121,26 @@ fn nothing_is_stored_about_a_folder_that_cannot_be_looked_at() {
     assert_eq!(stored(&machine, "/far/acme"), 1);
 }
 
+/// A project that a request names by its folder is named by its path until a look says more,
+/// and the kept answers of the projects were made without it: a folder that is looked at the
+/// first time is news, also where nothing came of it (a disk that is away, a folder that
+/// nobody may read), and only the first time.
+#[test]
+fn a_folder_that_is_looked_at_the_first_time_is_news_whatever_the_look_found() {
+    let mut machine = Machine::new();
+    *machine.disk.unreachable.lock().unwrap() = Some("/far/acme".into());
+    machine.agent_did(&[&[request("r1", NOON, "model-a", "/far/acme")]]);
+    let first = machine.catch_up();
+    assert_eq!(machine.disk.looked_at(), ["/far/acme"]);
+    assert_eq!(stored(&machine, "/far/acme"), 0);
+    assert_eq!(first.news.looked, 1);
+
+    // Tried again, and as nothing as before: no news.
+    machine.later(HOUR + 1);
+    assert_eq!(machine.catch_up().news.looked, 0);
+    assert_eq!(machine.disk.looked_at(), ["/far/acme"]);
+}
+
 #[test]
 fn what_does_not_fit_into_the_time_is_done_the_next_time() {
     let mut machine = Machine::new();

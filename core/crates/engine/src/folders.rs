@@ -261,6 +261,13 @@ impl Engine<'_> {
                         known.last = Some(look);
                     }
                     None => {
+                        // A folder never looked at has no name yet but its path, whatever the
+                        // look found: a project that is named by its path was left out of
+                        // what was kept until now, and that is news. Once: the next
+                        // look has a time to show.
+                        if known.last.is_none() && known.tried.is_none() {
+                            news += 1;
+                        }
                         batch.checkpoints.push(checkpoint(&known.folder, at.0));
                         known.tried = Some(at.0);
                     }
