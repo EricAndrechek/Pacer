@@ -56,7 +56,7 @@ const NEAR_MS: i64 = 2_000;
 const MOST_WAITING: usize = 512;
 
 /// The longest that one waits, whatever it asks for: it comes again.
-const LONGEST_MS: i64 = 5 * 60 * 1000;
+pub const LONGEST_WAIT_MS: i64 = 5 * 60 * 1000;
 
 /// How often the one thread looks whether somebody else stored something, and whether a clock
 /// that stood still, as while the computer slept, is past the time of some of them.
@@ -124,7 +124,7 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, query: &str) -> io::Result<
             let one = One {
                 line: kept,
                 since: since.to_owned(),
-                until: UtcMs(now.0.saturating_add(time.min(LONGEST_MS))),
+                until: UtcMs(now.0.saturating_add(time.min(LONGEST_WAIT_MS))),
                 asked,
             };
             return match keep(hub, one) {

@@ -314,8 +314,11 @@ suite fails on any difference.
   switcher's heartbeat says what it said when the wait asked (the login, and whether it is
   fresh): where the machine went to another login meanwhile, it asks a look of its own too
   (`an_answer_asked_for_before_the_switcher_moved_is_not_the_next_look`). A daemon that ends
-  closes the connection, and the wait goes on by reading the store. One that hangs is found out 3 s after
-  the rest that the wait asked for is over, and the wait reads the store from then on.
+  closes the connection, and the wait goes on by reading the store. One that hangs is found out
+  3 s after the rest that the wait asked for is over, and the wait reads the store from then on.
+  A wait asks for 57 s at the most, and waits a minute for the answer: a longer rest, as of
+  `--interval 3600`, asks again, and a daemon that hangs keeps it from the store no longer
+  (`a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone`).
   Where a wait asks only whether there is news (`only=mark`) and gets no answer in 400 ms, the
   store's own mark tells, as the store tells everything that a daemon does not: an answer that
   is late is no news, and no look comes sooner for it

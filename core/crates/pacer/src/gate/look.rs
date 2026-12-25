@@ -13,8 +13,8 @@ use std::time::Duration;
 
 use pacer_api::SOCKET;
 use pacer_client::each_read;
-use pacer_daemon::Looks;
 use pacer_daemon::answers::Answers;
+use pacer_daemon::{LONGEST_WAIT_MS, Looks};
 use pacer_domain::gate::{Counts, Live, Window};
 use pacer_domain::{AccountLink, Fact, ProviderId, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Login, Owners, Session};
@@ -37,12 +37,25 @@ const MARK: &str = "mark";
 const PATIENCE: Duration = Duration::from_millis(400);
 /// For news that was waited for to come, past the time that was asked for.
 const PAST: Duration = Duration::from_secs(3);
+/// The longest that a wait holds one question to the daemon, its answer included: one that
+/// hangs keeps it from reading the store itself no longer than this, whatever its
+/// `--interval`, which can be an hour.
+const HELD: Duration = Duration::from_secs(60);
 
 /// [`PATIENCE`], or what a test says in milliseconds: one that counts what a look costs counts
 /// the same on a machine where the daemon takes longer than that.
 fn patience() -> Duration {
     let said = trial("LOOK_PATIENCE_MS").and_then(|ms| ms.parse().ok());
     said.map_or(PATIENCE, Duration::from_millis)
+}
+
+/// [`HELD`], and no longer than the daemon keeps anyone with time for its answer; or what a
+/// test says in milliseconds, which does not wait a minute for a daemon that hangs.
+fn held() -> Duration {
+    let said = trial("LOOK_HELD_MS").and_then(|ms| ms.parse().ok());
+    let held = said.map_or(HELD, Duration::from_millis);
+    let longest = Duration::from_millis(LONGEST_WAIT_MS.unsigned_abs()) + PAST;
+    held.min(longest)
 }
 
 /// What the daemon says to one look.
@@ -786,7 +799,9 @@ impl FromDaemon {
     /// until it answers. `None` where it cannot, without having waited.
     pub fn news_within(&mut self, most: i64) -> Option<bool> {
         let seen = self.seen.clone()?;
-        let most = most.max(1);
+        // So that it answers before this stops listening: who rests longer asks again then.
+        let longest = held().saturating_sub(PAST).as_millis();
+        let most = most.clamp(1, i64::try_from(longest).unwrap_or(i64::MAX).max(1));
         let pair = pacer_client::pair;
         let switched = self.switched(self.clock.now());
         let asked = [

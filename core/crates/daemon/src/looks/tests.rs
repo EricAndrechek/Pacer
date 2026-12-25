@@ -354,9 +354,9 @@ fn nobody_waits_longer_than_five_minutes() {
     let world = World::new();
     let answer = world.ask("since=a&for=86400000");
     assert_eq!(told(&answer, A_WHILE), None);
-    world.clock.set(UtcMs(NOW + LONGEST_MS));
+    world.clock.set(UtcMs(NOW + LONGEST_WAIT_MS));
     world.hub.wake_room();
-    let now = NOW + LONGEST_MS;
+    let now = NOW + LONGEST_WAIT_MS;
     assert_eq!(told(&answer, SOON), Some(format!("a at {now} for ")));
 }
 

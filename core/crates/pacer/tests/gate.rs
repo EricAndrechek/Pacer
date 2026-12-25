@@ -595,18 +595,26 @@ fn a_wait_does_not_go_on_by_what_it_was_told_over_a_second_before() {
 }
 
 /// The daemon ends, or hangs, while a wait sleeps at it: the wait reads the store itself from
-/// then on, as it did before it could ask, and what is told meanwhile is not lost.
+/// then on, as it did before it could ask, and what is told meanwhile is not lost. One that
+/// hangs is found out when the wait's rest is over, or at the longest that a wait holds one
+/// question, a minute: with an `--interval` of an hour it was found out an hour later. Here a
+/// test has it hold one for 4 s (`PACER_TEST_LOOK_HELD_MS`).
 #[test]
 fn a_wait_goes_on_by_itself_when_the_daemon_it_waits_at_is_gone() {
     // Each with a daemon of its own, all at once: one that hangs takes seconds to find out.
     thread::scope(|scope| {
-        for signal in ["-TERM", "-KILL", "-STOP"] {
+        for signal in ["-TERM", "-KILL", "-STOP", "-STOP for long"] {
             scope.spawn(move || goes_on_by_itself(signal));
         }
     });
 }
 
 fn goes_on_by_itself(signal: &str) {
+    let (signal, line, held) = match signal.split_once(' ') {
+        Some((signal, _)) => (signal, "wait --interval 3600", "4000"),
+        // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
+        None => (signal, "wait --interval 5", "60000"),
+    };
     let home = home();
     home.transcript("acme/s1.jsonl", &many(0..3));
     plugin_ago(&home, EARLIER, "1-acme-opus", "s1", 99, now() + 7_200);
@@ -616,8 +624,8 @@ fn goes_on_by_itself(signal: &str) {
         daemon.get("/v1/snapshot").contains("\"usedPercent\" : 99")
     });
     let before = looks(&daemon);
-    // One that hangs is found out when the wait's time is up: 5 s, and 3 s of patience.
-    let wait = start(&mut home.command("wait --interval 5"));
+    let mut command = home.command(line);
+    let wait = start(command.env("PACER_TEST_LOOK_HELD_MS", held));
     wait_for("the wait to rest", || looks(&daemon) >= before + 2);
     match signal {
         "-STOP" => stop_between_two_writes(&home, &daemon),
@@ -629,8 +637,12 @@ fn goes_on_by_itself(signal: &str) {
     if signal == "-STOP" {
         daemon.signal("-CONT");
     }
-    assert_eq!((exit, err.as_str()), (Some(0), ""), "{signal}: {out}");
-    assert!(out.ends_with("Resume.\n"), "{signal}: {out}");
+    assert_eq!(
+        (exit, err.as_str()),
+        (Some(0), ""),
+        "{signal} {line}: {out}"
+    );
+    assert!(out.ends_with("Resume.\n"), "{signal} {line}: {out}");
 }
 
 /// A daemon that takes longer than a wait has patience for to say whether there is news has
