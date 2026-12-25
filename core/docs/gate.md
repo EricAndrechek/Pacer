@@ -353,9 +353,14 @@ suite fails on any difference.
   wait holds it at its limit (T2), and the plugin tells the wait when Pacer last answered for it
   (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
   of a wait that was answered (T6), with `--max-age` of patience and silence held until the
-  reset, not the end of it. At the reset the plugin asks after 30 s whatever the file says, and
-  no answer then ends it (T6), unless the file still holds another window of that work which has
-  not reset: that one is waited for in turn (T4), by `pacer wait`. Where there is no file, it cannot be read, it does not hold the pause,
+  reset, not the end of it. Such a wait never heard what else was full, so silence at that reset
+  is no room for it either: it holds `--max-age` more, as at any miss, and then ends with no
+  answer (2), which the plugin tells as Pacer that can no longer say. At the reset the plugin asks
+  after 30 s whatever the file says, and no answer then ends it (T6), unless the file still holds
+  another window of that work which has not reset: the pause is then taken onto that window, at
+  the level and the reset that the file has for it, and waited for in turn here (T4); of several,
+  the one that resets last. Pacer's next answer says the same, as the wait that holds the pause
+  on file finds that window full once the first has reset. Where there is no file, it cannot be read, it does not hold the pause,
   it goes away, the daemon's socket beside it is gone at two looks for it 30 s apart, or the gate
   disagrees with it or names no file, the plugin runs `pacer wait` as before, which judges by the
   gate's file. `pacer doctor` says which of the two a paused session does here. The plugin keeps

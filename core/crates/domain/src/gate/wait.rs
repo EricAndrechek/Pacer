@@ -86,6 +86,9 @@ pub struct Wait {
     silent_since: Option<UtcMs>,
     /// What was full at the last look.
     full: Vec<Stop>,
+    /// Whether that is known: not before the first look, as of a wait that took a pause on
+    /// with no answer of its own.
+    knows_full: bool,
     /// The last burn of each window of each login that was seen, for when the work
     /// moves away from it.
     burns: BTreeMap<(String, String), f64>,
@@ -136,6 +139,7 @@ impl Wait {
             patience: Patience::default(),
             silent_since: None,
             full: vec![],
+            knows_full: false,
             burns: BTreeMap::new(),
             last_look: None,
             switching: Switching::default(),
@@ -146,7 +150,8 @@ impl Wait {
 
     /// Pacer answered for this pause before the wait began: it takes on a pause that was waited
     /// out without one, as the agents' plugin does. A first look with no answer is then no end
-    /// of it (T6).
+    /// of it (T6). What else was full it has not heard until its own first answer: silence at the
+    /// reset is then a miss as any other, not room (T4).
     pub fn answered_before(&mut self) {
         self.patience.answer();
     }
@@ -158,6 +163,7 @@ impl Wait {
     /// after, which resets last. A look puts its own in place before anything else reads it.
     pub fn seed_full(&mut self, binding: &[Window]) {
         self.full = full(binding, self.rules.bar);
+        self.knows_full = true;
     }
 
     /// Limits that were read but are not judged: those of a login that was just left.
@@ -185,19 +191,25 @@ impl Wait {
             let first = self.silent_since.is_none();
             let since = *self.silent_since.get_or_insert(now);
             if resets.0 - since.0 <= self.rules.max_wait * SECOND_MS {
-                if now >= *resets {
-                    // Another window that was full at the last answer may still be:
-                    // held for in turn, as at any look (T4, T6).
-                    if let Some(next) = self.still_full(stop, now) {
-                        self.held = Some(Anchor::new(next, self.last_look.unwrap_or(now)));
-                        step.at_once = true;
-                        return step;
+                if now < *resets {
+                    if first {
+                        step.says.push(Say::SilentUntilReset);
                     }
-                    step.end = Some(End::Unconfirmed(stop.clone()));
-                } else if first {
-                    step.says.push(Say::SilentUntilReset);
+                    return step;
                 }
-                return step;
+                // Another window that was full at the last answer may still be: held for in
+                // turn, as at any look (T4, T6).
+                if let Some(next) = self.still_full(stop, now) {
+                    self.held = Some(Anchor::new(next, self.last_look.unwrap_or(now)));
+                    step.at_once = true;
+                    return step;
+                }
+                if self.knows_full {
+                    step.end = Some(End::Unconfirmed(stop.clone()));
+                    return step;
+                }
+                // A wait that took the pause on, and was never answered itself, cannot tell
+                // whether another window is full by now (T4): no room, but a miss as any other.
             }
         }
         let first = self.patience.missed == 0;
@@ -245,6 +257,7 @@ impl Wait {
         let full_now = full(look.binding, self.rules.bar);
         let pause = named(&full_now);
         let full_before = mem::replace(&mut self.full, full_now);
+        self.knows_full = true;
         let held = match (self.held.take(), &pause) {
             (Some(held), _) => held,
             (None, Some(stop)) => Anchor::new(stop.clone(), look.now),

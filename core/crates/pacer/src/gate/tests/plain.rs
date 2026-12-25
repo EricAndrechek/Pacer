@@ -568,3 +568,49 @@ fn a_wait_that_takes_a_pause_on_holds_it_at_its_limit() {
     let wrong = exact_differences(&case);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// The third review: a pause for the 5h window, and the week fills while it stands. Pacer goes
+/// silent, and at the reset the plugin's `gate --hold` has no answer and hands the pause on. The
+/// wait that takes it on never had an answer of its own, so it cannot tell whether the week is
+/// still full: at the reset that is no room, but a miss as any other (T4, T6). It used to say
+/// that the limit had reset, and the session was told there was room while the week held it.
+#[test]
+fn a_wait_that_takes_a_pause_on_at_its_reset_in_silence_does_not_resume() {
+    let acme = "acme0001-main";
+    let five = |used| reading(acme, &short_limit(), used, 3600, json!({}));
+    let week = |used| reading(acme, &long_limit(), used, 320000, json!({}));
+    let case = json!({"name": "taken-on-at-reset", "world": {"readings": [five(99), week(50)]},
+    "changes": [
+        {"at": 600, "world": {"readings": [five(99), week(99)]}},
+        {"at": 1200, "world": {"pacer": "off"}},
+    ],
+    "steps": [
+        {"args": ["gate"], "expect": {"exit": 10}},
+        {"at": 3630, "args": ["gate", "--hold"], "expect": {"exit": 2, "took": 3,
+            "verdict": {"status": "paused", "account": acme, "window": short_limit(),
+                "used": "99", "limit": "98", "resets_in": "3600", "switch": "none"}}},
+        // As one that was answered: patience of its own, then no answer, and the plugin says so.
+        {"at": 3633, "args": ["wait"], "env": {"PACE_WAIT_ANSWERED": ANSWERED}, "expect": {
+            "exit": 2, "took": 1065, "out": [
+                "pace: Pacer stopped answering (off) — holding the pause, not resuming.",
+                "pace: no Pacer to read — nothing answered at http://127.0.0.1:7223/metrics and \
+                 Pacer's data could not be opened. Proceeding ungated.",
+                "pace: cannot gate; proceeding ungated.",
+            ]}},
+    ]});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // The agents' plugin waits for the week in turn, as the file of paused sessions still holds
+    // it, and Pacer's next answer says the same (T4).
+    let mut case = case;
+    case["name"] = json!("held-in-turn");
+    case["changes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"at": 3700, "world": {"pacer": "up"}}));
+    case["steps"][2] = json!({"at": 3700, "args": ["gate", "--hold"], "expect": {"exit": 10,
+        "verdict": {"status": "paused", "account": acme, "window": long_limit(), "used": "99",
+            "limit": "98", "resets_in": "316900", "switch": "none"}}});
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

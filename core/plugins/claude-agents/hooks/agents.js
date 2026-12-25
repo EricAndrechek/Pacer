@@ -330,13 +330,15 @@ function stops(models, model) {
 }
 
 /**
- * Whether the file still holds another window that stops the work of `pause` at `now`: that one
- * is waited for in turn (T4), also where the one it paused for reset with no answer.
+ * The other window that the file still holds of the work of `pause` at `now`, if any: that one is
+ * waited for in turn (T4), also where the one it paused for reset with no answer. Of several, the
+ * one that resets last, after which there is room (V2); one with no reset is later than any.
  */
 function otherHeld(said, pause, now) {
   const { line } = lineOf(said, pause)
-  const isOther = held => held.window !== pause.window && stops(held.models, pause.model)
-  return (line?.full ?? []).some(held => isOther(held) && !(held.until <= now))
+  const isOther = held => held.window !== pause.window && stops(held.models, pause.model) && !(held.until <= now)
+  const last = held => (Number.isFinite(held.until) ? held.until : Infinity)
+  return (line?.full ?? []).filter(isOther).reduce((one, held) => (one && last(one) >= last(held) ? one : held), undefined)
 }
 
 /** The file, once it holds `pause`: nothing if it does not by then, or the pause ended. */
@@ -410,15 +412,21 @@ async function inPlace($, pause) {
     if (pause.state !== 'on') break
     quietAt = quietFrom(await $.clock.now())
     if (answer === ROOM) return 'over'
-    // No answer: at the reset that is room (T6), unless the file holds another window of this
-    // work that has not reset (T4). Else what it means is for `pacer wait` to judge, by its own
-    // rules: that Pacer has no limits of the computer's new login yet, a refused token, a
-    // silence that may pass.
-    if (!answer) return isDue && !otherHeld(said, pause, now) ? 'over' : undefined
-    retake($, pause, answer)
+    // No answer before the reset is for `pacer wait` to judge, by its own rules: that Pacer has no
+    // limits of the computer's new login yet, a refused token, a silence that may pass.
+    if (!answer && !isDue) return undefined
+    const other = answer ? undefined : otherHeld(said, pause, now)
+    // At the reset no answer is room (T6), unless the file holds another window of this work that
+    // has not reset (T4). That one is waited for in turn, here, as the wait that holds the pause
+    // would: the next answer of Pacer's says the same. A `pacer wait` that took it on would not
+    // know of it, and could only give up.
+    if (!answer && !other) return 'over'
+    const { window, label, limit, until } = other ?? {}
+    const when = Number.isFinite(until) ? words.clock(until, now) : undefined
+    retake($, pause, answer ?? { window, limit: label, under: limit, until, when })
     // Pacer says where this pause can be waited out: nowhere, as an older daemon answered or the
     // file is not kept as it should be, is `pacer wait`.
-    if (answer.room !== file || !pause.until || pause.until > ends) return undefined
+    if ((answer && answer.room !== file) || !pause.until || pause.until > ends) return undefined
     // The file holds that one too, or soon. If it does not, it and Pacer disagree, and the file
     // cannot be gone by.
     said = await agreed($, pause, file)

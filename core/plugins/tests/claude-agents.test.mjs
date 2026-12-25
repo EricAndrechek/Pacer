@@ -1079,11 +1079,18 @@ test('no answer at the reset is room only where the file holds no other window o
         assert.deepEqual([it.said, it.children], [[words.wake.over({ since: '10:00 AM' })], []], `${models}`)
         continue
       }
-      // `pacer wait` judges the week, by its own rules, as one that was answered.
-      assert.deepEqual(it.said, [], `${models}`)
-      assert.match(it.child('wait').name, /^\/opt\/bin\/pacer wait /)
+      // The week is waited for in turn, here: nobody is told that there is room, and a `pacer
+      // wait` that took the pause on would not know of the week.
+      assert.deepEqual([it.said, it.children], [[], []], `${models}`)
+      assert.equal(it.line, 'paused at the 7d limit, goes on at Wednesday 12:00 PM. /pacer-go goes on now')
+      const asked = it.asked
+      for (let i = 0; i < 10; i++) await look(it)
+      assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+      // The week was given back.
+      it.files[ROOM] = roomOf(3, [])
       it.gate = 0
-      await it.room()
+      await look(it)
+      assert.equal(it.asked, asked + 1)
       assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
     }
   } finally {
