@@ -264,6 +264,14 @@ impl Gate {
     }
 }
 
+/// Where it is one that setup wrote, of any version.
+pub fn remove_gate(path: &Path) -> io::Result<()> {
+    match is_a_gate(path) {
+        true => fs::remove_file(path),
+        false => Ok(()),
+    }
+}
+
 fn is_a_gate(path: &Path) -> bool {
     let says = GATE_SAYS.as_bytes();
     // A few hundred kB at most; a file much longer than any is somebody else's.

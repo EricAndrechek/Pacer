@@ -139,8 +139,13 @@ impl Record {
     /// And `gate` beside the program, by the program whose copies they are now: as for the
     /// copies, a build for development or a second Pacer does not put its own in the place of
     /// that one's. Where it cannot be written, agents ask the program, as before; nothing is said.
+    ///
+    /// Where the program was moved, the one setup wrote beside it before is taken away, as no
+    /// program is beside it now. Not where that program is still there: who runs it is still
+    /// served by it.
     fn bring_copies_and(&mut self, data: &Path, gate: Option<Gate>) -> io::Result<()> {
         let new = Copies::of_this_program();
+        let before = PathBuf::from(&self.copies.program);
         self.copies.files.extend(new.files.iter().cloned());
         self.write(data)?;
         carried::write(data)?;
@@ -149,6 +154,13 @@ impl Record {
         self.write(data)?;
         if let Some(gate) = gate.filter(|_| is_this(&self.copies.program)) {
             let _ = gate.write();
+            let is_gone = !before.as_os_str().is_empty() && !before.exists();
+            match carried::gate_beside(&before) {
+                Some(left) if is_gone && left != gate.path => {
+                    let _ = carried::remove_gate(&left);
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
@@ -416,6 +428,31 @@ mod tests {
             try_refresh(&data, || Some(a_gate(&data))).unwrap();
             let there = gate_there(&data);
             assert_eq!(there.as_deref(), before.map(str::as_bytes), "{name}");
+            fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    /// The program was moved, and setup is run from where it is now: what setup wrote beside it
+    /// before goes, as nothing is beside it there. Beside one that is still there it stays.
+    #[test]
+    fn the_gate_beside_a_program_that_was_moved_goes() {
+        for (name, is_there) in [("gate-moved", false), ("gate-two", true)] {
+            let data = with_an_older_one(name);
+            let old = data.join("old");
+            make_folder(&old).unwrap();
+            if is_there {
+                fs::write(old.join("pacer"), "another program").unwrap();
+            }
+            let left = old.join("pacer-gate");
+            fs::write(&left, format!("\x7fELF … {} — …", carried::GATE_SAYS)).unwrap();
+            let mut record = Record::read(&data).unwrap().unwrap();
+            record.copies.program = old.join("pacer").display().to_string();
+            record.write(&data).unwrap();
+            // As setup has it.
+            let mut record = Record::read(&data).unwrap().unwrap();
+            record.bring_copies_and(&data, Some(a_gate(&data))).unwrap();
+            assert_eq!(left.exists(), is_there, "{name}");
+            assert!(gate_there(&data).is_some());
             fs::remove_dir_all(data).unwrap();
         }
     }
