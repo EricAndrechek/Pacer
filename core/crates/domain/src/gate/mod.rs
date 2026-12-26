@@ -22,7 +22,7 @@ mod window;
 pub use burn::{Burn, Reading, burn, reach_ms};
 pub use hold::{Anchor, Release};
 pub use logins::{Headroom, Level, Login, State, headroom, judge_logins};
-pub use recorded::{Cap, Mismatch, Recorded, Stale, Status, Wanted};
+pub use recorded::{CLOCK_SKEW, Cap, Mismatch, Recorded, Stale, Status, Wanted};
 pub use switcher::{Heartbeat, NextRoom, Outlook, ROOM_GRACE_MS, ROOM_HOLD_DAYS, same_login};
 pub use told::{
     Belief, Believed, FAR_UNDER, LONGEST_ANSWER_MS, PAST_ANSWERS_MS, Told, believe,

@@ -21,6 +21,9 @@ use super::common::{Daemon, Home, small_program};
 use super::compare::differences;
 use super::{list, object, texts};
 
+/// Said of a step that names a folder of Claude's, as the daemon is started with none.
+pub const ANOTHER_FOLDER: &str = ", for another folder of Claude's";
+
 /// What is different from the record, all that came of each step, how often a daemon was
 /// asked for a look, and what the small program said of each step: the command, and whether
 /// the daemon ran it, or why not.
@@ -198,7 +201,11 @@ impl World {
             let said = fs::read_to_string(&told).unwrap_or_default();
             let _ = fs::remove_file(&told);
             let said = said.lines().next().unwrap_or("nothing").split('\t').next();
-            let word = args.first().cloned().unwrap_or_default();
+            let mut word = args.first().cloned().unwrap_or_default();
+            // The daemon runs nothing for another folder of Claude's than its own.
+            if object(env).contains_key("CLAUDE_CONFIG_DIR") {
+                word.push_str(ANOTHER_FOLDER);
+            }
             self.told.push((word, said.unwrap_or_default().to_owned()));
         }
         let mut came = Map::new();

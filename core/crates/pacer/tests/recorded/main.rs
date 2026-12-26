@@ -147,6 +147,10 @@ fn recorded_cases_come_out_the_same_through_the_small_program() {
                 "ran" if is_handed_on => handed += 1,
                 // Words that only the whole program knows, which it says are wrong.
                 "whole: not a command that is handed on" => whole += 1,
+                // Whose limits another folder of Claude's has, the daemon does not read.
+                "whole: the daemon does not run it" if word.ends_with(world::ANOTHER_FOLDER) => {
+                    whole += 1;
+                }
                 _ => wrong.push(format!("{name}, step {nth}: {word}, {said}")),
             }
         }

@@ -815,6 +815,13 @@ ended. **At the socket alone**, also with a token (403 at a port), and **for the
 runs as**, by what the system says of the other end (`getpeereid`, `SO_PEERCRED`; 403 for anybody
 else, and for root). It is no API for others: what is asked and answered changes with the program.
 
+**Who may use it is no more than who could run the command.** The same user can be in a sandbox
+that the daemon is not in. So the daemon runs a command only where every file it would read or
+write is one that the daemon picks itself, from its own variables: its places and its folder of
+Claude's, the verdict file a plain name in its own pace folder, its own heartbeat of a switcher.
+Anything else is 409, and the small program runs the whole one with the asker's own rights
+([gate](gate.md#the-small-program) has every case).
+
 What is asked is records, each ended by a NUL byte: first `pacer-run 1`, then `program DEV INO`
 (the whole program's file), `pid N`, `parent N` (where there is one), `folder PATH` (where it was
 started), `names A B …` (the variables that it looked for), a `word W` for each word after the
@@ -828,13 +835,15 @@ program's name, and a `set NAME=VALUE` for each of those that is set. At most 25
 | 403 | At a port, or from somebody else. |
 | 404 | This daemon runs no commands. |
 | 405 | Not `POST`. |
-| 409 | It would not come out the same here: another program file, other places, zone or test variables, a relative path, or another command or option ([gate](gate.md#the-small-program)). The small program runs the whole one. |
-| 503 | 16 run at the moment, or the daemon is ending. |
+| 409 | It would not come out the same here, or would read or write a file that the daemon would not pick: another program file, other places, folder of Claude's, zone (or one the computer left since the daemon read it) or test variables, a verdict file that is not a plain name in the daemon's pace folder, another heartbeat, tries that could sleep for more than 20 s, or another command or option ([gate](gate.md#the-small-program)). The small program runs the whole one. |
+| 503 | 16 run at the moment, the daemon is ending, or the command went wrong in it. |
 
 After a 200 come frames: `out LEN` and a newline and that many bytes, written to stdout; `err LEN`
 the same for stderr; at the end `exit CODE` and a newline, and then the connection closes. Where
 it closes before that, the command ran and its answer is lost, and the small program runs the
-whole one.
+whole one. An answer longer than the small program reads (1 MiB with its head) is not sent. A
+command whose asker has closed its end writes no verdict, as the small program runs it again by
+itself.
 
 ### `/v1/store`
 

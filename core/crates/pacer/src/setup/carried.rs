@@ -247,11 +247,19 @@ pub fn gate_beside(program: &Path) -> Option<PathBuf> {
 }
 
 impl Gate {
-    /// Where it is missing or another: a program for anybody to run, as the one beside it is.
-    /// `put` keeps it whole for who starts it meanwhile.
+    /// Where it is missing or one of another version: a program for anybody to run, as the one
+    /// beside it is. `put` keeps it whole for who starts it meanwhile. A file there that no
+    /// setup wrote is somebody else's, as for [`Gate::remove`], and stays as it is: agents ask
+    /// whatever program is there, as they would have before.
     pub fn write(&self) -> io::Result<()> {
         if is_same(&self.path, self.program) && is_program(&self.path) {
             return Ok(());
+        }
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Ok(_) if is_same(&self.path, self.program) || is_a_gate(&self.path) => {}
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(error),
         }
         put(&self.path, self.program, 0o755)
     }

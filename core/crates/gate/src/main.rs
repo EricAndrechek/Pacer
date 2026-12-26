@@ -77,13 +77,11 @@ const OWN_TESTS: &[u8] = b"PACER_TEST_GATE_";
 /// The commands that the daemon runs. `wait` waits for hours, and stays with the whole program.
 const TASKS: [&str; 2] = ["gate", "status"];
 
-/// Their flags, as the whole program reads them (`gate/options.rs`): these alone,
-const FLAGS: [&str; 7] = [
-    "-h",
-    "--help",
+/// Their flags, as the whole program reads them (`gate/options.rs`): these alone, and not
+/// `--help`, which the whole program writes, nor `--end-with-parent`, which is for `wait`,
+const FLAGS: [&str; 4] = [
     "--no-refresh",
     "--through-next-pause",
-    "--end-with-parent",
     "--until-pause",
     "--hold",
 ];
@@ -106,15 +104,24 @@ const VALUED: [&str; 14] = [
     "--pacing",
 ];
 
-/// For the daemon to say that it runs the command, in milliseconds: it does in a few when it is
-/// not busy. As long as it gives a look at the limits (`gate/look.rs`).
+/// For the daemon to take the connection and say that it runs the command, in milliseconds
+/// from the moment it is asked, in all: it does in a few when it is not busy. As long as it
+/// gives a look at the limits (`gate/look.rs`).
 const HEAD_MS: u64 = 400;
 
-/// For it to run the command, once it said it would. A gate can wait for some seconds of its
-/// own: for the lock of its file (a second), for limits that are not there yet (three), for
-/// those of a login just switched to (five). Run again, it would wait as long once more, so
-/// this waits for it; one that has not ended by then is run by the whole program.
+/// For all of it, from the same moment: in that time the daemon runs the command, once it said
+/// it would. A gate can wait for some seconds of its own: for the lock of its file (a second),
+/// for limits that are not there yet (three, unless more tries are asked for, and the daemon
+/// does not run one that could wait for more than 20), for those of a login just switched to
+/// (five). Run again, it would wait as long once more, so this waits for it; one that has not
+/// ended by then is run by the whole program, and the daemon writes nothing of its own after
+/// that (`gate/file.rs`).
 const RUN_MS: u64 = 30_000;
+
+/// Set for the whole program where it is looked for in `PATH`, as this one cannot tell where
+/// it is itself: what is found there may be a script that starts this program again, which
+/// then does not look there again.
+const FROM_PATH: &CStr = c"PACER_GATE_FROM_PATH";
 
 /// What a gate or a status writes is a few lines.
 const LONGEST: usize = 1 << 20;
@@ -182,10 +189,11 @@ extern "C" fn main(_: c_int, words: *mut *const c_char, variables: *const *const
         whole,
     } = room;
     let pipes = sys::ignore_broken_pipes();
-    let whole = whole_program(this, scratch, whole);
+    let whole = whole_program(variables, this, scratch, whole);
     let said = match &whole {
-        Some((_, file)) => asked(words, variables, *file, request, answer),
-        None => Err("no whole program beside this one"),
+        Whole::Beside(_, file) => asked(words, variables, *file, request, answer),
+        Whole::Unknown => Err("this program cannot tell where it is"),
+        Whole::Missing => Err("no whole program beside this one"),
     };
     match said {
         Ok((said, code)) => {
@@ -195,10 +203,20 @@ extern "C" fn main(_: c_int, words: *mut *const c_char, variables: *const *const
         }
         Err(why) => {
             told(variables, &[b"whole: ", why.as_bytes()]);
-            let whole = whole.map(|(path, _)| path);
-            run_whole(whole, words, pipes, request)
+            run_whole(&whole, words, variables, pipes, request)
         }
     }
+}
+
+/// Where the whole program is.
+enum Whole<'a> {
+    /// Beside this one: its path, and the device and number of its file.
+    Beside(&'a CStr, (u64, u64)),
+    /// This program cannot tell where it is itself: on Linux with no `/proc`, or where its
+    /// file was replaced or taken away since it started.
+    Unknown,
+    /// Nowhere beside it.
+    Missing,
 }
 
 /// What the daemon said, and how the command ended there; or why the whole program runs it.
@@ -213,12 +231,20 @@ fn asked<'a>(
     if !is_handed_on(words.iter().skip(1)) {
         return Err("not a command that is handed on");
     }
+    let began = sys::now_ms();
+    let head_by = began.saturating_add(patience(variables, b"PACER_TEST_GATE_HEAD_MS", HEAD_MS));
+    let all_by = began.saturating_add(patience(variables, b"PACER_TEST_GATE_RUN_MS", RUN_MS));
     let mut path = [0; 256];
     let mut socket = Buf::new(&mut path);
     data_folder(variables, &mut socket).ok_or("no data folder")?;
     socket.join(b"pacer.sock");
     // One that does not fit is not one that the system connects to.
-    let line = socket.done().and_then(Socket::connect).ok_or("no daemon")?;
+    let socket = socket.done().ok_or("no daemon")?;
+    let line = match Socket::connect(socket, head_by.saturating_sub(sys::now_ms())) {
+        Ok(line) => line,
+        Err(sys::EAGAIN | sys::ETIMEDOUT) => return Err("the daemon did not answer in time"),
+        Err(_) => return Err("no daemon"),
+    };
     let (head, body) = request.split_at_mut(HEAD_ROOM);
     let body = asking(body, words, variables, program).ok_or("more than the daemon takes")?;
     // The head right before it, so that all of it is one piece to send.
@@ -233,24 +259,23 @@ fn asked<'a>(
     let sent = request.get(at..HEAD_ROOM + body).unwrap_or_default();
 
     // Before anything is sent: a Mac refuses to set it once the other end has closed, which a
-    // daemon that is quick has done by the time the answer is read.
-    let head_ms = patience(variables, b"PACER_TEST_GATE_HEAD_MS", HEAD_MS);
-    if !line.wait(true, HEAD_MS) {
-        return Err("the daemon did not hear it");
-    }
-    if !line.wait(false, head_ms) {
+    // daemon that is quick has done by the time the answer is read. There, all that it said is
+    // here to be read, and nothing waits for longer than was set before.
+    if !line.wait(false, head_by.saturating_sub(sys::now_ms())) {
         return Err("the daemon did not answer in time");
     }
-    if !line.send(sent) {
+    if !line.send(sent, head_by) {
         return Err("the daemon did not hear it");
     }
     let mut length = 0;
-    let at = head_of(&line, answer, &mut length)?;
-    // Where the other end has closed already, all that it said is here to be read: whatever
-    // the system says of this, nothing waits for longer than it did for the head.
-    let run_ms = patience(variables, b"PACER_TEST_GATE_RUN_MS", RUN_MS);
-    let _ = line.wait(false, run_ms);
+    let at = head_of(&line, answer, &mut length, head_by)?;
     loop {
+        // Each read waits for what is left of the time, not for all of it again.
+        let left = all_by.saturating_sub(sys::now_ms());
+        if left == 0 {
+            return Err("the daemon did not say all in time");
+        }
+        let _ = line.wait(false, left);
         let into = answer.get_mut(length..length + PIECE).unwrap_or_default();
         match line.receive(into) {
             Ok(0) => break,
@@ -268,9 +293,21 @@ fn asked<'a>(
 }
 
 /// Reads until the end of the head of the answer, which says that the daemon runs it, into
-/// `answer`, of which `length` is read: where the rest begins.
-fn head_of(line: &Socket, answer: &mut [u8], length: &mut usize) -> Result<usize, &'static str> {
+/// `answer`, of which `length` is read, by the moment `by`: where the rest begins.
+fn head_of(
+    line: &Socket,
+    answer: &mut [u8],
+    length: &mut usize,
+    by: u64,
+) -> Result<usize, &'static str> {
     loop {
+        if *length > 0 {
+            let left = by.saturating_sub(sys::now_ms());
+            if left == 0 {
+                return Err("the daemon did not answer in time");
+            }
+            let _ = line.wait(false, left);
+        }
         let into = answer.get_mut(*length..*length + HEAD_PIECE);
         let into = into.ok_or("an answer of another kind")?;
         let read = line.receive(into);
@@ -453,11 +490,25 @@ fn written(said: &[u8]) {
 /// which a Homebrew install and the Mac app's command folder are. With the device and number
 /// of its file.
 fn whole_program<'a>(
+    variables: Variables,
     this: &mut [u8; PATH],
     scratch: &mut [u8; PATH],
     into: &'a mut [u8; PATH + 8],
-) -> Option<(&'a CStr, (u64, u64))> {
-    let this = sys::this_program(this, scratch)?;
+) -> Whole<'a> {
+    let this = sys::this_program(this, scratch).filter(|_| !is_unknown(variables));
+    let Some(this) = this else {
+        return Whole::Unknown;
+    };
+    beside(this, into).map_or(Whole::Missing, |(path, file)| Whole::Beside(path, file))
+}
+
+/// In a build for tests, whether a test has this program not know where it is.
+fn is_unknown(variables: Variables) -> bool {
+    cfg!(debug_assertions) && variables.get(b"PACER_TEST_GATE_UNKNOWN").is_some()
+}
+
+/// The whole program beside `this`, the file of this one.
+fn beside<'a>(this: &[u8], into: &'a mut [u8; PATH + 8]) -> Option<(&'a CStr, (u64, u64))> {
     let at = this.iter().rposition(|byte| *byte == b'/')?;
     let folder = this.get(..at.max(1))?;
     let names = match is_in_an_app(folder) {
@@ -500,27 +551,45 @@ fn is_in_an_app(folder: &[u8]) -> bool {
 }
 
 /// Runs the whole program in place of this one: the same process, with the same words,
-/// variables, folder and input. It comes back only if that could not be started, and then this
-/// one says so, in `room`, and ends with 2, as a gate does without Pacer.
-fn run_whole(whole: Option<&CStr>, words: Words, pipes: Pipes, room: &mut [u8]) -> c_int {
+/// variables, folder and input. Where this one cannot tell where it is itself (Linux with no
+/// `/proc`), the `pacer` in `PATH`, once. It comes back only if that could not be started, and
+/// then this one says so, in `room`, and ends with 2, as a gate does without Pacer.
+fn run_whole(
+    whole: &Whole,
+    words: Words,
+    variables: Variables,
+    pipes: Pipes,
+    room: &mut [u8],
+) -> c_int {
     let mut said = Buf::new(room);
     said.add("pace: no Pacer to ask — ".as_bytes());
-    match whole {
-        Some(whole) => {
-            let error = sys::exec(whole, words, pipes);
-            let mut text = [0; 128];
-            text::shown(&mut said, whole.to_bytes());
-            said.add(b" could not be started: ");
-            said.add(sys::error_text(error, &mut text));
-            said.add(b" (os error ");
-            if error < 0 {
-                said.add(b"-");
-            }
-            said.number(error.unsigned_abs().into()).add(b")");
+    let program = match whole {
+        Whole::Beside(path, _) => Some(*path),
+        // Never this program, which is not named `pacer`; and only once.
+        Whole::Unknown if variables.get(FROM_PATH.to_bytes()).is_none() => {
+            sys::set(FROM_PATH, c"1");
+            Some(c"pacer")
         }
-        None => {
+        Whole::Unknown => {
+            said.add(b"pacer-gate cannot tell where it is, and the pacer in PATH started it");
+            None
+        }
+        Whole::Missing => {
             said.add(b"there is no pacer beside pacer-gate");
+            None
         }
+    };
+    if let Some(whole) = program {
+        let error = sys::exec(whole, words, pipes);
+        let mut text = [0; 128];
+        text::shown(&mut said, whole.to_bytes());
+        said.add(b" could not be started: ");
+        said.add(sys::error_text(error, &mut text));
+        said.add(b" (os error ");
+        if error < 0 {
+            said.add(b"-");
+        }
+        said.number(error.unsigned_abs().into()).add(b")");
     }
     said.add(b". Proceeding ungated.\n");
     sys::put(2, said.done().unwrap_or_default());

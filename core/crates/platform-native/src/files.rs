@@ -256,6 +256,51 @@ pub fn make_folder(path: &Path) -> io::Result<()> {
         .create(path)
 }
 
+/// Opens the file at `path` as `how` says, and only a file: never through a link at the end of
+/// its name, and never a pipe or a device, whose opening could wait for ever. Where a link or
+/// such a thing is, somebody else put it there: what Pacer keeps it writes beside and renames,
+/// which replaces a link and follows none. A daemon opens these for the commands it runs for
+/// others (`core/docs/gate.md`, "The small program"), and must not be led elsewhere by a link
+/// that one of them put in the folder.
+pub fn open_plain(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
+    let file = how
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from(ErrorKind::InvalidInput));
+    }
+    Ok(file)
+}
+
+/// All that is in the file at `path`, opened by [`open_plain`].
+pub fn read_plain(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = open_plain(path, OpenOptions::new().read(true))?;
+    let mut all = Vec::new();
+    file.read_to_end(&mut all)?;
+    Ok(all)
+}
+
+/// A socket at `path` that keeps one connection waiting and no more, which it never takes:
+/// for a test of a daemon too busy to take another. On Linux the next one to connect waits
+/// for as long as a send of its may wait (and for ever where nothing says how long that is);
+/// a Mac takes it, and nothing answers.
+#[cfg(feature = "testing")]
+pub fn too_busy_at(
+    path: &Path,
+) -> io::Result<(
+    std::os::unix::net::UnixListener,
+    std::os::unix::net::UnixStream,
+)> {
+    use std::os::fd::AsRawFd;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    // SAFETY: the descriptor is the listener's, open for as long as it is.
+    if unsafe { libc::listen(listener.as_raw_fd(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let waiting = std::os::unix::net::UnixStream::connect(path)?;
+    Ok((listener, waiting))
+}
+
 /// Always the same name, so that one left by a Pacer that was killed is found.
 fn beside(path: &Path) -> PathBuf {
     let mut name = OsString::from(".");

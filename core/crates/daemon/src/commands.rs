@@ -31,6 +31,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::ffi::OsStringExt;
+use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::http::{self, Line, Request};
@@ -47,6 +48,11 @@ const BEGINS: &[u8] =
 /// A request is the words and a few dozen variables: more is something else.
 const LONGEST_ASKED: usize = 256 * 1024;
 
+/// The most of an answer, its head with it, that the small program reads (`crates/gate`,
+/// `LONGEST`). It runs a command whose answer is longer by itself, and that run is the one
+/// that counts: so a longer one is not sent, and not counted here.
+pub const LONGEST_SAID: usize = 1 << 20;
+
 /// So many run at once at the most. One that comes then runs the whole program itself. Each
 /// takes a thread that answers, and a gate that reads the store asks this daemon at its
 /// socket for a part of that: fewer than the door's places, so that there is one for each.
@@ -55,6 +61,7 @@ const MOST_RUNNING: usize = 16;
 const ONLY_OWNER: &str = "A command is run here for the user this daemon runs as alone\n";
 const NOBODY_RUNS: &str = "This daemon runs no commands\n";
 const BUSY: &str = "Too many commands run here now: run this one yourself\n";
+const FELL_OVER: &str = "The command went wrong here: run it yourself\n";
 
 /// Who runs a command that is handed on: the program that the daemon is.
 pub trait Commands: Send + Sync {
@@ -63,20 +70,30 @@ pub trait Commands: Send + Sync {
     fn is_owners(&self, socket: &std::os::unix::net::UnixStream) -> bool;
 
     /// Runs what `asked` says as the program would run it, if it can be run here as it would
-    /// run there. `look` answers a look at the limits as `/v1/look` would, at once. `began`
-    /// tells whoever asked that it runs, once, before it does: `false` when nobody is there to
-    /// hear it, and then it does not run.
+    /// run there. `look` answers a look at the limits as `/v1/look` would, at once. `caller`
+    /// is told that it runs, once, before it does, and says whether it is still there.
     fn run(
         &self,
         asked: &Asked,
         look: &dyn Fn(&str) -> Option<String>,
-        began: &mut dyn FnMut() -> bool,
+        caller: &mut dyn Caller,
     ) -> Result<Ran, NotHere>;
 
     /// What it ran was told to whoever asked, whole. Only then is it a run: where the
     /// connection ends before that, whoever asked runs it again by itself, and that one is the
     /// run that counts.
     fn told(&self, asked: &Asked, ran: &Ran);
+}
+
+/// Whoever asked for a command, at the other end of its connection.
+pub trait Caller {
+    /// Tells it that the command runs, once, before it does: `false` when nobody is there to
+    /// hear it, and then it does not run.
+    fn begins(&mut self) -> bool;
+
+    /// Whether it has closed its end since: it runs the command again by itself then, and
+    /// whatever this run would still write would come after what that one wrote.
+    fn is_gone(&mut self) -> bool;
 }
 
 /// What a small program says it was asked and started with.
@@ -157,9 +174,10 @@ impl Asked {
         Ok(asked)
     }
 
-    /// The variable `name` as it was handed on: `None` where it was not set.
+    /// The variable `name` as it was handed on: `None` where it was not set. Of one that is
+    /// there twice, the first, as `getenv` finds it, and the small program with it.
     pub fn variable(&self, name: &str) -> Option<&OsString> {
-        let found = self.variables.iter().rev().find(|(set, _)| set == name);
+        let found = self.variables.iter().find(|(set, _)| set == name);
         found.map(|(_, value)| value)
     }
 }
@@ -253,23 +271,32 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, request: &mut Request) -> i
         return http::write(line, &Reply::text(503, BUSY));
     }
     let look = |query: &str| hub.look_here(query);
-    let mut has_begun = false;
-    let ran = {
-        let mut began = || {
-            line.patience(http::PATIENCE)
-                .and_then(|()| line.write_all(BEGINS))
-                .is_ok_and(|()| {
-                    has_begun = true;
-                    true
-                })
-        };
-        commands.run(&asked, &look, &mut began)
+    let mut caller = AtTheSocket {
+        line,
+        has_begun: false,
     };
+    // What goes wrong in it is told by whoever asked, which runs it again by itself: here it is
+    // a command that did not answer (`crates/pacer/src/reports/hook.rs`).
+    let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+        commands.run(&asked, &look, &mut caller)
+    }));
+    let ran = ran.unwrap_or_else(|_| {
+        Err(NotHere {
+            status: 503,
+            why: FELL_OVER.to_owned(),
+        })
+    });
+    let AtTheSocket { line, has_begun } = caller;
     drop(one);
     match ran {
         Ok(ran) => {
+            let frames = frames(&ran);
+            // More than the small program reads: it runs the command again by itself.
+            if BEGINS.len() + frames.len() > LONGEST_SAID {
+                return Ok(());
+            }
             line.patience(http::PATIENCE)?;
-            line.write_all(&frames(&ran))?;
+            line.write_all(&frames)?;
             line.flush()?;
             commands.told(&asked, &ran);
             Ok(())
@@ -277,6 +304,27 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, request: &mut Request) -> i
         Err(refusal) if !has_begun => http::write(line, &Reply::text(refusal.status, refusal.why)),
         // It ran, and ends without saying how: whoever asked runs it again by itself.
         Err(_) => Ok(()),
+    }
+}
+
+/// The small program at the other end of the socket.
+struct AtTheSocket<'a> {
+    line: &'a mut dyn Line,
+    has_begun: bool,
+}
+
+impl Caller for AtTheSocket<'_> {
+    fn begins(&mut self) -> bool {
+        let said = self
+            .line
+            .patience(http::PATIENCE)
+            .and_then(|()| self.line.write_all(BEGINS));
+        self.has_begun = said.is_ok();
+        self.has_begun
+    }
+
+    fn is_gone(&mut self) -> bool {
+        self.line.is_gone()
     }
 }
 
@@ -349,6 +397,21 @@ mod tests {
         assert_eq!(asked.variable("TZ"), None);
     }
 
+    /// As `getenv` and the small program find one: a name that is there twice is what it
+    /// says first.
+    #[test]
+    fn a_variable_that_is_there_twice_is_the_first() {
+        let asked = Asked::read(&body(&[
+            KIND.as_bytes(),
+            b"program 1 2",
+            b"pid 3",
+            b"set HOME=/home/sam",
+            b"set HOME=/elsewhere",
+        ]))
+        .unwrap();
+        assert_eq!(asked.variable("HOME").unwrap(), "/home/sam");
+    }
+
     #[test]
     fn a_request_of_another_kind_or_cut_short_is_none() {
         let whole = [KIND.as_bytes(), b"program 1 2", b"pid 3"];
@@ -385,5 +448,142 @@ mod tests {
         assert!(running.take().is_none());
         drop(all);
         assert!(running.take().is_some());
+    }
+
+    /// A command that writes `said` bytes, or goes wrong before it begins or after, and counts
+    /// what it was told.
+    #[cfg(unix)]
+    struct Writes {
+        said: usize,
+        falls: Falls,
+        told: std::sync::Arc<AtomicUsize>,
+    }
+
+    #[cfg(unix)]
+    #[derive(Clone, Copy, PartialEq)]
+    enum Falls {
+        Not,
+        Before,
+        After,
+    }
+
+    #[cfg(unix)]
+    impl Commands for Writes {
+        fn is_owners(&self, _: &std::os::unix::net::UnixStream) -> bool {
+            true
+        }
+
+        fn run(
+            &self,
+            _: &Asked,
+            _: &dyn Fn(&str) -> Option<String>,
+            caller: &mut dyn Caller,
+        ) -> Result<Ran, NotHere> {
+            assert!(self.falls != Falls::Before, "a command that goes wrong");
+            caller.begins();
+            assert!(self.falls != Falls::After, "a command that goes wrong");
+            Ok(Ran {
+                said: vec![(Stream::Out, vec![b'x'; self.said])],
+                code: 0,
+                took: 1,
+            })
+        }
+
+        fn told(&self, _: &Asked, _: &Ran) {
+            self.told.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// What the socket was told of a command that writes `said` bytes, or goes wrong, and
+    /// whether it was counted as a run.
+    #[cfg(unix)]
+    #[allow(clippy::disallowed_methods)] // how long a read waits
+    fn told_of(said: usize, falls: Falls) -> (Vec<u8>, usize) {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixStream;
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use pacer_api::About;
+        use pacer_domain::{Switcher, UtcMs, WriterId, Zone};
+        use pacer_ports::testing::{ManualClock, MemoryStore};
+
+        use crate::hub::Parts;
+        use crate::token::TokenFile;
+
+        let hub = Hub::new(Parts {
+            store: Arc::new(MemoryStore::with_id(WriterId::new("w1"))),
+            clock: Arc::new(ManualClock::at(UtcMs(1_772_884_800_000))),
+            zone: Box::new(|_| Zone::utc()),
+            names: crate::testing::names(),
+            about: About::new("0", "w1".to_owned(), &[]),
+            token: TokenFile::of("/nowhere".as_ref()),
+            switcher: Box::new(Switcher::default),
+            say: Box::new(|_| {}),
+        });
+        let told = Arc::new(AtomicUsize::new(0));
+        hub.run_with(Box::new(Writes {
+            said,
+            falls,
+            told: Arc::clone(&told),
+        }));
+        let asked = body(&[KIND.as_bytes(), b"program 1 2", b"pid 3", b"word gate"]);
+        let (mut here, mut there) = UnixStream::pair().unwrap();
+        let head = format!(
+            "POST /v1/run HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+            asked.len()
+        );
+        there.write_all(head.as_bytes()).unwrap();
+        there.write_all(&asked).unwrap();
+        // The other end reads as it is written to, as the small program does.
+        there
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let reading = std::thread::spawn(move || {
+            let mut all = vec![];
+            there.read_to_end(&mut all).unwrap();
+            all
+        });
+        let mut request = http::read(&mut here, hub.clock()).unwrap();
+        answer(&mut here, &hub, &mut request).unwrap();
+        drop(here);
+        (reading.join().unwrap(), told.load(Ordering::Relaxed))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_is_sent_and_counted_only_where_the_small_program_reads_it_whole() {
+        let (said, told) = told_of(100, Falls::Not);
+        assert!(
+            said.starts_with(BEGINS),
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
+        assert!(
+            said.ends_with(b"exit 0\n"),
+            "{}",
+            String::from_utf8_lossy(&said)
+        );
+        assert_eq!(told, 1);
+        // One that it would not read whole: it runs the command again by itself, and that run
+        // is the one that counts.
+        let (said, told) = told_of(LONGEST_SAID, Falls::Not);
+        assert_eq!(said, BEGINS);
+        assert_eq!(told, 0);
+    }
+
+    /// Whoever asked tells of what goes wrong in it, as it runs it again by itself: before it
+    /// began, it hears why; after, the answer ends without saying how it ended.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_goes_wrong_here_is_not_counted_and_is_run_by_whoever_asked() {
+        let (said, told) = told_of(100, Falls::Before);
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.starts_with("HTTP/1.1 503"), "{said}");
+        assert!(said.ends_with(FELL_OVER), "{said}");
+        assert_eq!(told, 0);
+        let (said, told) = told_of(100, Falls::After);
+        assert_eq!(said, BEGINS);
+        assert_eq!(told, 0);
     }
 }

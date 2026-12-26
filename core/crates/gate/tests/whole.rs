@@ -69,6 +69,16 @@ fn stand_in(at: &Path) {
 
 /// Runs `program` with `words`, in a home and data folder of `scratch`'s, with `input`.
 fn run(scratch: &Scratch, program: &Path, words: &[&str]) -> (Option<i32>, String, String) {
+    run_with(scratch, program, words, &[])
+}
+
+/// The same, with these variables too.
+fn run_with(
+    scratch: &Scratch,
+    program: &Path,
+    words: &[&str],
+    set: &[(&str, &Path)],
+) -> (Option<i32>, String, String) {
     let folder = scratch.path("work");
     fs::create_dir_all(&folder).unwrap();
     let mut command = Command::new(program);
@@ -79,6 +89,7 @@ fn run(scratch: &Scratch, program: &Path, words: &[&str]) -> (Option<i32>, Strin
         .env("PACER_DATA_DIR", scratch.path("data"))
         .env("PACE_MODEL", "opus")
         .env("PACER_TEST_GATE_TOLD", scratch.path("told"))
+        .envs(set.iter().copied())
         .current_dir(&folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -165,4 +176,39 @@ fn in_an_app_the_whole_program_is_pacerd() {
         out.starts_with(&format!("{}\n", folder.join("pacerd").display())),
         "{out}"
     );
+}
+
+/// Where it cannot tell where it is, as on Linux with no `/proc`, it runs the `pacer` in
+/// `PATH`, and only once: one found there that starts this program again, as the skill's
+/// script does, is not looked for again, and the gate goes on ungated.
+#[test]
+fn where_it_cannot_tell_where_it_is_it_runs_the_pacer_in_path_once() {
+    let scratch = Scratch::new();
+    let bin = scratch.path("bin");
+    let small = small_in(&bin);
+    stand_in(&bin.join("pacer"));
+    let path = scratch.path("path");
+    fs::create_dir_all(&path).unwrap();
+    let whole = path.join("pacer");
+    stand_in(&whole);
+    let unknown = [("PACER_TEST_GATE_UNKNOWN", Path::new("1")), ("PATH", &path)];
+    let (code, out, _) = run_with(&scratch, &small, &["gate"], &unknown);
+    assert_eq!(code, Some(7));
+    assert!(out.starts_with(&format!("{}\n", whole.display())), "{out}");
+    assert_eq!(
+        told(&scratch),
+        "whole: this program cannot tell where it is"
+    );
+
+    let again = format!("#!/bin/sh\nexec '{}' \"$@\"\n", small.display());
+    fs::write(&whole, again).unwrap();
+    let (code, out, err) = run_with(&scratch, &small, &["gate"], &unknown);
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(
+        err,
+        "pace: no Pacer to ask — pacer-gate cannot tell where it is, and the pacer in PATH \
+         started it. Proceeding ungated.\n"
+    );
+    let why = "whole: this program cannot tell where it is";
+    assert_eq!(told(&scratch), format!("{why}\n{why}"));
 }

@@ -51,6 +51,8 @@ unsafe extern "C" {
     fn getpid() -> c_int;
     fn getppid() -> c_int;
     fn execvp(file: *const c_char, words: *const *const c_char) -> c_int;
+    fn setenv(name: *const c_char, value: *const c_char, overwrite: c_int) -> c_int;
+    fn clock_gettime(clock: Clock, into: *mut Moment) -> c_int;
     fn signal(number: c_int, handler: usize) -> usize;
     fn strerror(number: c_int) -> *const c_char;
     #[cfg(target_os = "linux")]
@@ -76,9 +78,19 @@ const SIG_ERR: usize = usize::MAX;
 /// The longest path the system makes (`PATH_MAX` is 4096 on Linux, 1024 on macOS).
 pub const PATH: usize = 4096;
 
+/// `struct timespec`, on 64-bit Linux and on a Mac.
+#[repr(C)]
+struct Moment {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
 #[cfg(target_os = "linux")]
 mod numbers {
     use core::ffi::c_int;
+    /// `clockid_t`, and the clock that only goes on, whatever the time of day is set to.
+    pub type Clock = c_int;
+    pub const CLOCK_MONOTONIC: Clock = 1;
     pub const EAGAIN: c_int = 11;
     pub const ECONNRESET: c_int = 104;
     pub const ETIMEDOUT: c_int = 110;
@@ -143,7 +155,9 @@ mod numbers {
 
 #[cfg(target_os = "macos")]
 mod numbers {
-    use core::ffi::c_int;
+    use core::ffi::{c_int, c_uint};
+    pub type Clock = c_uint;
+    pub const CLOCK_MONOTONIC: Clock = 6;
     pub const EAGAIN: c_int = 35;
     pub const ECONNRESET: c_int = 54;
     pub const ETIMEDOUT: c_int = 60;
@@ -196,7 +210,10 @@ mod numbers {
     pub const STAT: (usize, usize, usize, usize) = (144, 0, 8, 4);
 }
 
-use numbers::{Address, S_IFMT, S_IFREG, SO_RCVTIMEO, SO_SNDTIMEO, SOL_SOCKET, STAT, Stat, Wait};
+use numbers::{
+    Address, CLOCK_MONOTONIC, Clock, S_IFMT, S_IFREG, SO_RCVTIMEO, SO_SNDTIMEO, SOL_SOCKET, STAT,
+    Stat, Wait,
+};
 pub use numbers::{EAGAIN, ECONNRESET, ETIMEDOUT};
 
 // The shapes, as the headers have them: a wrong one would be read in the wrong places.
@@ -207,8 +224,24 @@ const _: () = {
     assert!(offset_of!(Stat, file) == file);
     assert!(offset_of!(Stat, mode) == mode);
     assert!(size_of::<Wait>() == 16);
+    assert!(size_of::<Moment>() == 16);
     assert!(offset_of!(Address, path) == 2);
 };
+
+/// Milliseconds since some moment, by a clock that only goes on: what a wait is measured by.
+pub fn now_ms() -> u64 {
+    let mut now = Moment {
+        seconds: 0,
+        nanoseconds: 0,
+    };
+    // SAFETY: `now` is a whole `struct timespec`. The clock is one that every Linux and every
+    // Mac has, so this does not fail; where it did, `now` would stay at 0, and no wait would
+    // end before its time.
+    unsafe { clock_gettime(CLOCK_MONOTONIC, &mut now) };
+    let seconds = u64::try_from(now.seconds).unwrap_or_default();
+    let ms = u64::try_from(now.nanoseconds / 1_000_000).unwrap_or_default();
+    seconds.saturating_mul(1000).saturating_add(ms)
+}
 
 fn errno() -> Errno {
     // SAFETY: the C library's own place for the error of this thread, which it always has.
@@ -312,24 +345,43 @@ fn restore_broken_pipes(pipes: Pipes) {
 pub struct Socket(c_int);
 
 impl Socket {
-    /// To the socket at `path`, as the standard library connects (`UnixStream::connect`):
-    /// `None` where there is none, or the path is not one that fits.
-    pub fn connect(path: &[u8]) -> Option<Self> {
+    /// To the socket at `path`, as the standard library connects (`UnixStream::connect`), in
+    /// `ms` at most: why not, where there is none, the path is not one that fits ([`ERANGE`]),
+    /// or the time was up ([`EAGAIN`]). A daemon that has more connections waiting than it
+    /// takes keeps a new one waiting on Linux, for as long as a send may wait, and for ever
+    /// where nothing says how long that is; a Mac takes it, and the answer is waited for.
+    pub fn connect(path: &[u8], ms: u64) -> Result<Self, Errno> {
         let mut address = Address::new();
         // With the zero after it, which the length counts.
         if path.contains(&0) || path.len() >= address.path.len() {
-            return None;
+            return Err(ERANGE);
         }
-        address.path.get_mut(..path.len())?.copy_from_slice(path);
+        address
+            .path
+            .get_mut(..path.len())
+            .ok_or(ERANGE)?
+            .copy_from_slice(path);
         let length = offset_of!(Address, path) + path.len() + 1;
         // SAFETY: asks for a new socket and passes no memory.
         let socket = Self(unsafe { socket(AF_UNIX, SOCK_STREAM, 0) });
         if socket.0 < 0 {
-            return None;
+            return Err(errno());
+        }
+        if ms == 0 {
+            return Err(EAGAIN);
+        }
+        if !socket.wait(true, ms) {
+            return Err(errno());
         }
         // SAFETY: `address` is a whole `sockaddr_un`, and `length` is no more than its size.
         let connected = unsafe { connect(socket.0, &address, length as u32) };
-        (connected == 0).then_some(socket)
+        match connected == 0 {
+            true => Ok(socket),
+            // Nothing here has a handler that a signal could run; one that broke it off would
+            // leave the connection being made, which is not waited for.
+            false if errno() == EINTR => Err(EAGAIN),
+            false => Err(errno()),
+        }
     }
 
     /// Waits for at most `ms` to send (`sending`) or to receive: `false` where the system
@@ -350,9 +402,22 @@ impl Socket {
         set == 0
     }
 
-    /// All of `bytes`, or `false`.
-    pub fn send(&self, bytes: &[u8]) -> bool {
-        write_all(self.0, bytes).is_ok()
+    /// All of `bytes` by the moment `by` ([`now_ms`]), or `false`.
+    pub fn send(&self, mut bytes: &[u8], by: u64) -> bool {
+        while !bytes.is_empty() {
+            if !self.wait(true, by.saturating_sub(now_ms())) {
+                return false;
+            }
+            // SAFETY: reads at most `bytes.len()` bytes of `bytes`.
+            let wrote = unsafe { write(self.0, bytes.as_ptr().cast(), bytes.len()) };
+            match usize::try_from(wrote) {
+                Ok(0) => return false,
+                Ok(wrote) => bytes = bytes.get(wrote..).unwrap_or_default(),
+                Err(_) if errno() == EINTR => {}
+                Err(_) => return false,
+            }
+        }
+        true
     }
 
     /// What comes next, into `into`: 0 at the end.
@@ -493,6 +558,13 @@ pub fn exec(program: &CStr, words: Words, pipes: Pipes) -> Errno {
     let why = errno();
     ignore_broken_pipes();
     why
+}
+
+/// Sets the variable `name` to `value`, for a program that starts in this one's place.
+pub fn set(name: &CStr, value: &CStr) {
+    // SAFETY: both end with a zero, and the C library copies them. This program has one
+    // thread, and nothing reads the variables while this changes them.
+    unsafe { setenv(name.as_ptr(), value.as_ptr(), 1) };
 }
 
 /// What the system calls `number`, as the standard library says it (`strerror_r`), in `into`.

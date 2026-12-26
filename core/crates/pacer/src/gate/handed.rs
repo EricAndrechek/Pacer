@@ -6,34 +6,40 @@
 //! process of its own: [`judge`], with the command's variables, clock, process and parent,
 //! its output kept for it, and a look at the limits asked of the daemon where it runs.
 //!
-//! Only where it can run here as it would run there. It is refused, and the small program
-//! runs this one, which says the same, when it was handed on by another build, names other
-//! places than this daemon's, another zone or other tests, or a path from the folder it was
-//! started in; and where it would read the login it began with from the files of a folder of
-//! Claude's that this daemon would not read.
+//! Only where it can run here as it would run there, and only where it does nothing that
+//! whoever asked could not do: the daemon runs as its user, but out of any sandbox that the
+//! asker is in, so every file that the command reads or writes must be one that this daemon
+//! would pick itself, from its own variables. It is refused, and the small program runs this
+//! one, which says the same with the asker's own rights, when it was handed on by another
+//! build; names other places than this daemon's, another folder of Claude's, another zone or
+//! other tests; names a verdict file that is not one of the pace folder's by a plain name, a
+//! run that is not a plain name or another heartbeat of a switcher; or would wait for longer
+//! than the small program waits for it.
 //!
 //! What it does not do is what this program does before a command: look whether it was just
 //! updated, and renew what it put into Claude Code then (`update::after_an_update`). The daemon
 //! did that as it started, and a new version starts a new daemon.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pacer_daemon::{Asked, Commands, NotHere, Ran, Stream};
+use pacer_daemon::{Asked, Caller, Commands, NotHere, Ran, Stream};
 use pacer_domain::UtcMs;
-use pacer_platform_native::Locations;
 use pacer_platform_native::files::{user, user_at_the_other_end};
 use pacer_platform_native::process::Stopwatch;
+use pacer_platform_native::{Locations, zone_is_current};
 use pacer_ports::Clock;
 
-use super::PROCESS;
+use super::file::is_in;
 use super::known::{Io, Known};
 use super::look::{Asks, this_program};
-use super::options::{Task, VALUED};
+use super::options::{Options, Task};
 use super::terminal::{Started, judge, rest, variables_of};
+use super::{Env, PROCESS, pace_folder, rotation, state_file};
 use crate::open::trial;
 use crate::reports;
 
@@ -80,6 +86,12 @@ const OWN: [&str; 3] = [
     "PACER_TEST_STORE_COUNTS",
 ];
 
+/// The most that the tries of a command to read the limits may sleep, in seconds: the small
+/// program waits for 30 s in all (`crates/gate`, `RUN_MS`), and a command must end well within
+/// that, lock and look included. Three tries, as they are unless they are asked for, sleep 3 s;
+/// seven would sleep 21 s.
+const LONGEST_TRIES: i64 = 20;
+
 /// What the daemon was started with that a command reads too, so that one that was started
 /// with the same can be run here.
 pub struct HandedOn {
@@ -87,7 +99,10 @@ pub struct HandedOn {
     program: Option<(u64, u64)>,
     zone: Option<OsString>,
     tests: Vec<(String, OsString)>,
-    claude_folder: Option<OsString>,
+    /// Claude's folder, where it is set.
+    claude_folder: Option<PathBuf>,
+    /// Where this daemon would read a switcher's heartbeat.
+    rotation: PathBuf,
     user: u32,
 }
 
@@ -100,13 +115,17 @@ impl HandedOn {
         });
         let mut tests: Vec<_> = tests.collect();
         tests.sort();
+        let own = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
+        let named = own("PACE_ROTATION").map(PathBuf::from);
+        let rotation = named.unwrap_or_else(|| own_pace(&places).join("rotation.json"));
         Self {
-            places,
             program: this_program(),
             zone: std::env::var_os("TZ"),
             tests,
-            claude_folder: std::env::var_os("CLAUDE_CONFIG_DIR"),
+            claude_folder: own("CLAUDE_CONFIG_DIR").map(PathBuf::from),
+            rotation,
             user: user(),
+            places,
         }
     }
 
@@ -152,6 +171,13 @@ impl HandedOn {
                 "Started in another zone than this daemon\n",
             ));
         }
+        // Where the C library keeps the zone that it read first (musl), and the computer has
+        // moved to another since: the daemon's would be another than the whole program's.
+        if !zone_is_current() {
+            return Err(NotHere::elsewhere(
+                "The computer is in another zone than this daemon read\n",
+            ));
+        }
         let tests = asked.variables.iter().filter(|(name, _)| is_of_tests(name));
         let mut tests: Vec<_> = tests.cloned().collect();
         tests.sort();
@@ -160,50 +186,73 @@ impl HandedOn {
                 "Started for other tests than this daemon\n",
             ));
         }
-        // This daemon's folder is not that of the command, and a path from there leads
-        // elsewhere here.
-        let is_relative = |path: &OsStr| !path.is_empty() && !Path::new(path).is_absolute();
-        let paths = ["PACE_STATE", "PACE_ROTATION", "CLAUDE_CONFIG_DIR"];
-        let named = paths.iter().filter_map(|name| variable(name));
-        if named.chain(states(words)).any(|path| is_relative(&path)) {
-            return Err(NotHere::elsewhere("A path from where it was started\n"));
-        }
-        // It reads the login that it began with itself, by the files of Claude's folder,
-        // which this daemon finds by its own variable (`places`).
-        let is_set = |name: &str| variable(name).is_some_and(|value| !value.is_empty());
-        let asks_whose = is_set("PACE_BEGAN") && !is_set("PACE_OWN_LOGIN");
-        if asks_whose && variable("CLAUDE_CONFIG_DIR") != self.claude_folder {
+        // A session that began reads the login that it began with by the files of Claude's
+        // folder, which this daemon reads by its own variable; and the folder says whose
+        // limits are judged.
+        let set = |name: &str| variable(name).filter(|value| !value.is_empty());
+        if set("CLAUDE_CONFIG_DIR").map(PathBuf::from) != self.claude_folder {
             return Err(NotHere::elsewhere(
-                "Its login is in another folder of Claude's\n",
+                "Started with another folder of Claude's\n",
             ));
         }
+        let all = asked.variables.iter();
+        let env = variables_of(all.map(|(name, value)| (OsString::from(name), value.clone())));
+        self.writes_its_own(words, &env)?;
         Ok((task, words.to_vec()))
     }
+
+    /// Whether every file that the command `words` reads and writes, with `env`, is one that
+    /// this daemon would pick: in its pace folder, by a plain name, and the switcher's heartbeat
+    /// where it reads it. The rest of what it reads or writes is the daemon's own (its store,
+    /// its reports, Claude's folder), as the places and that folder are this daemon's. Words
+    /// that the command only says are wrong, or answers with its help, read and write nothing.
+    fn writes_its_own(&self, words: &[OsString], env: &Env) -> Result<(), NotHere> {
+        let refused = |why: &str| Err(NotHere::elsewhere(format!("{why}\n")));
+        let pace = own_pace(&self.places);
+        // As the command finds it, by the variable that it reads. A path is compared as the
+        // words say it: `a/` is `a`, but a link to it, or `b/../a`, is another, which the
+        // daemon would not have picked.
+        if pace_folder(env) != pace {
+            return refused("Started in another home than this daemon's");
+        }
+        let mut read = lexopt::Parser::from_args(words.iter().cloned());
+        let Ok(options) = Options::read(&mut read, env) else {
+            return Ok(());
+        };
+        let state = state_file(options.state.clone(), env);
+        let named = env.get("PACE_STATE").map(PathBuf::from);
+        let run = env
+            .get("PACE_RUN")
+            .map(|run| pace.join(format!("state-{run}.json")));
+        let files = [Some(state.path), named, run].into_iter().flatten();
+        if files.into_iter().any(|file| !is_in(&file, &pace)) {
+            return refused("A verdict file that is not one of the pace folder's");
+        }
+        if rotation::path(env) != self.rotation {
+            return refused("Another heartbeat of a switcher than this daemon's");
+        }
+        // A link in its place is where whoever put it there wants the verdicts written.
+        match std::fs::symlink_metadata(&pace) {
+            Ok(found) if found.is_dir() => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            _ => return refused("A pace folder that is not a folder"),
+        }
+        let tries = options.retries.clamp(0, 100);
+        if tries * (tries - 1).max(0) / 2 > LONGEST_TRIES {
+            return refused("More tries than the small program waits for");
+        }
+        Ok(())
+    }
+}
+
+/// The pace folder of this daemon's home.
+fn own_pace(places: &Locations) -> PathBuf {
+    places.home.join(".claude/pace")
 }
 
 /// Whether a variable is one of those that tests set, as far as they must be the same.
 fn is_of_tests(name: &str) -> bool {
     name.starts_with(OF_TESTS) && !OWN.contains(&name)
-}
-
-/// The files that `--state` names in `words`, as `Options::read` takes them: the next word,
-/// whatever it is, or what follows `=`. A word that is the value of another flag is none.
-fn states(words: &[OsString]) -> Vec<OsString> {
-    let mut found = vec![];
-    let mut words = words.iter();
-    while let Some(word) = words.next() {
-        let bytes = word.as_encoded_bytes();
-        if let Some(value) = bytes.strip_prefix(b"--state=") {
-            found.push(OsString::from(String::from_utf8_lossy(value).into_owned()));
-        } else if word == "--state" {
-            found.extend(words.next().cloned());
-        } else if VALUED.iter().any(|flag| word == *flag) {
-            words.next();
-        } else if word == "--" {
-            break;
-        }
-    }
-    found
 }
 
 impl Commands for HandedOn {
@@ -219,17 +268,20 @@ impl Commands for HandedOn {
         &self,
         asked: &Asked,
         look: &dyn Fn(&str) -> Option<String>,
-        began: &mut dyn FnMut() -> bool,
+        caller: &mut dyn Caller,
     ) -> Result<Ran, NotHere> {
         let took = Stopwatch::start();
+        // From here on what goes wrong on this thread is the command's (`runs_for_another`).
+        let _process = Process::is(asked.pid);
         let (task, words) = self.may_run(asked)?;
-        if !began() {
+        // As a command that goes wrong here would, for a test.
+        reports::trial_panic("handed");
+        if !caller.begins() {
             return Err(NotHere {
                 status: 400,
                 why: "Nobody is there to be told\n".to_owned(),
             });
         }
-        let _process = Process::is(asked.pid);
         let variable = |name: &str| asked.variable(name).cloned();
         let (clock, is_given) = crate::clock::of_command(variable("PACER_TEST_CLOCK").as_deref());
         let all = asked.variables.iter();
@@ -239,6 +291,7 @@ impl Commands for HandedOn {
             is_given,
             parent: asked.parent,
             said: vec![],
+            caller,
         };
         let started = Started {
             places: Some(self.places.clone()),
@@ -282,14 +335,15 @@ impl Drop for Process {
 
 /// The terminal of a command that runs here: what it writes is kept, in its order, for the
 /// small program to write where it was started.
-struct Kept {
+struct Kept<'a> {
     clock: Arc<dyn Clock>,
     is_given: bool,
     parent: Option<u32>,
     said: Vec<(Stream, Vec<u8>)>,
+    caller: &'a mut dyn Caller,
 }
 
-impl Kept {
+impl Kept<'_> {
     fn keep(&mut self, stream: Stream, text: &str) {
         match self.said.last_mut() {
             Some((last, said)) if *last == stream => said.extend_from_slice(text.as_bytes()),
@@ -298,7 +352,7 @@ impl Kept {
     }
 }
 
-impl Io for Kept {
+impl Io for Kept<'_> {
     fn out(&mut self, text: &str) {
         self.keep(Stream::Out, text);
     }
@@ -322,30 +376,105 @@ impl Io for Kept {
     fn parent(&self) -> Option<u32> {
         self.parent
     }
+
+    /// The small program closes its end once it has waited for long enough, and runs the
+    /// command again by itself.
+    fn is_heard(&mut self) -> bool {
+        !self.caller.is_gone()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::path::Path;
 
     use super::*;
 
-    fn os(words: &[&str]) -> Vec<OsString> {
-        words.iter().map(OsString::from).collect()
+    fn handed(home: &str) -> HandedOn {
+        let places = Locations::of(home.into(), |_| None).unwrap();
+        HandedOn {
+            program: None,
+            zone: None,
+            tests: vec![],
+            claude_folder: None,
+            rotation: own_pace(&places).join("rotation.json"),
+            user: 501,
+            places,
+        }
     }
 
+    fn whose(handed: &HandedOn, words: &[&str], set: &[(&str, &str)]) -> Result<(), String> {
+        let words: Vec<_> = words.iter().map(OsString::from).collect();
+        let mut env = Env::default();
+        env.0.insert("HOME".to_owned(), "/nowhere/sam".to_owned());
+        for (name, value) in set {
+            env.0.insert((*name).to_owned(), (*value).to_owned());
+        }
+        handed.writes_its_own(&words, &env).map_err(|refused| {
+            assert_eq!(refused.status, 409);
+            refused.why
+        })
+    }
+
+    /// Only what this daemon would write itself, and wait for no longer than the small program
+    /// does. A home that is not there has no pace folder yet, which the command makes.
     #[test]
-    fn the_files_that_state_names_are_found_as_the_options_take_them() {
-        let found = |words: &[&str]| states(&os(words));
-        assert_eq!(
-            found(&["--model", "opus", "--state", "a.json"]),
-            os(&["a.json"])
-        );
-        assert_eq!(found(&["--state=/b.json", "--hold"]), os(&["/b.json"]));
-        // The value of another flag, which takes whatever comes next.
-        assert_eq!(found(&["--model", "--state", "x"]), os(&[]));
-        assert_eq!(found(&["--state", "--model"]), os(&["--model"]));
-        assert_eq!(found(&["--state"]), os(&[]));
+    fn a_command_is_run_here_only_where_it_writes_what_this_daemon_would() {
+        let handed = handed("/nowhere/sam");
+        let ours = "/nowhere/sam/.claude/pace";
+        let runs = |words: &[&str], set: &[(&str, &str)]| whose(&handed, words, set).is_ok();
+        assert!(runs(&["--model", "opus"], &[]));
+        // The plugin for agents names one for each session and model.
+        let session = format!("{ours}/state-session-0a1b2c3d-claude-opus-4-5.json");
+        assert!(runs(
+            &["--state", &session, "--hold"],
+            &[("PACE_END_WITH_PARENT", "1")]
+        ));
+        assert!(runs(&[&format!("--state={ours}/flag.json")], &[]));
+        assert!(runs(&[], &[("PACE_STATE", &format!("{ours}//env.json"))]));
+        assert!(runs(
+            &[],
+            &[("PACE_RUN", "night"), ("HOME", "/nowhere/sam/")]
+        ));
+        let rotation = format!("{ours}/rotation.json");
+        assert!(runs(&[], &[("PACE_ROTATION", &rotation)]));
+        assert!(runs(&["--retries", "6"], &[]));
+        // An empty one is as if it were not set.
+        assert!(runs(&[], &[("PACE_STATE", ""), ("PACE_RUN", "")]));
+        // Words that are only said to be wrong, and help: nothing is read or written.
+        assert!(runs(
+            &["--margin", "lots", "--state", "/elsewhere/rc.sh"],
+            &[]
+        ));
+        assert!(runs(&["--help"], &[]));
+
+        for (words, set) in [
+            (vec!["--state", "/nowhere/sam/.bashrc"], vec![]),
+            (vec!["--state", "/elsewhere/rc.sh"], vec![]),
+            (vec!["--state", "state.json"], vec![]),
+            (vec!["--state="], vec![]),
+            (vec!["--state", &*format!("{ours}/../pace/a.json")], vec![]),
+            (vec!["--state", &*format!("{ours}/sub/a.json")], vec![]),
+            (vec!["--state", &*format!("{ours}/.hidden.json")], vec![]),
+            (vec!["--state", &*format!("{ours}/a.sh")], vec![]),
+            (vec!["--state", &*format!("{ours}/a b.json")], vec![]),
+            (vec![], vec![("PACE_STATE", "/elsewhere/rc.sh")]),
+            (vec![], vec![("PACE_RUN", "a/../..")]),
+            (vec![], vec![("PACE_RUN", "../x")]),
+            (vec![], vec![("PACE_ROTATION", "/elsewhere/rotation.json")]),
+            (vec![], vec![("HOME", "/elsewhere")]),
+            (vec![], vec![("HOME", "/nowhere/../nowhere/sam")]),
+            (vec!["--retries", "7"], vec![]),
+        ] {
+            assert!(!runs(&words, &set), "{words:?} {set:?}");
+        }
+        // One that is named as well as given is held to it all the same.
+        let state = format!("{ours}/a.json");
+        assert!(!runs(
+            &["--state", &state],
+            &[("PACE_STATE", "/elsewhere/rc.sh")]
+        ));
     }
 
     /// Every variable that the code of a gate or a status reads by its name is handed on, and

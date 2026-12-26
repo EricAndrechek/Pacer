@@ -31,6 +31,13 @@ fn crashed(run: &Run, panicked: &PanicHookInfo) {
     let thread = thread::current();
     let place = panicked.location();
     let place = place.and_then(|place| Place::of(place.file(), place.line()));
+    // A command that the daemon runs for the small program: the daemon answers that it went
+    // wrong, and the small program runs it by itself, which tells of it as its own if it goes
+    // wrong there too (`daemon/src/commands.rs`). Told here, it would be told twice, and as an
+    // end of the daemon, which goes on.
+    if crate::gate::runs_for_another() {
+        return;
+    }
     // Caught where it went wrong: whoever asked hears that the forecast failed.
     if let Some(doing) = catching() {
         let step = match doing {

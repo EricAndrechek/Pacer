@@ -1,8 +1,9 @@
 //! Whether an agent sees numbers (P1). Agents that did planned with them: they chose a
 //! smaller model or did less, when all they were asked was to stop in time.
 
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use pacer_platform_native::files::read_plain;
 
 use super::file::session_tag;
 use super::{Env, pace_folder};
@@ -104,9 +105,10 @@ impl Pacing {
     }
 }
 
-/// Nothing when there is no file, and nothing in it when it names no mode.
-fn read(path: &PathBuf) -> Option<Option<Pacing>> {
-    let bytes = fs::read(path).ok()?;
+/// Nothing when there is no file, and nothing in it when it names no mode. Only a file, as
+/// `pacer mode` writes it: not through a link, and not a pipe.
+fn read(path: &Path) -> Option<Option<Pacing>> {
+    let bytes = read_plain(path).ok()?;
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let mut lines = text.lines().filter(|line| line.contains("\"mode\""));
     Some(lines.find_map(|line| Pacing::named(line.split('"').nth(3)?)))
