@@ -237,11 +237,13 @@ pub fn gate() -> Option<Gate> {
 }
 
 /// Beside `program`, if that is a name it finds there. Beside one of another name it would find
-/// none, and a gate asked of it would go ungated.
+/// none, and a gate asked of it would go ungated. Never into an app, whose files its signature
+/// covers: Pacer.app has its own.
 pub fn gate_beside(program: &Path) -> Option<PathBuf> {
     let name = program.file_name()?;
     let is_found = NAMES_IT_FINDS.iter().any(|known| name == *known);
-    is_found.then(|| program.with_file_name(GATE_FILE))
+    let is_ours = is_found && !pacer_update::is_in_app(program);
+    is_ours.then(|| program.with_file_name(GATE_FILE))
 }
 
 impl Gate {

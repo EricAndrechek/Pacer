@@ -168,9 +168,10 @@ the install script), for anybody to run, as the program is. After an update `set
 writes the new one in its place; its bytes are part of the mark that tells it is due. As for the
 copies, only the program that `setup.json` names does either: another one with the same data folder
 writes none beside itself. Nor beside a program of another name than those it finds, which it
-would not find. Where it cannot be written (a folder of root's) nothing is said: agents ask the
-program. `pacer setup --remove` takes it away where it is still the one the program carries, as the
-install script's `--uninstall` has it do.
+would not find, nor into an app, whose signature covers its files. Where the program was moved,
+the one beside its old place goes; beside one that is still there it stays. Where it cannot be
+written (a folder of root's) nothing is said: agents ask the program. `pacer setup --remove` takes
+it away where it is one that a Pacer wrote, as the install script's `--uninstall` has it do.
 
 ## The service
 

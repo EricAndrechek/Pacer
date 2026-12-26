@@ -465,9 +465,11 @@ mod tests {
                 Some("/home/me/.local/bin/pacer-gate"),
             ),
             (
-                "/Applications/Pacer.app/Contents/MacOS/pacerd",
-                Some("/Applications/Pacer.app/Contents/MacOS/pacer-gate"),
+                "/opt/homebrew/opt/pacer/bin/pacer",
+                Some("/opt/homebrew/opt/pacer/bin/pacer-gate"),
             ),
+            // Pacer.app has its own, inside what its signature covers.
+            ("/Applications/Pacer.app/Contents/MacOS/pacerd", None),
             // Started by another name it finds no program beside itself, and every gate
             // asked of it would go ungated.
             ("/home/me/bin/pacer-0.2.0", None),
