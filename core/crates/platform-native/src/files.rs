@@ -378,6 +378,52 @@ pub fn user() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The user that the process at the other end of `socket` ran as when it connected, as the
+/// system says: not anything that it says itself.
+#[cfg(target_os = "macos")]
+pub fn user_at_the_other_end(socket: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut user, mut group) = (0, 0);
+    // SAFETY: the descriptor is open for as long as `socket` is, and both numbers live
+    // through the call.
+    let done = unsafe { libc::getpeereid(socket.as_raw_fd(), &raw mut user, &raw mut group) };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(user)
+}
+
+#[cfg(target_os = "linux")]
+pub fn user_at_the_other_end(socket: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut said = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut size = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
+        .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
+    // SAFETY: `said` has room for what is asked for, and `size` says how much that is.
+    let done = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut said).cast(),
+            &raw mut size,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(said.uid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn user_at_the_other_end(_: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    Err(ErrorKind::Unsupported.into())
+}
+
 /// Whether files can be made and renamed in `folder`, with everything the system goes
 /// by: modes, lists of access, and drives that are read-only.
 pub fn may_write(folder: &Path) -> bool {
@@ -395,6 +441,14 @@ mod tests {
     use std::{env, process};
 
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_other_end_of_a_socket_is_this_user() {
+        let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(user_at_the_other_end(&one).unwrap(), user());
+        assert_eq!(user_at_the_other_end(&other).unwrap(), user());
+    }
 
     struct Folder(PathBuf);
 

@@ -7,6 +7,8 @@
 
 mod feedback;
 mod file;
+#[cfg(unix)]
+mod handed;
 mod help;
 mod known;
 mod look;
@@ -24,6 +26,7 @@ mod terminal;
 mod wait;
 mod words;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -40,6 +43,8 @@ use sight::Sight;
 use words::{Clock, human, number};
 
 pub use feedback::Passed;
+#[cfg(unix)]
+pub use handed::HandedOn;
 pub use look::Answerer;
 pub use options::Task;
 pub use terminal::{feedback, mode, run};
@@ -61,6 +66,18 @@ impl FromIterator<(String, String)> for Env {
     fn from_iter<T: IntoIterator<Item = (String, String)>>(all: T) -> Self {
         Self(all.into_iter().collect())
     }
+}
+
+thread_local! {
+    /// The process that the command on this thread is, where that is not this one: a daemon
+    /// runs it for the small program that handed it on, whose process it is (`handed.rs`).
+    static PROCESS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The number of the process that this command is. What it leaves beside the files of others
+/// for a moment is named by it, and so is what it asks the daemon.
+fn process_id() -> u32 {
+    PROCESS.get().unwrap_or_else(std::process::id)
 }
 
 /// Where sessions leave verdicts for each other, the Mac app's too.

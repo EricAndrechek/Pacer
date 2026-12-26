@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, LOOK, Moment, SETTING, STORE, TOKEN, TOKENS,
-    frame, public_id, short_frame,
+    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, LOOK, Moment, RUN, SETTING, STORE, TOKEN,
+    TOKENS, frame, public_id, short_frame,
 };
 use pacer_ports::Revision;
 
@@ -33,6 +33,9 @@ const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at t
     pacer.sock, or at a port that asks for a token (pacer config token)\n";
 
 const ONLY_SOCKET: &str = "A look is for the commands of this computer, at the socket pacer.sock\n";
+/// A command runs as the user of the daemon, with what it reads and writes: whoever may reach
+/// a port is nobody it may run for.
+const ONLY_SOCKET_RUNS: &str = "Commands are run for the owner of the socket pacer.sock alone\n";
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 const ONLY_THE_APP: &str = "That is for the app on this computer, at the socket pacer.sock\n";
 
@@ -60,7 +63,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, STORE, TOKEN, TOKENS, CARRIED, LOOK]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN, TOKENS, CARRIED, LOOK, RUN]);
     all
 }
 
@@ -221,11 +224,18 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     let is_change = can_change && matches!(request.method.as_str(), "PUT" | "DELETE");
     // What is wrong with a method there is said below.
     let is_tokens = path == TOKENS || path.starts_with(tokens::ONE);
-    let reply = if request.method != "GET" && !is_change && !is_tokens {
+    // A command is handed on in a body, and asks nothing to be answered from the store.
+    let is_run = path == RUN;
+    let is_wrong_method = match is_run {
+        true => request.method != "POST",
+        false => request.method != "GET" && !is_change && !is_tokens,
+    };
+    let reply = if is_wrong_method {
         Reply {
-            headers: match can_change {
-                true => &[("Allow", METHODS)],
-                false => &[("Allow", "GET")],
+            headers: match (is_run, can_change) {
+                (true, _) => &[("Allow", "POST")],
+                (false, true) => &[("Allow", METHODS)],
+                (false, false) => &[("Allow", "GET")],
             },
             ..Reply::text(405, "Method Not Allowed\n")
         }
@@ -275,6 +285,10 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             // Of this computer's own commands: it tells whose each session is.
             Ok(guest) if path == LOOK && guest != Guest::Owner => Reply::text(403, ONLY_SOCKET),
             Ok(_) if path == LOOK => return looks::answer(line, hub, query),
+            // The port is never the socket, whatever token it was shown.
+            Ok(guest) if is_run && guest != Guest::Owner => Reply::text(403, ONLY_SOCKET_RUNS),
+            #[cfg(unix)]
+            Ok(_) if is_run => return crate::commands::answer(line, hub, &mut request),
             Ok(guest) if long::PATHS.contains(&path) => {
                 return long::answer(line, hub, guest, path, query);
             }

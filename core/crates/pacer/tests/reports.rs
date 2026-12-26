@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -706,6 +706,60 @@ fn a_server_that_is_gone_is_tried_once_and_the_rest_works() {
     wait_for("both", || {
         !makers.days().is_empty() && !makers.events().is_empty()
     });
+}
+
+/// A gate that the daemon runs for the small program (`pacer-gate`) is counted as the whole
+/// program's is, by its code, once; one whose answer was cut off after it ran is counted by the
+/// whole program, which runs it again, and not by the daemon too.
+#[test]
+fn a_gate_that_the_daemon_runs_is_counted_once_as_the_whole_programs() {
+    if pacer_platform_native::files::user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let (home, makers) = (Home::new(), Makers::new());
+    let told = home.path("told");
+    let gate = |program: &Path, cut: bool| {
+        let mut command = makers.command_of(&home, program, "gate --model opus");
+        command
+            .env("PACER_TEST_GATE_TOLD", &told)
+            .env("PACER_TEST_GATE_HEAD_MS", "10000");
+        if cut {
+            command.env("PACER_TEST_RUN_UNSAID", "1");
+        }
+        command.output().unwrap().status.code().unwrap()
+    };
+    let gates = || -> BTreeMap<String, u64> {
+        let state = fs::read_to_string(home.data().join("reports/state.json")).unwrap_or_default();
+        let state: Value = serde_json::from_str(&state).unwrap_or(Value::Null);
+        let codes = state["tally"]["commands"]["gate"].as_object().cloned();
+        let codes = codes.unwrap_or_default().into_iter();
+        codes.map(|(code, n)| (code, n.as_u64().unwrap())).collect()
+    };
+    let small = common::small_program();
+    let daemon = Daemon::answering(makers.command(&home, "daemon"));
+    // What came before the first day is told with it, and is gone from what is counted.
+    wait_for("the first day", || !makers.days().is_empty());
+    let code = gate(&small, false);
+    assert_eq!(gate(Path::new(common::PACER), false), code);
+    let both = BTreeMap::from([(code.to_string(), 2)]);
+    wait_for("both counted", || gates() == both);
+    drop(daemon);
+    let mut cutting = makers.command(&home, "daemon");
+    cutting.env("PACER_TEST_RUN_UNSAID", "1");
+    let daemon = Daemon::answering(cutting);
+    assert_eq!(gate(&small, true), code);
+    let three = BTreeMap::from([(code.to_string(), 3)]);
+    wait_for("the one that was run again", || gates() == three);
+    // Long enough for a second to be counted, if there were one.
+    thread::sleep(Duration::from_millis(400));
+    drop(daemon);
+    assert_eq!(gates(), three);
+    let told = fs::read_to_string(&told).unwrap();
+    let told: Vec<_> = told
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(told, ["ran", "whole: an answer cut short"]);
 }
 
 #[test]

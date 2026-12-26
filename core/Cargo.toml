@@ -112,8 +112,8 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 
-# Every crate inherits these (checked by `cargo xtask check`) except the two
-# that must call the operating system directly: platform-native and statusline.
+# Every crate inherits these (checked by `cargo xtask check`) except the three
+# that must call the operating system directly: platform-native, statusline and gate.
 [workspace.lints.rust]
 unsafe_code = "forbid"
 # A release build that a test can make go wrong (`core/install/test/reports.sh`).
@@ -138,6 +138,11 @@ panic = "abort"
 lto = true
 codegen-units = 1
 strip = true
+
+# What agents start for every gate and status (`crates/gate`), as small for the same reason. Used
+# with `-p pacer-gate` only.
+[profile.gate]
+inherits = "statusline"
 
 # Nobody debugs SQLite here, and the store's tests run it a lot.
 [profile.dev.package.libsqlite3-sys]

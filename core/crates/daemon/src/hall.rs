@@ -115,4 +115,9 @@ impl Line for Guest {
     fn keep(&mut self) -> Option<Box<dyn Line>> {
         self.line.keep()
     }
+
+    #[cfg(unix)]
+    fn socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        self.line.socket()
+    }
 }

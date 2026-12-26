@@ -5,13 +5,16 @@
 //! folder of its own, which is there whole or not at all; one small file says which is the
 //! one to use, and changes in one step. The version before stays for who has just read that
 //! file.
+//!
+//! And `pacer-gate`, which is not a copy of Pacer's folder but goes beside the program
+//! ([`Gate`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::{fs, process};
+use std::{env, fs, process};
 
 use pacer_platform_native::files::{make_folder, put};
 use pacer_source_claude::settings::{MARKETPLACE, Plugin};
@@ -31,6 +34,14 @@ pub struct CarriedPlugin {
 const INDEX: &str = ".claude-plugin/marketplace.json";
 
 const STEP_FILE: &str = "bin/pacer-statusline";
+
+/// What agents start for a gate and a status (`crates/gate`, `core/docs/gate.md`): it finds the
+/// program beside itself by one of these names.
+const GATE_FILE: &str = "pacer-gate";
+const NAMES_IT_FINDS: [&str; 2] = ["pacer", "pacerd"];
+/// What every `pacer-gate` says where it has nobody to ask (`crates/gate/src/main.rs`), so what
+/// is in each of them: one written by an earlier version is Pacer's too.
+pub const GATE_SAYS: &str = "pace: no Pacer to ask";
 
 /// `None` when this build was made without it.
 pub fn plugin(plugin: Plugin) -> Option<&'static CarriedPlugin> {
@@ -202,6 +213,72 @@ fn is_same(path: &Path, text: &[u8]) -> bool {
 fn is_program(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|found| found.permissions().mode() & 0o100 != 0)
+}
+
+/// `pacer-gate`, as this program carries it, and where it goes: beside the file of the program,
+/// through every link, which is the one that an update replaces in place. The skill's `pacer`
+/// script and the plugin's hook ask it for a gate wherever it is beside the program they find,
+/// and ask the program where it is not. The Linux release carries it, as it carries the step;
+/// Pacer.app and Homebrew have it beside the program already, and a build without it has none to
+/// write.
+pub struct Gate {
+    pub path: PathBuf,
+    pub program: &'static [u8],
+}
+
+/// Where this program carries it: `None` for most builds.
+pub fn gate() -> Option<Gate> {
+    let program = GATE?;
+    let running = env::current_exe().and_then(fs::canonicalize).ok()?;
+    Some(Gate {
+        path: gate_beside(&running)?,
+        program,
+    })
+}
+
+/// Beside `program`, if that is a name it finds there. Beside one of another name it would find
+/// none, and a gate asked of it would go ungated. Never into an app, whose files its signature
+/// covers: Pacer.app has its own.
+pub fn gate_beside(program: &Path) -> Option<PathBuf> {
+    let name = program.file_name()?;
+    let is_found = NAMES_IT_FINDS.iter().any(|known| name == *known);
+    let is_ours = is_found && !pacer_update::is_in_app(program);
+    is_ours.then(|| program.with_file_name(GATE_FILE))
+}
+
+impl Gate {
+    /// Where it is missing or another: a program for anybody to run, as the one beside it is.
+    /// `put` keeps it whole for who starts it meanwhile.
+    pub fn write(&self) -> io::Result<()> {
+        if is_same(&self.path, self.program) && is_program(&self.path) {
+            return Ok(());
+        }
+        put(&self.path, self.program, 0o755)
+    }
+
+    /// Where it is one that setup wrote, of this version or of one before an update that has
+    /// not yet written its own: another is not setup's to take.
+    pub fn remove(&self) -> io::Result<()> {
+        match is_same(&self.path, self.program) || is_a_gate(&self.path) {
+            true => fs::remove_file(&self.path),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Where it is one that setup wrote, of any version.
+pub fn remove_gate(path: &Path) -> io::Result<()> {
+    match is_a_gate(path) {
+        true => fs::remove_file(path),
+        false => Ok(()),
+    }
+}
+
+fn is_a_gate(path: &Path) -> bool {
+    let says = GATE_SAYS.as_bytes();
+    // A few hundred kB at most; a file much longer than any is somebody else's.
+    let is_small = fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() < 1 << 22);
+    is_small && fs::read(path).is_ok_and(|text| text.windows(says.len()).any(|at| at == says))
 }
 
 /// Takes the copies away. A session that runs goes on without them.

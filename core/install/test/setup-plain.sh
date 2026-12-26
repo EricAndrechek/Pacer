@@ -227,6 +227,10 @@ cp -a /person /before2
 person sh -c 'mkdir -p ~/.local/bin ~/.local/share/pacer && cp /pacer ~/.local/bin/pacer &&
   echo ~/.local/bin/pacer >~/.local/share/pacer/installed-by-script'
 exits 0 person /person/.local/bin/pacer setup --yes --statusline --agents
+# Beside the program, which it runs where there is no daemon to ask.
+[ -x /person/.local/bin/pacer-gate ] || { ls -l /person/.local/bin; fail 'no pacer-gate beside pacer'; }
+exits 0 person /person/.local/bin/pacer-gate --version
+[ "$(cat /tmp/out)" = "$(person /pacer --version)" ] || { cat /tmp/out; fail 'pacer-gate runs another'; }
 exits 0 person sh /w/install.sh --uninstall
 says 'Removed /person/.local/bin/pacer.'
 [ -z "$(find /person/.local -type f)" ] || { find /person/.local; fail 'something is left'; }

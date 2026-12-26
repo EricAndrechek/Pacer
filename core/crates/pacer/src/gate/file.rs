@@ -258,7 +258,7 @@ impl StateFile {
 /// Beside it and then in its place, so that nobody reads half a file.
 pub fn write_beside(path: &Path, whole: &str) -> io::Result<()> {
     let mut beside = path.to_owned().into_os_string();
-    beside.push(format!(".tmp.{}", std::process::id()));
+    beside.push(format!(".tmp.{}", super::process_id()));
     let mut how = File::options();
     how.write(true).create(true).truncate(true);
     std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);

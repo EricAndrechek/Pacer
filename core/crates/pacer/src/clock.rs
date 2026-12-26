@@ -17,9 +17,18 @@ const GIVEN: &str = "PACER_TEST_CLOCK";
 const GIVEN_DAEMON: &str = "PACER_TEST_DAEMON_CLOCK";
 
 pub fn clock() -> Arc<dyn Clock> {
-    match given() {
-        Some(path) => Arc::new(Given(path)),
-        None => Arc::new(SystemClock),
+    of_command(std::env::var_os(GIVEN).as_deref()).0
+}
+
+/// The clock of a command that was started with `given` in its `PACER_TEST_CLOCK`, as
+/// [`clock`] would be in its own process, and whether a test gives the time: for a command
+/// that a daemon runs for the small program that handed it on.
+pub fn of_command(given: Option<&std::ffi::OsStr>) -> (Arc<dyn Clock>, bool) {
+    let is_for_tests = cfg!(any(debug_assertions, pacer_trial));
+    let path = given.filter(|path| !path.is_empty() && is_for_tests);
+    match path {
+        Some(path) => (Arc::new(Given(path.into())), true),
+        None => (Arc::new(SystemClock), false),
     }
 }
 
@@ -37,13 +46,7 @@ pub fn of_daemon() -> Arc<dyn Clock> {
 /// Whether a test gives the time. What it then waits for comes at the moment the test says,
 /// and nothing may move that by a share of this process's own.
 pub fn is_given() -> bool {
-    given().is_some()
-}
-
-fn given() -> Option<PathBuf> {
-    let is_for_tests = cfg!(any(debug_assertions, pacer_trial));
-    let path = std::env::var_os(GIVEN).filter(|path| !path.is_empty());
-    path.filter(|_| is_for_tests).map(PathBuf::from)
+    of_command(std::env::var_os(GIVEN).as_deref()).1
 }
 
 /// The milliseconds in a file. Who sleeps asks in a file beside it for a later time, and
