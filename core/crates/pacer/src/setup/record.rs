@@ -14,9 +14,10 @@ use pacer_source_claude::settings::Splice;
 use pacer_update::Version;
 use serde::{Deserialize, Serialize};
 
+use super::carried::{self, Gate};
 use super::mark::Mark;
+use super::moment;
 use super::service::own_path;
-use super::{carried, moment};
 use crate::open::VERSION;
 
 const FILE: &str = "setup.json";
@@ -132,13 +133,24 @@ impl Record {
     /// Writes the copies of this program in the place of the ones there. Ended anywhere,
     /// it is known that all of them are Pacer's.
     pub fn bring_copies(&mut self, data: &Path) -> io::Result<()> {
+        self.bring_copies_and(data, carried::gate())
+    }
+
+    /// And `gate` beside the program, by the program whose copies they are now: as for the
+    /// copies, a build for development or a second Pacer does not put its own in the place of
+    /// that one's. Where it cannot be written, agents ask the program, as before; nothing is said.
+    fn bring_copies_and(&mut self, data: &Path, gate: Option<Gate>) -> io::Result<()> {
         let new = Copies::of_this_program();
         self.copies.files.extend(new.files.iter().cloned());
         self.write(data)?;
         carried::write(data)?;
         moment("copies");
         self.copies = new;
-        self.write(data)
+        self.write(data)?;
+        if let Some(gate) = gate.filter(|_| is_this(&self.copies.program)) {
+            let _ = gate.write();
+        }
+        Ok(())
     }
 
     /// `None` when there was no setup. One that cannot be read is one that says nothing:
@@ -213,10 +225,10 @@ pub fn leave(data: &Path, only: File) {
 /// they belong together. Nothing is said of that, nor when it fails. The old copies go on
 /// working, and `pacer doctor` sees them.
 pub fn refresh(data: &Path) {
-    let _ = try_refresh(data);
+    let _ = try_refresh(data, carried::gate);
 }
 
-fn try_refresh(data: &Path) -> io::Result<()> {
+fn try_refresh(data: &Path, gate: impl FnOnce() -> Option<Gate>) -> io::Result<()> {
     // Its own path is looked at only when a version differs: most commands find none.
     let is_due = |record: &Record| {
         let copies = &record.copies;
@@ -240,11 +252,12 @@ fn try_refresh(data: &Path) -> io::Result<()> {
     if !record.copies.are_as_written(data) {
         return Ok(());
     }
-    record.bring_copies(data)
+    record.bring_copies_and(data, gate())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
     use std::{env, process};
 
     use super::*;
@@ -327,6 +340,131 @@ mod tests {
             assert_eq!(every_file(&data), before, "{name}");
             fs::remove_dir_all(data).unwrap();
         }
+    }
+
+    /// `pacer-gate` of this version, as a release for Linux carries it, beside a program in a
+    /// folder of `data`'s. A test is no program that has it beside itself (`gate_beside`).
+    fn a_gate(data: &Path) -> Gate {
+        let folder = data.join("bin");
+        make_folder(&folder).unwrap();
+        Gate {
+            path: folder.join("pacer-gate"),
+            program: b"#!/bin/sh\n# pacer-gate of this version\n",
+        }
+    }
+
+    fn gate_there(data: &Path) -> Option<Vec<u8>> {
+        fs::read(a_gate(data).path).ok()
+    }
+
+    #[test]
+    fn setup_writes_the_gate_beside_the_program() {
+        let data = with_an_older_one("gate-setup");
+        let mut record = Record::read(&data).unwrap().unwrap();
+        record.bring_copies_and(&data, Some(a_gate(&data))).unwrap();
+        let gate = a_gate(&data);
+        assert_eq!(gate_there(&data).as_deref(), Some(gate.program));
+        let mode = fs::metadata(&gate.path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "anybody may run it, as the program");
+        // Again, where somebody changed it or took away that it may be run.
+        fs::set_permissions(&gate.path, fs::Permissions::from_mode(0o644)).unwrap();
+        record.bring_copies_and(&data, Some(a_gate(&data))).unwrap();
+        let mode = fs::metadata(&gate.path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn an_update_renews_the_gate() {
+        for (name, before) in [("gate-older", Some("of 0.0.1")), ("gate-none", None)] {
+            let data = with_an_older_one(name);
+            let gate = a_gate(&data);
+            if let Some(before) = before {
+                fs::write(&gate.path, before).unwrap();
+            }
+            try_refresh(&data, || Some(a_gate(&data))).unwrap();
+            assert_eq!(gate_there(&data).as_deref(), Some(gate.program), "{name}");
+            assert!(is_of_this_program(&data));
+            fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    /// As `another_program_leaves_the_copies_alone`: nor does it write its own gate, which
+    /// would be beside itself, and not beside the program whose copies they are.
+    #[test]
+    fn another_program_does_not_write_the_gate() {
+        for (name, program, before) in [
+            ("gate-other", Some("pacer-of-another"), Some("of 0.0.1")),
+            ("gate-other-none", Some("pacer-of-another"), None),
+            ("gate-unknown", None, Some("of 0.0.1")),
+        ] {
+            let data = with_an_older_one(name);
+            let mut record = Record::read(&data).unwrap().unwrap();
+            record.copies.program = match program {
+                Some(file) => {
+                    let file = data.join(file);
+                    fs::write(&file, "another program").unwrap();
+                    file.display().to_string()
+                }
+                None => String::new(),
+            };
+            record.write(&data).unwrap();
+            let gate = a_gate(&data);
+            if let Some(before) = before {
+                fs::write(&gate.path, before).unwrap();
+            }
+            try_refresh(&data, || Some(a_gate(&data))).unwrap();
+            let there = gate_there(&data);
+            assert_eq!(there.as_deref(), before.map(str::as_bytes), "{name}");
+            fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_gate_goes_only_beside_a_program_that_it_finds() {
+        for (program, gate) in [
+            (
+                "/home/me/.local/bin/pacer",
+                Some("/home/me/.local/bin/pacer-gate"),
+            ),
+            (
+                "/Applications/Pacer.app/Contents/MacOS/pacerd",
+                Some("/Applications/Pacer.app/Contents/MacOS/pacer-gate"),
+            ),
+            // Started by another name it finds no program beside itself, and every gate
+            // asked of it would go ungated.
+            ("/home/me/bin/pacer-0.2.0", None),
+            ("/home/me/bin/my-pacer", None),
+        ] {
+            let beside = carried::gate_beside(Path::new(program));
+            assert_eq!(beside.as_deref(), gate.map(Path::new), "{program}");
+        }
+    }
+
+    #[test]
+    fn only_the_gate_that_it_carries_is_taken_away() {
+        let data = with_an_older_one("gate-remove");
+        let gate = a_gate(&data);
+        fs::write(&gate.path, "somebody's own").unwrap();
+        gate.remove().unwrap();
+        assert!(gate_there(&data).is_some());
+        gate.write().unwrap();
+        gate.remove().unwrap();
+        assert_eq!(gate_there(&data), None);
+        // Gone already: nothing to do.
+        gate.remove().unwrap();
+        // One of a version before, which an update has not replaced yet.
+        let before = format!("\x7fELF of 0.0.1 … {} — …", carried::GATE_SAYS);
+        fs::write(&gate.path, before).unwrap();
+        gate.remove().unwrap();
+        assert_eq!(gate_there(&data), None);
+        fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn every_gate_says_what_tells_it_is_one() {
+        let gate = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../gate/src/main.rs"));
+        assert!(gate.unwrap().contains(carried::GATE_SAYS));
     }
 
     /// Below `folder`, each file with what is in it.

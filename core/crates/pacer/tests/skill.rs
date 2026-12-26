@@ -221,7 +221,9 @@ fn a_gate_and_a_status_go_to_the_small_program_beside_it() {
     );
     assert_eq!(run(&["status"]), "small status\n");
     assert_eq!(run(&["--version"]), home.text("--version"));
-    // Where there is none, the one it found.
+    // Where there is none, or one that may not be run, the one it found.
+    fs::set_permissions(&small, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!run(&["status", "--help"]).starts_with("small"));
     fs::remove_file(&small).unwrap();
     assert!(!run(&["status", "--help"]).starts_with("small"));
 }
