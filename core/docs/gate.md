@@ -72,10 +72,11 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 Agents run a gate before every long step and a status more often, and beside a daemon most of what
 one cost was the start of the whole program: about 40 M of a gate's 47 M instructions
 ([cost](cost.md#the-gate)). So beside `pacer` there is `pacer-gate` (`crates/gate`), which links
-nothing but the standard library and runs nothing itself. It hands its words to the daemon at its
-socket ([`POST /v1/run`](api.md#post-v1run)), which runs the command in its own process with the
-code that `pacer` runs (`judge` in `gate/terminal.rs`, `gate/handed.rs`), and writes what it is
-given to stdout and stderr, in the order the command wrote it, and ends with its exit code. The
+nothing, not even the standard library (as the statusline step), and runs nothing itself. It hands
+its words to the daemon at its socket ([`POST /v1/run`](api.md#post-v1run)), which runs the
+command in its own process with the code that `pacer` runs (`judge` in `gate/terminal.rs`,
+`gate/handed.rs`), and writes what it is given to stdout and stderr, in the order the command
+wrote it, and ends with its exit code. The
 skill's `pacer` script asks it for a gate and a status, and the plugin's hook for its gate, where it
 is beside the program they found; people type `pacer`, which stays the whole program.
 

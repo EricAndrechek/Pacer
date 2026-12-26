@@ -106,8 +106,9 @@ EOF
 CARGO_ENCODED_RUSTFLAGS="-Clink-arg=-Wl,-non_global_symbols_no_strip_list,$names" \
   CARGO_PROFILE_RELEASE_STRIP=none \
   build release pacer "$out/pacer"
-# The standard library and nothing else, without names: there is nothing in it to crash.
-build release pacer-gate "$out/pacer-gate"
+# Without the standard library, as the statusline step, and without names: there is nothing in it
+# to crash.
+build gate pacer-gate "$out/pacer-gate"
 
 # What would show only on somebody else's Mac.
 wrong() {

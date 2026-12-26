@@ -120,9 +120,11 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-statusline", &[])
     },
     // What agents start for a gate and a status: it asks the daemon at its socket, or runs the
-    // whole program in its place, with the standard library alone (`core/docs/gate.md`).
+    // whole program in its place (`core/docs/gate.md`). No standard library, as the statusline
+    // step, so it calls the system itself.
     Crate {
         outside: Some(&[]),
+        own_lints: true,
         ..krate("pacer-gate", &[])
     },
     // The tray icon and window, of a workspace of its own (`crates/window`): it links Slint,
