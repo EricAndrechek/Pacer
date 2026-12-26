@@ -89,6 +89,9 @@ sign "$WIDGETS" PacerWidgets.entitlements
 APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")"
 sign "$APP/Contents/MacOS/pacerd" pacerd.entitlements "$APP_ID"
 
+# The gate, which agents start for a gate and a status: no entitlements, and its own identifier.
+sign "$APP/Contents/MacOS/pacer-gate"
+
 # The app last, so that its signature covers everything above.
 sign "$APP" Pacer.entitlements
 
@@ -97,3 +100,4 @@ sign "$APP" Pacer.entitlements
 codesign --verify --deep --strict --verbose=2 "$APP"
 # By name too: --deep says nothing of one that is missing.
 codesign --verify --strict --verbose=2 "$APP/Contents/MacOS/pacerd"
+codesign --verify --strict --verbose=2 "$APP/Contents/MacOS/pacer-gate"

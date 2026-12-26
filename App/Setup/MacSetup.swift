@@ -68,7 +68,7 @@ enum MacSetup {
         let steps: [(String, () throws -> Void)] = [
             ("the link to the program", { try ProgramLink.ofTheApp().keep() }),
             ("Homebrew's link", { try CommandLink.ofTheApp().mendHomebrews() }),
-            ("the command of 0.9's skill", { try OldSkill().follow(program.file) }),
+            ("the command of 0.9's skill, which is the gate now", { try OldSkill().follow(Bundle.main.bundleURL.appending(path: BackgroundAgent.gatePath)) }),
             ("the text of 0.9's skill", { try SkillCopy.ofTheApp()?.renew() }),
         ]
         for (what, follow) in steps {

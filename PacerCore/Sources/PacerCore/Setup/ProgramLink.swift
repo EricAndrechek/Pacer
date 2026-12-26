@@ -13,14 +13,25 @@ public struct ProgramLink: Sendable {
         self.link = link
     }
 
+    /// `pacer-gate`, beside the program in the app.
+    var gate: URL { program.deletingLastPathComponent().appending(path: "pacer-gate") }
+    var gateLink: URL { link.deletingLastPathComponent().appending(path: "pacer-gate") }
+
     public static func ofTheApp(_ app: URL = Bundle.main.bundleURL) -> ProgramLink {
         ProgramLink(program: app.appending(path: BackgroundAgent.programPath),
                     link: URL.applicationSupportDirectory.appending(path: "Pacer/bin/pacer"))
     }
 
-    /// Whether it had to be changed.
+    /// Whether either link had to be changed. The gate's is kept only where the app has one, so an
+    /// app without it leaves what is there.
     @discardableResult
     public func keep() throws -> Bool {
+        let program = try Self.keep(program, at: link)
+        let gate = try Self.keep(gate, at: gateLink)
+        return program || gate
+    }
+
+    static func keep(_ program: URL, at link: URL) throws -> Bool {
         let files = FileManager.default
         // macOS runs an app that was never moved out of its download from a folder that is gone
         // when it quits.
