@@ -17,9 +17,19 @@ use pacer_ports::{Batch, Rederive, Store, StoreError, WriterRole};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Map, Value, json};
 
-use super::common::{Daemon, Home};
+use super::common::{Daemon, Home, small_program};
 use super::compare::differences;
 use super::{list, object, texts};
+
+/// What is different from the record, all that came of each step, how often a daemon was
+/// asked for a look, and what the small program said of each step: the command, and whether
+/// the daemon ran it, or why not.
+pub type Told = (
+    Vec<String>,
+    Vec<Map<String, Value>>,
+    u64,
+    Vec<(String, String)>,
+);
 
 /// 2026-01-14T09:00:00Z, when every case starts.
 const START: i64 = 1_768_381_200_000;
@@ -28,6 +38,11 @@ pub struct World {
     /// Answers each look of the commands, where the case is run beside one. Before the home,
     /// which it is ended before.
     daemon: Option<Daemon>,
+    /// The small program that agents start for a gate and a status, where each step is run
+    /// through it (`pacer-gate`).
+    small: Option<PathBuf>,
+    /// What it said of each step: the command, and whether the daemon ran it, or why not.
+    told: Vec<(String, String)>,
     home: Home,
     store: SqliteStore,
     rules: Rules,
@@ -55,6 +70,14 @@ impl World {
         Self::with(case, true)
     }
 
+    /// The same, with each step run through the small program that agents start for a gate and
+    /// a status, which hands those on to the daemon: they come out as the program has them.
+    pub fn through_the_small_program(case: &Value) -> Self {
+        let mut world = Self::with(case, true);
+        world.small = Some(small_program());
+        world
+    }
+
     /// How often the daemon was asked for a look.
     pub fn looks(&self) -> u64 {
         let daemon = self.daemon.as_ref().unwrap();
@@ -78,6 +101,8 @@ impl World {
         });
         let mut world = Self {
             daemon,
+            small: None,
+            told: vec![],
             store: SqliteStore::open(&home.data()).unwrap(),
             home,
             rules: Rules::new(&price_list(None).0),
@@ -98,7 +123,13 @@ impl World {
 
     /// What is different from the record, and all that came of each step, and how often a
     /// daemon was asked for a look.
-    pub fn run_and_tell(mut self, case: &Value) -> (Vec<String>, Vec<Map<String, Value>>, u64) {
+    pub fn run_and_tell(self, case: &Value) -> (Vec<String>, Vec<Map<String, Value>>, u64) {
+        let (wrong, all, looks, _) = self.run_and_tell_all(case);
+        (wrong, all, looks)
+    }
+
+    /// The same, and what the small program said of each step, where they ran through it.
+    pub fn run_and_tell_all(mut self, case: &Value) -> Told {
         let mut wrong = vec![];
         let mut all = vec![];
         let steps = list(&case["steps"]);
@@ -117,7 +148,7 @@ impl World {
             all.push(came);
         }
         let looks = self.daemon.as_ref().map_or(0, |_| self.looks());
-        (wrong, all, looks)
+        (wrong, all, looks, std::mem::take(&mut self.told))
     }
 
     fn take(&mut self, step: &Value, env: &Value, is_last: bool) -> Map<String, Value> {
@@ -126,7 +157,10 @@ impl World {
         let began = self.now;
         let clock = self.home.path("clock");
         let asked = clock.with_extension("asked");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pacer"));
+        let program = self.small.clone();
+        let program = program.unwrap_or_else(|| env!("CARGO_BIN_EXE_pacer").into());
+        let told = self.home.path("told");
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("HOME", self.home.path(""))
@@ -141,6 +175,13 @@ impl World {
         for (name, value) in object(env) {
             command.env(name, self.at_home(value.as_str().unwrap()));
         }
+        if self.small.is_some() {
+            // As long as a busy machine may need: the small program's own patience is a
+            // test of its own (`handed.rs`).
+            command
+                .env("PACER_TEST_GATE_TOLD", &told)
+                .env("PACER_TEST_GATE_HEAD_MS", "10000");
+        }
         self.tick();
         let mut child = command.spawn().unwrap();
         while child.try_wait().unwrap().is_none() {
@@ -153,6 +194,13 @@ impl World {
             self.advance((until - START) as f64 / 1000.0, env);
         }
         let status = child.wait().unwrap();
+        if self.small.is_some() {
+            let said = fs::read_to_string(&told).unwrap_or_default();
+            let _ = fs::remove_file(&told);
+            let said = said.lines().next().unwrap_or("nothing").split('\t').next();
+            let word = args.first().cloned().unwrap_or_default();
+            self.told.push((word, said.unwrap_or_default().to_owned()));
+        }
         let mut came = Map::new();
         came.insert("exit".into(), json!(status.code()));
         for what in ["out", "err"] {

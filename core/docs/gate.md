@@ -66,6 +66,72 @@ vectors hold every line whole.
 What agents are told of all this is the skill in `core/plugins/claude-agents/skills/pacer`, and
 `crates/pacer/tests/skill.rs` holds it to what the program has.
 
+### The small program
+
+Agents run a gate before every long step and a status more often, and beside a daemon most of what
+one cost was the start of the whole program: about 40 M of a gate's 47 M instructions
+([cost](cost.md#the-gate)). So beside `pacer` there is `pacer-gate` (`crates/gate`), which links
+the C library alone, not even Rust's standard library (as the statusline step), and runs nothing
+itself. It hands its words to the daemon at its socket ([`POST /v1/run`](api.md#post-v1run)),
+which runs the command in its own process with the code that `pacer` runs (`judge` in
+`gate/terminal.rs`, `gate/handed.rs`), and writes what it is given to stdout and stderr, in the
+order the command wrote it, and ends with its exit code. The skill's `pacer` script asks it for a
+gate and a status, and the plugin's hook for its gate, where it is beside the program they found;
+people type `pacer`, which stays the whole program.
+
+What it hands on: its words; the variables that a gate and a status read, whether each is set and
+what it is (`NAMES` in `crates/gate/src/main.rs`; `handed_on_is_all_that_a_gate_reads` holds the
+list to every name the gate's code reads, and to the daemon's copy); the `PACER_TEST_` variables of
+a test build; the folder it was started in; its process and the one that started it; and the
+device and inode of the whole program beside it. The daemon runs the command with those variables,
+the command's own clock, process and parent, and a terminal of its own that keeps what is written.
+It reads the limits as the daemon's own `/v1/look` answers them, at once.
+
+**The daemon runs it only where that comes out as the whole program would.** Otherwise it answers
+409, and the small program starts the whole one:
+
+- a `gate` or a `status` with only the options that both of them take, each with its value: `wait`,
+  `--help` and anything unknown are the whole program's. The small program decides this before it
+  asks;
+- the whole program beside the small one is the very file the daemon runs (device and inode), as
+  for a look: another build, or the one from before an update, may read otherwise;
+- the person at the other end is the user the daemon runs as, by what the system says of the
+  socket (`getpeereid`, `SO_PEERCRED`), and not root (403);
+- every place the program reads from is the daemon's: `HOME`, `PACER_DATA_DIR`, `PACER_CONFIG_DIR`,
+  `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, as `platform-native`'s `Locations` finds them; and for a
+  program that began with a login it does not call its own (`PACE_BEGAN` without
+  `PACE_OWN_LOGIN`), whose login is read from the keychain and the login files, `CLAUDE_CONFIG_DIR`;
+- the same zone (`TZ`) and the same test variables;
+- no path that is relative to the folder it was started in: `--state`, `PACE_STATE`, `PACE_ROTATION`,
+  `CLAUDE_CONFIG_DIR`. The daemon has another.
+
+**It starts the whole program in its own place** (`exec`: the same process, words, variables,
+folder and input), which then does what it always did, also where there is no daemon, where none
+answers within 400 ms, where the whole answer is not there within 30 s (a gate can wait some
+seconds of its own: for the lock of its file, for limits not there yet, for those of a login just
+switched to, and run again it would wait as long once more), where its data folder is not a whole
+path, where what it would send is more than the daemon takes (256 KiB), and where the answer is cut
+short. The whole program is `pacerd` beside it in
+Pacer.app and `pacer` elsewhere, found by the small program's own file with every link followed;
+it never runs itself. Without one it says `pace: no Pacer to ask` and ends with 2, as a gate
+without Pacer does. Where it is put: [setup](setup.md#the-small-program-beside-it). Every case comes out the same: the 162 recorded cases through it, step by step,
+to the byte (`recorded_cases_come_out_the_same_through_the_small_program`), and each case above in
+`crates/pacer/tests/handed.rs` and `crates/gate/tests/whole.rs`.
+
+**A connection that ends after the daemon began** (the daemon was stopped, or the command fell
+over in it) leaves nothing written: the small program writes only a whole answer, which ends with
+the code. The whole program then runs the command again. That is safe. A status writes nothing. A
+gate writes its verdict whole, under the state file's lock and by a rename, about the moment it
+judged, which is what a gate started then would leave; what it prunes of old files is pruned once.
+With `--hold` the second holds the pause that the first one wrote, as a gate started then would
+hold it: the same answer, unless room came in between, and then the newer one
+(`a_connection_that_ends_after_the_daemon_began_is_run_again_whole`). It is counted once in the
+[reports](reports.md): the daemon notes a run only once it has told all of it.
+
+A command that is handed on renews nothing of setup: an update's refresh of the copies
+([setup](setup.md#one-file)) is the whole program's, at its start, and the daemon's
+(`a_command_that_is_handed_on_renews_nothing_of_setup`).
+
 ## The rules
 
 ### Whose windows, and which

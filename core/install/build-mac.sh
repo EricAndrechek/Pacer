@@ -2,9 +2,13 @@
 # Builds the program for a Mac the way it is in Pacer.app: one file for Apple silicon and
 # Intel, for macOS 15 and later.
 #
-#   core/install/build-mac.sh FOLDER                FOLDER/pacer
+#   core/install/build-mac.sh FOLDER                FOLDER/pacer and FOLDER/pacer-gate
 #   core/install/build-mac.sh FOLDER native         the same for this Mac alone, in half the time
 #   core/install/build-mac.sh FOLDER both release   as it is in a release of the app
+#
+# pacer-gate is what agents start for a gate and a status, beside the program wherever that is
+# (core/docs/gate.md, "The small program"): it finds the program as `pacerd` or `pacer` in
+# its own folder.
 #
 # It needs Xcode's command line tools and rustup (https://rustup.rs), which brings the
 # compiler that rust-toolchain.toml names; a compiler from Homebrew builds for one kind of
@@ -102,20 +106,27 @@ EOF
 CARGO_ENCODED_RUSTFLAGS="-Clink-arg=-Wl,-non_global_symbols_no_strip_list,$names" \
   CARGO_PROFILE_RELEASE_STRIP=none \
   build release pacer "$out/pacer"
+# Without the standard library, as the statusline step, and without names: there is nothing in it
+# to crash.
+build gate pacer-gate "$out/pacer-gate"
 
 # What would show only on somebody else's Mac.
 wrong() {
   echo "build-mac.sh: $1" >&2
   exit 1
 }
+for file in "$out/pacer" "$out/pacer-gate"; do
+  for arch in $archs; do
+    lipo "$file" -verify_arch "$arch" || wrong "there is nothing for $arch in $file"
+    oldest=$(vtool -arch "$arch" -show-build "$file" | awk '$1 == "minos" { print $2 }')
+    [ "$oldest" = "$MACOSX_DEPLOYMENT_TARGET" ] || wrong "for $arch $file needs macOS $oldest"
+    # Anything else is a file that only the Mac it was built on has.
+    foreign=$(otool -arch "$arch" -L "$file" | grep -E '^[[:space:]]' |
+      grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' || true)
+    [ -z "$foreign" ] || wrong "for $arch $file needs$foreign"
+  done
+done
 for arch in $archs; do
-  lipo "$out/pacer" -verify_arch "$arch" || wrong "there is nothing for $arch in it"
-  oldest=$(vtool -arch "$arch" -show-build "$out/pacer" | awk '$1 == "minos" { print $2 }')
-  [ "$oldest" = "$MACOSX_DEPLOYMENT_TARGET" ] || wrong "for $arch it needs macOS $oldest"
-  # Anything else is a file that only the Mac it was built on has.
-  foreign=$(otool -arch "$arch" -L "$out/pacer" | grep -E '^[[:space:]]' |
-    grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)' || true)
-  [ -z "$foreign" ] || wrong "for $arch it needs$foreign"
   nm -arch "$arch" "$out/pacer" | grep -q '_5pacer4main$' || wrong "for $arch it has no names"
 done
-ls -l "$out/pacer"
+ls -l "$out/pacer" "$out/pacer-gate"

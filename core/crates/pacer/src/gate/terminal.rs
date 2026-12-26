@@ -20,7 +20,7 @@ use pacer_source_claude::Inbox;
 use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, Trouble};
-use super::look::FromDaemon;
+use super::look::{Asks, FromDaemon};
 use super::{Env, Exit, Task, answer, rotation, state_file};
 use crate::clock::clock;
 use crate::online::login_at;
@@ -48,31 +48,60 @@ pub fn run(task: Task, words: Vec<OsString>) -> u8 {
     }
     let env = variables();
     let clock = clock();
+    let mut io = Screen {
+        clock: clock.clone(),
+        is_given: crate::clock::is_given(),
+    };
+    let asked = Started {
+        places: places.ok(),
+        env,
+        clock,
+    };
+    judge(task, words, asked, &mut io, Asks::AtTheSocket)
+}
+
+/// What a command is started with: where everything is, its variables and its clock.
+pub(super) struct Started {
+    pub places: Option<Locations>,
+    pub env: Env,
+    pub clock: Arc<dyn Clock>,
+}
+
+/// Answers `task` with `words`, on `io`. The same wherever it runs: as a program of its own,
+/// or in the daemon for the small program that handed it on, which says what it was started
+/// with ([`super::handed`]).
+pub(super) fn judge(
+    task: Task,
+    words: Vec<OsString>,
+    started: Started,
+    io: &mut dyn Io,
+    asks: Asks<'_>,
+) -> u8 {
+    let Started { places, env, clock } = started;
     let UtcMs(now) = clock.now();
     // No window that can be slept to resets later.
     let zone = local_zone(UtcMs(now - DAY), UtcMs(now + 60 * DAY));
     let mut words = lexopt::Parser::from_args(words);
     // The daemon is asked first, where one may answer: it has the store open, and this then
     // opens none.
-    let daemon = places
-        .ok()
-        .and_then(|places| FromDaemon::new(clock.clone(), env.clone(), places.data, &places.home));
+    let daemon = places.and_then(|places| {
+        FromDaemon::new(clock.clone(), env.clone(), places.data, &places.home, asks)
+    });
     let mut known = Either {
         daemon,
-        store: FromStore::new(clock.clone(), env.clone(), None),
+        store: FromStore::new(clock, env.clone(), None),
         by_store: false,
         stood_in: false,
         inbox: None,
     };
-    let mut io = Screen { clock };
-    answer(task, &mut words, &env, &mut io, &mut known, &zone).0
+    answer(task, &mut words, &env, io, &mut known, &zone).0
 }
 
 /// `pacer mode`
 pub fn mode(words: &[OsString]) -> Result<u8, Failure> {
     // It writes in that home too.
     locations()?;
-    let mut io = Screen { clock: clock() };
+    let mut io = Screen::new();
     let Exit(code) = super::mode::answer(words, &variables(), &mut io);
     Ok(code)
 }
@@ -82,20 +111,36 @@ pub fn feedback(words: &[OsString]) -> Result<u8, Failure> {
     locations()?;
     let env = variables();
     let file = state_file(None, &env);
-    let mut io = Screen { clock: clock() };
+    let mut io = Screen::new();
     let (pass_on, clean) = (&reports::feedback, &reports::clean);
     let Exit(code) = super::feedback::answer(words, &env, &mut io, &file, pass_on, clean);
     Ok(code)
 }
 
 fn variables() -> Env {
-    let all = std::env::vars_os();
+    variables_of(std::env::vars_os())
+}
+
+/// Those that can be read: one that is no text is as if it were not set.
+pub(super) fn variables_of(all: impl IntoIterator<Item = (OsString, OsString)>) -> Env {
+    let all = all.into_iter();
     all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect()
 }
 
 struct Screen {
     clock: Arc<dyn Clock>,
+    /// A test gives the time ([`crate::clock::is_given`]).
+    is_given: bool,
+}
+
+impl Screen {
+    fn new() -> Self {
+        Self {
+            clock: clock(),
+            is_given: crate::clock::is_given(),
+        }
+    }
 }
 
 impl Io for Screen {
@@ -136,34 +181,45 @@ impl Io for Screen {
     /// daemon answers, which is when there is news or when the time is up by the clock on
     /// the wall, as the daemon measures it in short sleeps for all who wait.
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
-        let UtcMs(began) = self.now();
-        let until = rests_until(began, seconds, or_at, own_share());
-        // Where a test gives the time, nothing waits by another clock.
-        let mut is_told = !crate::clock::is_given();
-        loop {
-            let UtcMs(now) = self.now();
-            // A clock set back must not make it longer.
-            if now >= until || now < began {
-                return;
-            }
-            let left = until - now;
-            if is_told {
-                match known.news_within(left) {
-                    Some(true) => return,
-                    // The time is up, or the longest that the daemon lets anyone wait. One
-                    // that answers sooner with nothing new is not asked again in a row.
-                    Some(false) => {
-                        is_told = self.now().0 - now >= left.min(GLANCE);
-                        continue;
-                    }
-                    None => is_told = false,
+        rest(self.clock.as_ref(), self.is_given, seconds, or_at, known);
+    }
+}
+
+/// [`Io::rest`], by `clock`. `is_given`: a test gives the time.
+pub(super) fn rest(
+    clock: &dyn Clock,
+    is_given: bool,
+    seconds: i64,
+    or_at: Option<UtcMs>,
+    known: &mut dyn Known,
+) {
+    let UtcMs(began) = clock.now();
+    let until = rests_until(began, seconds, or_at, own_share(is_given));
+    // Where a test gives the time, nothing waits by another clock.
+    let mut is_told = !is_given;
+    loop {
+        let UtcMs(now) = clock.now();
+        // A clock set back must not make it longer.
+        if now >= until || now < began {
+            return;
+        }
+        let left = until - now;
+        if is_told {
+            match known.news_within(left) {
+                Some(true) => return,
+                // The time is up, or the longest that the daemon lets anyone wait. One
+                // that answers sooner with nothing new is not asked again in a row.
+                Some(false) => {
+                    is_told = clock.now().0 - now >= left.min(GLANCE);
+                    continue;
                 }
+                None => is_told = false,
             }
-            let left = left.min(GLANCE);
-            self.clock.sleep(Duration::from_millis(left.unsigned_abs()));
-            if known.has_news() {
-                return;
-            }
+        }
+        let left = left.min(GLANCE);
+        clock.sleep(Duration::from_millis(left.unsigned_abs()));
+        if known.has_news() {
+            return;
         }
     }
 }
@@ -183,11 +239,11 @@ fn rests_until(began: i64, seconds: i64, or_at: Option<UtcMs>, share: i64) -> i6
 
 /// So many thousandths, by the number of this process: every wait has another. None where a
 /// test gives the time: what it recorded comes at the moment it says.
-fn own_share() -> i64 {
-    if crate::clock::is_given() {
+fn own_share(is_given: bool) -> i64 {
+    if is_given {
         return 0;
     }
-    let number = u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let number = u64::from(super::process_id()).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     i64::try_from((number >> 40) % 1000).unwrap_or(0)
 }
 
@@ -590,8 +646,8 @@ fn nothing_read_in(inbox: Option<&Path>) -> String {
 /// What Pacer knows, from the daemon where one answers and from the store where none does:
 /// an older daemon, one that hangs, and none at all are the same, and then everything is as
 /// it was before a daemon could be asked.
-struct Either {
-    daemon: Option<FromDaemon>,
+struct Either<'a> {
+    daemon: Option<FromDaemon<'a>>,
     store: FromStore,
     /// The store told of the limits at the last look, as no daemon did.
     by_store: bool,
@@ -602,9 +658,9 @@ struct Either {
     inbox: Option<SystemTime>,
 }
 
-impl Either {
+impl<'a> Either<'a> {
     /// The daemon, unless the last look found that it does not answer.
-    fn daemon(&mut self) -> Option<&mut FromDaemon> {
+    fn daemon(&mut self) -> Option<&mut FromDaemon<'a>> {
         self.daemon.as_mut().filter(|_| !self.by_store)
     }
 
@@ -615,7 +671,7 @@ impl Either {
     }
 }
 
-impl Known for Either {
+impl Known for Either<'_> {
     fn limits(&mut self, now: UtcMs) -> Result<Limits, Trouble> {
         let told = self.daemon.as_mut().and_then(|daemon| daemon.limits(now));
         if let Some(limits) = told {

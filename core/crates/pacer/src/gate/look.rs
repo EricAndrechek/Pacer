@@ -316,7 +316,7 @@ fn file_in(data: &Path) -> Option<(u64, u64)> {
 }
 
 /// The file of this program, as the system numbers it ([`Said::program`]).
-fn this_program() -> Option<(u64, u64)> {
+pub(super) fn this_program() -> Option<(u64, u64)> {
     Program::running().ok().map(|program| program.file())
 }
 
@@ -617,8 +617,19 @@ enum What {
 }
 
 /// The command's side: asks the daemon, and opens no store.
-pub struct FromDaemon {
+/// How a command asks the daemon for a look.
+#[derive(Clone, Copy)]
+pub enum Asks<'a> {
+    /// At its socket, as a program of its own.
+    AtTheSocket,
+    /// In the daemon, which runs this command for the small program that handed it on: it
+    /// answers as at its socket, at once (`/v1/run`).
+    Here(&'a dyn Fn(&str) -> Option<String>),
+}
+
+pub struct FromDaemon<'a> {
     clock: Arc<dyn Clock>,
+    asks: Asks<'a>,
     env: Env,
     data: PathBuf,
     /// [`Said::program`] of this one: an answer is taken only from a daemon of the same file.
@@ -642,17 +653,24 @@ pub struct FromDaemon {
     room_file: Option<String>,
 }
 
-impl FromDaemon {
+impl<'a> FromDaemon<'a> {
     /// `None` for who has to read the store itself: a program that began with a login it
     /// does not say is its own, whose login only the store and the keychain tell.
-    pub fn new(clock: Arc<dyn Clock>, env: Env, data: PathBuf, home: &Path) -> Option<Self> {
+    pub fn new(
+        clock: Arc<dyn Clock>,
+        env: Env,
+        data: PathBuf,
+        home: &Path,
+        asks: Asks<'a>,
+    ) -> Option<Self> {
         let asks_whose = env.get("PACE_BEGAN").is_some() && env.get("PACE_OWN_LOGIN").is_none();
         if asks_whose || trial("LOOK").as_deref() == Some("off") {
             return None;
         }
-        let by = format!("{}-{}", std::process::id(), clock.now().0);
+        let by = format!("{}-{}", super::process_id(), clock.now().0);
         Some(Self {
             clock,
+            asks,
             env,
             data,
             program: this_program(),
@@ -717,10 +735,11 @@ impl FromDaemon {
     /// What the daemon of this very program that keeps the store here says, if one does.
     /// Where there is no socket nobody is asked.
     fn asked(&self, question: &str, patience: Duration) -> Option<Said> {
-        if !self.data.join(SOCKET).exists() {
-            return None;
-        }
-        let answer = pacer_client::look(&self.data, question, patience)?;
+        let answer = match self.asks {
+            Asks::Here(look) => look(question)?,
+            Asks::AtTheSocket if !self.data.join(SOCKET).exists() => return None,
+            Asks::AtTheSocket => pacer_client::look(&self.data, question, patience)?,
+        };
         let said: Said = serde_json::from_str(&answer).ok()?;
         // Every build says the same version, and the version said nothing.
         let is_ours = said.program.is_some() && said.program == self.program;
@@ -975,7 +994,7 @@ mod tests {
             .collect();
         let clock = Arc::new(ManualClock::at(UtcMs(NOW)));
         let data = folder.0.join("data");
-        let mut daemon = FromDaemon::new(clock, env, data, &folder.0).unwrap();
+        let mut daemon = FromDaemon::new(clock, env, data, &folder.0, Asks::AtTheSocket).unwrap();
         let said = Said {
             at: NOW,
             limits: Some(LimitsSaid::default()),

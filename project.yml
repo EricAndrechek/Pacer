@@ -136,6 +136,12 @@ targets:
         buildPhase:
           copyFiles:
             destination: executables
+      # The small program agents start for a gate and a status (Contents/MacOS/pacer-gate); for
+      # anything else it starts pacerd.
+      - path: Vendor/pacerd/pacer-gate
+        buildPhase:
+          copyFiles:
+            destination: executables
       - path: Engine/com.ericandrechek.pacer.engine.plist
         buildPhase:
           copyFiles:
@@ -150,6 +156,7 @@ targets:
         outputFiles:
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/PacerCLI.app
           - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/command/Contents/MacOS/pacer
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Resources/command/Contents/MacOS/pacer-gate
     # Hand-managed Info.plist (vs GENERATE_INFOPLIST_FILE) so we can
     # carry Sparkle's keys (SUFeedURL, SUPublicEDKey, SUEnableAutomaticChecks).
     # Xcode's auto-generation only knows about the INFOPLIST_KEY_* aliases

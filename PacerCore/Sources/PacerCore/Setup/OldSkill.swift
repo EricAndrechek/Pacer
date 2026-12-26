@@ -5,7 +5,10 @@ import Foundation
 ///
 /// The copy stays until somebody takes it away in Settings: other instructions of theirs can name
 /// its files. Until then its `pacer` leads to this app's program, as it did with every update, and
-/// its texts are this app's too (`SkillCopy`).
+/// its texts are this app's too (`SkillCopy`). It leads to `pacer-gate`, which answers a gate and a
+/// status itself and starts the whole program for every other command, so a link of an earlier
+/// build that leads to `pacerd` is moved over here: setup or the app does it, nothing else writes
+/// to `~/.claude`.
 public struct OldSkill: Sendable {
     let copy: URL
     let settings: URL
@@ -35,11 +38,15 @@ public struct OldSkill: Sendable {
     }
 
     /// At each launch. Only a link that leads to a Pacer is changed.
-    public func follow(_ program: URL) throws {
+    /// `gate` is the app's `pacer-gate`. A link to 0.9's command or to the whole program (`pacerd`)
+    /// is moved to it; one to the gate already is kept to this app.
+    public func follow(_ gate: URL) throws {
         let link = copy.appending(path: "pacer")
         guard hasCopy, let target = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path),
-              target.hasSuffix(Self.oldProgram) || target.hasSuffix("/" + BackgroundAgent.programPath) else { return }
-        try ProgramLink(program: program, link: link).keep()
+              target.hasSuffix(Self.oldProgram) || target.hasSuffix("/" + BackgroundAgent.programPath)
+                || target.hasSuffix("/" + BackgroundAgent.gatePath) else { return }
+        // The link itself, not a pair: the skill's folder has no `pacer-gate` of its own.
+        try ProgramLink.keep(gate, at: link)
     }
 
     /// Takes away what Pacer put there, by its own record of it, and the folder if nothing else is

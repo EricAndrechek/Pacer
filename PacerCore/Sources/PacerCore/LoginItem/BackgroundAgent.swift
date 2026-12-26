@@ -24,6 +24,9 @@ public actor BackgroundAgent {
     static let registeredPlist = "pacer.engine.registeredPlist"
     /// In the app.
     public static let programPath = "Contents/MacOS/pacerd"
+    /// In the app: the small program agents start for a gate and a status, which starts the whole
+    /// program (`pacerd`) for anything else.
+    public static let gatePath = "Contents/MacOS/pacer-gate"
 
     /// What macOS says of the login agent.
     public enum Registration: String, Sendable {

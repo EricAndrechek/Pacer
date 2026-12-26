@@ -174,6 +174,8 @@ first() {
   person /person/bin/pacer setup --yes >/tmp/out 2>&1 || fail 'after a move'
   says 'Renew the background service'
   grep -q 'ExecStart="\?/person/bin/pacer' /person/.config/systemd/user/pacer.service || fail 'the old path'
+  # And pacer-gate with it.
+  [ -x /person/bin/pacer-gate ] && [ ! -e "${pacer%/*}/pacer-gate" ] || fail 'pacer-gate stayed'
   mv /person/bin/pacer $pacer
   person $pacer setup --yes >/tmp/out 2>&1 || fail 'moved back'
   rmdir /person/bin

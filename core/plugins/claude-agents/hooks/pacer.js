@@ -11,6 +11,8 @@ const TRY_AGAIN_MS = 60_000
 // What `ask` says when Pacer says there is room. Nothing is what it says when Pacer has no answer.
 export const ROOM = Object.freeze({ room: true })
 
+// The programs it runs: `pacer` for a wait, and for a gate the small one beside it where there
+// is one.
 let pacer
 // Nobody asks from the one moment to the other. A clock that is set back leaves that time.
 let leaveAlone = { from: 0, until: 0 }
@@ -22,7 +24,9 @@ const plain = word => word.replace(/[^0-9A-Za-z-]/g, '').slice(0, 60)
 
 /**
  * The `pacer` of this machine. A Claude Code started from a desktop can lack these folders, and
- * the first one, where Pacer.app keeps a link to its program, is in nobody's PATH.
+ * the first one, where Pacer.app keeps a link to its program, is in nobody's PATH. A gate is
+ * asked of `pacer-gate` beside it, where there is one: a small program that has the daemon
+ * answer, and runs `pacer` where it cannot, which says the same (`core/docs/gate.md`).
  */
 async function find($) {
   const home = await $.env.get('HOME')
@@ -30,7 +34,10 @@ async function find($) {
   const path = ((await $.env.get('PATH')) ?? '').split(':')
   const folders = [apps, ...path, `${home}/.local/bin`, '/usr/local/bin', '/opt/homebrew/bin']
   for (const folder of folders) {
-    if (folder.startsWith('/') && (await $.fs.exists(`${folder}/pacer`))) return `${folder}/pacer`
+    if (folder.startsWith('/') && (await $.fs.exists(`${folder}/pacer`))) {
+      const small = `${folder}/pacer-gate`
+      return { wait: `${folder}/pacer`, gate: (await $.fs.exists(small)) ? small : `${folder}/pacer` }
+    }
   }
   throw new Error('no pacer')
 }
@@ -113,7 +120,7 @@ export async function ask($, model, { isHeld = false } = {}) {
     // While a pause stands it is judged as its wait would hold it: at the limit it began at, as a
     // limit that rises because everyone stopped is no room (T2).
     const hold = isHeld ? ['--hold'] : []
-    const { exitCode } = await $.process.run([pacer, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
+    const { exitCode } = await $.process.run([pacer.gate, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
     if (exitCode === 0) return ROOM
     if (exitCode !== 10) return undefined
@@ -125,7 +132,7 @@ export async function ask($, model, { isHeld = false } = {}) {
     const isNew = said.newSession === true
     // As everywhere else in Pacer: enough to tell one's own logins apart.
     const before = said.loginFromBefore === true ? plain(`${said.tripAccount}`).slice(0, 8) : undefined
-    const wait = [pacer, 'wait', ...about]
+    const wait = [pacer.wait, 'wait', ...about]
     // Which limit it is, as Pacer's file of paused sessions names it, the level under which there
     // is room again, and where that file is: Pacer says, not the folder this plugin is in.
     const room = typeof said.roomFile === 'string' && said.roomFile.startsWith('/') ? said.roomFile : undefined

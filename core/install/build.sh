@@ -60,6 +60,9 @@ docker run "$@" \
     # The program for the statusline is inside the other one, which setup takes it out of.
     cargo build --profile statusline --locked --target "$TRIPLE" --package pacer-statusline
     export PACER_STATUSLINE_STEP="/build/$TRIPLE/statusline/pacer-statusline"
+    # And the one that agents start for a gate, which setup writes beside it (core/docs/setup.md).
+    cargo build --profile gate --locked --target "$TRIPLE" --package pacer-gate
+    export PACER_GATE_PROGRAM="/build/$TRIPLE/gate/pacer-gate"
     # With its names, as there is one step more before they go.
     # shellcheck disable=SC2086 # several words
     CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked --target "$TRIPLE" --message-format json-render-diagnostics $WHAT >/tmp/built
