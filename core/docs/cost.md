@@ -179,32 +179,34 @@ the same question starts in 11 to 15 M and 1.3 MB.
 the same gate, with the same look, in its own process, and there is nothing else to it: its rows
 above are a gate's with a daemon. They are of the first gate of the test (on Linux on 2026-12-25;
 the whole program's gate after it was 477 statements and 11,319 steps). What is left of a
-command is the small program, which links the standard library alone: 140 kB resident
-of its own on Linux (glibc, the budget is 400; the whole program had megabytes before it read a
-word). On a Mac on 2026-12-25, release builds, ten runs each beside two daemons over copies of a
-real store, by `/usr/bin/time -l`:
+command is the small program, which links the C library alone, without Rust's standard library,
+as the statusline step: 120 kB resident of its own on Linux (glibc, a test build, on 2026-12-26;
+the budget is 240; the whole program had megabytes before it read a word). On a Mac that day,
+release builds, ten runs each beside two daemons over copies of a real store, by
+`/usr/bin/time -l`:
 
 | | `main` | `pacer` | `pacer-gate` |
 | --- | --- | --- | --- |
-| `gate`: instructions | 45.6–47.4 M | 45.6–47.7 M | 16.4–18.3 M |
-| `gate`: peak footprint | 2.36–2.43 MB | 2.34–2.46 MB | 1.33 MB |
-| `status`: instructions | 43.2–44.1 M | 43.3–43.8 M | 16.3–16.9 M |
-| `status`: peak footprint | 2.26–2.39 MB | 2.26–2.34 MB | 1.33 MB |
-| `gate` as the plugin starts it (`PACE_BEGAN`, five runs): instructions | 163.9–166.7 M | 164.3–167.6 M | 16.4–17.9 M |
-| the same: peak footprint | 13.9–14.1 MB | 13.9–14.1 MB | 1.33 MB |
+| `gate`: instructions | 45.6–47.2 M | 45.7–47.3 M | 12.2–12.6 M |
+| `gate`: peak footprint | 2.38–2.44 MB | 2.41–2.49 MB | 1.33 MB |
+| `status`: instructions | 43.4–43.7 M | 43.4–45.1 M | 12.2–12.8 M |
+| `status`: peak footprint | 2.26–2.33 MB | 2.28–2.36 MB | 1.33 MB |
+| `gate` as the plugin starts it (`PACE_BEGAN`): instructions | 150.5–153.0 M | 150.5–154.6 M | 12.2–12.8 M |
+| the same: peak footprint | 11.9–13.1 MB | 11.6–13.4 MB | 1.33 MB |
 
 Every answer and exit code was the same in all three. The plugin's gate asks for the login a
 program began with, which only the store and the keychain tell (`PACE_BEGAN` without
 `PACE_OWN_LOGIN`), so the whole program reads its store for it; through `pacer-gate` the daemon
-does, with a connection of its own for each: its CPU was about 9.5 ms for each such gate, against
-5 for another gate through `pacer-gate` and 4.5 for the look of a whole program's.
+does, with a connection of its own for each: its CPU was about 9.5 ms for each such gate on
+2026-12-25, against 5 for another gate through `pacer-gate` and 4.5 for the look of a whole
+program's.
 
-What is left of the 16.4 M is the start of a program that links the standard library: on the same
-Mac that day an empty `fn main() {}` took 14.7–14.9 M, one that asks the daemon one question
-without the standard library's start (`#![no_main]`) 14.4–14.6 M, an empty C program 10.8–11.0 M,
-and one in C that asks the same 11.7–11.9 M. An empty Rust program with no main of its own and
-nothing of the standard library took 10.7 M, so it seems to be the code that comes with the
-standard library that costs, as it is loaded, more than what of it runs. `pacer-gate` with `#![no_main]` took 15.6 M.
+What is left of the 12.3 M is the start of any program: an empty C program took 10.6–12.6 M on
+the same Mac that day. With the standard library `pacer-gate` took 16.4–18.3 M (2026-12-25), and an
+empty `fn main() {}` 14.7–14.9 M: it is the code that comes with the standard library that costs,
+as it is loaded, more than what of it runs. So `pacer-gate` calls the C library itself
+(`crates/gate/src/sys.rs`), and keeps what it sends and is told in one place in `.bss`, of which
+what it does not use is never touched.
 
 `pacer wait --until-pause` is the same loop and costs the same; a session that arms both has two
 that wait.

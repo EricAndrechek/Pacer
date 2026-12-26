@@ -1374,11 +1374,12 @@ const GATE: [(&str, Budget, Budget); 3] = [
 ];
 
 /// What the small program that agents start for a gate and a status has resident of its own
-/// when it is done (`pacer-gate`, `crates/gate`): the standard library, its words and the
-/// answer. 140 kB on 2026-12-25 (glibc, a test build, for a gate and for a status); the
-/// whole program had megabytes before it read a word.
+/// when it is done (`pacer-gate`, `crates/gate`): the C library, the pages of what it sent and
+/// was told, and its stack. 120 kB on 2026-12-26 (glibc, aarch64, a test build, for a gate and
+/// for a status; 140 with the standard library the day before); the whole program had
+/// megabytes before it read a word.
 #[cfg(target_os = "linux")]
-const SMALL_RESIDENT_KB: u64 = 400;
+const SMALL_RESIDENT_KB: u64 = 240;
 
 #[test]
 fn what_a_gate_costs() {

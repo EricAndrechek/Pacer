@@ -72,13 +72,13 @@ What agents are told of all this is the skill in `core/plugins/claude-agents/ski
 Agents run a gate before every long step and a status more often, and beside a daemon most of what
 one cost was the start of the whole program: about 40 M of a gate's 47 M instructions
 ([cost](cost.md#the-gate)). So beside `pacer` there is `pacer-gate` (`crates/gate`), which links
-nothing, not even the standard library (as the statusline step), and runs nothing itself. It hands
-its words to the daemon at its socket ([`POST /v1/run`](api.md#post-v1run)), which runs the
-command in its own process with the code that `pacer` runs (`judge` in `gate/terminal.rs`,
-`gate/handed.rs`), and writes what it is given to stdout and stderr, in the order the command
-wrote it, and ends with its exit code. The
-skill's `pacer` script asks it for a gate and a status, and the plugin's hook for its gate, where it
-is beside the program they found; people type `pacer`, which stays the whole program.
+the C library alone, not even Rust's standard library (as the statusline step), and runs nothing
+itself. It hands its words to the daemon at its socket ([`POST /v1/run`](api.md#post-v1run)),
+which runs the command in its own process with the code that `pacer` runs (`judge` in
+`gate/terminal.rs`, `gate/handed.rs`), and writes what it is given to stdout and stderr, in the
+order the command wrote it, and ends with its exit code. The skill's `pacer` script asks it for a
+gate and a status, and the plugin's hook for its gate, where it is beside the program they found;
+people type `pacer`, which stays the whole program.
 
 What it hands on: its words; the variables that a gate and a status read, whether each is set and
 what it is (`NAMES` in `crates/gate/src/main.rs`; `handed_on_is_all_that_a_gate_reads` holds the
@@ -111,10 +111,11 @@ folder and input), which then does what it always did, also where there is no da
 answers within 400 ms, where the whole answer is not there within 30 s (a gate can wait some
 seconds of its own: for the lock of its file, for limits not there yet, for those of a login just
 switched to, and run again it would wait as long once more), where its data folder is not a whole
-path, and where the answer is cut short. The whole program is `pacerd` beside it in
+path, where what it would send is more than the daemon takes (256 KiB), and where the answer is cut
+short. The whole program is `pacerd` beside it in
 Pacer.app and `pacer` elsewhere, found by the small program's own file with every link followed;
 it never runs itself. Without one it says `pace: no Pacer to ask` and ends with 2, as a gate
-without Pacer does. Every case comes out the same: the 162 recorded cases through it, step by step,
+without Pacer does. Where it is put: [setup](setup.md#the-small-program-beside-it). Every case comes out the same: the 162 recorded cases through it, step by step,
 to the byte (`recorded_cases_come_out_the_same_through_the_small_program`), and each case above in
 `crates/pacer/tests/handed.rs` and `crates/gate/tests/whole.rs`.
 
