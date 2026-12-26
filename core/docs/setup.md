@@ -132,8 +132,9 @@ How a settings file is changed:
 
 ## One file
 
-`build.rs` puts the plugins and the statusline step into the program. `install/build.sh` builds the
-step first; a plain `cargo build` has none, and setup says so. Each version of a plugin gets a folder
+`build.rs` puts the plugins and the statusline step into the program, and for Linux `pacer-gate`
+([below](#the-small-program-beside-it)). `install/build.sh` builds both first; a plain `cargo build`
+has neither, and setup says so of the step. Each version of a plugin gets a folder
 with its own name, and the marketplace's file names the one to use and is written last. Sessions that
 run go on with the folder they began with; the one before the last is deleted.
 
@@ -151,6 +152,26 @@ record from before the path was written down is renewed by `pacer setup` alone, 
 if somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. An older
 version at that path does not put back its copies. The service's unit is not among them: what is in
 it comes from the shell setup runs in, so `pacer setup` renews it.
+
+## The small program beside it
+
+`pacer-gate` is beside the program: in Pacer.app beside `pacerd` (and a link to it beside every
+link to that), from Homebrew beside `pacer`, and where `install/build-mac.sh` and `cargo build` put
+them. It is for agents alone: the skill's `pacer` script asks it for a gate and a status, and the
+plugin's hook for its gate, wherever it is beside the program they found, and it has the daemon
+run them ([gate](gate.md#the-small-program)). Where it is not there they ask the program, as
+before. It finds the program beside itself, as `pacerd` or `pacer`.
+
+The Linux release is one file, so the program carries it, as it carries the statusline step, and
+setup writes it beside the program's own file (through every link: `~/.local/bin/pacer-gate` from
+the install script), for anybody to run, as the program is. After an update `setup::refresh`
+writes the new one in its place; its bytes are part of the mark that tells it is due. As for the
+copies, only the program that `setup.json` names does either: another one with the same data folder
+writes none beside itself. Nor beside a program of another name than those it finds, which it
+would not find, nor into an app, whose signature covers its files. Where the program was moved,
+the one beside its old place goes; beside one that is still there it stays. Where it cannot be
+written (a folder of root's) nothing is said: agents ask the program. `pacer setup --remove` takes
+it away where it is one that a Pacer wrote, as the install script's `--uninstall` has it do.
 
 ## The service
 

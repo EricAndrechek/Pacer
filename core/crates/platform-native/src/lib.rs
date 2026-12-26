@@ -40,4 +40,4 @@ pub use notices::{SystemNotifier, hear_presses_during, open_app};
 pub use others::SystemPrograms;
 pub use programs::{ask, version_of};
 pub use watch::SystemWatcher;
-pub use zone::local_zone;
+pub use zone::{local_zone, zone_is_current};

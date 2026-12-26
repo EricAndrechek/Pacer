@@ -24,6 +24,8 @@
 mod alerts;
 pub mod answers;
 mod bell;
+#[cfg(unix)]
+mod commands;
 mod counted;
 mod crew;
 mod door;
@@ -54,6 +56,8 @@ mod tokens;
 mod widgets;
 
 pub use alerts::{Alerting, say_alerts};
+#[cfg(unix)]
+pub use commands::{Asked, Caller, Commands, KIND, LONGEST_SAID, NotHere, Ran, Stream, frames};
 pub use crew::give_memory_back_with;
 pub use door::Door;
 pub use errands::{Errand, GLANCE, Looked, NowAndThen, run_errands};

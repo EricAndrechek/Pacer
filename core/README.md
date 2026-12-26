@@ -20,6 +20,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
 | `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, `sessions`, `mode` and `feedback`, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
+| `crates/gate` | `pacer-gate`, without the standard library, as the statusline step: it has the daemon run a gate or a status for agents, and starts the whole program in its own place wherever that would not come out the same ([the small program](docs/gate.md#the-small-program)) |
 | `crates/window` | `pacer-window`, the tray icon and window for Linux and Windows, in Slint ([its design](docs/window-design.md)). A workspace of its own: it shows what the daemon answers, and as built it is under the GPL-3.0, which none of the rest may link |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again. The skill in it is the one place of what agents are told of `pacer` |
@@ -97,10 +98,12 @@ install/test/reports.sh OTHER             # crash reports and usage data, with a
 ## Rules that are enforced
 
 - **A crate uses only what `xtask/src/edges.rs` allows.** A new one needs a line there.
-- **No `unsafe`**, except in `platform-native` and `statusline` (and in the code that Slint
-  generates for the window).
+- **No `unsafe`**, except in `platform-native`, `statusline` and `gate` (and in the code that Slint
+  generates for the window). The two small programs keep theirs in `sys.rs`, behind functions
+  that cannot be called wrongly, and each `unsafe` says why it is sound.
 - **The system clock, sleeping and starting processes** belong to `platform-native`
-  (`clippy.toml`). Everything else takes a `Clock`.
+  (`clippy.toml`), but for `pacer-gate`, which links none of ours, not even the standard library,
+  and starts the whole program in its own place. Everything else takes a `Clock`.
 - **No `unwrap`, `expect` or `panic`** outside tests.
 - **One provider's window names** appear only in `crates/source-claude`, and in
   `testdata/gate`, `testdata/api` and `testdata/mac-store`, which record what the Mac app says

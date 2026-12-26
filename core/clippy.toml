@@ -1,6 +1,8 @@
 # The operating system is reached through `pacer-ports`, so that the engine runs
 # under a test clock and the counting code compiles to WebAssembly. Only
-# `crates/platform-native` may allow this lint (and `xtask`, a developer tool).
+# `crates/platform-native` may allow this lint (and `xtask`, a developer tool, and
+# `crates/gate`, which has no standard library and starts the whole program in its own place
+# and nothing else).
 disallowed-methods = [
   { path = "std::time::SystemTime::now", reason = "take the time from pacer_ports::Clock" },
   { path = "std::time::Instant::now", reason = "take the time from pacer_ports::Clock" },

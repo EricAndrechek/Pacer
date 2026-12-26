@@ -8,7 +8,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -706,6 +706,109 @@ fn a_server_that_is_gone_is_tried_once_and_the_rest_works() {
     wait_for("both", || {
         !makers.days().is_empty() && !makers.events().is_empty()
     });
+}
+
+/// A gate that the daemon runs for the small program (`pacer-gate`) is counted as the whole
+/// program's is, by its code, once; one whose answer was cut off after it ran is counted by the
+/// whole program, which runs it again, and not by the daemon too.
+#[test]
+fn a_gate_that_the_daemon_runs_is_counted_once_as_the_whole_programs() {
+    if pacer_platform_native::files::user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let (home, makers) = (Home::new(), Makers::new());
+    let told = home.path("told");
+    let gate = |program: &Path, cut: bool| {
+        let mut command = makers.command_of(&home, program, "gate --model opus");
+        command
+            .env("PACER_TEST_GATE_TOLD", &told)
+            .env("PACER_TEST_GATE_HEAD_MS", "10000");
+        if cut {
+            command.env("PACER_TEST_RUN_UNSAID", "1");
+        }
+        command.output().unwrap().status.code().unwrap()
+    };
+    let gates = || -> BTreeMap<String, u64> {
+        let state = fs::read_to_string(home.data().join("reports/state.json")).unwrap_or_default();
+        let state: Value = serde_json::from_str(&state).unwrap_or(Value::Null);
+        let codes = state["tally"]["commands"]["gate"].as_object().cloned();
+        let codes = codes.unwrap_or_default().into_iter();
+        codes.map(|(code, n)| (code, n.as_u64().unwrap())).collect()
+    };
+    let small = common::small_program();
+    let daemon = Daemon::answering(makers.command(&home, "daemon"));
+    // What came before the first day is told with it, and is gone from what is counted.
+    wait_for("the first day", || !makers.days().is_empty());
+    let code = gate(&small, false);
+    assert_eq!(gate(Path::new(common::PACER), false), code);
+    let both = BTreeMap::from([(code.to_string(), 2)]);
+    wait_for("both counted", || gates() == both);
+    drop(daemon);
+    let mut cutting = makers.command(&home, "daemon");
+    cutting.env("PACER_TEST_RUN_UNSAID", "1");
+    let daemon = Daemon::answering(cutting);
+    assert_eq!(gate(&small, true), code);
+    let three = BTreeMap::from([(code.to_string(), 3)]);
+    wait_for("the one that was run again", || gates() == three);
+    // Long enough for a second to be counted, if there were one.
+    thread::sleep(Duration::from_millis(400));
+    drop(daemon);
+    assert_eq!(gates(), three);
+    let told = fs::read_to_string(&told).unwrap();
+    let told: Vec<_> = told
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(told, ["ran", "whole: an answer cut short"]);
+}
+
+/// A gate that goes wrong in the daemon is not told by the daemon: it answers that it does not
+/// run it, and the small program runs the whole program, which counts it once, and would tell
+/// of it as its own if it went wrong there too. Told by the daemon as well, it was twice, and
+/// as an end of the daemon, which went on.
+#[test]
+fn a_gate_that_goes_wrong_in_the_daemon_is_not_told_by_it() {
+    if pacer_platform_native::files::user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let (home, makers) = (Home::new(), Makers::new());
+    let told = home.path("told");
+    let wrong = ("PACER_TEST_PANIC", "handed");
+    let mut daemon = makers.command(&home, "daemon");
+    daemon.env(wrong.0, wrong.1);
+    let daemon = Daemon::answering(daemon);
+    wait_for("the first day", || !makers.days().is_empty());
+    let mut gate = makers.command_of(&home, &common::small_program(), "gate --model opus");
+    gate.env("PACER_TEST_GATE_TOLD", &told)
+        .env("PACER_TEST_GATE_HEAD_MS", "10000")
+        .env(wrong.0, wrong.1);
+    gate.output().unwrap();
+    let told = fs::read_to_string(&told).unwrap();
+    assert!(
+        told.starts_with("whole: the daemon does not run it\t"),
+        "{told}"
+    );
+    let gates = || {
+        let state = fs::read_to_string(home.data().join("reports/state.json")).unwrap_or_default();
+        let state: Value = serde_json::from_str(&state).unwrap_or(Value::Null);
+        let codes = state["tally"]["commands"]["gate"].as_object().cloned();
+        codes
+            .unwrap_or_default()
+            .values()
+            .filter_map(Value::as_u64)
+            .sum::<u64>()
+    };
+    wait_for("the whole program's", || gates() == 1);
+    // Long enough for a crash to be told, if there were one.
+    thread::sleep(Duration::from_millis(400));
+    drop(daemon);
+    assert_eq!(gates(), 1);
+    assert!(makers.crashes().is_empty());
+    let noted = ["noted.jsonl", "state.json"].map(|file| home.data().join("reports").join(file));
+    let noted = noted
+        .iter()
+        .filter_map(|file| fs::read_to_string(file).ok());
+    assert!(!noted.collect::<String>().contains("\"crash\""));
 }
 
 #[test]

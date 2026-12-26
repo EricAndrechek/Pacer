@@ -7,6 +7,9 @@
 #   3. `pacer` in PATH, or where the install script and Homebrew put it;
 #   4. Pacer.app where apps are: 1.0's program, and then 0.9's.
 #
+# A gate and a status go to `pacer-gate` beside it, where there is one: a small program that
+# has the daemon answer, and runs the whole one where it cannot, which says the same.
+#
 # In a copy of this skill the app puts a link in place of this file. Without Pacer it
 # ends with 2, as `pacer` does when there is nothing to read: no signal, go on ungated.
 for program in \
@@ -23,6 +26,12 @@ for program in \
 do
   # Somebody can have this file in their PATH: it must not run itself.
   if [ -f "$program" ] && [ -x "$program" ] && ! [ "$program" -ef "$0" ]; then
+    case "${1:-}" in
+      gate | status)
+        small="${program%/*}/pacer-gate"
+        if [ -f "$small" ] && [ -x "$small" ]; then exec "$small" "$@"; fi
+        ;;
+    esac
     exec "$program" "$@"
   fi
 done

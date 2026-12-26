@@ -1,0 +1,28 @@
+[package]
+name = "pacer-gate"
+description = "The small program that sessions start for `pacer gate` and `pacer status`: it has the daemon run them, or runs the whole program."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# No standard library, as the statusline step: starting one that links it was most of what a gate
+# still cost (`core/docs/cost.md`, "A gate beside a daemon"). Built for use with `--profile gate`.
+# Nothing to test from inside: it is a program that calls the system. `tests/` runs it.
+[[bin]]
+name = "pacer-gate"
+path = "src/main.rs"
+test = false
+doctest = false
+bench = false
+
+# Its own, because it calls the system directly. The rest is as in every crate.
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+undocumented_unsafe_blocks = "warn"

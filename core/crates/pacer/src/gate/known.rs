@@ -105,4 +105,10 @@ pub trait Io {
     fn parent(&self) -> Option<u32> {
         None
     }
+    /// Whether whoever this is written for is still there. A daemon that runs a command for
+    /// the small program is not, once that has closed its end: it runs the command again by
+    /// itself.
+    fn is_heard(&mut self) -> bool {
+        true
+    }
 }

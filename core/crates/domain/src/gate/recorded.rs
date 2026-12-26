@@ -60,7 +60,7 @@ pub enum Stale {
 }
 
 /// Two clocks, or one that is corrected, may differ by this many seconds.
-const CLOCK_SKEW: i64 = 60;
+pub const CLOCK_SKEW: i64 = 60;
 
 impl Recorded {
     /// Pacer may be back in a moment, and an answer it could not give must not hold

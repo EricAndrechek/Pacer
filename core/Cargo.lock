@@ -946,6 +946,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pacer-gate"
+version = "0.1.0"
+
+[[package]]
 name = "pacer-import-mac"
 version = "0.1.0"
 dependencies = [

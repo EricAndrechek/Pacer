@@ -28,6 +28,19 @@ pub const OPUS: &str = "claude-opus-4-5-20251101";
 
 pub const PACER: &str = env!("CARGO_BIN_EXE_pacer");
 
+/// The small program that agents start for a gate and a status (`crates/gate`), beside the
+/// whole one, where every install has it. `cargo test --workspace` builds it there; a test of
+/// this package alone does not.
+pub fn small_program() -> PathBuf {
+    let path = Path::new(PACER).with_file_name("pacer-gate");
+    assert!(
+        path.is_file(),
+        "{} is not there: build it first, with cargo build -p pacer-gate",
+        path.display()
+    );
+    path
+}
+
 /// Port 1 of this computer, where nobody answers.
 const NOWHERE: &str = "http://127.0.0.1:1";
 

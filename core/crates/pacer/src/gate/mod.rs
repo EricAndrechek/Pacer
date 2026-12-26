@@ -7,6 +7,8 @@
 
 mod feedback;
 mod file;
+#[cfg(unix)]
+mod handed;
 mod help;
 mod known;
 mod look;
@@ -24,6 +26,7 @@ mod terminal;
 mod wait;
 mod words;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -40,6 +43,8 @@ use sight::Sight;
 use words::{Clock, human, number};
 
 pub use feedback::Passed;
+#[cfg(unix)]
+pub use handed::HandedOn;
 pub use look::Answerer;
 pub use options::Task;
 pub use terminal::{feedback, mode, run};
@@ -61,6 +66,24 @@ impl FromIterator<(String, String)> for Env {
     fn from_iter<T: IntoIterator<Item = (String, String)>>(all: T) -> Self {
         Self(all.into_iter().collect())
     }
+}
+
+thread_local! {
+    /// The process that the command on this thread is, where that is not this one: a daemon
+    /// runs it for the small program that handed it on, whose process it is (`handed.rs`).
+    static PROCESS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The number of the process that this command is: what it asks the daemon is named by it.
+fn process_id() -> u32 {
+    PROCESS.get().unwrap_or_else(std::process::id)
+}
+
+/// Whether this thread runs a command for the small program that handed it on (`handed.rs`).
+/// What goes wrong in it is not this daemon's to tell: the small program runs the command
+/// again by itself, which tells it once, as its own.
+pub fn runs_for_another() -> bool {
+    PROCESS.get().is_some()
 }
 
 /// Where sessions leave verdicts for each other, the Mac app's too.
@@ -302,7 +325,7 @@ impl Gate<'_> {
         let note = note.unwrap_or_else(|| self.told(sight).levels());
         let mut verdict = self.verdict("go", Some(sight), &note);
         verdict.go_until = Some(until);
-        self.write(&verdict);
+        self.write(&verdict, sight.now);
         Some(until)
     }
 
@@ -325,13 +348,14 @@ impl Gate<'_> {
         verdict.from_before = sight.session.before.as_ref() == Some(&stop.account);
         verdict.resets_in = left;
         verdict.switch = file::outlook_word(outlook);
-        self.write(&verdict);
+        self.write(&verdict, sight.now);
     }
 
     /// `sight` is the last there was, if any.
     fn record_unknown(&mut self, sight: Option<&Sight>, note: &str) {
         let verdict = self.verdict("unknown", sight, note);
-        self.write(&verdict);
+        let judged = sight.map_or_else(|| self.io.now(), |sight| sight.now);
+        self.write(&verdict, judged);
     }
 
     fn verdict(&mut self, status: &'static str, sight: Option<&Sight>, note: &str) -> Verdict {
@@ -383,9 +407,18 @@ impl Gate<'_> {
 
     /// Others may be writing, each for a moment, or gating again for a few seconds. A
     /// verdict that is late is better than none, so after a second it goes in without
-    /// the lock.
-    fn write(&mut self, verdict: &Verdict) {
+    /// the lock. One that is about an earlier moment than the one on file is not (`judged`,
+    /// [`StateFile::write`]).
+    fn write(&mut self, verdict: &Verdict, judged: UtcMs) {
         const TRIES: usize = 50;
+        // As a daemon that is slow to come to it, for a test.
+        let late = crate::open::trial("WRITE_LATE_MS").and_then(|ms| ms.parse().ok());
+        if let Some(ms) = late.filter(|_| runs_for_another()) {
+            pacer_ports::Clock::sleep(
+                &pacer_platform_native::SystemClock,
+                std::time::Duration::from_millis(ms),
+            );
+        }
         let mut lock = self.file.lock();
         if !self.has_lock {
             for _ in 0..TRIES {
@@ -395,7 +428,15 @@ impl Gate<'_> {
                 self.io.sleep(0.02);
             }
         }
-        if !self.file.write(verdict, self.io.now()) {
+        // Whoever asked a daemon for this went away, and runs it again by itself: this one
+        // would come late, after that one's verdict. And one that is still there may have
+        // waited long enough for another to be written meanwhile, of a later moment: a daemon
+        // keeps that (`StateFile::write`). The whole program writes as the Mac app's does.
+        if !self.io.is_heard() {
+            return;
+        }
+        let judged = runs_for_another().then_some(judged);
+        if !self.file.write(verdict, self.io.now(), judged) {
             let path = self.file.path.display();
             let line = format!(
                 "pace: {path} could not be written, so `pacer status` will not see this verdict."

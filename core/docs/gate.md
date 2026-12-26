@@ -67,6 +67,119 @@ vectors hold every line whole.
 What agents are told of all this is the skill in `core/plugins/claude-agents/skills/pacer`, and
 `crates/pacer/tests/skill.rs` holds it to what the program has.
 
+### The small program
+
+Agents run a gate before every long step and a status more often, and beside a daemon most of what
+one cost was the start of the whole program: about 40 M of a gate's 47 M instructions
+([cost](cost.md#the-gate)). So beside `pacer` there is `pacer-gate` (`crates/gate`), which links
+the C library alone, not even Rust's standard library (as the statusline step), and runs nothing
+itself. It hands its words to the daemon at its socket ([`POST /v1/run`](api.md#post-v1run)),
+which runs the command in its own process with the code that `pacer` runs (`judge` in
+`gate/terminal.rs`, `gate/handed.rs`), and writes what it is given to stdout and stderr, in the
+order the command wrote it, and ends with its exit code. The skill's `pacer` script asks it for a
+gate and a status, and the plugin's hook for its gate, where it is beside the program they found;
+people type `pacer`, which stays the whole program.
+
+What it hands on: its words; the variables that a gate and a status read, whether each is set and
+what it is (`NAMES` in `crates/gate/src/main.rs`; `handed_on_is_all_that_a_gate_reads` holds the
+list to every name the gate's code reads, and to the daemon's copy); the `PACER_TEST_` variables of
+a test build; the folder it was started in; its process and the one that started it; and the
+device and inode of the whole program beside it. The daemon runs the command with those variables,
+the command's own clock, process and parent, and a terminal of its own that keeps what is written.
+It reads the limits as the daemon's own `/v1/look` answers them, at once.
+
+**The daemon runs it only where that comes out as the whole program would, and does nothing
+that whoever asked could not do.** The daemon runs as the same user, but not in whatever sandbox
+the asker is in: a session that may write only its own folders must not have the daemon write
+anywhere else for it. So it runs a command only where every file that the command would read or
+write is one that the daemon would pick itself, from its own variables. Otherwise it answers 409,
+and the small program starts the whole one, which then reads and writes with the asker's own
+rights:
+
+- a `gate` or a `status` with only the options that both of them take, each with its value: `wait`,
+  `--help`, `--end-with-parent` (a wait's) and anything unknown are the whole program's. The small
+  program decides this before it asks;
+- the whole program beside the small one is the very file the daemon runs (device and inode), as
+  for a look: another build, or the one from before an update, may read otherwise;
+- the person at the other end is the user the daemon runs as, by what the system says of the
+  socket (`getpeereid`, `SO_PEERCRED`), and not root (403);
+- every place the program reads from is the daemon's: `HOME`, `PACER_DATA_DIR`, `PACER_CONFIG_DIR`,
+  `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, as `platform-native`'s `Locations` finds them, and
+  `CLAUDE_CONFIG_DIR`, set or not as the daemon's is: which login is judged, and the login a
+  session began with, are read from it. Compared as paths (`/a/` is `/a`), never through links: a
+  link, or `/b/../a`, names a place that the daemon did not pick, and is refused;
+- the verdict file is one of the daemon's pace folder (`~/.claude/pace` of its `HOME`), named in
+  the words as that folder and a plain name: letters, digits, `-`, `_` and `.` (never first, never
+  two together), ending `.json`. That is so of the files that S1 names by default, of
+  `PACE_RUN` that is a plain name, and of the one that the plugin's hook names for each session
+  and model. `--state`, `PACE_STATE` (also where `--state` is given) and `PACE_RUN` are each held to
+  it, so a path elsewhere, a relative one, `--state=` and `PACE_RUN=a/../..` are all refused. The
+  pace folder is a folder, or not there yet; a link in its place is refused;
+- the switcher's heartbeat (`PACE_ROTATION`) is the one the daemon would read;
+- the same zone (`TZ`) and the same test variables, and a zone that the daemon still has: glibc
+  and a Mac's C library read `/etc/localtime` again at `tzset`, which the daemon calls each time
+  it works a zone out; musl, which the Linux builds link, reads it once, so there a daemon whose
+  `/etc/localtime` is another than when it first read it (the computer moved) runs nothing, and
+  its own days stay those of the zone it started in until it is started again;
+- tries to read the limits that sleep for 20 s at most (`--retries`, `PACE_RETRIES`: six), so that
+  the command ends within the small program's 30 s.
+
+Words that the command only says are wrong, and help, are run wherever: they read and write
+nothing. Inside the pace folder the files are opened as the whole program opens them, which is
+also safe in the daemon: the verdict, the session's pacing mode and the heartbeat are read only
+where each is a file (`O_NOFOLLOW`, and never a pipe, which would keep it waiting); the lock is
+opened the same way; and a verdict is written beside the file under a name of the writing process's
+own that nothing has yet (`O_CREAT | O_EXCL | O_NOFOLLOW`, its own process number and a count, never
+the asker's) and renamed into place, which replaces a link and follows none. A model or a window is
+any words, and what a shell would do something with inside double quotes (`$`, a backquote) is not
+written. One thing stays as it was: between the daemon's look at the pace folder and its write
+something with the right to change `~/.claude` could put a link in the folder's place. That needs
+the right to write in `~/.claude` already, and nothing else the daemon writes is named by the asker.
+
+**It starts the whole program in its own place** (`exec`: the same process, words, variables,
+folder and input), which then does what it always did, also where there is no daemon, where none
+takes the connection and answers within 400 ms (connecting included: on Linux a daemon with more
+connections waiting than it takes keeps the next one waiting for as long as its sender says, so
+the small program says), where the whole answer is not there 30 s after it asked (each read waits
+for what is left of that, by the clock that only goes on; a gate can wait some seconds of its own:
+for the lock of its file, for limits not there yet, for those of a login just switched to, and run
+again it would wait as long once more), where its data folder is not a whole path, where what it
+would send is more than the daemon takes (256 KiB), where the answer is longer than it reads
+(1 MiB: the daemon then sends none), and where the answer is cut short. A command that goes wrong
+in the daemon is answered as one it does not run (503); the daemon goes on, and tells of it nowhere,
+as the whole program does if it goes wrong there too. The whole program is `pacerd` beside it in
+Pacer.app and `pacer` elsewhere, found by the small program's own file with every link followed;
+it never runs itself. Where it cannot tell where its file is (Linux with no `/proc`, or its file
+replaced since it started) it runs the `pacer` in `PATH`, once: one there that starts it again is
+told so by `PACER_GATE_FROM_PATH`. Without one it says `pace: no Pacer to ask` and ends with 2, as a
+gate without Pacer does. Where it is put: [setup](setup.md#the-small-program-beside-it). Every case
+comes out the same: the 162 recorded cases through it, step by step, to the byte
+(`recorded_cases_come_out_the_same_through_the_small_program`; the two that name a folder of
+Claude's are run by the whole program), and each case above in `crates/pacer/tests/handed.rs` and
+`crates/gate/tests/whole.rs`.
+
+**A connection that ends after the daemon began** (the daemon was stopped, or the command fell
+over in it) leaves nothing written: the small program writes only a whole answer, which ends with
+the code. The whole program then runs the command again. That is safe. A status writes nothing. A
+gate writes its verdict whole, under the state file's lock and by a rename, about the moment it
+judged, which is what a gate started then would leave; what it prunes of old files is pruned once.
+With `--hold` the second holds the pause that the first one wrote, as a gate started then would
+hold it: the same answer, unless room came in between, and then the newer one. A go, a pause and a
+pause held each come out the same (`a_connection_that_ends_after_the_daemon_began_is_run_again_whole`).
+A daemon that is slow to end it writes nothing of its own after the small program gave up on it:
+it looks whether the small program is still there before it writes, and it keeps a verdict on
+file that was written after the moment it judged (by a clock not more than a minute ahead, as S3
+reads), of its model and as the one written last; one with no time that can be read it replaces.
+Either is enough on its own: `a_daemon_that_ends_late_writes_nothing_after_the_whole_program`
+fails only without both, the tests in `gate/file.rs` hold the second, and
+`a_guest_whose_other_end_was_closed_is_gone` (`daemon/src/hall.rs`) the connection that the first
+asks. The whole program writes as it always did. It is counted once in the
+[reports](reports.md): the daemon notes a run only once it has told all of it.
+
+A command that is handed on renews nothing of setup: an update's refresh of the copies
+([setup](setup.md#one-file)) is the whole program's, at its start, and the daemon's
+(`a_command_that_is_handed_on_renews_nothing_of_setup`).
+
 ## The rules
 
 ### Whose windows, and which
