@@ -627,7 +627,7 @@ impl Known for Mac {
         })
     }
 
-    /// `"spare": {"folders": […], "began_in": …}`, and `null` once nobody can say.
+    /// `"spare": {"folders": […], "began_in": …, "by_file": …}`, and `null` once nobody can say.
     fn spare_folders(&mut self, id: Option<&str>, _now: UtcMs) -> Option<SpareFolders> {
         let world = self.0.borrow();
         let Some((_, spare)) = world.parts.get("spare") else {
@@ -638,6 +638,7 @@ impl Known for Mac {
         Some(SpareFolders {
             folders: folders.map(|it| it.as_str().unwrap().to_owned()).collect(),
             began_in: began_in.map(str::to_owned),
+            by_file: spare["by_file"] == true,
         })
     }
 

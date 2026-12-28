@@ -166,7 +166,7 @@ fn a_session_is_known_by_where_it_began_and_by_the_file_when_the_store_is_gone()
     assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
     assert_eq!(world.run(GATE, "s2").0, Some(0));
 
-    world.env.insert("PACE_FOLDER", inside);
+    let elsewhere = world.env.insert("PACE_FOLDER", inside).unwrap();
     let data = world.home.data();
     for entry in fs::read_dir(&data).unwrap().flatten() {
         let path = entry.path();
@@ -181,11 +181,11 @@ fn a_session_is_known_by_where_it_began_and_by_the_file_when_the_store_is_gone()
     world.env.insert("PACE_RETRIES", "1".into());
     let (exit, out) = world.run(GATE, "s3");
     assert_eq!((exit, out.as_str()), (Some(10), HELD));
-    world.env.insert(
-        "PACE_FOLDER",
-        world.home.path("other").display().to_string(),
-    );
+    world.env.insert("PACE_FOLDER", elsewhere);
     assert_eq!(world.run(GATE, "s4").0, Some(2));
+    // Nobody can look where this one began, and it is held as it was.
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    assert_eq!(world.verdict("state-session-s1")["waitsFor"], "spare");
 }
 
 /// `pacer doctor` says how many folders wait, and what is wrong where that work can never run.

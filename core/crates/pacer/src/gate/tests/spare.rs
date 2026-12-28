@@ -646,6 +646,57 @@ fn a_folder_that_is_taken_away_is_held_no_longer() {
     is_as_told("taken-away-waited", &inside(), &world, &changes, &steps);
 }
 
+/// H1: with no daemon and no store that can be read, the settings file has the folders, and nobody
+/// can look where the session began. One that was known by that is as it was at the last look,
+/// whatever it says of itself now; one that nobody knew goes by what it says.
+#[test]
+fn a_session_that_its_transcript_named_stays_named_while_nobody_can_look() {
+    let folders = json!(["/w/acme"]);
+    let known = |began: &str| json!({"folders": folders, "began_in": began});
+    let gone = json!({"folders": folders, "by_file": true});
+    let says_nothing = json!({"CLAUDE_CODE_SESSION_ID": "s-acme"});
+    let says_another = and(says_nothing.clone(), json!({"PACE_FOLDER": "/w/globex"}));
+    for (nth, env) in [says_nothing, says_another].iter().enumerate() {
+        for spare in [false, true] {
+            let world = named(on(ACME, 12), beat(ACME, json!(spare)));
+            let world = and(world, json!({"spare": known("/w/acme/app")}));
+            let changes = json!([
+                {"at": 100, "world": {"pacer": "off", "spare": gone,
+                    "switcher": beat(ACME, json!(false))}},
+                {"at": 5000, "world": {"pacer": null, "spare": known("/w/acme/app"),
+                    "switcher": beat(ACME, json!(true))}},
+            ]);
+            // Held, or let go on spare capacity that is gone since.
+            let steps = json!([
+                {"args": GATE, "expect": {"exit": if spare { 0 } else { 10 }}},
+                {"at": 200, "args": GATE, "expect": {"exit": 10, "took": 3, "verdict": held(None)}},
+                {"at": 300, "args": hold_of(GATE),
+                    "expect": {"exit": 10, "took": 3, "verdict": held(None)}},
+                {"args": ["wait"], "expect": {"exit": 0, "took": 4698, "out": [
+                    BY_ITS_SETTINGS,
+                    WAITS,
+                    SPARE_AGAIN,
+                ]}},
+            ]);
+            is_as_told(
+                &format!("gone-{nth}-{spare}"),
+                env,
+                &world,
+                &changes,
+                &steps,
+            );
+        }
+        let world = named(on(ACME, 12), beat(ACME, json!(false)));
+        let world = and(world, json!({"spare": known("/w/globex")}));
+        let changes = json!([{"at": 100, "world": {"pacer": "off", "spare": gone}}]);
+        let steps = json!([
+            {"args": GATE, "expect": {"exit": 0}},
+            {"at": 200, "args": GATE, "expect": {"exit": 2, "took": 3}},
+        ]);
+        is_as_told(&format!("beside-{nth}"), env, &world, &changes, &steps);
+    }
+}
+
 /// H5 and H7: a go is good for a minute, and one on file is over the moment that nobody has a
 /// reserve. A hold on file is over when it need not wait.
 #[test]

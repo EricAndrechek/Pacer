@@ -13,6 +13,8 @@ pub struct SpareFolders {
     /// Where the session that was asked about began, as its transcript has it. Only looked for
     /// where there are such folders.
     pub began_in: Option<String>,
+    /// Only the settings file could be read: nobody looked where the session began.
+    pub by_file: bool,
 }
 
 /// What Pacer knows when it is asked.

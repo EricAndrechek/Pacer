@@ -653,6 +653,7 @@ impl Known for FromStore {
             Some(SpareFolders {
                 folders,
                 began_in: None,
+                by_file: true,
             })
         })
     }

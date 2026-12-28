@@ -56,23 +56,32 @@ enum Own {
 impl Gate<'_> {
     /// Whether this work is in a folder that somebody named (H1). Where nobody can say, as with
     /// a store that cannot be read, it is as it was at the last look, or in the verdict on file.
+    ///
+    /// The folder that this command was started in counts only where nothing else is known, as an
+    /// agent's shell goes from one folder to another.
     pub fn is_listed(&mut self) -> bool {
         let id = self.env.get("CLAUDE_CODE_SESSION_ID");
         let listed = match self.known.spare_folders(id, self.io.now()) {
-            Some(named) => self.is_in_one_of(&named),
-            None => self.listed.unwrap_or_else(|| self.waits_on_file()),
+            Some(named) if named.folders.is_empty() => false,
+            Some(named) => match self.says_it_is_in(&named) {
+                // Its transcript can say otherwise, and nobody could look.
+                said @ (None | Some(false)) if named.by_file && id.is_some() => {
+                    let before = self
+                        .listed
+                        .or_else(|| self.is_named_on_file().then_some(true));
+                    before.unwrap_or_else(|| said.is_none() && self.is_run_in(&named))
+                }
+                said => said.unwrap_or_else(|| self.is_run_in(&named)),
+            },
+            None => self.listed.unwrap_or_else(|| self.is_named_on_file()),
         };
         self.listed = Some(listed);
         listed
     }
 
     /// What the session says of where it is counts, each of it: any that is in a named folder
-    /// is enough. The folder that this command was started in only where nothing else is
-    /// known, as an agent's shell goes from one folder to another.
-    fn is_in_one_of(&self, named: &SpareFolders) -> bool {
-        if named.folders.is_empty() {
-            return false;
-        }
+    /// is enough. `None` where it says nothing.
+    fn says_it_is_in(&self, named: &SpareFolders) -> Option<bool> {
         let said = [
             self.env.get("PACE_FOLDER"),
             self.env.get("CLAUDE_PROJECT_DIR"),
@@ -83,17 +92,24 @@ impl Gate<'_> {
             own.push(said.to_owned());
         }
         own.extend(named.began_in.clone());
-        if own.is_empty() {
-            own.extend(self.io.folder());
-        }
-        let home = self.env.get("HOME").unwrap_or_default();
-        let mut folders = named.folders.iter().map(|folder| at_home(folder, home));
-        folders.any(|folder| has_one_of(&folder, &own))
+        (!own.is_empty()).then(|| self.has_any(named, &own))
     }
 
-    fn waits_on_file(&self) -> bool {
+    fn is_run_in(&self, named: &SpareFolders) -> bool {
+        let folder = self.io.folder();
+        folder.is_some_and(|folder| self.has_any(named, &[folder]))
+    }
+
+    fn has_any(&self, named: &SpareFolders, paths: &[String]) -> bool {
+        let home = self.env.get("HOME").unwrap_or_default();
+        let mut folders = named.folders.iter().map(|folder| at_home(folder, home));
+        folders.any(|folder| has_one_of(&folder, paths))
+    }
+
+    /// The verdict on file is of such work: a hold, or a go that ran on spare capacity.
+    fn is_named_on_file(&self) -> bool {
         let contents = self.file.read();
-        contents.is_some_and(|contents| contents.latest().waits_for_spare())
+        contents.is_some_and(|contents| contents.latest().is_for_spare())
     }
 
     /// Whether this work has to wait for spare capacity (H2, H3). `is_ahead`: the login just

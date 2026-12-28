@@ -325,6 +325,7 @@ impl From<SpareSaid> for SpareFolders {
         Self {
             folders: said.folders,
             began_in: said.began_in,
+            by_file: false,
         }
     }
 }
@@ -344,7 +345,11 @@ pub fn spare_folders(
         Some(id) => began_in(store, agent, &id)?,
         None => None,
     };
-    Ok(SpareFolders { folders, began_in })
+    Ok(SpareFolders {
+        folders,
+        began_in,
+        by_file: false,
+    })
 }
 
 /// The file of the store in `data`, as the system numbers it.
