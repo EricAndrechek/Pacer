@@ -324,6 +324,10 @@ Where Claude Desktop is too, one line says so, and how many sessions its agents 
 not, nothing does. Each folder that `desktop.folders` names has a line of its own: that it is read,
 that nothing of Desktop's is in it, or that it is not there.
 
+Where `spare.folders` names folders, one line says how many there are and whether there is spare
+capacity now, and `!!` where no program says so, or none lately: that work never runs then (H3 of
+[the gate](gate.md#work-that-waits-for-spare-capacity)). Each folder that is not there has a line.
+
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.
 

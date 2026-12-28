@@ -12,6 +12,7 @@ mod keychain;
 mod limits;
 mod port;
 mod requests;
+mod spare;
 mod store;
 mod time;
 mod transcripts;
@@ -171,6 +172,9 @@ pub fn run(words: Vec<OsString>) -> Result<u8, Failure> {
     requests::look(&here, &claude, record.as_ref(), &mut checks);
     let accounts = limits::look(pacer, &claude, record.as_ref(), now, &mut checks);
     limits::asked(&here, pacer, now, &mut checks);
+    if let Some(pacer) = pacer {
+        spare::look(&here, pacer, now, &mut checks);
+    }
     alerts::look(&here, pacer, &mut checks);
     time::look(&claude, now, &mut checks);
     if let Some(other) = other_on_path() {

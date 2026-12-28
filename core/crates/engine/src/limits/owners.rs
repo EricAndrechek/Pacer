@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use pacer_domain::gate::reach_ms;
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitId, LimitReading, LoginId,
-    ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
+    LoginsLeft, ProviderId, SessionId, SourceId, UNDER_WAY_MS, UtcMs, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
@@ -292,6 +292,69 @@ impl Owners {
     pub(super) fn was_default(&self, here: &WriterId, account: &str) -> bool {
         let mut links = self.default_links(here);
         links.any(|link| link_name(link).as_deref() == Some(account))
+    }
+
+    /// When the machine left the login `account`, or one that nobody had heard of, as it was at
+    /// `at`: nothing while it was on it, or if it never had been.
+    pub(super) fn left(&self, here: &WriterId, account: &str, at: UtcMs) -> Option<UtcMs> {
+        let mut left = LoginsLeft::default();
+        let mut now = None;
+        for link in self.default_links(here) {
+            // The switcher says so a moment after the login file showed it.
+            if link.at > at && now != Some(&link.account) {
+                break;
+            }
+            now = Some(&link.account);
+            let is_switch = link.evidence == Evidence::Switcher;
+            left.signs_in(link_name(link), link.at, is_switch);
+        }
+        left.left(&account.to_owned())
+    }
+
+    /// Whether nobody knew at `at` which login the machine was on, and a switcher said since that
+    /// it left that one: it names the login it goes to alone. So the login before the first switch
+    /// that Pacer hears of is any that a session was heard on. Not in a moment without a name after
+    /// one that was known ([`LoginsLeft::signs_in`]).
+    pub(super) fn was_unheard(&self, here: &WriterId, at: UtcMs) -> bool {
+        let links: Vec<_> = self.default_links(here).collect();
+        let (before, after) = links.split_at(links.partition_point(|link| link.at <= at));
+        let is_known = before.last().is_some_and(|link| link.account.is_some());
+        let mut named = after.iter().skip_while(|link| link.account.is_none());
+        let Some(first) = named.next().filter(|_| !is_known) else {
+            return false;
+        };
+        let nobody = before.iter().rev();
+        let nobody = nobody.take_while(|link| link.account.is_none());
+        let is_moment = |since: UtcMs| first.at.0 - since.0 <= UNDER_WAY_MS;
+        let was_known = before.iter().any(|link| link.account.is_some());
+        if was_known && nobody.last().is_some_and(|link| is_moment(link.at)) {
+            return false;
+        }
+        let again = named.take_while(|link| link.account == first.account);
+        let mut says_it = std::iter::once(first).chain(again);
+        says_it.any(|link| link.evidence == Evidence::Switcher)
+    }
+
+    /// Whether requests did not go through on the login `account` at `at`, as an answer of that
+    /// moment said. It is stored where it is news of the login, and not for each session again.
+    pub(super) fn refused_at(&self, account: &str, at: UtcMs) -> bool {
+        let mut windows = BTreeMap::new();
+        for (reading, whose) in &self.told {
+            let is_its = || {
+                whose
+                    .as_ref()
+                    .is_some_and(|whose| name_of(whose) == account)
+            };
+            if let Some(refusing) = reading.refusing
+                && reading.at <= at
+                && !reading.undated
+                && is_its()
+            {
+                let is_open = reading.resets.is_none_or(|resets| resets > at);
+                windows.insert(reading.identity(), refusing && is_open);
+            }
+        }
+        windows.into_values().any(|refusing| refusing)
     }
 
     /// Of the machine's ordinary login, from whoever can know it.

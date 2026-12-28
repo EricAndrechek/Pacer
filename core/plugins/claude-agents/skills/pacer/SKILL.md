@@ -37,7 +37,8 @@ prompt, near a limit you get a message that begins with `Pacer:`. Do what it
 says and end your turn: another message starts you again when there is room. A
 subagent is told to end with a report, which starts its parent again. In a
 `claude -p` run, the next request waits for room, six hours at the most, and
-then goes on with room or without: do not end the run for a pause. You need
+then goes on with room or without (for spare capacity, below, it waits until
+there is some): do not end the run for a pause. You need
 nothing of sections 3 to 5: no gate before a wave, no clause in a prompt, and no
 `pacer wait`, neither at the start nor on a pause. Where Pacer's daemon runs,
 the plugin waits inside Claude Code, with no `pacer wait` (a request that it
@@ -77,7 +78,8 @@ reader looks again for all of them, so a hundred lanes cost one look.
      give every subagent the clause in section 4.
    - Exit 10 (`pace: PAUSE`): start nothing new, and go to step 2. The line says
      what ends the pause: a switch that an account switcher is about to make, a
-     switch to another login with room (tell the user), or the reset.
+     switch to another login with room (tell the user), the reset, or spare
+     capacity on another login.
 2. **On a pause, checkpoint,** so that a crash loses nothing:
    - commit what is open in each worktree that you work in, never on the default
      branch: `git add -A && git commit -m "pace-checkpoint"`;
@@ -207,6 +209,11 @@ these counts:
 
 ## Worth knowing
 
+- **A pause for want of spare capacity** is no limit: the user named this folder
+  as work that runs only while another login has some to spare
+  (`spare.folders`). Stop as for any pause, and `pacer wait` as for any: it ends
+  when there is some, which can take days, and never with exit 20. Do not change
+  that setting, the login or the folder to get around it.
 - A session cannot `sleep` through a long pause, as its commands are ended after
   some minutes. So the wait runs in the background, and its end wakes you.
 - A wait in the background can end when the computer sleeps or restarts. What you

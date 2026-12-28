@@ -159,6 +159,13 @@ fresh it counts more than what Pacer thinks of the other logins.
 moves. It ends with exit 20 when that passes without a switch, when the switcher stops,
 or when it has said for three minutes that there will be no such room.
 
+With `"spare": true` it says that another login still has a real reserve. The user can name
+folders whose work runs only then (`pacer config set spare.folders 'folders=["~/work/acme"]'`).
+In those, anything else is a pause: `false`, no word of it, an old file, or one whose `active`
+is another login than Pacer has this computer on. `gate`, `status` and `wait` say `work in this
+folder waits until there is spare capacity on another login`, and no reset or switch ends that.
+`"nextSpareAt"` is when it expects some, and is only shown.
+
 ## Environment
 
 `PACE_MODEL`, `PACE_ACCOUNT`, `PACE_MARGIN`, `PACE_RESUME_HEADROOM`, `PACE_RUN`,

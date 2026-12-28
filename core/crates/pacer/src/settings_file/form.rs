@@ -76,6 +76,7 @@ pub fn is_in_file(name: &SettingName) -> bool {
         | SettingName::UpdateAutomatic
         | SettingName::ApiPort
         | SettingName::DesktopFolders
+        | SettingName::SpareFolders
         | SettingName::MenuBar
         | SettingName::TelemetryCrashes
         | SettingName::TelemetryUsage => true,

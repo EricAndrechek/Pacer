@@ -82,6 +82,78 @@ impl Switcher {
     }
 }
 
+/// For how long after a computer left a login an answer of that one does not say that the session
+/// stayed there: its request can have been on its way, and Pacer hears of a change of the login
+/// some minutes late. In a real file sessions that did follow it disagreed with it for up to this
+/// long (`core/docs/import-mac.md`).
+pub const UNDER_WAY_MS: i64 = 15 * 60_000;
+
+/// When a computer left each login that it was on, told in the order of time who signed in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoginsLeft<K> {
+    now: Option<K>,
+    left: BTreeMap<K, UtcMs>,
+    /// Since when it is on the last one that somebody knew.
+    changed: Option<UtcMs>,
+    /// Nobody knew the login before the one of now, for longer than a moment.
+    is_first: bool,
+    /// When it left one that nobody had heard of, as whoever switched it said.
+    unheard: Option<UtcMs>,
+}
+
+impl<K> Default for LoginsLeft<K> {
+    fn default() -> Self {
+        Self {
+            now: None,
+            left: BTreeMap::new(),
+            changed: None,
+            is_first: false,
+            unheard: None,
+        }
+    }
+}
+
+impl<K: Ord> LoginsLeft<K> {
+    /// From `at` on it is on `login`, or on one that nobody knows. `is_switch`: a switcher says
+    /// so, which names the login it went to and not the one it was on. That one was another.
+    ///
+    /// Whoever sees the login file change says so before there is a name for the new one: a
+    /// moment without one after a login that was known is that change, and nobody missed any.
+    pub fn signs_in(&mut self, login: Option<K>, at: UtcMs, is_switch: bool) {
+        if self.now != login {
+            let is_known = |left: &UtcMs| at.0 - left.0 <= UNDER_WAY_MS;
+            let was_known = self.left.values().any(is_known);
+            if let Some(login) = &login {
+                self.left.remove(login);
+                self.changed = Some(at);
+            }
+            let before = std::mem::replace(&mut self.now, login);
+            self.is_first = before.is_none() && !was_known;
+            if let Some(before) = before {
+                self.left.insert(before, at);
+            }
+        }
+        if is_switch && self.now.is_some() && std::mem::take(&mut self.is_first) {
+            self.unheard = Some(at);
+        }
+    }
+
+    /// When it changed its login last, to one that somebody knew.
+    pub fn changed(&self) -> Option<UtcMs> {
+        self.changed
+    }
+
+    /// When it left `login`: one that nobody heard of can have been any. `None` where it is on
+    /// that one, or never was.
+    pub fn left(&self, login: &K) -> Option<UtcMs> {
+        match &self.now {
+            Some(now) if now == login => None,
+            Some(_) => self.left.get(login).copied().max(self.unheard),
+            None => self.left.get(login).copied(),
+        }
+    }
+}
+
 /// From `at` on, the session or the login belonged to `account`, or to somebody who is not
 /// known.
 ///

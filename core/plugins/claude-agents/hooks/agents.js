@@ -9,10 +9,14 @@
 // nobody works, nothing runs. Where Pacer's daemon keeps its file of paused sessions, a wait is
 // no process at all, and only `pacer gate` ends it.
 //
+// Somebody can name folders whose work runs only while another login has spare capacity
+// (`spare.folders`). A session in one is paused for want of it as for a limit, for as long as
+// Pacer says so: nobody knows an end to it, and no time that passes is one.
+//
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ROOM, ask, begins, isPausedOnFile } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, knowsOfSpare } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -31,6 +35,8 @@ const LATE_MS = 5 * MINUTE_MS
 const RUN_WAITS_MS = 6 * HOUR_MS
 // A session waits out any limit: that costs nothing, and the user can end it.
 const SESSION_WAITS_MS = 8 * 24 * HOUR_MS
+// How long the user's word to go on without spare capacity holds, at the most.
+const LIFTED_MS = 24 * HOUR_MS
 // Every session of a login sees room at the same moment, and `pacer wait` does not spread
 // them. Each goes on at some point in this time, if there is still room then.
 const SPREAD_S = 60
@@ -67,8 +73,17 @@ const DAEMON_AWAY = 2
 // itself, at some point in this much more or less.
 const QUIET_MS = 15 * MINUTE_MS
 const QUIET_SPREAD_MS = 2 * MINUTE_MS
+// What a switcher of logins last said of spare capacity is looked at as that file is. It says it
+// anew each minute, and what is older than this says nothing (R3).
+const BEAT_LASTS_MS = 3 * MINUTE_MS
+// Pacer is asked all the same this often, as somebody may take the folder off the list, or put it
+// there; and by a session that is held on another login than the computer's, for as long after the
+// last switch every minute.
+const ASK_AGAIN_MS = 5 * MINUTE_MS
 
 const MAIN = 'main'
+// How a wait ends where the work waits for something else now: a limit, or spare capacity.
+const TURNED = 'turned'
 // What Pacer is asked while a pause stands: whether that pause is over as its wait would judge it.
 const HELD = Object.freeze({ isHeld: true })
 // Prompts that nobody wrote, or another agent did. Any other is a person's.
@@ -100,23 +115,70 @@ const looks = new Map()
 const pauses = new Map()
 // Whether this session has sent a request. Its first answer tells which login it is on.
 let hasBegun = false
-// The pauses, as Claude Code keeps them for the session: a reload of this plugin starts it with
-// none of the above, and no timer of before goes off again. A pause that was waited for is
-// waited for again, and wakes the session as it would have.
+// The pauses, as Claude Code keeps them for as long as its process runs, also over a `/clear`: a
+// reload of this plugin starts it with none of the above, and no timer of before goes off again. A
+// pause that was waited for is waited for again, and wakes the session as it would have.
 const KEPT = { plugin: 'pacer-agents', key: 'pauses' }
 
 // Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
-const longestWait = pause => (attended && pause.until ? SESSION_WAITS_MS : RUN_WAITS_MS)
+// For spare capacity a run waits as long as a session, from the last time that Pacer said there is
+// none: going on is what its folder was named against.
+const longestWait = pause => (pause.waitsFor || (attended && pause.until) ? SESSION_WAITS_MS : RUN_WAITS_MS)
 
 function inForce(model) {
   const pause = pauses.get(model)
   return pause?.state === 'on' ? pause : undefined
 }
 
-/** Whether what became of `pause` still holds. Not before it began: then the clock was set back. */
+/** `model` as a request names it. `/model` shows some with more to their name, as `[1m]`. */
+const asRequested = model => model.replace(/\[[^\]]*\]$/, '')
+
+/**
+ * The model of the last request of `loop`. After a load of this plugin nobody knows it until the
+ * next one: that of the main conversation is the session's then, so that a pause that was kept is
+ * found before that.
+ */
+async function modelOf($, loop) {
+  if (models.has(loop) || loop !== MAIN) return models.get(loop)
+  return asRequested(await $.session.model())
+}
+
+/**
+ * Whether what became of `pause` still holds. Not before it began: then the clock was set back.
+ * What the user went past for want of spare capacity ends where Pacer says that there is some
+ * (`isPast`). A session that is idle meanwhile asks nothing, and nobody knows then whether this is
+ * still the same want: so it is over after a day.
+ */
 function stands(pause, now) {
-  if (pause.state === 'lost') return now >= pause.lostAt && now < pause.lostAt + LEAVE_ALONE_MS
-  return now >= pause.at && now < (pause.until ?? pause.at + RUN_WAITS_MS) + LATE_MS
+  const alone = pause.spareFile ? MINUTE_MS : LEAVE_ALONE_MS
+  if (pause.state === 'lost') return now >= pause.lostAt && now < pause.lostAt + alone
+  if (pause.waitsFor && pause.state === 'lifted') {
+    const liftedAt = pause.liftedAt ?? pause.at
+    return now >= liftedAt && now < liftedAt + LIFTED_MS
+  }
+  const unknown = pause.waitsFor ? SESSION_WAITS_MS : RUN_WAITS_MS
+  return now >= pause.at && now < (pause.until ?? pause.at + unknown) + LATE_MS
+}
+
+/** Whether the user, or a run, went past `pause`. */
+const wasPassed = ({ state }) => state === 'lifted' || state === 'far'
+
+/**
+ * Whether Pacer is asked on at `now` although somebody went past `pause`: work that needs spare
+ * capacity can be stopped for want of it or by a limit, and who went past the one has not gone
+ * past the other. Any other work can come to need some, as its folder is named: it is asked for
+ * more seldom, and nothing else comes of that.
+ */
+function isAskedOn(pause, now) {
+  if (!wasPassed(pause)) return false
+  const since = now - (looks.get(pause.model)?.at ?? pause.at)
+  return !!pause.spareFile || since < 0 || since >= ASK_AGAIN_MS
+}
+
+/** Whether Pacer says no more now than what was gone past, or nothing. Room ends a hold. */
+function isPast(pause, said) {
+  if (said === ROOM) return !pause.waitsFor
+  return !said || said.waitsFor === pause.waitsFor
 }
 
 /** The pause `model` is in, if any, whatever became of it. */
@@ -125,12 +187,13 @@ async function pauseOf($, model, isFresh = false) {
   const now = await $.clock.now()
   const known = pauses.get(model)
   if (!isFresh) {
-    if (known && stands(known, now)) return known
-    pauses.delete(model)
+    const isKnown = known && stands(known, now)
+    if (isKnown && !isAskedOn(known, now)) return known
+    if (!isKnown) pauses.delete(model)
     const last = looks.get(model)
     if (last && now >= last.at && now - last.at < GOOD_FOR_MS) return last.answer
   }
-  const look = { at: now, answer: newPause($, model) }
+  const look = { at: now, answer: newPause($, model, isFresh) }
   looks.set(model, look)
   return look.answer
 }
@@ -157,17 +220,30 @@ async function stillOn($, pause) {
  * Takes on what Pacer says of a pause that stands: full again, by this limit or another. The work
  * was stopped when it was. The same limit of the same login, in the same cycle, stays held at the
  * level it paused at, never a higher one: a limit that rises because everyone stopped is no room
- * (T2).
+ * (T2). It can turn into one for want of spare capacity, and back: the limit it was at is kept.
  */
 function retake($, pause, said) {
-  const isSame = said.account === pause.account && said.window === pause.window && Math.abs(said.until - pause.until) <= SAME_RESET_MS
-  const isHeld = isSame && Number.isFinite(pause.under) && !(said.under < pause.under)
-  Object.assign(pause, { ...said, since: pause.since, under: isHeld ? pause.under : said.under })
+  const { account, window, until, under } = pause
+  const was = pause.waitsFor ? pause.beneath : { account, window, until, under }
+  const isSame = said.account === was?.account && said.window === was?.window && Math.abs(said.until - was?.until) <= SAME_RESET_MS
+  const isHeld = isSame && Number.isFinite(was.under) && !(said.under < was.under)
+  const beneath = said.waitsFor ? was : undefined
+  Object.assign(pause, { ...said, since: pause.since, under: isHeld ? was.under : said.under, beneath })
   show($)
 }
 
-async function newPause($, model) {
+/** The pause that the main conversation is in, as Pacer says it now. */
+async function pauseOfMain($) {
+  return stillOn($, inForce(await modelOf($, MAIN)))
+}
+
+async function newPause($, model, isFresh) {
   const said = await ask($, model)
+  const known = isFresh ? undefined : pauses.get(model)
+  if (known && wasPassed(known)) {
+    if (isPast(known, said)) return known
+    pauses.delete(model)
+  }
   if (!said || said === ROOM || inForce(model)) return inForce(model)
   // The limit of the login that Pacer knows. People start anew on another one when theirs is
   // full, and would wait for the old one. One request says which it is.
@@ -182,9 +258,10 @@ function show($) {
   const pause = [...pauses.values()].find(it => it.state === 'on')
   $.ui.status(pause && (attended ? words.line(pause) : words.runWaits(pause)))
   try {
-    void $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {})
+    return $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {})
   } catch {
     // A Claude Code without it loses them at a reload.
+    return undefined
   }
 }
 
@@ -194,21 +271,32 @@ function kept({ children, looking, isWatched, told, ...pause }) {
 }
 
 /**
- * The pauses of before a reload of this plugin: those that were waited for are again. Only those
- * that still stand, and of those in force only the ones that Pacer's verdict on file still holds:
- * what Claude Code keeps for a session outlives one that was killed, and a session resumed after
- * its pause ended must not be told later that there is room again. The rest are dropped.
+ * The pauses of before this load of the plugin: those that were waited for are again, all of them.
+ * The session was told that a message starts it again, and the wait of now finds out what became
+ * of the pause. Of the rest only those that still stand.
+ *
+ * What is kept here is of this very process, and gone with it. A session that was ended or killed,
+ * and is resumed, has no pause of before, and nothing wakes it by itself: once somebody writes to
+ * it, the result of its first tool tells it of a pause, and that one is waited for.
  */
 async function rearm($) {
   const { value } = await $.state.get(KEPT)
   const now = await $.clock.now()
   for (const { told, isWatched, ...was } of Array.isArray(value) ? value : []) {
     if (typeof was?.model !== 'string' || pauses.has(was.model)) continue
+    // As a plugin kept it that knew only limits, and nothing of what says that there is some.
+    if (was.window === 'spare') {
+      const spareFile = was.spareFile ?? (await heartbeatOf($))
+      Object.assign(was, { waitsFor: 'spare', spareFile, until: undefined, when: undefined })
+    }
+    if (was.spareFile) knowsOfSpare()
     const pause = { ...was, told: new Set(told), children: new Set() }
-    if (!stands(pause, now)) continue
-    if (pause.state === 'on' && !(await isPausedOnFile($, pause.model))) continue
+    // It ended its turn, and what starts the next one may not be heard of here: it is told again.
+    pause.told.delete(MAIN)
+    const isWaitedFor = pause.state === 'on' && isWatched
+    if (!isWaitedFor && !stands(pause, now)) continue
     pauses.set(pause.model, pause)
-    if (pause.state === 'on' && isWatched) void watch(pause)
+    if (isWaitedFor) void watch(pause)
   }
   show($)
 }
@@ -224,9 +312,9 @@ function settle($, pause, state) {
 /**
  * Runs a command until it ends, the pause does, or `ms` have passed: its exit code, `late`,
  * or nothing. A hook has ten seconds of its own and is then skipped. Waiting for a command
- * does not count, waiting for a timer does.
+ * does not count, waiting for a timer does. `meanwhile` is given the command.
  */
-async function until($, pause, argv, ms, env = pause.env) {
+async function until($, pause, argv, ms, env = pause.env, meanwhile = undefined) {
   const child = $.process.spawn({ argv, env })
   let isLate = false
   const timer = $.clock.after(ms, () => {
@@ -234,6 +322,7 @@ async function until($, pause, argv, ms, env = pause.env) {
     void child.return().catch(() => {})
   })
   pause.children.add(child)
+  void meanwhile?.(child)
   try {
     let piece
     do piece = await child.next()
@@ -304,15 +393,20 @@ function eased(held, pause) {
   return undefined
 }
 
+/** The login that the computer is on, where Pacer knows it. */
+const activeOf = said => said.logins.find(line => line.active)?.account
+
 /**
  * Why `said` can mean room for `pause`, if it can: its limit is not held any more, it eased, or
- * the computer moved off its login and it goes along. Only `pacer gate` says that there is room.
+ * the computer, which was on the login `active`, moved to another one than that of the pause. Also
+ * where it was on another one before: the session can go along with this move. Only `pacer gate`
+ * says that there is room.
  */
-function news(said, pause) {
+function news(said, pause, active) {
   const { line, held } = lineOf(said, pause)
   if (!line) return 'gone'
-  const isMoved = pause.wasActive && !line.active && said.logins.some(other => other.active)
-  if (pause.follows && isMoved) return 'switched'
+  const to = activeOf(said)
+  if (to !== undefined && to !== active && to !== pause.account) return 'switched'
   return held ? eased(held, pause) : 'released'
 }
 
@@ -353,15 +447,45 @@ function otherHeld(said, pause, now) {
 async function agreed($, pause, file) {
   for (let tries = 0; pause.state === 'on'; tries++) {
     const said = await readRoom($, file)
-    if (said && holds(said, pause)) {
-      // A move off the login is news only from the login the file had the computer on.
-      pause.wasActive = lineOf(said, pause).line.active === true
-      return said
-    }
+    if (said && holds(said, pause)) return said
     if (!said || tries >= AGREE_TRIES) return undefined
     await rest($, pause, AGREE_MS)
   }
   return undefined
+}
+
+/**
+ * Until when the switcher's `file` says that another login has spare capacity. Where it does not
+ * say so, or nobody can read it, that is long ago (H2).
+ */
+async function spareUntil($, file) {
+  try {
+    const said = JSON.parse(await $.fs.read(file))
+    return said.spare === true ? Date.parse(said.updatedAt) + BEAT_LASTS_MS : 0
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Whether Pacer is to be asked now what stops `pause`, of work that needs spare capacity: the
+ * switcher says otherwise than Pacer judged, or nobody asked for a while. `beat` is what was seen
+ * at the look before: most looks are one `stat`. Only Pacer says whether there is any, as it
+ * also knows which login the switcher speaks of.
+ */
+async function isToAsk($, pause, beat) {
+  if (!pause.spareFile) return false
+  const now = await $.clock.now()
+  const mark = await markOf($, pause.spareFile)
+  if (mark !== beat.mark) Object.assign(beat, { mark, until: await spareUntil($, pause.spareFile) })
+  const isSpare = now < beat.until
+  const isOdd = isSpare === !!pause.waitsFor
+  const isNews = isOdd && isSpare !== beat.isSpare
+  beat.isSpare = isSpare
+  const since = now - beat.askedAt
+  if (!isNews && since >= 0 && since < (isOdd ? MINUTE_MS : ASK_AGAIN_MS)) return false
+  beat.askedAt = now
+  return true
 }
 
 /** When a file that says nothing new is given up on: in some 15 minutes. */
@@ -372,7 +496,7 @@ const quietFrom = now => now + QUIET_MS + (Math.random() * 2 - 1) * QUIET_SPREAD
  * the file that Pacer said the pause can be waited out on, and only where that says there may be
  * room asks `pacer gate --hold` once, which judges the pause as its wait would. Says how the pause
  * ended, or nothing where the file cannot be gone by, as when nobody touched it for a long time:
- * then `pacer wait` waits, from where this left off.
+ * then `pacer wait` waits, from where this left off. `TURNED` where it waits for spare capacity now.
  */
 async function inPlace($, pause) {
   const file = pause.room
@@ -389,12 +513,18 @@ async function inPlace($, pause) {
   let missed = 0
   let daemonSeen = -Infinity
   let quietAt = quietFrom(await $.clock.now())
-  while (said && pause.state === 'on') {
+  const beat = { askedAt: pause.at }
+  let active = said && activeOf(said)
+  // When Pacer was asked last, and since when the computer is on the login that it is on.
+  let askedAt = pause.at
+  let movedAt = pause.at
+  while (said && pause.state === 'on' && !pause.waitsFor) {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
     if (pause.state !== 'on') break
     const now = await $.clock.now()
     const isDue = now >= pause.until + AFTER_RESET_MS
+    const mayHaveTurned = await isToAsk($, pause, beat)
     // The daemon stopped, and stays away longer than a new one takes to start: nobody keeps the
     // file now. A crash leaves the socket, and the reset still ends the pause.
     if (Math.abs(now - daemonSeen) >= DAEMON_LOOK_MS) {
@@ -411,13 +541,23 @@ async function inPlace($, pause) {
     if (!said) return undefined
     const isQuiet = now >= quietAt || now < quietAt - QUIET_MS - QUIET_SPREAD_MS
     if (!isDue && isQuiet) return undefined
-    if (!isDue && !(said.rev !== seen && news(said, pause))) continue
+    const isNews = said.rev !== seen && news(said, pause, active)
+    const to = activeOf(said)
+    if (to !== active) movedAt = now
+    active = to
+    // A session that is held on a login that the computer left is held in doubt, and that can end
+    // with no word of it in the file.
+    const isInDoubt = pause.follows && active !== undefined && active !== pause.account
+    const often = Math.abs(now - movedAt) < ASK_AGAIN_MS ? MINUTE_MS : ASK_AGAIN_MS
+    const mayBeSure = isInDoubt && Math.abs(now - askedAt) >= often
+    if (!isDue && !mayHaveTurned && !mayBeSure && !isNews) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
     const answer = await ask($, pause.model, HELD)
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
     // of nothing now.
     if (pause.state !== 'on') break
+    askedAt = now
     quietAt = quietFrom(await $.clock.now())
     if (answer === ROOM) return 'over'
     // No answer before the reset is for `pacer wait` to judge, by its own rules: that Pacer has no
@@ -432,6 +572,7 @@ async function inPlace($, pause) {
     const { window, label, limit, until } = other ?? {}
     const when = Number.isFinite(until) ? words.clock(until, now) : undefined
     retake($, pause, answer ?? { window, limit: label, under: limit, until, when })
+    if (pause.waitsFor) break
     // Pacer says where this pause can be waited out: nowhere, as an older daemon answered or the
     // file is not kept as it should be, is `pacer wait`.
     if ((answer && answer.room !== file) || !pause.until || pause.until > ends) return undefined
@@ -440,14 +581,65 @@ async function inPlace($, pause) {
     said = await agreed($, pause, file)
     mark = undefined
   }
-  return pause.state === 'on' ? undefined : pause.state
+  if (pause.state !== 'on') return pause.state
+  return pause.waitsFor ? TURNED : undefined
 }
 
-/** Waits for room, and says how the pause ended. */
+/**
+ * Waits for spare capacity on another login, in this process too, for as long as Pacer says that
+ * there is none: rests on the clock, looks at what the switcher last wrote, and asks `pacer gate
+ * --hold`, which alone ends it. `lost` where Pacer has no answer: for a quarter of an hour with a
+ * switcher that says there is some, so that Pacer's own trouble keeps nobody for good, and for
+ * eight days with one that does not. `TURNED` where it waits for a limit now.
+ */
+async function forSpare($, pause) {
+  const beat = { askedAt: pause.at }
+  // Since when Pacer has no answer, and since when that is so while the switcher says yes.
+  let silentAt
+  let unheardAt
+  while (pause.state === 'on' && pause.waitsFor) {
+    await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
+    if (pause.state !== 'on') break
+    if (!(await isToAsk($, pause, beat))) continue
+    await rest($, pause, Math.random() * NEWS_SPREAD_MS)
+    if (pause.state !== 'on') break
+    const answer = await ask($, pause.model, HELD)
+    // Settled while the look was out.
+    if (pause.state !== 'on') break
+    if (answer === ROOM) return 'over'
+    if (answer) retake($, pause, answer)
+    const now = await $.clock.now()
+    silentAt = answer ? undefined : (silentAt ?? now)
+    unheardAt = answer || !beat.isSpare ? undefined : (unheardAt ?? now)
+    if (now - unheardAt >= QUIET_MS || now - silentAt >= SESSION_WAITS_MS) return 'lost'
+  }
+  return pause.state === 'on' ? TURNED : pause.state
+}
+
+/** Waits until nothing stops the work, and says how the pause ended. */
 async function outcome($, pause) {
-  const ended = await inPlace($, pause).catch(() => undefined)
-  if (ended !== undefined || pause.state !== 'on') return ended ?? pause.state
-  return byWaiting($, pause)
+  for (;;) {
+    let ended = pause.waitsFor ? await forSpare($, pause) : await inPlace($, pause).catch(() => undefined)
+    if (ended === undefined && pause.state === 'on') ended = pause.waitsFor ? TURNED : await byWaiting($, pause)
+    if (ended !== TURNED) return ended ?? pause.state
+    if (!attended) say($, words.runBegins(pause))
+  }
+}
+
+/**
+ * While `child`, a `pacer wait`, waits for a limit: whether the work waits for spare capacity by
+ * now. That wait would go on for it, but the line under the prompt would not say so, and in this
+ * process it takes none.
+ */
+async function endTurned($, pause, child) {
+  const beat = { askedAt: pause.at }
+  while (pause.children.has(child) && !pause.waitsFor) {
+    await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
+    if (!pause.children.has(child) || pause.waitsFor || !(await isToAsk($, pause, beat))) continue
+    const answer = await ask($, pause.model, HELD).catch(() => undefined)
+    if (pause.state === 'on' && answer?.waitsFor) retake($, pause, answer)
+  }
+  if (pause.children.has(child)) void child.return().catch(() => {})
 }
 
 /** The same with `pacer wait`, a process for each pause. */
@@ -459,8 +651,16 @@ async function byWaiting($, pause) {
     // Pacer answered for this pause: a wait that finds no answer at its first look holds it
     // as one that was answered would (T6), and does not end at once.
     const env = { ...pause.env, PACE_WAIT_ANSWERED: `${pause.at}` }
-    const ended = await until($, pause, wait, Math.min(left, longest) + LATE_MS, env)
+    const meanwhile = pause.spareFile ? child => endTurned($, pause, child).catch(() => {}) : undefined
+    const ended = await until($, pause, wait, Math.min(left, longest) + LATE_MS, env, meanwhile)
     if (pause.state !== 'on') return pause.state
+    if (pause.spareFile && !pause.waitsFor && ended !== 0) {
+      // It gave up on the limit. That is no reason to go on where there is no spare capacity.
+      const now = await ask($, pause.model, HELD)
+      if (pause.state !== 'on') return pause.state
+      if (now?.waitsFor) retake($, pause, now)
+    }
+    if (pause.waitsFor) return TURNED
     if (ended === 20 && pause.until) return 'far'
     if (ended !== 0 && ended !== 'late') {
       await $.clock.sleep(ENDING_MS)
@@ -474,6 +674,7 @@ async function byWaiting($, pause) {
     if (pause.state !== 'on') return pause.state
     if (!said || said === ROOM) return 'over'
     retake($, pause, said)
+    if (pause.waitsFor) return TURNED
   }
   return 'lost'
 }
@@ -527,7 +728,7 @@ async function watchPause($, pause) {
 /** What to tell a loop that is about to read a tool's result, once in each pause. */
 async function noteAfter($, e, hasStartedOne) {
   const loop = e.agentId ?? MAIN
-  const model = models.get(loop)
+  const model = await modelOf($, loop)
   if (model === undefined) return undefined
   const known = attended ? await pauseOf($, model) : pauses.get(model)
   if (known?.state !== (attended ? 'on' : 'far')) return undefined
@@ -552,10 +753,17 @@ async function* hold($, { model, agentId }) {
   for (let left = longestWait(pause) + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
     const ended = await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)
     if (pause.state !== 'on') return
-    if (ended !== 0) return void (await $.clock.sleep(ENDING_MS))
+    // A computer that slept makes it late, and somebody can end it: no reason to go on for work that
+    // needs spare capacity, also while it is a limit that it waits for.
+    if (ended !== 0) {
+      if (ended !== 'late' || !pause.spareFile) await $.clock.sleep(ENDING_MS)
+      if (!pause.spareFile) return
+    }
     // Claude Code ends a subagent that has shown nothing for ten minutes. This shows nothing
     // either, and is not recorded, but it counts.
     if (agentId !== undefined) yield { kind: 'thinking', index: 0, text: '' }
+    // Spare capacity has no time of its own: it is waited for since Pacer last said there is none.
+    if (pause.waitsFor) left = Math.max(left, pause.at + SESSION_WAITS_MS + HOUR_MS - (await $.clock.now()))
   }
 }
 
@@ -573,7 +781,7 @@ export const register = on => {
         // At the prompt a session can change its login, and its first request is never kept back.
         await begins($)
         // So that the first request need not wait for it.
-        void pauseOf($, await $.session.model())
+        void pauseOf($, asRequested(await $.session.model()))
       }
     } catch {
       // Without the command there is still the pause's own end.
@@ -583,18 +791,23 @@ export const register = on => {
 
   on('command.run', { command: 'pacer-go' }, async $ => {
     const lifted = [...pauses.values()].filter(pause => pause.state === 'on')
+    const liftedAt = await $.clock.now()
     // The watch of each starts the turn: Claude Code refuses a prompt from a command.
-    for (const pause of lifted) settle($, pause, 'lifted')
+    for (const pause of lifted) {
+      pause.liftedAt = liftedAt
+      settle($, pause, 'lifted')
+    }
     return { text: lifted.length > 0 ? words.lifted(lifted[0]) : words.nothingToLift }
   })
 
   on('prompt.submit', async ($, e, next) => {
-    const pause = attended && (await stillOn($, inForce(models.get(MAIN))).catch(() => undefined))
+    const pause = attended && (await pauseOfMain($).catch(() => undefined))
     if (!pause) return next(e)
     const isMachine = MACHINES.includes(e.origin?.kind)
     pause.told.add(MAIN)
     if (isMachine) pause.mustWake = true
-    show($)
+    // It is watched, unless a reload came between: whoever is told of a pause is woken from it.
+    void watch(pause)
     const note = (isMachine ? words.stillPaused : words.typedInPause)(pause)
     return next({ ...e, context: [...(e.context ?? []), note] })
   })
@@ -627,9 +840,9 @@ export const register = on => {
         // The user stopped it: it is theirs to start again.
         for (const pause of pauses.values()) pause.mustWake = false
         show($)
-      } else if (attended && e.reason === 'error' && models.has(MAIN)) {
+      } else if (attended && e.reason === 'error') {
         // Perhaps the limit itself came first.
-        const pause = await pauseOf($, models.get(MAIN), true)
+        const pause = await pauseOf($, await modelOf($, MAIN), true)
         if (pause?.state === 'on') {
           pause.told.add(MAIN)
           pause.mustWake = true
@@ -643,14 +856,17 @@ export const register = on => {
   })
 
   // At `/clear` the pause goes on, but what was stopped is not in the next conversation. At
-  // an exit it goes on too: a request that was let go now would still be sent.
+  // an exit it goes on too: a request that was let go now would still be sent. Where this plugin
+  // alone is turned off, the session goes on without it: turned on again, days later perhaps, it
+  // finds the pause and wakes nobody from it. That has to be kept before this returns.
   on('session.end', async ($, e, next) => {
     hasBegun = false
+    models.delete(MAIN)
     for (const pause of pauses.values()) {
       pause.mustWake = false
       pause.told.delete(MAIN)
     }
-    show($)
+    await show($)
     return next(e)
   })
 }

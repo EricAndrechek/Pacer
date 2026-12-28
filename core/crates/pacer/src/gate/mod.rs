@@ -21,6 +21,7 @@ mod rotation;
 mod say;
 mod settings;
 mod sight;
+mod spare;
 mod status;
 mod terminal;
 mod wait;
@@ -30,7 +31,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use pacer_domain::gate::{Outlook, Stop, go_end, go_life, outlook, pause};
+use pacer_domain::gate::{Anchor, Heartbeat, Outlook, Stop, go_end, go_life, outlook, pause};
 use pacer_domain::{UtcMs, Zone};
 
 use file::{Contents, Locked, Since, StateFile, Trip, Verdict, session_tag};
@@ -45,7 +46,7 @@ use words::{Clock, human, number};
 pub use feedback::Passed;
 #[cfg(unix)]
 pub use handed::HandedOn;
-pub use look::Answerer;
+pub use look::{Answerer, spare_folders};
 pub use options::Task;
 pub use terminal::{feedback, mode, run};
 pub use words::short;
@@ -84,6 +85,12 @@ fn process_id() -> u32 {
 /// again by itself, which tells it once, as its own.
 pub fn runs_for_another() -> bool {
     PROCESS.get().is_some()
+}
+
+/// What a program that switches this computer's login wrote lately (R1), and where it does.
+pub fn heartbeat(now: UtcMs) -> (PathBuf, Option<Heartbeat>) {
+    let env = terminal::variables_of(std::env::vars_os());
+    (rotation::path(&env), rotation::read(&env, now))
 }
 
 /// Where sessions leave verdicts for each other, the Mac app's too.
@@ -125,6 +132,9 @@ struct Gate<'a> {
     muted: bool,
     /// Who started this run, when it is to end with them.
     parent: Option<u32>,
+    /// Whether this work is in a folder whose work waits for spare capacity (H1), as of the
+    /// last look.
+    listed: Option<bool>,
     /// When this run began, and its file as it was then: where a daemon runs it for the small
     /// program, which can run it again meanwhile ([`Gate::write`]).
     began: Option<(UtcMs, Contents)>,
@@ -177,6 +187,7 @@ fn answer(
         hurried: false,
         muted: false,
         parent,
+        listed: None,
         began,
     };
     // Those that read the limits know whose they are first. `status` reads a file.
@@ -231,9 +242,16 @@ impl Gate<'_> {
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
+                // No limits to judge by are no word of spare capacity (H3).
+                if let Some(waits) = self.waits_for_spare(None, false) {
+                    self.say_held(None, &waits, held.as_ref());
+                    return Ok(PAUSE);
+                }
                 // The wait that takes the pause on holds it at its limit (T2): an `unknown` in
-                // its place would leave it nothing to hold.
-                if held.is_none() {
+                // its place would leave it nothing to hold. Nor does a hold end by silence (H4).
+                let on_file = self.asked.hold.then(|| self.on_file()).flatten();
+                let stands = held.is_some() || on_file.is_some_and(|it| it.waits_for_spare());
+                if !stands {
                     self.record_unknown(None, &not_gating(trouble.name()));
                 }
                 self.tell(&trouble);
@@ -247,8 +265,26 @@ impl Gate<'_> {
             return self.hold(held, &sight);
         }
         self.check_window(&sight, true)?;
-        let sight = self.catch_up_with_login(sight);
-        let Some(stop) = pause(&sight.binding, self.settings.bar()) else {
+        // Before a look that waits for the limits to follow a switch, which is no use here.
+        let mut waits = self.waits_for_spare(Some(&sight), false);
+        let sight = match waits {
+            Some(_) => sight,
+            None => self.catch_up_with_login(sight),
+        };
+        // For longer than others, who are judged by the login before after a minute.
+        if waits.is_none()
+            && self.listed == Some(true)
+            && self.login_ahead_of_wait(&sight).is_some()
+        {
+            waits = self.waits_for_spare(Some(&sight), true);
+        }
+        let stop = pause(&sight.binding, self.settings.bar());
+        if let Some(waits) = waits {
+            let beneath = stop.map(|stop| Anchor::new(stop, sight.now));
+            self.say_held(Some(&sight), &waits, beneath.as_ref());
+            return Ok(PAUSE);
+        }
+        let Some(stop) = stop else {
             // The forecast that `--eta` asks for is stage 4 of `docs/core-design.md`. A
             // pause stands without it, and a go would have been another one.
             if self.settings.eta > 0 {
@@ -309,6 +345,7 @@ impl Gate<'_> {
             clock: self.clock(),
             max_wait: self.asked.max_wait,
             max_age: self.asked.max_age,
+            for_spare: self.listed == Some(true),
         }
     }
 
@@ -326,8 +363,8 @@ impl Gate<'_> {
     fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
         let end = go_end(&sight.binding, self.settings.bar());
         let mut life = go_life(end.as_ref(), self.asked.max_age);
-        if sight.ahead.is_some() {
-            // Until the limits follow the login.
+        if sight.ahead.is_some() || self.listed == Some(true) {
+            // Until the limits follow the login; and spare capacity can be gone in a moment (H5).
             life = life.min(60.0);
         }
         let until = UtcMs(self.io.now().0 + (life * 1000.0) as i64);
@@ -410,6 +447,7 @@ impl Gate<'_> {
             room_file: (status == "paused")
                 .then(|| self.known.room_file())
                 .flatten(),
+            for_spare: (self.listed == Some(true)).then(|| self.for_spare()),
         }
     }
 

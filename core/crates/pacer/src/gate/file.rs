@@ -52,6 +52,26 @@ pub struct Verdict {
     pub note: String,
     /// Of a pause: the file that it can be waited out on, where a daemon keeps that.
     pub room_file: Option<String>,
+    /// Of work in a folder that somebody named for it only (H1).
+    pub for_spare: Option<ForSpare>,
+}
+
+/// What a verdict says of work that runs only while another login has spare capacity.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ForSpare {
+    /// The file that says whether there is some.
+    pub heartbeat: String,
+    /// It waits for that, and this is the pause of no limit.
+    pub waits: bool,
+    pub expected: Option<UtcMs>,
+    pub beneath: Option<Beneath>,
+}
+
+/// The pause of a limit that stands while the work waits for spare capacity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Beneath {
+    pub trip: Trip,
+    pub resets: Option<UtcMs>,
 }
 
 /// The window a pause is for.
@@ -67,6 +87,12 @@ pub struct Trip {
 /// After this long a verdict is dropped, and so are the files of a session.
 const LIFE: i64 = 7 * 86_400;
 const OPENING: &str = "  \"verdicts\": {";
+
+/// What a pause waits for, where that is no limit, and the only such thing there is.
+const WAITS_FOR: &str = "waitsFor";
+const SPARE: &str = "spare";
+/// Says that the work runs only while there is spare capacity, and where that is read.
+const SPARE_FILE: &str = "spareFile";
 
 impl Verdict {
     fn key(&self) -> String {
@@ -120,10 +146,40 @@ impl Verdict {
         if let Some(path) = room {
             members.push(("roomFile", text(path)));
         }
+        if let Some(spare) = &self.for_spare {
+            members.extend(spare.members());
+        }
         let members = members.into_iter();
         members
             .map(|(key, value)| format!("\"{key}\": {value}"))
             .collect()
+    }
+}
+
+impl ForSpare {
+    fn members(&self) -> Vec<(&'static str, String)> {
+        let mut members = vec![];
+        if self.waits {
+            members.push((WAITS_FOR, text(SPARE)));
+        }
+        if let Some(at) = self.expected {
+            members.push(("nextSpareAt", text(&stamp(at))));
+        }
+        if plain(&self.heartbeat) == self.heartbeat {
+            members.push((SPARE_FILE, text(&self.heartbeat)));
+        }
+        if let Some(Beneath { trip, resets }) = &self.beneath {
+            let resets = resets.map(|resets| text(&stamp(resets)));
+            members.extend([
+                ("heldWindow", text(&trip.label)),
+                ("heldIdentity", text(&trip.id)),
+                ("heldAccount", text(&trip.account)),
+                ("heldPercent", trip.used.clone()),
+                ("heldLimit", trip.limit.clone()),
+                ("heldResetsAt", resets.unwrap_or_else(|| "null".to_owned())),
+            ]);
+        }
+        members
     }
 }
 
@@ -481,6 +537,16 @@ impl Entry {
         self.bare("autoModel") == Some("true")
     }
 
+    /// A pause for want of spare capacity, and of no limit (H1).
+    pub fn waits_for_spare(&self) -> bool {
+        self.text("status") == "paused" && self.text(WAITS_FOR) == SPARE
+    }
+
+    /// Of work that runs only while there is some.
+    pub fn is_for_spare(&self) -> bool {
+        self.line(SPARE_FILE).is_some() || self.waits_for_spare()
+    }
+
     /// The cap as it was given, without quotes.
     pub fn cap(&self) -> String {
         self.bare("cap").unwrap_or("safe").replace('"', "")
@@ -524,6 +590,7 @@ impl Entry {
             account_flag: self.text("accountFlag").to_owned(),
             login: self.text("login").to_owned(),
             follows_login: self.bare("followsLogin") != Some("false"),
+            for_spare: self.waits_for_spare(),
         }
     }
 }
@@ -613,6 +680,7 @@ mod tests {
             from_before: false,
             note: String::new(),
             room_file: None,
+            for_spare: None,
         }
     }
 

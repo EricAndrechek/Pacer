@@ -81,7 +81,9 @@ people type `pacer`, which stays the whole program.
 
 What it hands on: its words; the variables that a gate and a status read, whether each is set and
 what it is (`NAMES` in `crates/gate/src/main.rs`; `handed_on_is_all_that_a_gate_reads` holds the
-list to every name the gate's code reads, and to the daemon's copy); the `PACER_TEST_` variables of
+list to every name the gate's code reads, and to the daemon's copy); where the links of the two
+that name the session's folder lead (`PACE_FOLDER`, `CLAUDE_PROJECT_DIR`: H1), which the asker
+looks up itself, as the daemon opens no folder for it; the `PACER_TEST_` variables of
 a test build; the folder it was started in; its process and the one that started it; and the
 device and inode of the whole program beside it. The daemon runs the command with those variables,
 the command's own clock, process and parent, and a terminal of its own that keeps what is written.
@@ -194,7 +196,7 @@ A command that is handed on renews nothing of setup: an update's refresh of the 
 | | Rule | |
 |---|---|---|
 | W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. When all are judged, a pause names the login that is full, and says `this login` only for the session's own. With none of these and several logins, none active: all are judged. A profile (`CLAUDE_CONFIG_DIR`) whose login Pacer does not know also judges every login. A GO that had to guess says so, and says whose numbers they were: the active login's only when they are. | now |
-| W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. | now |
+| W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. So is one whose last answer was of the old login and came at most 15 minutes after the computer left that: its request can have been on its way, and one that is paused makes no other that could tell. After a switch by an account switcher, which takes its sessions along, it is judged on the new login alone, unless that answer was a refusal: then on both until twice as long after the switch as the refusal was, and at least a minute after it. A later answer of the old login says that the session stayed there. At each switch after that it is judged on the new login again until its next answer. Of several switches the last login counts, if the one of the answer was left in those 15 minutes before it. A switcher says where it went and not from where, so before the first switch that Pacer hears of, or after more than 15 minutes in which nobody knew who was signed in, the login was any that a session was heard on. A shorter time without a name is the switch itself, seen in the login file before anybody could say whose it is. A login of its own (`CLAUDE_CONFIG_DIR`, a token that the plugin tells of, a program that signs in by itself) goes with no switch. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
 | W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
 | W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. So is a window that the `--model` leaves unbound, so nothing is judged. | now |
@@ -265,7 +267,7 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 | T2 | It holds the gate's pause at the gate's limit. A limit that rises because everyone stopped is not room. | now |
 | T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
-| T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. A pause with no known reset ends with 20 too, after `--max-wait` of it. | now |
+| T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. Nor for a login that the computer left and that only may still count (W2): while it refused a request that was on its way, and for two minutes in which nobody has said which login it is now, or whether the sessions went along. A pause with no known reset ends with 20 too, after `--max-wait` of it. | now |
 | T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). If another window was full at the last answer and has not reset by then, that one is held for in turn (T4), the same way; with no known reset it has `--max-age`. It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
 | T7 | `--through-next-pause` is silent until a pause, then waits it out. | now |
 | T8 | `--until-pause` is silent until a pause, records it and exits 10. This is how several sessions on one login stop together: the level and the burn are the login's, so they include everyone, and every session's watch sees the same reading. | now |
@@ -283,6 +285,50 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 | R2 | If it is holding, with a `nextRoomAt` before this login's reset and within 7 days: `later`. A wait holds until 10 minutes past it. | now |
 | R3 | A heartbeat over 180 s old, 180 s or more ahead, or unreadable is no switcher. A wait tolerates that for 3 minutes. | now |
 | R4 | If it is still on the login that paused, neither holding nor with a target, it has not answered that limit yet: Pacer can read a limit minutes before a switcher looks again. `pending`, and the gate says to wait. A wait holds 10 minutes from its first such look for a switch, or for R2, whatever the reset; then T5, saying that it did not answer. A sleep or a switcher that answers and goes back starts no new 10 minutes. On a login with room, or on another login than the one that paused, it changes nothing. | now |
+
+### Work that waits for spare capacity
+
+Somebody with several logins can name folders whose work runs only while another login still has a
+real reserve ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity)): large
+work that can wait, so that what cannot always finds room. The program that switches the logins
+says so in its heartbeat (R1), in two more fields:
+
+- `"spare": true` or `false`: another login in its rotation holds a reserve. Of the login in use it
+  says nothing: that one Pacer judges itself, by every rule above.
+- `"nextSpareAt"`: when it expects that to be so, or `null`. It is shown, and nothing else.
+
+Where nobody named a folder none of this is read, written or said. Of work that is in none, neither.
+
+| | Rule | |
+|---|---|---|
+| H1 | Work is named when any of these is in a named folder, or is one: `PACE_FOLDER`, which the agents' plugin sets to the project folder of its session; `CLAUDE_PROJECT_DIR`; and the folder of the session's first request, by its transcript. The folder that the command was started in counts only where none of the three is known, as an agent's shell moves. Folders are compared part by part, as they are written and as their links lead, and in any case where the disk of the named folder takes any. What cannot be asked (a store that cannot be read, a daemon that does not say) is read from the settings file instead. Nobody can look where the session began then: work that says of itself that it is in none of these folders, or says nothing, is as at the last look, or as the verdict on file says, and is not named where there is none: a session's shell counts for nothing then. So it is where that file cannot be read either. | now |
+| H2 | There is spare capacity while the heartbeat is fresh (R3), says `spare: true`, and its `active` names the login that Pacer has the computer on (compared as in R4). Not while that login changed in the last 60 s and its limits are still those of the one before (A3; in a `wait` and `gate --hold` for as long as `--switch-grace`). So after a switch by hand nothing is spare until Pacer knows the new login and the switcher wrote of it. | now |
+| H3 | Everything else is none: no heartbeat, an old one, one that cannot be read or says nothing of it, a `spare` that is no `true` or `false`, a login that Pacer does not know. The work waits then: exit 10, and `status: paused`. That comes before anything that is said of limits, also where they cannot be read (E1, E2). A session with a login of its own (`--account`, `CLAUDE_CONFIG_DIR`, a token in its environment, or one it was heard on) is not the one the switcher moves: it waits unless `active` is that very login. An answer that came just after a switch does not make its login one of the session's own (W2). With spare capacity the work is judged as any other, up to the login's own limit, and no signal is no signal. | now |
+| H4 | Such a wait ends by spare capacity alone, with room on the login in use by the rules above: not at `nextSpareAt`, a reset or `--max-wait`, not by a switch or one that is expected (A1, R1, R2), not by a silence (T6). `gate`, `gate --hold`, `status`, `wait` and its two other kinds agree. A limit's pause that stood before is kept beneath it, at the limit it began at (T2), and is what there is to wait for once there is spare capacity, if it did not end meanwhile. So one pause can turn from the one into the other and back. A `wait` of such work looks each minute, whatever its `--interval`, also while it waits for a limit or for a pause to begin. | now |
+| H5 | A GO for this work is good for 60 s at most (`goUntil`), and its line says why. | now |
+| H6 | The verdict of such a wait has `waitsFor: "spare"`, `nextSpareAt` where one is still to come, and of a limit beneath it `heldWindow`, `heldIdentity`, `heldAccount`, `heldPercent`, `heldLimit` and `heldResetsAt`. Every verdict of named work has `spareFile`, the heartbeat's path. For whoever knows only limits it names a window `spare capacity`, of no login and with no level, that resets a week from each look: no switcher takes it for a login that is full, and a plugin from before this waits on. It names no `roomFile`. | now |
+| H7 | `status` looks again (S3) as soon as the heartbeat or the setting says otherwise than the verdict: a wait with spare capacity, a GO with none. A wait that was written in the last 5 s stands, as the gate knows of a login just switched to (A3) what `status` does not ask. A GO from before the folder was named is none of these: it stands until it ends, 15 minutes at most. | now |
+| H8 | The line is `work in this folder waits until there is spare capacity on another login`, with `, expected around TIME` where `nextSpareAt` is still to come. It speaks of no limit, no login and no switch. | now |
+| H9 | The agents' plugin waits it out with no process: it looks at the heartbeat's size and time every 6 to 8 s, and asks `pacer gate --hold` when that says otherwise than Pacer judged, again each minute while it does, and every 5 minutes in any case. While it waits for a limit it looks at the heartbeat too, so that the line under the prompt says what the work waits for now. | now |
+
+What is not known makes the work wait, and never go on: one that waits a minute too long costs
+less than one that takes the reserve of what cannot wait. Two things keep that from being for good.
+Where the switcher says that there is some and Pacer has no answer for a quarter of an hour, the
+plugin lets the work go on, as Pacer's own trouble does for any other. And where nobody writes
+`spare` at all, `pacer doctor` says that such work never runs.
+
+**A run that nobody sits at** (`claude -p`, the Agent SDK) waits as long as a session does: for as
+long as Pacer says that there is none, and eight days from its last word. For a limit it waits six
+hours at most and then goes on, as Claude may still answer it. Here it would go on into the very
+reserve that its folder was named to keep. So something that starts a run every hour gathers runs
+that wait, each a program of its own: have it ask first in the folder, `pacer gate`, and start
+nothing at exit 10.
+
+**A person decides.** What they type is done, and `/pacer-go` lets the work go on until Pacer was
+asked while there was spare capacity again, for a day at most, or a limit stops it: that is another
+pause. Setting `spare.folders` anew holds
+from the next look: a minute for work that goes on, five for work that waits, and for work that
+somebody let go on past a limit.
 
 ### No signal, and the rest
 
@@ -496,9 +542,12 @@ vector by hand, with the reason below.
   wait. Then it rests on Claude Code's clock and looks at the file every 6 to 8 seconds, by a
   number of its own: its size and time, and only when they changed what it says. At a new `rev`
   that may mean room (the window is not in `full` any more, `percent` is under `tripLimit` and the
-  server does not refuse, `until` is another cycle's, the line is gone, or the computer moved from
-  its login to another and the session goes along) it waits up to 2 s more, then asks `pacer gate
-  --hold` once. That is one look of the wait that holds the pause on file (T2 to T4, A1, A2): room
+  server does not refuse, `until` is another cycle's, the line is gone, or the computer moved to
+  another login than the pause's, whichever it was on before) it waits up to 2 s more, then asks
+  `pacer gate --hold` once. While a session that goes along with the computer's login is held on
+  another one than that (W2), it asks with no news too, every minute for 5 minutes after the pause
+  began or the computer moved, and every 5 minutes then: that Pacer is sure by now changes no line
+  of the file. That is one look of the wait that holds the pause on file (T2 to T4, A1, A2): room
   is only what that wait would call room, as a limit that rises because everyone stopped is not,
   and a pause that stands is written down again at the limit it began at. It knows what that
   wait's look before would have had full, the windows of the held login by the limit of now, so
@@ -511,7 +560,8 @@ vector by hand, with the reason below.
   the pause: room ends it, another pause is waited for in turn, on the file that its verdict
   names. A gate with no
   answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
-  its own rules. `--hold` with no answer leaves the pause on file, not `unknown` (E2), so that the
+  its own rules. `--hold` with no answer leaves the pause on file, also one for want of spare
+  capacity (H4), not `unknown` (E2), so that the
   wait holds it at its limit (T2), and the plugin tells the wait when Pacer last answered for it
   (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
   of a wait that was answered (T6), with `--max-age` of patience and silence held until the
@@ -530,12 +580,16 @@ vector by hand, with the reason below.
   of it, so that wait is a `pacer wait`. `pacer doctor` says which of the two a paused session
   does here. The plugin keeps the pauses in the session's state (`$.state`, its contract in
   `types/index.d.ts`), so that a reload of it, which starts it with no timer of before, waits out
-  again those that it was waiting out, either way, and wakes the session as it would have. What
-  Claude Code keeps for a session outlives one that was killed and is resumed later: only a pause
-  that still stands, and that the gate's verdict on file still holds as a pause for that model, is
-  waited for again; the rest are dropped and wake nobody. Thirty sessions paused, on a copy of a
-  real store: no process, a twentieth of the CPU, and woken 6 to 15 s after the reading that freed
-  them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
+  again those that it was waiting out, either way, and wakes the session as it would have, also
+  where the pause ended a moment before. That state is of the process, and gone with it: a session
+  that was ended or killed, and is resumed, has no pause of before, and nothing wakes it by itself.
+  Once somebody writes to it, the result of its first tool tells it of a pause that stands, and
+  that one is waited for. A run (`claude -p`) keeps there when it began, too. Thirty sessions
+  paused, on a copy of a real store: no process, a twentieth of the CPU, and woken 6 to 15 s after
+  the reading that freed them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
+- **Work that waits for spare capacity** (no vector; H1 to H9) is of the core alone. The Mac's
+  program never read `spare`. `gate/tests/spare.rs` plays each rule on the recorded cases' clock,
+  and `tests/spare.rs` with the real programs.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

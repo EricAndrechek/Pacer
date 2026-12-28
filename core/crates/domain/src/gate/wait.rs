@@ -1,4 +1,4 @@
-//! Waiting out a pause, one look at the limits after the other (T2 to T7, A1, A2).
+//! Waiting out a pause, one look at the limits after the other (T2 to T7, A1, A2, H4).
 //!
 //! A [`Wait`] is told what each look found and answers what to say, what to write
 //! down and whether it is over. It never sleeps by itself, so a test can put days
@@ -272,6 +272,55 @@ impl Wait {
         self.hold(&held, pause.as_ref(), look, &mut step);
         self.held = Some(held);
         step
+    }
+
+    /// A look while the work waits for spare capacity (H4), whatever the limits say: it ends
+    /// nothing, tells of nothing and counts for no time that a wait has an end by. The pause
+    /// of a limit that stands meanwhile, if any, is what this returns. It is kept at the limit
+    /// it began at (T2) until its reset comes or it falls, and through a switch, so that the
+    /// first [`Self::look`] after this judges it as it would have (A2).
+    pub fn aside(&mut self, look: &Look) -> Option<Anchor> {
+        self.patience.answer();
+        self.silent_since = None;
+        self.saw(look.windows);
+        // A pause has come, which is what an armed wait is for (T7).
+        self.rules.armed = false;
+        // Whatever the wait said or held for before is over: it says what it finds after.
+        self.switching.begin_again();
+        self.last_look = Some(look.now);
+        (self.sooner, self.sooner_since, self.undated_since) = (None, None, None);
+        (self.announced, self.rise_said, self.lag_said) = (false, false, false);
+        if look.login_ahead.is_some() {
+            return self.held.clone();
+        }
+        let full_now = full(look.binding, self.rules.bar);
+        let accounts = look.accounts();
+        let is_left = |held: &Anchor| {
+            let from = &held.stop.account;
+            matches!(&accounts[..], [to] if !to.is_empty() && !from.is_empty() && to != from)
+        };
+        let before = self.held.take();
+        let before = before.filter(|held| held.release(look.windows, look.now).is_none());
+        self.held = match (before, named(&full_now)) {
+            // Its login was left, and the one in use has a pause of its own.
+            (Some(held), Some(stop)) if is_left(&held) => Some(Anchor::new(stop, look.now)),
+            // What was full with it says how much room is asked of the new login (A2).
+            (Some(held), None) if is_left(&held) => {
+                self.held = Some(held);
+                return self.held.clone();
+            }
+            (Some(held), _) => Some(held),
+            (None, stop) => stop.map(|stop| Anchor::new(stop, look.now)),
+        };
+        self.full = full_now;
+        self.knows_full = true;
+        self.held.clone()
+    }
+
+    /// The pause of a limit that it holds to, for a look that could not read the limits while
+    /// the work waits for spare capacity (H4).
+    pub fn held(&self) -> Option<&Anchor> {
+        self.held.as_ref()
     }
 
     /// What there is to wait for after this look: the pause before it, or the one that
