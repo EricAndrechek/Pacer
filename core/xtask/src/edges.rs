@@ -119,6 +119,14 @@ const CRATES: &[Crate] = &[
         own_lints: true,
         ..krate("pacer-statusline", &[])
     },
+    // What agents start for a gate and a status: it asks the daemon at its socket, or runs the
+    // whole program in its place (`core/docs/gate.md`). No standard library, as the statusline
+    // step, so it calls the system itself.
+    Crate {
+        outside: Some(&[]),
+        own_lints: true,
+        ..krate("pacer-gate", &[])
+    },
     // The tray icon and window, of a workspace of its own (`crates/window`): it links Slint,
     // under the GPL, and so may know nothing of the engine but its answers, and nothing of the
     // forecasts. Checked by `cargo xtask check window`.
@@ -324,6 +332,8 @@ mod tests {
             ("pacer-domain", "tokio"),
             ("pacer-domain", "pacer-ports"),
             ("pacer-statusline", "serde"),
+            ("pacer-gate", "pacer-client"),
+            ("pacer-gate", "libc"),
             ("pacer-something-new", "serde"),
             ("pacer-engine", "bytemuck"),
             ("pacer-forecast", "bytemuck"),

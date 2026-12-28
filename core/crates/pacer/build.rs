@@ -1,10 +1,12 @@
-//! Puts into the program what setup writes out: the plugins for Claude Code and the
-//! statusline step. So there is one signed file to ship, and no part of it that could be
-//! of another version.
+//! Puts into the program what setup writes out: the plugins for Claude Code, the
+//! statusline step and, on Linux, `pacer-gate`. So there is one signed file to ship, and no
+//! part of it that could be of another version.
 //!
-//! The step is a program of its own, built before this one with other settings
-//! (`core/install/build.sh`) and named in `PACER_STATUSLINE_STEP`. Without it the build is
-//! one for development, and setup says that the step is missing.
+//! The step and `pacer-gate` are programs of their own, built before this one with other
+//! settings (`core/install/build.sh`) and named in `PACER_STATUSLINE_STEP` and
+//! `PACER_GATE_PROGRAM`. Without the step the build is one for development, and setup says that
+//! the step is missing. Without `pacer-gate` setup writes none: Pacer.app and Homebrew have it
+//! beside the program already, and where there is none agents ask the program.
 
 // A build that cannot be done right must stop.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -23,6 +25,7 @@ fn main() {
     let plugins = here.join("../../plugins");
     println!("cargo::rerun-if-changed={}", plugins.display());
     println!("cargo::rerun-if-env-changed=PACER_STATUSLINE_STEP");
+    println!("cargo::rerun-if-env-changed=PACER_GATE_PROGRAM");
 
     let mut out = String::from("pub const PLUGINS: &[CarriedPlugin] = &[\n");
     let mut all = Mark::new();
@@ -49,19 +52,24 @@ fn main() {
     }
     out.push_str("];\n");
 
-    let step = env::var_os("PACER_STATUSLINE_STEP").filter(|path| !path.is_empty());
-    match step.map(PathBuf::from) {
-        Some(path) => {
-            let path = path.canonicalize().expect("PACER_STATUSLINE_STEP");
-            println!("cargo::rerun-if-changed={}", path.display());
-            all = all.add(&fs::read(&path).unwrap());
-            writeln!(
-                out,
-                "pub const STEP: Option<&[u8]> = Some(include_bytes!({path:?}));"
-            )
-            .unwrap();
+    for (name, variable) in [
+        ("STEP", "PACER_STATUSLINE_STEP"),
+        ("GATE", "PACER_GATE_PROGRAM"),
+    ] {
+        let program = env::var_os(variable).filter(|path| !path.is_empty());
+        match program.map(PathBuf::from) {
+            Some(path) => {
+                let path = path.canonicalize().expect(variable);
+                println!("cargo::rerun-if-changed={}", path.display());
+                all = all.add(&fs::read(&path).unwrap());
+                writeln!(
+                    out,
+                    "pub const {name}: Option<&[u8]> = Some(include_bytes!({path:?}));"
+                )
+                .unwrap();
+            }
+            None => writeln!(out, "pub const {name}: Option<&[u8]> = None;").unwrap(),
         }
-        None => out.push_str("pub const STEP: Option<&[u8]> = None;\n"),
     }
     writeln!(out, "pub const MARK: &str = {:?};", all.text()).unwrap();
     let into = PathBuf::from(env::var("OUT_DIR").unwrap()).join("carried.rs");

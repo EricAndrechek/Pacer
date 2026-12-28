@@ -21,6 +21,11 @@ pub const FRESH: &str = "fresh";
 /// question (`core/docs/api.md`). At the socket only.
 pub const LOOK: &str = "/v1/look";
 
+/// Where the small program that a session starts for `pacer gate` and `pacer status`
+/// (`pacer-gate`) has the daemon run the command for it, in one request (`core/docs/api.md`).
+/// At the socket only, and only for its owner.
+pub const RUN: &str = "/v1/run";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct About {

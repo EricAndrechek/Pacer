@@ -279,10 +279,35 @@ fn keep_lobby(hub: &Hub) {
 impl Hub {
     /// One look, as [`Looks::answer`] says it, about the moment that was asked about.
     pub(crate) fn look(&self, looks: &dyn Looks, asked: &[(String, String)]) -> Reply {
+        self.look_at(looks, asked, self.moment_of(asked), None)
+    }
+
+    /// The same for a command that runs here, which reads the store itself where this is not its
+    /// turn `within` so long, as one that asks at the socket does: `None` then, and where the
+    /// store could not be read.
+    #[cfg(unix)]
+    pub(crate) fn look_within(
+        &self,
+        within: Duration,
+        looks: &dyn Looks,
+        asked: &[(String, String)],
+    ) -> Option<String> {
+        let beside = Beside {
+            room_file: self.room_file(),
+        };
+        let said = self.in_turn_within(within, self.moment_of(asked), |answers| {
+            looks.answer(answers, asked, None, &beside)
+        })?;
+        let body = said.map_err(|error| self.not_answered(&error));
+        body.ok()
+    }
+
+    /// The moment that was asked about: this one, or one that is near it.
+    fn moment_of(&self, asked: &[(String, String)]) -> UtcMs {
         let here = self.clock().now();
         let theirs = given(asked, NOW).and_then(|now| now.parse::<i64>().ok());
         let theirs = theirs.filter(|now| (now - here.0).abs() <= NEAR_MS);
-        self.look_at(looks, asked, theirs.map_or(here, UtcMs), None)
+        theirs.map_or(here, UtcMs)
     }
 
     /// One look about now, for one that would wait and is not kept: it has seen something

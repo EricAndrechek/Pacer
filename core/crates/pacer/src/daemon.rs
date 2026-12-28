@@ -166,6 +166,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     if let Some(looks) = crate::gate::Answerer::new(looked_at, told_at, agent) {
         hub.look_with(Box::new(looks));
     }
+    // And a gate or a status that the small program of a session hands on, which looks there.
+    #[cfg(unix)]
+    hub.run_with(Box::new(crate::gate::HandedOn::new(places.clone())));
     // Each that waits there for news keeps a connection open.
     let open = pacer_platform_native::process::open_files_up_to(pacer_daemon::OPEN_FILES);
     hub.may_open(open);

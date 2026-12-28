@@ -28,7 +28,7 @@ mod usage;
 mod widgets;
 mod window;
 
-pub use about::{About, FRESH, LOOK, Port, Requests, SOCKET, Telemetry, source_name};
+pub use about::{About, FRESH, LOOK, Port, RUN, Requests, SOCKET, Telemetry, source_name};
 pub use accounts::{
     Account, AccountLimits, AccountUsage, Accounts, Client, RenewWith, UNATTRIBUTED, public_id,
 };

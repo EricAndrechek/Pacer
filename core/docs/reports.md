@@ -90,6 +90,12 @@ can say that the store cannot be used. A command waits for nothing and opens no 
 leaves a line in `reports/noted.jsonl` in the data folder, and only where a daemon made that folder.
 The file stops growing at 96 KB, and for how commands ran at 48 KB, so that a crash still fits.
 
+**A gate or a status that the daemon runs for `pacer-gate`** ([gate](gate.md#the-small-program)) is
+noted by the daemon, as the program would have noted it: the same command and code, its time from
+the request to the answer, and under `PACER_TELEMETRY` and `DO_NOT_TRACK` as `pacer-gate` was
+started with them. It is noted once the answer was told whole; where it was not, the whole program
+runs it and notes it.
+
 | In `reports/` | |
 | --- | --- |
 | `switches.json` | a copy of the two switches, as they must be readable when the store is not |
