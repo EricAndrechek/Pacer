@@ -89,7 +89,8 @@ struct PaceLineSourcesTests {
                 if color.redComponent > 0.6, color.blueComponent < 0.5 { highest = min(highest, y) }
             }
         }
-        // 84 of 100, less half the dot at its end; the axis below takes some of the height.
-        #expect(Double(highest) > height * 0.05, "drawn up to \(highest)")
+        // 84 of 100, less half the dot at its end; the axis below takes some of the height. The comb
+        // went up to a sixteenth of it.
+        #expect(Double(highest) > height * 0.1, "drawn up to \(highest)")
     }
 }
