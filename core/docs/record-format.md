@@ -88,7 +88,8 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   account of its own. What was used from there on is nobody's until the next link, and a
   name that is heard later takes the same key. A session's account is written again, though it is
   the same, where the computer left that login since: at the session's first answer after that, at
-  each in the next 15 minutes that refused it, and at the first one after those. When it still had
+  each in the next 15 minutes that refused it, at the first one after those, and at the first one
+  after each later change of the computer's login. When it still had
   that login is what tells whether it stayed there (W2 of [the gate](gate.md)). `evidence` says how it became known, best
   first: `person`, `response`, `session_record`, `login_file`, `switcher`, `reset_time`, and
   `imported` for what the Mac app had worked out and nobody saw.

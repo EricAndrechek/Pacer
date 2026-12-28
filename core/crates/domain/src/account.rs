@@ -93,6 +93,8 @@ pub const UNDER_WAY_MS: i64 = 15 * 60_000;
 pub struct LoginsLeft<K> {
     now: Option<K>,
     left: BTreeMap<K, UtcMs>,
+    /// Since when it is on the last one that somebody knew.
+    changed: Option<UtcMs>,
     /// Nobody knew the login before the one of now, for longer than a moment.
     is_first: bool,
     /// When it left one that nobody had heard of, as whoever switched it said.
@@ -104,6 +106,7 @@ impl<K> Default for LoginsLeft<K> {
         Self {
             now: None,
             left: BTreeMap::new(),
+            changed: None,
             is_first: false,
             unheard: None,
         }
@@ -122,6 +125,7 @@ impl<K: Ord> LoginsLeft<K> {
             let was_known = self.left.values().any(is_known);
             if let Some(login) = &login {
                 self.left.remove(login);
+                self.changed = Some(at);
             }
             let before = std::mem::replace(&mut self.now, login);
             self.is_first = before.is_none() && !was_known;
@@ -132,6 +136,11 @@ impl<K: Ord> LoginsLeft<K> {
         if is_switch && self.now.is_some() && std::mem::take(&mut self.is_first) {
             self.unheard = Some(at);
         }
+    }
+
+    /// When it changed its login last, to one that somebody knew.
+    pub fn changed(&self) -> Option<UtcMs> {
+        self.changed
     }
 
     /// When it left `login`: one that nobody heard of can have been any. `None` where it is on

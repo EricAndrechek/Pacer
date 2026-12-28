@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::left::Moments;
 use pacer_domain::{
     AccountId, AccountLink, FactKey, LimitModel, LimitReading, SessionId, UNDER_WAY_MS, UtcMs,
     WindowKind, same_cycle,
@@ -119,13 +120,15 @@ impl Repeats {
 
     /// Whether the session's account is another than at its last answer, or that it is the same
     /// says something: where the computer `left` that login, an answer of it can have been on its
-    /// way for a while, and only a later one says that the session stayed there. So the first of
-    /// each is new, and until then each that `is_refused`, which is waited after.
+    /// way for a while, and only a later one says that the session stayed there. At each change
+    /// after that it is taken for one that went along until it answers again. So the first of
+    /// each is new, and until then each that `is_refused`, which is waited after: three for a
+    /// login that was left and one for each later change, however many answers there are.
     pub fn is_new_link(
         &mut self,
         link: &AccountLink,
         is_refused: bool,
-        left: impl FnOnce(&AccountId) -> Option<UtcMs>,
+        left: impl FnOnce(&AccountId) -> Option<Moments>,
     ) -> bool {
         let (Some(session), Some(account)) = (&link.session, &link.account) else {
             return true;
@@ -134,10 +137,11 @@ impl Repeats {
         let last = self.accounts.get(session);
         let is_new = match last.filter(|last| last.account == *account) {
             None => true,
-            Some(last) => left(account).is_some_and(|left| {
-                let stayed = left.0 + UNDER_WAY_MS;
-                let is_first = last.told < left || last.told.0 <= stayed && at.0 > stayed;
-                at >= left && (is_first || is_refused && at.0 <= stayed)
+            Some(last) => left(account).is_some_and(|Moments { left, changed }| {
+                let stayed = UtcMs(left.0 + UNDER_WAY_MS + 1);
+                let is_first_since = |moment| last.told < moment && at >= moment;
+                let is_first = [left, stayed, changed].into_iter().any(is_first_since);
+                at >= left && (is_first || is_refused && at < stayed)
             }),
         };
         let told = last.filter(|_| !is_new).map_or(at, |last| last.told);

@@ -119,6 +119,35 @@ fn the_first_switch_that_is_heard_of_pauses_nobody() {
     }
 }
 
+/// One that is known to have stayed is still known to at the next switch, as soon as it answers:
+/// that its account is the same as before says so once more. Another session of that login tells of
+/// the same limits before and after it, so they are no news of this one's.
+#[test]
+fn one_that_stayed_is_held_after_the_next_switch_too() {
+    let mut world = full();
+    world.answer("s8", "initech", 5, NINE + 5 * HOUR, &json!({}));
+    let both = |world: &mut World| {
+        for session in ["s2", "s1", "s2"] {
+            world.answer(session, "acme", 99, RESET, &json!({}));
+            world.pass(SECOND);
+        }
+    };
+    sign_in(&world, "globex", Evidence::Switcher);
+    world.pass(16 * MINUTE);
+    both(&mut world);
+    assert_eq!(asked(&world), [Some(10); 2]);
+    for to in ["initech", "globex", "initech"] {
+        world.pass(20 * MINUTE);
+        sign_in(&world, to, Evidence::Switcher);
+        world.pass(MINUTE);
+        both(&mut world);
+        for pass in [0, MINUTE, 5 * MINUTE] {
+            world.pass(pass);
+            assert_eq!(asked(&world), [Some(10); 2], "{to} {pass}");
+        }
+    }
+}
+
 /// W2: a session that says that it has a login of its own goes with no switch, before its next
 /// answer as after it. Without the word it is as any other.
 #[test]
