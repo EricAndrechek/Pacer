@@ -39,19 +39,28 @@ impl Answers<'_> {
         })
     }
 
-    /// The account that most sessions of the last hour were of: what somebody wants to see while
-    /// nobody knows who is logged in, as sessions can say whose they are where the login does not.
-    /// `None` where they do not either, and then that is whose the limits are too.
+    /// The account that most sessions of the last hour are of: what somebody wants to see while
+    /// nobody knows who is logged in, as a session can say whose it is where the login does not.
+    /// Only what they said since that login is there, as the one before it was left because it was
+    /// used up. `None` where nothing was said, and then that is whose the limits are too.
     fn most_used(&self, accounts: &KnownAccounts) -> StoreResult<Option<AccountId>> {
-        let since = UtcMs(self.now.0 - HOUR * 1000);
-        let mut used: BTreeMap<Option<AccountId>, (usize, UtcMs)> = BTreeMap::new();
-        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
-            let its = used.entry(self.current_of(&session, accounts));
-            let (count, last) = its.or_insert((0, session.last));
-            (*count, *last) = (*count + 1, session.last.max(*last));
+        let hour = UtcMs(self.now.0 - HOUR * 1000);
+        let since = accounts
+            .unknown_since()
+            .map_or(hour, |since| since.max(hour));
+        let mut used: BTreeMap<AccountId, usize> = BTreeMap::new();
+        for session in self.keep.sessions_now(self.store, hour, MOST_SESSIONS)? {
+            // One with a login of its own says nothing of the computer's.
+            if session.last < since || accounts.is_apart(&session.session) {
+                continue;
+            }
+            if let Some(its) = accounts.current_of(&session.session) {
+                *used.entry(its.account).or_default() += 1;
+            }
         }
-        let most = used.into_iter().max_by_key(|(_, much)| *much);
-        Ok(most.and_then(|(account, _)| account))
+        // Of as many each always the same one, or the screens would go back and forth.
+        let most = used.into_iter().max_by_key(|(_, count)| *count);
+        Ok(most.map(|(account, _)| account))
     }
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {

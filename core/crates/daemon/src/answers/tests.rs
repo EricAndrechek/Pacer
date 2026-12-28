@@ -259,45 +259,58 @@ fn while_nobody_knows_who_is_logged_in_the_limits_are_of_whoever_is_used_most() 
         link.evidence = Evidence::LoginFile;
         Fact::from(link)
     };
-    // Whom the limits are of, there and in the widgets' file. Nobody is active for that.
-    let shown = |sessions: &[(&str, &str, i64)]| {
+    // Each session with whose it said that it is, and when, and when it was used last. Nobody is
+    // known since `ago`.
+    let shown = |ago: i64, sessions: &[(&str, &str, i64, i64)]| {
         let mut facts = vec![
-            reading("acme", at(9), 10, NOW + DAY),
-            reading("globex", at(8), 20, NOW + DAY),
-            nobody(7),
+            reading("acme", at(59), 97, NOW + DAY),
+            reading("globex", at(58), 20, NOW + DAY),
+            nobody(ago),
         ];
-        for (session, account, ago) in sessions {
-            let request = testing::request(&WriterId::new("w1"), session, at(*ago), None);
-            let session = SessionId::new(*session);
+        for (session, account, said, used) in sessions {
+            let request = testing::request(&WriterId::new("w1"), session, at(*used), None);
             if !account.is_empty() {
-                facts.push(link(session.as_str(), account, at(*ago)));
+                facts.push(link(session, account, at(*said)));
             }
-            let session = Some(session);
+            let session = Some(SessionId::new(*session));
             facts.push(Fact::from(Request { session, ..request }));
         }
         ask(facts, &Switcher::default(), |answers| {
             let accounts = json(&answers.accounts().unwrap());
             assert_eq!(accounts["activeAccountId"], Value::Null);
-            let file = json(&answers.widgets().unwrap());
             let limited = answers.limited(None).unwrap();
             let limited = limited.map(|account| pacer_api::public_id(&account).to_owned());
+            let file = json(&answers.widgets().unwrap());
             assert_eq!(file["activeAccountId"], json!(limited));
             limited
         })
     };
-    // The last one to do something is the only one of its account.
-    let most = [("1", "acme", 6), ("2", "acme", 5), ("3", "globex", 1)];
-    assert_eq!(shown(&most).as_deref(), Some("acme"));
-    // Of as many each, the one that was used last.
-    assert_eq!(shown(&most[1..]).as_deref(), Some("globex"));
-    // Those of an hour ago say nothing of now, nor do those that nobody knows an account of.
-    let old = [("1", "acme", 90), ("2", "acme", 80), ("3", "globex", 1)];
-    assert_eq!(shown(&old).as_deref(), Some("globex"));
-    assert_eq!(
-        shown(&[("1", "", 3), ("2", "", 2), ("3", "globex", 1)]),
-        None
-    );
-    assert_eq!(shown(&[]), None);
+    let most = [
+        ("1", "acme", 6, 6),
+        ("2", "acme", 5, 5),
+        ("3", "globex", 1, 1),
+    ];
+    assert_eq!(shown(7, &most).as_deref(), Some("acme"));
+    // Of as many each always the same one, whichever was used last.
+    for used in [1, 4] {
+        let two = [("1", "acme", 6, 2), ("2", "globex", 6, used)];
+        assert_eq!(shown(7, &two).as_deref(), Some("globex"));
+    }
+    // An account that is full was left a while ago, for one that nobody could name.
+    let left = [
+        ("1", "acme", 55, 50),
+        ("2", "acme", 45, 40),
+        ("3", "acme", 30, 20),
+        ("4", "globex", 10, 1),
+        // They were acme's before, and do not say whose they are now.
+        ("5", "acme", 40, 2),
+        ("6", "acme", 40, 3),
+        ("7", "", 0, 1),
+    ];
+    assert_eq!(shown(15, &left).as_deref(), Some("globex"));
+    assert_eq!(shown(15, &left[..3]), None);
+    assert_eq!(shown(15, &left[4..]), None);
+    assert_eq!(shown(15, &[]), None);
 }
 
 /// The rules themselves are tried in [`super::compared`].

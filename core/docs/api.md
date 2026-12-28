@@ -87,7 +87,7 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 
 How things are now. Without an account, use is of all of them and limits are those of the one
 that is logged in. While nobody knows who that is, they are those of the account that most sessions of
-the last hour were of.
+the last hour are of, by what they said since.
 
 | Field | |
 | --- | --- |
@@ -546,8 +546,8 @@ days, what today cost so far and the time asked, and is worked out and kept as t
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
 Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
-`from`, up to now without `to`; both as above, to the second. `account` is the one that is logged in
-without it. `window` takes the `identity` of one, and several add up.
+`from`, up to now without `to`; both as above, to the second. Without `account` they are of the
+one whose limits `/v1/snapshot` shows. `window` takes the `identity` of one, and several add up.
 
 **For a line, ask with `stretch`**, so many seconds: of each such stretch of time what is between two
 other readings of the same window, in height too, can be left out. The line has every jump, fall and

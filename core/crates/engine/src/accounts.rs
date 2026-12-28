@@ -228,6 +228,14 @@ impl KnownAccounts {
         }
     }
 
+    /// Since when somebody is logged in of whom nobody knows who it is.
+    pub fn unknown_since(&self) -> Option<UtcMs> {
+        match &self.login {
+            Login::Nobody(since) => Some(*since),
+            Login::Of(_) | Login::Unheard => None,
+        }
+    }
+
     /// Whether `session` has a login of its own that some program keeps, as Claude Desktop
     /// does, and is not on the login of the computer.
     pub fn is_apart(&self, session: &SessionId) -> bool {

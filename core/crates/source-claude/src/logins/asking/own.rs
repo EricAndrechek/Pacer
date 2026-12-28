@@ -72,7 +72,10 @@ impl Asking {
                 Err(_) if nth == 0 && is_closed => Look::Closed,
                 Err(_) => Look::Gone,
                 Ok(login) if nth == 0 => {
-                    Look::Login(login, files.switched(login, since(login), now.at))
+                    let token = kept.tokens.get(&login.mark.id);
+                    let known = token.and_then(|token| token.account.as_ref());
+                    let switched = files.switched(login, since(login), known, now.at);
+                    Look::Login(login, switched)
                 }
                 Ok(login) => Look::Login(login, None),
             };
