@@ -1719,6 +1719,40 @@ const OLDER = {
   isWatched: true,
 }
 
+test('who went past a limit is stopped within minutes of the folder being named', async () => {
+  for (const isInteractive of [true, false]) {
+    const far = { ...HELD, roomFile: undefined, resetsInSeconds: 3 * 24 * 3600 }
+    const it = await claudeCode({ isInteractive, gate: far, files: { [BEAT]: says(NOW, false) } })
+    // Asked and answered as any work that was let go: what the switcher says is nothing to it.
+    const goesOn = async () => (isInteractive ? await it.tool() : (await it.request()).isSent || undefined)
+    if (isInteractive) {
+      assert.match(await it.tool(), /5h limit/)
+      await it.go()
+    } else {
+      const request = await it.request()
+      await it.child('wait').end(20)
+      assert.equal(request.isSent, true)
+    }
+    const asked = it.asked
+    for (let minute = 0; minute < 60; minute++) {
+      beat(it, false)
+      await it.pass(MINUTE)
+      assert.equal(await goesOn(), isInteractive ? undefined : true)
+    }
+    assert.ok(it.asked - asked >= 10 && it.asked - asked <= 12, `${it.asked - asked}`)
+    // Somebody names it, and nothing is spare.
+    it.gate = judged(far)
+    let minutes = 0
+    for (; it.line === undefined && minutes < 10; minutes++) {
+      beat(it, false)
+      await it.pass(MINUTE)
+      await goesOn()
+    }
+    assert.match(it.line, /until there is spare capacity on another login/)
+    assert.ok(minutes <= 6, `${minutes}`)
+  }
+})
+
 test('a reload waits on for spare capacity, also in a pause that an older plugin kept', async () => {
   for (const isOlder of [false, true]) {
     const it = await session(named(false))

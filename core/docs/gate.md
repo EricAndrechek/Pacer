@@ -327,7 +327,8 @@ nothing at exit 10.
 
 **A person decides.** What they type is done, and `/pacer-go` lets the work go on until there was
 spare capacity again or a limit stops it: that is another pause. Setting `spare.folders` anew holds
-from the next look: a minute for work that goes on, five for work that waits.
+from the next look: a minute for work that goes on, five for work that waits, and for work that
+somebody let go on past a limit.
 
 ### No signal, and the rest
 

@@ -74,9 +74,9 @@ const QUIET_SPREAD_MS = 2 * MINUTE_MS
 // What a switcher of logins last said of spare capacity is looked at as that file is. It says it
 // anew each minute, and what is older than this says nothing (R3).
 const BEAT_LASTS_MS = 3 * MINUTE_MS
-// Pacer is asked all the same this often, as somebody may take the folder off the list; and by a
-// session that is held on another login than the computer's, for as long after the last switch
-// every minute.
+// Pacer is asked all the same this often, as somebody may take the folder off the list, or put it
+// there; and by a session that is held on another login than the computer's, for as long after the
+// last switch every minute.
 const ASK_AGAIN_MS = 5 * MINUTE_MS
 
 const MAIN = 'main'
@@ -148,12 +148,20 @@ function stands(pause, now) {
   return now >= pause.at && now < (pause.until ?? pause.at + unknown) + LATE_MS
 }
 
+/** Whether the user, or a run, went past `pause`. */
+const wasPassed = ({ state }) => state === 'lifted' || state === 'far'
+
 /**
- * Whether Pacer is asked on although the user, or a run, went past `pause`: work that needs spare
+ * Whether Pacer is asked on at `now` although somebody went past `pause`: work that needs spare
  * capacity can be stopped for want of it or by a limit, and who went past the one has not gone
- * past the other.
+ * past the other. Any other work can come to need some, as its folder is named: it is asked for
+ * more seldom, and nothing else comes of that.
  */
-const isAskedOn = ({ state, spareFile }) => !!spareFile && (state === 'lifted' || state === 'far')
+function isAskedOn(pause, now) {
+  if (!wasPassed(pause)) return false
+  const since = now - (looks.get(pause.model)?.at ?? pause.at)
+  return !!pause.spareFile || since < 0 || since >= ASK_AGAIN_MS
+}
 
 /** Whether Pacer says no more now than what was gone past, or nothing. Room ends a hold. */
 function isPast(pause, said) {
@@ -168,7 +176,7 @@ async function pauseOf($, model, isFresh = false) {
   const known = pauses.get(model)
   if (!isFresh) {
     const isKnown = known && stands(known, now)
-    if (isKnown && !isAskedOn(known)) return known
+    if (isKnown && !isAskedOn(known, now)) return known
     if (!isKnown) pauses.delete(model)
     const last = looks.get(model)
     if (last && now >= last.at && now - last.at < GOOD_FOR_MS) return last.answer
@@ -220,7 +228,7 @@ async function pauseOfMain($) {
 async function newPause($, model, isFresh) {
   const said = await ask($, model)
   const known = isFresh ? undefined : pauses.get(model)
-  if (known && isAskedOn(known)) {
+  if (known && wasPassed(known)) {
     if (isPast(known, said)) return known
     pauses.delete(model)
   }
