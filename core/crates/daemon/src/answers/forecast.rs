@@ -17,7 +17,7 @@ impl Answers<'_> {
     /// `/v1/limits/forecast`: of everybody, unless somebody is asked for. Of each limit of
     /// `/v1/limits`, from the windows of the same limit of every account there ever was.
     pub fn limit_forecasts(&self, whose: Option<&Whose>) -> StoreResult<LimitForecasts> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let (mut forecasts, outlooks) = self.outlooks(whose, None)?;
         for (row, outlook) in forecasts.iter_mut().zip(outlooks) {
             if let Some(outlook) = outlook {
@@ -34,7 +34,7 @@ impl Answers<'_> {
         whose: Option<&Whose>,
         window: &str,
     ) -> StoreResult<Compare> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let (rows, outlooks) = self.outlooks(whose, Some(window))?;
         let mut asked = rows.into_iter().zip(outlooks);
         let Some((mut row, outlook)) = asked.next() else {
