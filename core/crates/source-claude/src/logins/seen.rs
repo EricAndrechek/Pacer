@@ -233,6 +233,11 @@ impl Seen {
     }
 }
 
+/// Whether a login that is there since `since` came with the switch of `switched`.
+pub fn is_at_once(switched: UtcMs, since: UtcMs) -> bool {
+    since.0.abs_diff(switched.0) <= AT_ONCE_MS.unsigned_abs()
+}
+
 pub fn is_later(at: UtcMs, than: UtcMs) -> bool {
     at.0 > than.0.saturating_add(CLOCK_SLACK_MS)
 }

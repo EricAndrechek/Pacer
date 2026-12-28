@@ -21,6 +21,8 @@ use world::*;
 
 use super::hindrance::Hindrance;
 
+/// What [`TOKEN`] is once it was renewed.
+const THIRD_TOKEN: &str = "sk-ant-oat01-MARKER-renewed";
 const ULTRA: &str = r#","subscriptionType":"max","rateLimitTier":"default_claude_max_20x""#;
 
 #[test]
@@ -413,6 +415,73 @@ fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
     world.round();
     assert_eq!(links(&world.facts, world.now()).len(), 6);
     assert!(world.says.is_empty(), "{:?}", world.says);
+}
+
+/// On a Mac it keeps a short login in a keychain item of its own, which nobody else reads.
+#[test]
+fn a_switch_is_followed_where_the_switcher_has_its_copy_elsewhere() {
+    let swap = |file: &str| format!(".local/share/claude-swap/{file}");
+    let line = "2026-12-18 12:00:01,000 - INFO - Switched from account 2 to 1\n";
+    let whose = |world: &World| {
+        let mut told = links(&world.facts, world.now());
+        told.retain(|link| link.0.is_empty());
+        let told = told.into_iter().map(|link| (link.1, link.3));
+        told.collect::<Vec<_>>()
+    };
+    let nobody = || (String::new(), Evidence::LoginFile);
+    let switched = || ("anthropic/acme".to_owned(), Evidence::Switcher);
+    let of = |after: i64, has_line_at_once: bool| {
+        let mut world = World::new();
+        // Nobody hears from the server whose they are, as while the switcher asks with the one
+        // in use all the time.
+        for token in [TOKEN, SECOND, THIRD_TOKEN] {
+            world.server.refuses(token, 429);
+        }
+        world.put(&swap("sequence.json"), ROSTER_TEXT);
+        world.park(2, "two@globex.example", SECOND, "");
+        world.sign_in(SECOND, &whose::sign_in_number(1));
+        world.round();
+        world.clock.set(UtcMs(NOW + after));
+        world.sign_in(TOKEN, &whose::sign_in_number(2));
+        if has_line_at_once {
+            world.put(&swap("claude-swap.log"), line);
+        }
+        world
+            .clock
+            .set(UtcMs(NOW + after.max(SECOND_MS) + SECOND_MS));
+        world.round();
+        world
+    };
+
+    // The login a moment after the line, or before it: it is the one of the switch.
+    let globex = ("anthropic/globex".to_owned(), Evidence::LoginFile);
+    for after in [SECOND_MS / 2, 2 * SECOND_MS] {
+        let mut world = of(after, true);
+        assert_eq!(whose(&world), [globex.clone(), switched()], "{after}");
+        // Renewed, and by another daemon: still that one's.
+        world.clock.set(UtcMs(NOW + 7 * HOUR));
+        world.sign_in(THIRD_TOKEN, &whose::sign_in_number(2));
+        world.restart();
+        world.round();
+        assert_eq!(whose(&world), [globex.clone(), switched()], "{after}");
+    }
+
+    // The line is heard of hours later, as by a version that did not know this rule, when the
+    // login was renewed meanwhile.
+    let mut world = of(SECOND_MS / 2, false);
+    assert_eq!(whose(&world), [globex.clone(), nobody()]);
+    world.clock.set(UtcMs(NOW + 7 * HOUR));
+    world.sign_in(THIRD_TOKEN, &whose::sign_in_number(2));
+    world.round();
+    assert_eq!(whose(&world), [globex.clone(), nobody()]);
+    world.put(&swap("claude-swap.log"), line);
+    world.restart();
+    world.round();
+    assert_eq!(whose(&world).last(), Some(&switched()));
+
+    // Somebody signed in a minute after it. Whose that is, nobody said.
+    let world = of(MINUTE, true);
+    assert_eq!(whose(&world).last(), Some(&nobody()));
 }
 
 #[test]

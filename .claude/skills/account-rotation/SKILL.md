@@ -172,6 +172,21 @@ counts as a stopped controller. Dry runs never write the live file. While the
 active account's missing 5h window is being checked (`NO5_TRUST`), the
 controller decides nothing but keeps the heartbeat fresh, with no targets.
 
+**Spare capacity (`SPARE_ROOM`, off by default).** Some work should only use what
+the live work leaves over. With `SPARE_ROOM=<points>` the heartbeat also carries:
+
+| field | meaning |
+|---|---|
+| `spare` | true while another account holds a reserve of `SPARE_ROOM` points of its week: low-priority sessions may then fill the active account. False from `SPARE_STOP` (2) points before its limit, before every switch, and after it until another week resets |
+| `nextSpareAt` | when that is next expected, or null |
+| `spareLeft`, `spareEndsAt` | the points of the active account left for them, and when those run out at the present burn |
+
+So each account is still filled, and the live work always has one behind it. A
+stale heartbeat means no spare capacity. Low-priority sessions run `spare.sh`
+(0 go, 10 pause), `spare.sh wait`, and `spare.sh ending 45` to save results and
+stop machines in time. Which sessions are low priority is the owner's local rule
+(`LOCAL.md`).
+
 ## Supervising it
 
 Run `watch.sh` with `run_in_background`; its exit is the wake. Relaunch it

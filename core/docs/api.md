@@ -86,7 +86,8 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 ### `/v1/snapshot?account=`
 
 How things are now. Without an account, use is of all of them and limits are those of the one
-that is logged in.
+that is logged in. While nobody knows who that is, they are those of the account that most sessions of
+the last hour were of.
 
 | Field | |
 | --- | --- |
