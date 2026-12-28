@@ -57,12 +57,19 @@ fn name(home: &Home, value: &Value) {
     assert!(set.status.success(), "{set:?}");
 }
 
+/// A minute later, when the switcher says this. The clock moves last: a wait that sleeps looks
+/// as soon as it does.
+fn beat_later(world: &mut World, account: &str, is_spare: bool) {
+    world.now += MINUTE;
+    beat(world, account, is_spare);
+    world.pass(0);
+}
+
 /// Moves on by `minutes`, minute by minute, with a wait that looks each time.
 fn wait_on(world: &mut World, waits: &mut std::process::Child, minutes: i64) {
     for _ in 0..minutes {
         assert!(world.asleep(waits), "it ended");
-        world.pass(MINUTE);
-        beat(world, "acme", false);
+        beat_later(world, "acme", false);
     }
 }
 
@@ -89,8 +96,7 @@ fn a_wait_holds_while_the_daemon_restarts_and_until_there_is_spare() {
     daemon.wait_until_up_to_date();
     wait_on(&mut world, &mut waits, 3);
     assert!(world.asleep(&mut waits));
-    world.pass(MINUTE);
-    beat(&world, "acme", true);
+    beat_later(&mut world, "acme", true);
     let (exit, out) = said(waits);
     let expected = format!(
         "pace: waiting by the gate's settings (--model opus).\n{WAITS}pace: there is spare capacity \

@@ -41,8 +41,10 @@ fn full_and(is_known: bool) -> World {
 /// The computer goes to Globex's login, and `more` of Acme's comes 5 s after that.
 fn switch(world: &mut World, how: Evidence, more: &Value) {
     sign_in(world, "globex", how);
-    world.pass(5 * SECOND);
+    // The clock moves last: a wait that sleeps looks as soon as it does, and has to find both.
+    world.now += 5 * SECOND;
     world.answer("s1", "acme", 99, RESET, more);
+    world.pass(0);
 }
 
 /// What each way to ask says now.
