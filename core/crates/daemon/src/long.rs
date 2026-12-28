@@ -107,7 +107,7 @@ impl<'a> Pages<'a> {
             let mut pages = Self {
                 hub,
                 now: answers.now,
-                revision: answers.store.revision()?,
+                revision: answers.keep.told(answers.store)?,
                 account: answers.limited(whose.as_ref())?,
                 from: from.unwrap_or(UtcMs(answers.now.0 - DAY_MS)),
                 to: to.unwrap_or(tomorrow).min(tomorrow),

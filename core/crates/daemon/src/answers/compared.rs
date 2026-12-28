@@ -23,7 +23,7 @@ const LEAST_PART: f64 = 0.02;
 impl Answers<'_> {
     /// `/v1/usage/compared`.
     pub fn compared(&self, whose: Option<&Whose>) -> StoreResult<Compared> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let today = self.today();
         let hours = self.hours(today)?;
         let mut days = DaysByHour::new();

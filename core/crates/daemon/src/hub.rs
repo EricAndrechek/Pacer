@@ -174,6 +174,8 @@ struct State {
 #[derive(Clone)]
 struct Kept {
     of: Revision,
+    /// As [`Keep::told`] had it: one made between a commit and its news lacks part of it.
+    told: Revision,
     said_again: Arc<Vec<LimitReading>>,
     /// Of [`Times::forecasts`]: a live estimate moves without the store.
     forecasts: u64,
@@ -948,13 +950,14 @@ impl Hub {
         let now = self.clock().now();
         // Held while one is made, so that of many who ask at once the first makes it.
         let mut kept = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
-        let revision = self.parts.store.revision()?;
+        let store = &*self.parts.store;
+        let (revision, told) = (store.revision()?, self.keep.told(store)?);
         let (said_again, forecasts) = {
             let state = self.state();
             (Arc::clone(&state.said_again), state.times.forecasts)
         };
         if let Some(kept) = kept.as_ref()
-            && kept.of == revision
+            && (kept.of, kept.told) == (revision, told)
             && Arc::ptr_eq(&kept.said_again, &said_again)
             && kept.forecasts == forecasts
             && (kept.made..kept.until).contains(&now)
@@ -977,6 +980,7 @@ impl Hub {
         let resets = made.snapshot.resets().filter(|at| *at > now);
         *kept = Some(Kept {
             of: revision,
+            told,
             said_again,
             forecasts,
             made: now,

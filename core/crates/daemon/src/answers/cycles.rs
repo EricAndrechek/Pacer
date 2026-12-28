@@ -14,7 +14,7 @@ impl Answers<'_> {
     /// `/v1/limits/cycles`: of everybody, unless somebody is asked for. One cycle is one
     /// window, until its limit is reset.
     pub fn limit_cycles(&self, whose: Option<&Whose>) -> StoreResult<LimitCycles> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let cycles = self.keep.cycles(self.store, self.now)?;
         let limits = self.keep.limits(self.store, self.now)?;
         // Of one limit there are two where its provider named it at first and only numbered it
