@@ -16,7 +16,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, isPausedOnFile } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, isPausedOnFile, knowsOfSpare } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -273,6 +273,7 @@ async function rearm($) {
       const spareFile = was.spareFile ?? (await heartbeatOf($))
       Object.assign(was, { waitsFor: 'spare', spareFile, until: undefined, when: undefined })
     }
+    if (was.spareFile) knowsOfSpare()
     const pause = { ...was, told: new Set(told), children: new Set() }
     // It ended its turn, and what starts the next one may not be heard of here: it is told again.
     pause.told.delete(MAIN)

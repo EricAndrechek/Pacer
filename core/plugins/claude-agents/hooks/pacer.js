@@ -20,8 +20,8 @@ let pacer
 // Nobody asks from the one moment to the other. A clock that is set back leaves that time.
 let leaveAlone = { from: 0, until: 0 }
 let wasLate = false
-// Whether this session's work needs spare capacity, as Pacer last said.
-let needsSpare = false
+// Whether this session's work needs spare capacity, as Pacer last said. Nothing until it did.
+let needsSpare
 // What a run says of itself, for `pacer`.
 const self = {}
 
@@ -87,6 +87,11 @@ async function ownFolder($) {
   } catch {
     return {}
   }
+}
+
+/** A pause that was kept over a reload says that this work needs spare capacity. */
+export function knowsOfSpare() {
+  needsSpare = true
 }
 
 /**
@@ -175,9 +180,12 @@ export async function ask($, model, { isHeld = false } = {}) {
     needsSpare = spareFile !== undefined
     return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of, waitsFor, expected, spareFile }
   } catch {
-    const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
-    // What another login has for others is gone in a quarter of an hour.
-    leaveAlone = { from: now, until: now + (isLate || needsSpare ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }
+    const tookLong = (await $.clock.now()) - now >= LOOK_TAKES_MS
+    const isLate = tookLong && !wasLate
+    // What another login has for others is gone in a quarter of an hour. Until Pacer has said once
+    // whether this work needs some, it may; but one that hangs costs everybody the time.
+    const mayNeedSpare = needsSpare ?? !tookLong
+    leaveAlone = { from: now, until: now + (isLate || mayNeedSpare ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }
     wasLate = isLate
     pacer = undefined
     return undefined

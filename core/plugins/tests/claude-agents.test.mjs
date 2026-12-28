@@ -290,8 +290,8 @@ for (const [what, more] of Object.entries({
         await it.pass(2 * MINUTE)
       }
       assert.deepEqual([it.children, it.said, it.line], [[], [], undefined])
-      // A Pacer that fails is left alone for a while, one that hangs after the second time.
-      if (typeof it.gate !== 'number') assert.ok(it.asked <= (it.gate.after ? 2 : 1), `${it.asked}`)
+      // One that hangs is left alone for a while after the second time.
+      if (it.gate.after) assert.ok(it.asked <= 2, `${it.asked}`)
     }
   })
 }
@@ -1601,6 +1601,45 @@ test('work that needs spare capacity is left alone by a Pacer that broke for a m
   beat(it, false)
   await it.pass(MINUTE)
   assert.match(await it.tool(), /Stop here/)
+})
+
+test('a Pacer that fails is asked again in a minute until it has answered once, and seldom then', async () => {
+  const it = await session({ gate: new Error('ENOEXEC') })
+  const asked = async minutes => {
+    const before = it.asked
+    for (let minute = 0; minute < minutes; minute++) {
+      assert.equal(await it.tool(), undefined)
+      await it.pass(MINUTE)
+    }
+    return it.asked - before
+  }
+  // Nobody knows yet whether this work may go on.
+  assert.equal(await asked(10), 10)
+  it.gate = 0
+  assert.equal(await asked(1), 1)
+  // It is none that needs spare capacity.
+  it.gate = new Error('ENOEXEC')
+  assert.equal(await asked(14), 1)
+})
+
+test('the first look after a reload may fail, and work that needs spare capacity is stopped a minute later', async () => {
+  for (const gate of [new Error('ENOEXEC'), Object.assign(new Error('timeout'), { after: 5_000 })]) {
+    const it = await session(named(false))
+    await it.tool()
+    await it.go()
+    // Pacer hangs, or cannot be started, as in the middle of an update.
+    it.gate = gate
+    await it.reload()
+    await it.pass(MINUTE)
+    assert.equal(await it.tool(), undefined)
+    await it.pass(MINUTE)
+    assert.equal(await it.tool(), undefined)
+    // There was some, and the login in use is full since.
+    it.gate = judged(HELD)
+    beat(it, true)
+    await it.pass(MINUTE)
+    assert.match(await it.tool(), /5h limit/)
+  }
 })
 
 test('/pacer-go lets this work go on until there was spare capacity again', async () => {
