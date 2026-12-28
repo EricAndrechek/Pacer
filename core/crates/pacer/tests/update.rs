@@ -139,7 +139,10 @@ fn a_daemon_that_cannot_use_its_store_stays_and_goes_on_by_itself() {
     std::thread::sleep(std::time::Duration::from_millis(2_000));
     assert_eq!(daemon.try_wait().unwrap(), None);
 
-    fs::write(&store, good).unwrap();
+    // In one step: it looks meanwhile, and half a file is another fault, which it says.
+    let whole = store.with_extension("good");
+    fs::write(&whole, good).unwrap();
+    fs::rename(&whole, &store).unwrap();
     let said = log.next().unwrap().unwrap();
     assert!(
         common::untimed(&said).starts_with("Answering at "),
