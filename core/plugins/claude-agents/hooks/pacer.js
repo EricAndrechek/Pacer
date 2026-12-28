@@ -70,6 +70,11 @@ async function fileOf($, model) {
   return `${home}/.claude/pace/state-session-${plain(session).slice(0, 8)}-${plain(model)}.json`
 }
 
+/** Where a switcher of logins says whether there is spare capacity, if Pacer names no other place. */
+export async function heartbeatOf($) {
+  return `${await $.env.get('HOME')}/.claude/pace/rotation.json`
+}
+
 /**
  * The folder that the session is of, which no `cd` of its agent moves. Pacer goes by it where
  * somebody named folders whose work waits for spare capacity. An older Claude Code has no word
@@ -166,7 +171,7 @@ export async function ask($, model, { isHeld = false } = {}) {
     const next = waitsFor ? Date.parse(said.nextSpareAt) : NaN
     const expected = next > now ? clock(next, now) : undefined
     const beat = typeof said.spareFile === 'string' ? said.spareFile : undefined
-    const spareFile = beat ?? (waitsFor && `${await $.env.get('HOME')}/.claude/pace/rotation.json`)
+    const spareFile = beat ?? (waitsFor && (await heartbeatOf($)))
     needsSpare = spareFile !== undefined
     return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of, waitsFor, expected, spareFile }
   } catch {

@@ -1648,16 +1648,33 @@ test('who went past the one has not gone past the other', async () => {
   assert.match(await it.tool(), /on another login\. Stop here/)
 })
 
+/** What the plugin that knew only limits kept of the same pause, word for word. */
+const OLDER = {
+  at: NOW,
+  since: '10:00 AM',
+  limit: 'spare capacity',
+  until: NOW + 7 * DAY,
+  when: 'January 12 10:00 AM',
+  isNew: false,
+  wait: ['/opt/bin/pacer', 'wait', '--model', MODEL, '--state', FILE],
+  env: { CLAUDE_CODE_SESSION_ID: 'abcdef01-2345', PACE_END_WITH_PARENT: '1' },
+  account: '',
+  window: 'spare',
+  under: null,
+  follows: true,
+  model: MODEL,
+  state: 'on',
+  mustWake: true,
+  told: ['main'],
+  isWatched: true,
+}
+
 test('a reload waits on for spare capacity, also in a pause that an older plugin kept', async () => {
   for (const isOlder of [false, true]) {
     const it = await session(named(false))
     await it.tool()
     const kept = it.state['pacer-agents/pauses']
-    if (isOlder) {
-      const { waitsFor, spareFile, ...was } = kept.value[0]
-      assert.deepEqual([waitsFor, spareFile], ['spare', BEAT])
-      kept.value = [{ ...was, spareFile, until: NOW + 7 * DAY, when: 'Monday 10:00 AM' }]
-    }
+    if (isOlder) kept.value = [OLDER]
     await it.reload()
     assert.deepEqual([it.line, it.children], [HELD_LINE, []])
     await goingOn(it, 30, false)
