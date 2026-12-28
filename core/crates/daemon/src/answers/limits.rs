@@ -143,7 +143,7 @@ impl Answers<'_> {
     /// `/v1/limits`. To work them out takes as long for one account as for all of them, so
     /// whoever shows several asks once.
     pub fn all_limits(&self) -> StoreResult<AllLimits> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let now = self.keep.limits(self.store, self.now)?;
         let early = self.resets_early(&now)?;
         let known = self.keep.accounts(self.store, self.now)?;

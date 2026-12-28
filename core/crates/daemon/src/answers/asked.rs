@@ -92,7 +92,7 @@ impl Answers<'_> {
     pub(crate) fn used(&self, question: Question) -> Result<Used, Refused> {
         // Before anything is looked at: what comes meanwhile may be in the answer, and
         // whoever asks for what changed since is told of it once more.
-        let revision = self.store.revision()?;
+        let revision = self.keep.told(self.store)?;
         let span = question.time.slots(self.zone).map_err(Refused::misasked)?;
         let by = &question.by;
         let mut about = by.iter().chain(question.only.iter().map(|(dim, _)| dim));
