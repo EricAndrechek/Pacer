@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [BURN7_KEEP]=7200 [LOGIN_LEAD]=3600)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [BURN7_KEEP]=7200 [SPARE_ROOM]=0 [SPARE_STOP]=2 [LOGIN_LEAD]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -443,6 +443,12 @@ switch_to() {
   local slot=$1 why=$2 out
   if never "$slot"; then say "ERROR refusing to switch onto slot $slot (NEVER): $why"; return; fi
   if [ "$DRY" = 1 ]; then say "WOULD SWITCH → $slot (${ID[$slot]}) [$why]"; return; fi
+  # Low-priority sessions hear "no spare" before the reserve becomes the active
+  # account: any gap after the switch is a window in which they start on it.
+  if [ "${SPARE:-}" = true ]; then
+    SPARE=false; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""
+    write_heartbeat "${ID[$act]:-}"
+  fi
   out=$(cswap switch "$slot" 2>&1 | tail -1 | sed -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+/<email>/g')
   sleep 3
   if [ "$(active_slot)" = "$slot" ]; then
@@ -473,7 +479,7 @@ gap_warn_due() {
   [ $(( $1 - missing_since )) -ge "$GAP_WARN_SECS" ] && [ $(( $1 - gap_said )) -ge 600 ] || return 1
   gap_said=$1
 }
-last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; last_burn7=""; last_burn7_at=0; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
+last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; last_burn7=""; last_burn7_at=0; SPARE=""; spare_full=""; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
 declare -A REPAIR_STOPPED=()
 # cswap's own word for a live credential that is not the marked account's.
 foreign_credential() { cswap status 2>/dev/null | grep -q 'live credential belongs to another account'; }
@@ -549,6 +555,61 @@ next_room() {  # active slot
     NEXT_ROOM=$(( last_switch + MIN_SWITCH_GAP ))
   fi
 }
+# Spare capacity, for sessions that must never use the last of it (SPARE_ROOM;
+# owner, 2026-12-28: live work comes first, research runs on what is left over).
+# SPARE is true while another account holds a reserve of SPARE_ROOM points of
+# its week: low-priority work may then fill the active account. It turns false
+# SPARE_STOP points before the active one's limit, so that what is still winding
+# down ends there and not on the reserve, and stays false on that account (a
+# falling burn raises the limit again) until the switch. After it the reserve is
+# the active account, and SPARE waits for another week to reset.
+#   NEXT_SPARE   when it is next expected to be true, or empty
+#   SPARE_LEFT   points of the active account's week low-priority work may use
+#   SPARE_END    when they run out at the present burn, or empty
+spare_state() {  # active slot
+  local s sid v w l t le a10 end10 times=""
+  SPARE=""; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""
+  [ "$SPARE_ROOM" -gt 0 ] || return 0
+  for s in "${SLOTS[@]}"; do
+    [ "$s" = "$1" ] && continue
+    sid=${ID[$s]}; v=$(eff5 "$sid"); w=$(eff7 "$sid")
+    never "$s" || excluded "$s" || [ "$s" = "${RSV:-}" ] && continue
+    [ "${STAT[$sid]:-?}" = ok ] && [ "$v" != - ] && [ "$w" != - ] || continue
+    t=$now
+    # Against 100 and not the limit, which moves with the burn.
+    if [ $(( 100 - w )) -lt "$SPARE_ROOM" ]; then
+      l=$(left7 "$sid"); [ "$l" = - ] && continue
+      t=$(( now + l ))
+    elif [ $(( $(switch_at "$sid") - v )) -lt "$need" ]; then
+      l=$(left5 "$sid"); [ "$l" = - ] && continue
+      t=$(( now + l ))
+    fi
+    le=${LEXP[$s]:-}
+    if [ -n "$le" ] && [ "$le" != - ] && [ $(( now + le - t )) -le "$LOGIN_LEAD" ]; then continue; fi
+    times+="$t"$'\n'
+  done
+  times=$(printf '%s' "$times" | sort -n)
+  SPARE=false
+  [ "$spare_full" = "$1" ] || spare_full=""
+  sid=${ID[$1]:-}; w=$(eff7 "$sid"); v=$(eff5 "$sid")
+  if [ "$w" != - ] && [ "$v" != - ]; then
+    a10=$(( w * 10 )); [ "$1" = "$act" ] && [ -n "${wk10:-}" ] && a10=$wk10
+    end10=$(( ($(wkmax "$1") - SPARE_STOP) * 10 ))
+    if [ "$a10" -ge "$end10" ] || [ "$v" -ge "$(switch_at "$sid")" ]; then spare_full=$1
+    elif [ "$a10" -lt $(( end10 - 50 )) ]; then spare_full=""; fi
+    if [ -n "$spare_full" ]; then
+      # The first reserve becomes the active account, so spare capacity needs
+      # the one after it.
+      times=$(sed 1d <<<"$times")
+    elif [ -n "$times" ] && [ "$(head -1 <<<"$times")" -le "$now" ]; then
+      SPARE=true; SPARE_LEFT=$(( (end10 - a10) / 10 ))
+      if [ -n "${burn7:-}" ]; then
+        SPARE_END=$(awk -v n="$now" -v p="$(( end10 - a10 ))" -v b="$burn7" 'BEGIN { if (b >= 0.5) printf "%d", n + p / 10 / b * 3600 }')
+      fi
+    fi
+  fi
+  NEXT_SPARE=$(head -1 <<<"$times")
+}
 # The last hold's start and end (epochs), for nudge.py.
 note_hold() {  # start|end
   [ "$DRY" = 1 ] && return 0
@@ -559,7 +620,7 @@ note_hold() {  # start|end
 }
 write_heartbeat() {
   [ "$DRY" = 1 ] && [ -z "${PACE_ROTATION:-}" ] && return 0
-  local t list="" holding=false next=null
+  local t list="" holding=false next=null spare=""
   # No pass this loop (inside MIN_SWITCH_GAP, right after a switch): no
   # targets. The last pass's list was judged from the login just left and may
   # name the one now active, so repeating it let a paused `pacer wait` hold
@@ -574,9 +635,15 @@ write_heartbeat() {
   fi
   [ "$hold_said" = 1 ] && holding=true
   [ -n "${NEXT_ROOM:-}" ] && next="\"$(date -u -r "$NEXT_ROOM" +%Y-%m-%dT%H:%M:%SZ)\""
+  if [ -n "${SPARE:-}" ]; then
+    local at=null end=null
+    [ -n "$NEXT_SPARE" ] && at="\"$(date -u -r "$NEXT_SPARE" +%Y-%m-%dT%H:%M:%SZ)\""
+    [ -n "$SPARE_END" ] && end="\"$(date -u -r "$SPARE_END" +%Y-%m-%dT%H:%M:%SZ)\""
+    spare=", \"spare\": $SPARE, \"nextSpareAt\": $at, \"spareLeft\": $SPARE_LEFT, \"spareEndsAt\": $end"
+  fi
   mkdir -p "$(dirname "$HEARTBEAT")" 2>/dev/null || return 0
-  printf '{"v": 1, "updatedAt": "%s", "active": "%s", "holding": %s, "targets": [%s], "nextRoomAt": %s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$holding" "$list" "$next" >"$HEARTBEAT.tmp.$$" \
+  printf '{"v": 1, "updatedAt": "%s", "active": "%s", "holding": %s, "targets": [%s], "nextRoomAt": %s%s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$1" "$holding" "$list" "$next" "$spare" >"$HEARTBEAT.tmp.$$" \
     && mv -f "$HEARTBEAT.tmp.$$" "$HEARTBEAT"
 }
 # When the active slot last changed (our switch, an adopted external one, or
@@ -864,7 +931,7 @@ while :; do
       gap_warn_due "$now" && say "WARN no 5h window reported for the active account $act yet; holding until that has lasted $(( NO5_TRUST / 60 )) min"
       # The controller is running and its weekly figures are good: keep the
       # heartbeat fresh, with no targets, or Pacer counts it as stopped.
-      hb_pass=0; next_room "$act"; write_heartbeat "$actid"
+      hb_pass=0; next_room "$act"; spare_state "$act"; write_heartbeat "$actid"
     else
       gap_warn_due "$now" && say "WARN no reading for the active account $act; holding"
     fi
@@ -1106,7 +1173,7 @@ while :; do
   # The marker can be wrong (see REPAIR above): then the account this loop
   # decided on is the active one.
   if [ "$foreign_now" = 1 ]; then hb_act=${last_set:-$act}; else hb_act=$(active_slot); fi
-  next_room "${hb_act:-$act}"
+  next_room "${hb_act:-$act}"; spare_state "${hb_act:-$act}"
   write_heartbeat "${ID[${hb_act:-$act}]:-$actid}"
   [ "$DRY" = 1 ] && exit 0
   sleep 60
