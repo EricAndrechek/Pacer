@@ -556,7 +556,9 @@ fn a_daemon_too_busy_to_take_the_connection_is_not_waited_for() {
 }
 
 /// A command that goes wrong in the daemon is answered as one that it does not run, and the
-/// whole program runs it; the daemon goes on.
+/// whole program runs it; the daemon goes on. Without network code there is nothing in the
+/// program that goes wrong for a test (`reports/absent.rs`).
+#[cfg(feature = "online")]
 #[test]
 fn a_command_that_goes_wrong_in_the_daemon_is_run_whole() {
     if user() == 0 {
