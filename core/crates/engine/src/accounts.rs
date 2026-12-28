@@ -230,8 +230,8 @@ impl KnownAccounts {
 
     /// Since when somebody is logged in of whom nobody knows who it is.
     pub fn unknown_since(&self) -> Option<UtcMs> {
-        match &self.login {
-            Login::Nobody(since) => Some(*since),
+        match self.machine.login {
+            Login::Nobody(since) => Some(since),
             Login::Of(_) | Login::Unheard => None,
         }
     }
