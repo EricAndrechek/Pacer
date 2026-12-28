@@ -30,45 +30,70 @@ fn said(say: &Say) -> Vec<String> {
 }
 
 #[test]
-fn a_login_is_told_of_once_a_day_before_it_ends_and_once_when_it_signed_out() {
+fn a_login_is_told_of_three_days_and_a_day_before_it_ends_and_when_it_signed_out() {
     let mut told = Told::with(&[]);
-    let ends = at(3 * DAY_MS);
+    let ends = at(5 * DAY_MS);
     // Seen for the first time, it only says where it stands.
     assert!(said(&told.logins(NOON, &[acme(ends, false)])).is_empty());
     assert!(said(&told.logins(at(DAY_MS + HOUR_MS), &[acme(ends, false)])).is_empty());
-    let soon = at(2 * DAY_MS + HOUR_MS);
-    let say = told.logins(soon, &[acme(ends, false)]);
+    let three = at(2 * DAY_MS + HOUR_MS);
+    let say = told.logins(three, &[acme(ends, false)]);
+    assert_eq!(
+        said(&say),
+        ["Pacer: Acme login ends in 3 days: Renew with `cswap login 1` before then."]
+    );
+    let soon = say.post[0].id.clone();
+    // Not again until the last day, also after a restart.
+    assert!(said(&told.logins(at(3 * DAY_MS), &[acme(ends, false)])).is_empty());
+    told.restart();
+    assert!(said(&told.logins(at(3 * DAY_MS + HOUR_MS), &[acme(ends, false)])).is_empty());
+    assert_eq!(told.memory.showing(), std::slice::from_ref(&soon));
+
+    // The last day takes the place of the one before.
+    let say = told.logins(at(4 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
     assert_eq!(
         said(&say),
         ["Pacer: Acme login ends in 23 hours: Renew with `cswap login 1` before then."]
     );
+    assert_eq!(say.withdraw, [soon]);
     let ending = say.post[0].id.clone();
-    assert!(!ending.contains("MARKER") && ending.starts_with("login/"));
-    // Not again, also after a restart.
-    assert!(said(&told.logins(at(2 * DAY_MS + 2 * HOUR_MS), &[acme(ends, false)])).is_empty());
+    assert!(ending.starts_with("login/"));
+    assert!(said(&told.logins(at(4 * DAY_MS + 2 * HOUR_MS), &[acme(ends, false)])).is_empty());
     told.restart();
-    assert!(said(&told.logins(at(3 * DAY_MS + HOUR_MS), &[acme(ends, false)])).is_empty());
+    assert!(said(&told.logins(at(5 * DAY_MS + HOUR_MS), &[acme(ends, false)])).is_empty());
     assert_eq!(told.memory.showing(), std::slice::from_ref(&ending));
 
     // Its last token ended: signed out, and what was said before is not true any more.
-    let out = told.logins(at(3 * DAY_MS + 9 * HOUR_MS), &[acme(ends, true)]);
+    let out = told.logins(at(5 * DAY_MS + 9 * HOUR_MS), &[acme(ends, true)]);
     assert_eq!(
         said(&out),
         ["Pacer: Acme signed out: Renew with `cswap login 1`."]
     );
     assert_eq!(out.withdraw, [ending]);
     let signed_out = out.post[0].id.clone();
-    assert!(said(&told.logins(at(4 * DAY_MS), &[acme(ends, true)])).is_empty());
+    assert!(said(&told.logins(at(6 * DAY_MS), &[acme(ends, true)])).is_empty());
     // A refusal that turns out to be none takes it back, and is told once all the same.
-    let back = told.logins(at(4 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
+    let back = told.logins(at(6 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
     assert_eq!((said(&back).len(), back.withdraw), (0, vec![signed_out]));
-    assert!(said(&told.logins(at(4 * DAY_MS + 2 * HOUR_MS), &[acme(ends, true)])).is_empty());
+    assert!(said(&told.logins(at(6 * DAY_MS + 2 * HOUR_MS), &[acme(ends, true)])).is_empty());
 
-    // Signed in again: another login, told of a day before its own end.
-    let renewed = at(33 * DAY_MS);
-    assert!(said(&told.logins(at(5 * DAY_MS), &[acme(renewed, false)])).is_empty());
+    // Signed in again: another login, told of before its own end.
+    let renewed = at(35 * DAY_MS);
+    assert!(said(&told.logins(at(7 * DAY_MS), &[acme(renewed, false)])).is_empty());
     let say = told.logins(at(32 * DAY_MS + HOUR_MS), &[acme(renewed, false)]);
     assert_eq!(said(&say).len(), 1);
+}
+
+/// What a version before this one kept: it told of the last day alone.
+#[test]
+fn what_was_told_by_the_version_before_is_not_told_again() {
+    let mut told = Told::with(&[]);
+    let ends = at(DAY_MS - HOUR_MS);
+    told.logins(NOON, &[acme(ends, false)]);
+    let kept = serde_json::to_value(&told.memory).unwrap();
+    assert_eq!(kept["logins"][0]["told"], "ending");
+    told.memory = serde_json::from_value(kept).unwrap();
+    assert!(said(&told.logins(at(HOUR_MS), &[acme(ends, false)])).is_empty());
 }
 
 #[test]
@@ -100,7 +125,8 @@ fn with_alert_login_off_neither_is_told_and_what_was_is_taken_back() {
     let off = [(SettingName::AlertLogin, json!({ "on": false }))];
     let mut told = Told::with(&[]);
     let ends = at(3 * DAY_MS);
-    told.logins(NOON, &[acme(ends, false)]);
+    let soon = told.logins(NOON, &[acme(ends, false)]);
+    assert_eq!(said(&soon).len(), 1);
     let ending = told.logins(at(2 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
     assert_eq!(said(&ending).len(), 1);
     told.wants = wants(&off);
@@ -134,9 +160,9 @@ fn with_alert_login_off_neither_is_told_and_what_was_is_taken_back() {
 fn a_computer_that_slept_through_the_day_before_says_what_came_of_it() {
     // It woke after the end, with a token still good.
     let mut told = Told::with(&[]);
-    let ends = at(3 * DAY_MS);
+    let ends = at(4 * DAY_MS);
     told.logins(NOON, &[acme(ends, false)]);
-    let say = told.logins(at(3 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
+    let say = told.logins(at(4 * DAY_MS + HOUR_MS), &[acme(ends, false)]);
     assert_eq!(
         said(&say),
         [
@@ -147,7 +173,7 @@ fn a_computer_that_slept_through_the_day_before_says_what_came_of_it() {
     // It woke once the account was signed out: that alone.
     let mut told = Told::with(&[]);
     told.logins(NOON, &[acme(ends, false)]);
-    let say = told.logins(at(4 * DAY_MS), &[acme(ends, true)]);
+    let say = told.logins(at(5 * DAY_MS), &[acme(ends, true)]);
     assert_eq!(
         said(&say),
         ["Pacer: Acme signed out: Renew with `cswap login 1`."]
@@ -157,15 +183,15 @@ fn a_computer_that_slept_through_the_day_before_says_what_came_of_it() {
 #[test]
 fn logins_that_nobody_looked_at_yet_change_nothing() {
     let mut told = Told::with(&[]);
-    let ends = at(3 * DAY_MS);
+    let ends = at(4 * DAY_MS);
     told.logins(NOON, &[acme(ends, false)]);
     let before = told.memory.clone();
-    told.judge(at(2 * DAY_MS + HOUR_MS), &[], None);
+    told.judge(at(3 * DAY_MS + HOUR_MS), &[], None);
     assert_eq!(told.memory, before);
     // Nor do logins that are not there any more, as while limits are off: told once all the same.
-    told.logins(at(2 * DAY_MS + HOUR_MS), &[]);
+    told.logins(at(3 * DAY_MS + HOUR_MS), &[]);
     assert_eq!(told.memory, before);
-    let say = told.logins(at(2 * DAY_MS + 2 * HOUR_MS), &[acme(ends, false)]);
+    let say = told.logins(at(3 * DAY_MS + 2 * HOUR_MS), &[acme(ends, false)]);
     assert_eq!(said(&say).len(), 1);
     // A month after its end it is forgotten.
     told.logins(at(40 * DAY_MS), &[]);
@@ -173,8 +199,9 @@ fn logins_that_nobody_looked_at_yet_change_nothing() {
 }
 
 #[test]
-fn the_next_moment_to_look_is_a_day_before_an_end() {
-    let logins = [acme(at(3 * DAY_MS), false), acme(at(2 * DAY_MS), true)];
-    assert_eq!(next_login(&logins, NOON), Some(at(2 * DAY_MS)));
-    assert_eq!(next_login(&logins, at(2 * DAY_MS)), None);
+fn the_next_moment_to_look_is_three_days_or_a_day_before_an_end() {
+    let logins = [acme(at(4 * DAY_MS), false), acme(at(2 * DAY_MS), true)];
+    assert_eq!(next_login(&logins, NOON), Some(at(DAY_MS)));
+    assert_eq!(next_login(&logins, at(DAY_MS)), Some(at(3 * DAY_MS)));
+    assert_eq!(next_login(&logins, at(3 * DAY_MS)), None);
 }

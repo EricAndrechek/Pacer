@@ -506,7 +506,7 @@ fn it_tells_by_itself() {
 }
 
 #[test]
-fn a_login_is_told_of_a_day_before_it_ends_and_once_it_is_signed_out() {
+fn a_login_is_told_of_three_days_and_a_day_before_it_ends_and_once_it_is_signed_out() {
     let world = World::new();
     world.store([world.week("acme", 10)]);
     let mut telling = world.begin();
@@ -526,19 +526,25 @@ fn a_login_is_told_of_a_day_before_it_ends_and_once_it_is_signed_out() {
     // Nothing is judged of logins before anybody looked at them, and the first look only says
     // where they stand.
     assert!(world.look(&mut telling).is_empty());
-    world.hub.logins_now(Some(vec![acme(NOW + 3 * day, false)]));
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, false)]));
     assert_eq!(world.hub.times().logins, 1);
     assert!(world.look(&mut telling).is_empty());
     world.wait(2 * day + HOUR_MS);
+    let soon = told(world.look(&mut telling));
+    assert_eq!(soon.len(), 1, "{soon:?}");
+    assert!(soon[0].contains("login ends in 3 days: Renew with `cswap login 1` before then."));
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(2 * day);
     let ending = told(world.look(&mut telling));
     assert_eq!(ending.len(), 1, "{ending:?}");
     assert!(ending[0].contains("login ends in 23 hours: Renew with `cswap login 1` before then."));
-    // Once, also after a restart.
+    // It takes the place of the one before, once, also after a restart.
+    assert_eq!(world.notifier.showing().len(), 1);
     assert!(world.look(&mut telling).is_empty());
     let mut telling = world.begin();
     assert!(world.look(&mut telling).is_empty());
     world.wait(day);
-    world.hub.logins_now(Some(vec![acme(NOW + 3 * day, true)]));
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, true)]));
     let out = told(world.look(&mut telling));
     assert_eq!(out.len(), 1, "{out:?}");
     assert!(
@@ -550,7 +556,7 @@ fn a_login_is_told_of_a_day_before_it_ends_and_once_it_is_signed_out() {
     // While limits are off nothing is said of logins, and nothing is forgotten either.
     world.hub.logins_now(None);
     assert!(world.look(&mut telling).is_empty());
-    world.hub.logins_now(Some(vec![acme(NOW + 3 * day, true)]));
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, true)]));
     assert!(world.look(&mut telling).is_empty());
     assert_eq!(world.log(), [""; 0]);
 }
@@ -577,16 +583,16 @@ fn every_account_whose_login_ends_is_told_of_unless_alert_login_is_off() {
     // login ends: no limit of it was read.
     let acme = end("acme", NOW + 20 * day, pacer_domain::Renew::Agent, false);
     let swap = pacer_domain::Renew::Switcher(2);
-    let globex = |signed_out| end("globex", NOW + 3 * day, swap, signed_out);
+    let globex = |signed_out| end("globex", NOW + 4 * day, swap, signed_out);
     world
         .hub
         .logins_now(Some(vec![acme.clone(), globex(false)]));
     assert!(world.look(&mut telling).is_empty());
-    world.wait(2 * day + HOUR_MS);
+    world.wait(day + HOUR_MS);
     let ending = told(world.look(&mut telling));
     assert_eq!(ending.len(), 1, "{ending:?}");
     assert!(
-        ending[0].contains("login ends in 23 hours: Renew with `cswap login 2` before then."),
+        ending[0].contains("login ends in 3 days: Renew with `cswap login 2` before then."),
         "{ending:?}"
     );
     assert_eq!(world.notifier.showing().len(), 1);

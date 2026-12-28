@@ -221,8 +221,8 @@ not there, fails, takes longer or says something else, what was known stays, and
 When it asks Anthropic for limits as it lists them is claude-swap's own matter (its plan of when
 to ask); what it hears lands in its cache, which Pacer reads anyway.
 
-An [alert](settings.md#alerts) says it once a day before a login ends, and once when an account
-is signed out, of every account whose end is known (`alert.login`).
+An [alert](settings.md#alerts) says it once three days before a login ends, once a day before, and
+once when an account is signed out, of every account whose end is known (`alert.login`).
 
 ## The tokens Pacer keeps
 
