@@ -130,16 +130,17 @@ function inForce(model) {
   return pause?.state === 'on' ? pause : undefined
 }
 
+/** `model` as a request names it. `/model` shows some with more to their name, as `[1m]`. */
+const asRequested = model => model.replace(/\[[^\]]*\]$/, '')
+
 /**
  * The model of the last request of `loop`. After a load of this plugin nobody knows it until the
  * next one: that of the main conversation is the session's then, so that a pause that was kept is
- * found before that. `/model` shows some with more to their name, as `[1m]`, than a request has.
+ * found before that.
  */
 async function modelOf($, loop) {
   if (models.has(loop) || loop !== MAIN) return models.get(loop)
-  const model = await $.session.model()
-  const short = name => name.replace(/\[.*$/, '')
-  return [...pauses.keys()].find(known => short(known) === short(model)) ?? model
+  return asRequested(await $.session.model())
 }
 
 /**
@@ -780,7 +781,7 @@ export const register = on => {
         // At the prompt a session can change its login, and its first request is never kept back.
         await begins($)
         // So that the first request need not wait for it.
-        void pauseOf($, await $.session.model())
+        void pauseOf($, asRequested(await $.session.model()))
       }
     } catch {
       // Without the command there is still the pause's own end.

@@ -30,8 +30,8 @@ const settled = async () => {
  * A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error, or what
  * makes one at the moment it is asked.
  */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', small, room, files, root = '/home/acme/work' } = {}) {
-  const it = { session: 'abcdef01-2345', holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', small, room, files, model, root = '/home/acme/work' } = {}) {
+  const it = { model, session: 'abcdef01-2345', holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
   it.socket = !!room
@@ -1884,6 +1884,27 @@ test('a turn that began before a reload is told of the pause that it met before,
   other.gate = 0
   await other.room()
   assert.equal(other.said.length, 1)
+})
+
+// `/model` shows more of its name than a request has.
+test('a pause is one, by whichever name of its model it was met', async () => {
+  for (const model of [MODEL, `${MODEL}[1m]`]) {
+    // An error before any request, as after a load.
+    const it = await session({ model })
+    await it.end('turn.complete', { reason: 'error' })
+    assert.equal(it.children.length, 1)
+    // It was told, and is not told again after its next request.
+    assert.equal(await it.tool(), undefined)
+    assert.equal(it.children.length, 1)
+    assert.deepEqual(it.state['pacer-agents/pauses'].value.map(pause => pause.model), [MODEL])
+    it.gate = 0
+    while (it.child('wait')) await it.room()
+    assert.equal(it.said.length, 1)
+    // What a run asks as it starts is good for its first request.
+    const other = await run({ model })
+    assert.equal((await other.request()).isSent, false)
+    assert.equal(other.asked, 1)
+  }
 })
 
 /** What the plugin that knew only limits kept of the same pause, word for word. */
