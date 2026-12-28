@@ -1,5 +1,5 @@
-//! That an account's login ends within a day, and that an account was signed out. Each once
-//! for each login, which is told by its end: signing in again makes another one.
+//! That an account's login ends within three days, that it ends within one, and that an account
+//! was signed out. Each once for each login, which is told by its end: signing in again makes another one.
 
 use pacer_domain::UtcMs;
 use pacer_ports::Notice;
@@ -10,8 +10,12 @@ use crate::{DAY_MS, Login, Memory, Say, Wants, words};
 /// A login that ended this long ago tells nobody anything, as the logins forget it too.
 const KEPT_MS: i64 = 30 * DAY_MS;
 
-/// From this long before its end, a login is told of.
-const AHEAD_MS: i64 = DAY_MS;
+/// From this long before its end, a login is told of: somebody who is away over a weekend, or
+/// whose Mac is locked for a day, still has time to sign in again.
+const AHEAD_MS: i64 = 3 * DAY_MS;
+
+/// From this long before its end, it is told of once more.
+const LAST_MS: i64 = DAY_MS;
 
 /// Of every account whose login ends that Pacer knows of: the one in use, those that a switcher
 /// parked, and those seen only before. With `alert.login` off nothing is said, and what was said
@@ -49,18 +53,22 @@ pub fn judge(now: UtcMs, logins: &[Login], wants: &Wants, memory: &mut Memory, s
     }
 }
 
-/// When the next of them comes to a day before its end, which nothing in the store says.
+/// When the next of them comes to three days or a day before its end, which nothing in the store
+/// says.
 pub fn next(logins: &[Login], now: UtcMs) -> Option<UtcMs> {
     let ahead = logins.iter().filter(|it| !it.end.signed_out);
-    let ahead = ahead.map(|it| UtcMs(it.end.ends.0 - AHEAD_MS));
+    let ahead = ahead.flat_map(|it| [AHEAD_MS, LAST_MS].map(|ms| UtcMs(it.end.ends.0 - ms)));
     ahead.filter(|at| *at > now).min()
 }
 
 fn stage(login: &Login, now: UtcMs) -> Stage {
+    let left = login.end.ends.0 - now.0;
     if login.end.signed_out {
         Stage::SignedOut
-    } else if login.end.ends.0 - now.0 <= AHEAD_MS {
+    } else if left <= LAST_MS {
         Stage::Ending
+    } else if left <= AHEAD_MS {
+        Stage::Soon
     } else {
         Stage::Far
     }
@@ -81,6 +89,7 @@ fn notice(login: &Login, stage: Stage, now: UtcMs) -> Notice {
     };
     let word = match stage {
         Stage::SignedOut => "signed-out",
+        Stage::Soon => "soon",
         _ => "ends",
     };
     Notice {

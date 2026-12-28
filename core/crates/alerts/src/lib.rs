@@ -155,7 +155,7 @@ pub fn judge(facts: &Facts, wants: &Wants, memory: &mut Memory) -> Say {
     say
 }
 
-/// When the next login comes to a day before its end: nothing in the store says that.
+/// When the next login comes to three days or a day before its end: nothing in the store says that.
 pub fn next_login(logins: &[Login], now: UtcMs) -> Option<UtcMs> {
     logins::next(logins, now)
 }
