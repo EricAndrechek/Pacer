@@ -11,7 +11,7 @@ use pacer_ports::{Clock, Keychain, NetworkError, Programs, Question, Reply, Vaul
 
 use super::answer::{self, Heard};
 use super::desktop::Watch;
-use super::file::NoLogin;
+use super::file::{Login, NoLogin};
 use super::files::{Files, Found, Name, Place};
 use super::held::{Allowed, Holding, Source};
 use super::kept::{self, Kept, Last, Outcome};

@@ -7,10 +7,11 @@ use pacer_api::{
     Series, Window, percent, public_id, seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
+use pacer_engine::KnownAccounts;
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
-use super::accounts::in_order;
+use super::accounts::{MOST_SESSIONS, in_order};
 use super::live::Asking;
 use super::{Answers, Whose};
 
@@ -22,17 +23,35 @@ const USUAL_BUCKET: i64 = 15 * 60;
 const USUAL_LENGTH_MS: i64 = 7 * 24 * HOUR * 1000;
 
 impl Answers<'_> {
-    /// Whose limits to show: the one asked for, else the one that is logged in. Several
-    /// accounts have no limit together.
+    /// Whose limits to show: the one asked for, else the one that is logged in, else the one that
+    /// is used. Several accounts have no limit together.
     pub(crate) fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
         Ok(match whose {
             Some(Whose::Account(account)) => Some(account.clone()),
             Some(Whose::Nobody) => None,
             None => {
                 let accounts = self.keep.accounts(self.store, self.now)?;
-                accounts.current().map(|current| current.account.clone())
+                match accounts.current() {
+                    Some(current) => Some(current.account.clone()),
+                    None => self.most_used(&accounts)?,
+                }
             }
         })
+    }
+
+    /// The account that most sessions of the last hour were of: what somebody wants to see while
+    /// nobody knows who is logged in, as sessions can say whose they are where the login does not.
+    /// `None` where they do not either, and then that is whose the limits are too.
+    fn most_used(&self, accounts: &KnownAccounts) -> StoreResult<Option<AccountId>> {
+        let since = UtcMs(self.now.0 - HOUR * 1000);
+        let mut used: BTreeMap<Option<AccountId>, (usize, UtcMs)> = BTreeMap::new();
+        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
+            let its = used.entry(self.current_of(&session, accounts));
+            let (count, last) = its.or_insert((0, session.last));
+            (*count, *last) = (*count + 1, session.last.max(*last));
+        }
+        let most = used.into_iter().max_by_key(|(_, much)| *much);
+        Ok(most.and_then(|(account, _)| account))
     }
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {

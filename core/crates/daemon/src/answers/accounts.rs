@@ -17,7 +17,7 @@ use super::{Answers, Whose};
 /// Any fewer letters name too many.
 const SHORTEST: usize = 4;
 const HOUR_MS: i64 = 60 * 60 * 1000;
-const MOST_SESSIONS: usize = 10_000;
+pub(super) const MOST_SESSIONS: usize = 10_000;
 /// A program counts as on an account for so long after it used it, as the app before this
 /// core had it.
 const IN_USE_MS: i64 = 30 * 60 * 1000;

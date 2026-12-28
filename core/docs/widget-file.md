@@ -93,7 +93,7 @@ Laid out to be read; the file is one line:
 | Field | |
 | --- | --- |
 | `version` | Goes up with a change that a reader of the old one would get wrong. A new field is none. |
-| `activeAccountId` | Who is logged in, as in `/v1/accounts`. Absent when nobody knows; the limits to show are those of `unattributed` then. |
+| `activeAccountId` | Whose limits to show: who is logged in, as in `/v1/accounts`, or while nobody knows that, the account that most sessions of the last hour were of. Absent when they do not say it either; the limits to show are those of `unattributed` then. |
 | `accounts[]` | The active one first, then by id. The last one is `unattributed`, for what no account is known for, and not there without any. **All accounts together are the sum of these**, and their last session is the one with the latest `lastActiveAt`. |
 | `id`, `label` | As in `/v1/accounts`. |
 | `windows[]` with `identity`, `label`, `group`, `usedPercent`, `resetsAt`, `sampledAt` | As in `/v1/snapshot`, the two that every plan knows first. No `resetsAt` for one that has not begun. `sampledAt` is of the reading that the file was last written for: a later one that says the same is not written ("When"). |

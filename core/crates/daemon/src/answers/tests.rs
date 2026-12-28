@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use pacer_domain::{Fact, LimitReading, LimitScope, Renew, Request, SessionId, SourceId, WriterId};
+use pacer_domain::{
+    Evidence, Fact, LimitReading, LimitScope, Renew, Request, SessionId, SourceId, WriterId,
+};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, WriterRole};
 use serde_json::{Value, json};
@@ -243,6 +245,59 @@ fn spent(session: &str, days_ago: i64, hour: i64, dollars: usize) -> Vec<Fact> {
         Fact::from(Request { session, ..request })
     };
     (0..dollars).map(one).collect()
+}
+
+/// As where a switcher put a login there that no server was asked about yet.
+#[test]
+fn while_nobody_knows_who_is_logged_in_the_limits_are_of_whoever_is_used_most() {
+    let at = |minutes: i64| NOW - minutes * HOUR / 60;
+    let nobody = |ago| {
+        let Fact::Account(mut link) = link("", "", at(ago)) else {
+            unreachable!()
+        };
+        (link.session, link.account) = (None, None);
+        link.evidence = Evidence::LoginFile;
+        Fact::from(link)
+    };
+    // Whom the limits are of, there and in the widgets' file. Nobody is active for that.
+    let shown = |sessions: &[(&str, &str, i64)]| {
+        let mut facts = vec![
+            reading("acme", at(9), 10, NOW + DAY),
+            reading("globex", at(8), 20, NOW + DAY),
+            nobody(7),
+        ];
+        for (session, account, ago) in sessions {
+            let request = testing::request(&WriterId::new("w1"), session, at(*ago), None);
+            let session = SessionId::new(*session);
+            if !account.is_empty() {
+                facts.push(link(session.as_str(), account, at(*ago)));
+            }
+            let session = Some(session);
+            facts.push(Fact::from(Request { session, ..request }));
+        }
+        ask(facts, &Switcher::default(), |answers| {
+            let accounts = json(&answers.accounts().unwrap());
+            assert_eq!(accounts["activeAccountId"], Value::Null);
+            let file = json(&answers.widgets().unwrap());
+            let limited = answers.limited(None).unwrap();
+            let limited = limited.map(|account| pacer_api::public_id(&account).to_owned());
+            assert_eq!(file["activeAccountId"], json!(limited));
+            limited
+        })
+    };
+    // The last one to do something is the only one of its account.
+    let most = [("1", "acme", 6), ("2", "acme", 5), ("3", "globex", 1)];
+    assert_eq!(shown(&most).as_deref(), Some("acme"));
+    // Of as many each, the one that was used last.
+    assert_eq!(shown(&most[1..]).as_deref(), Some("globex"));
+    // Those of an hour ago say nothing of now, nor do those that nobody knows an account of.
+    let old = [("1", "acme", 90), ("2", "acme", 80), ("3", "globex", 1)];
+    assert_eq!(shown(&old).as_deref(), Some("globex"));
+    assert_eq!(
+        shown(&[("1", "", 3), ("2", "", 2), ("3", "globex", 1)]),
+        None
+    );
+    assert_eq!(shown(&[]), None);
 }
 
 /// The rules themselves are tried in [`super::compared`].
