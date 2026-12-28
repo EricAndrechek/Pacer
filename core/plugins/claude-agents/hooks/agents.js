@@ -128,6 +128,18 @@ function inForce(model) {
   return pause?.state === 'on' ? pause : undefined
 }
 
+/**
+ * The model of the last request of `loop`. After a load of this plugin nobody knows it until the
+ * next one: that of the main conversation is the session's then, so that a pause that was kept is
+ * found before that. `/model` shows some with more to their name, as `[1m]`, than a request has.
+ */
+async function modelOf($, loop) {
+  if (models.has(loop) || loop !== MAIN) return models.get(loop)
+  const model = await $.session.model()
+  const short = name => name.replace(/\[.*$/, '')
+  return [...pauses.keys()].find(known => short(known) === short(model)) ?? model
+}
+
 /** Whether what became of `pause` still holds. Not before it began: then the clock was set back. */
 function stands(pause, now) {
   const alone = pause.spareFile ? MINUTE_MS : LEAVE_ALONE_MS
@@ -200,6 +212,11 @@ function retake($, pause, said) {
   show($)
 }
 
+/** The pause that the main conversation is in, as Pacer says it now. */
+async function pauseOfMain($) {
+  return stillOn($, inForce(await modelOf($, MAIN)))
+}
+
 async function newPause($, model, isFresh) {
   const said = await ask($, model)
   const known = isFresh ? undefined : pauses.get(model)
@@ -249,6 +266,8 @@ async function rearm($) {
       Object.assign(was, { waitsFor: 'spare', spareFile, until: undefined, when: undefined })
     }
     const pause = { ...was, told: new Set(told), children: new Set() }
+    // It ended its turn, and what starts the next one may not be heard of here: it is told again.
+    pause.told.delete(MAIN)
     if (!stands(pause, now)) continue
     if (pause.state === 'on' && !(await isPausedOnFile($, pause.model))) continue
     pauses.set(pause.model, pause)
@@ -684,7 +703,7 @@ async function watchPause($, pause) {
 /** What to tell a loop that is about to read a tool's result, once in each pause. */
 async function noteAfter($, e, hasStartedOne) {
   const loop = e.agentId ?? MAIN
-  const model = models.get(loop)
+  const model = await modelOf($, loop)
   if (model === undefined) return undefined
   const known = attended ? await pauseOf($, model) : pauses.get(model)
   if (known?.state !== (attended ? 'on' : 'far')) return undefined
@@ -750,12 +769,13 @@ export const register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
-    const pause = attended && (await stillOn($, inForce(models.get(MAIN))).catch(() => undefined))
+    const pause = attended && (await pauseOfMain($).catch(() => undefined))
     if (!pause) return next(e)
     const isMachine = MACHINES.includes(e.origin?.kind)
     pause.told.add(MAIN)
     if (isMachine) pause.mustWake = true
-    show($)
+    // It is watched, unless a reload came between: whoever is told of a pause is woken from it.
+    void watch(pause)
     const note = (isMachine ? words.stillPaused : words.typedInPause)(pause)
     return next({ ...e, context: [...(e.context ?? []), note] })
   })
@@ -788,9 +808,9 @@ export const register = on => {
         // The user stopped it: it is theirs to start again.
         for (const pause of pauses.values()) pause.mustWake = false
         show($)
-      } else if (attended && e.reason === 'error' && models.has(MAIN)) {
+      } else if (attended && e.reason === 'error') {
         // Perhaps the limit itself came first.
-        const pause = await pauseOf($, models.get(MAIN), true)
+        const pause = await pauseOf($, await modelOf($, MAIN), true)
         if (pause?.state === 'on') {
           pause.told.add(MAIN)
           pause.mustWake = true

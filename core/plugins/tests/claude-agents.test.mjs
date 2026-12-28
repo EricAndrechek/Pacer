@@ -105,7 +105,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     session: {
       authorize: async () => login && { kind: login },
       id: async () => 'abcdef01-2345',
-      model: async () => MODEL,
+      model: async () => it.model ?? MODEL,
       // Older ones have no word for it.
       ...(root && { root: async () => root }),
     },
@@ -192,6 +192,9 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
   /** A tool call after a request of the same loop: what the agent reads after its result. */
   it.tool = async (more = {}) => {
     await it.request(more)
+    return it.result(more)
+  }
+  it.result = async (more = {}) => {
     const result = { result: 'done', context: ['kept'] }
     const { context } = await hooks['tool.call']($, { tool: 'Bash', ...more }, async () => result)
     assert.equal(context[0], 'kept')
@@ -1008,9 +1011,7 @@ test('a reload of the plugin waits out the pause it was waiting for, and wakes t
   const line = it.line
   await it.reload()
   assert.equal(it.line, line)
-  // It was told: not again.
   it.gate = holding(it)
-  assert.equal(await it.tool(), undefined)
   await kept(it, 30)
   assert.deepEqual([it.said, it.children], [[], []])
   // Used less than where it paused.
@@ -1646,6 +1647,55 @@ test('who went past the one has not gone past the other', async () => {
   beat(it, false)
   await it.pass(MINUTE)
   assert.match(await it.tool(), /on another login\. Stop here/)
+})
+
+// After a load nobody has said yet which model the session has, and what was told is told again:
+// a message that starts a turn in a pause must not start work.
+test('a session that was held before a reload hears of it at the next message, whoever wrote it', async () => {
+  for (const [more, why] of [[named(false), /on another login, so work is paused/], [{ gate: HELD, room: roomOf(1) }, /5h limit .* so work is paused/]]) {
+    for (const model of [MODEL, `${MODEL}[1m]`]) {
+      for (const isWatched of [true, false]) {
+        const it = await session(more)
+        assert.match(await it.tool(), /Stop here/)
+        // It was ended since, and what was stopped is nobody's to go on with; or the reload came
+        // before anybody watched the pause.
+        await it.end('session.end')
+        it.state['pacer-agents/pauses'].value[0].isWatched = isWatched
+        it.model = model
+        if (more.gate === HELD) it.gate = holding(it)
+        await it.reload()
+        assert.match(await it.prompt('peer'), why)
+        // Told, it goes on when there is room, and not before.
+        assert.equal(await it.tool(), undefined)
+        assert.deepEqual(it.said, [])
+        it.gate = 0
+        beat(it, true)
+        if (it.files[ROOM]) it.files[ROOM] = roomOf(2, [])
+        await look(it)
+        if (it.child('wait')) await it.room()
+        assert.equal(it.said.length, 1)
+      }
+    }
+  }
+})
+
+test('a turn that began before a reload is told of the pause that it met before, and woken after an error', async () => {
+  const it = await session(named(false))
+  assert.match(await it.tool(), /Stop here/)
+  await it.reload()
+  // A tool that ran meanwhile, with no request since the reload.
+  assert.match(await it.result(), /Stop here/)
+  assert.equal(await it.result(), undefined)
+
+  const other = await session({ gate: 0 })
+  await other.request()
+  await other.reload()
+  other.gate = FULL
+  await other.end('turn.complete', { reason: 'error' })
+  assert.match(other.line, /^paused at the 5h limit/)
+  other.gate = 0
+  await other.room()
+  assert.equal(other.said.length, 1)
 })
 
 /** What the plugin that knew only limits kept of the same pause, word for word. */
