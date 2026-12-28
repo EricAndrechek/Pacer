@@ -49,6 +49,8 @@ VALUE is JSON, or on or off. These are all the names:
   api.port                     on port=7223 address=127.0.0.1
   desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude
                                Desktop with a folder of its own
+  spare.folders                folders=[\"~/work/acme\"], whose work waits until
+                               another login has spare capacity
   menubar                      icon=rings, what the menu bar shows
   telemetry.crashes, telemetry.usage, as `pacer telemetry` turns them
 

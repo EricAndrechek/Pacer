@@ -105,10 +105,10 @@ changed).
 | With a daemon: the daemon's for it | 782 | 259,127 | 1,570 / 520,000 |
 | Without a daemon | 654 | 245,756 | 1,310 / 500,000 |
 | `pacer status` with a verdict on file, without a daemon | 23 | 233,472 | 46 / 470,000 |
-| `pacer status` beside a daemon: the daemon's for it (its own: 0) | 4 | 19 | 12 / 470,000 |
+| `pacer status` beside a daemon: the daemon's for it (its own: 0) | 9 | 48 | 12 / 470,000 |
 | Through [`pacer-gate`](gate.md#the-small-program): its own | 0 | 0 | 0 / 0 |
 | Through `pacer-gate`: the daemon's for it | 770 | 25,761 | 1,570 / 520,000 |
-| `pacer status` through `pacer-gate`: the daemon's for it | 4 | 19 | 12 / 470,000 |
+| `pacer status` through `pacer-gate`: the daemon's for it | 9 | 48 | 12 / 470,000 |
 | All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
 | 10 waits told of a limit: the daemon's for all of them | 899–931 | 22,342–22,766 | 1,900 / 46,000 |
 
@@ -210,6 +210,15 @@ empty `fn main() {}` 14.7–14.9 M: it is the code that comes with the standard 
 as it is loaded, more than what of it runs. So `pacer-gate` calls the C library itself
 (`crates/gate/src/sys.rs`), and keeps what it sends and is told in one place in `.bss`, of which
 what it does not use is never touched.
+
+**The folders whose work waits for spare capacity** ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity))
+are read with each look: 5 statements and 29 steps, in the rows of a status above. Where some are
+named, where the session began is read too: 10 statements and 439 steps more
+(`what_the_folders_that_wait_cost_a_look`). On a Mac on 2026-12-28, ten runs each beside a daemon,
+by `/usr/bin/time -l`: `pacer-gate gate` took 11.07 M instructions at the median before, 11.08 M
+now, and 11.18 M with a folder named and the session's own said (11.0–11.7 M in all three), at the
+same peak footprint of 1.25 MB. While work waits the plugin starts no process but that gate, once
+in five minutes.
 
 `pacer wait --until-pause` is the same loop and costs the same; a session that arms both has two
 that wait.

@@ -280,6 +280,25 @@ pub fn read_plain(path: &Path) -> io::Result<Vec<u8>> {
     Ok(all)
 }
 
+/// Whether the disk that `path` is on takes `Work` and `work` for one name, as a Mac's does
+/// unless it was made otherwise. Where a Mac does not say, as for what is not there, it does:
+/// whoever asks compares names that differ in nothing else.
+pub fn takes_any_case(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: a C string that lives through the call.
+        unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) != 1 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// A socket at `path` that keeps one connection waiting and no more, which it never takes:
 /// for a test of a daemon too busy to take another. On Linux the next one to connect waits
 /// for as long as a send of its may wait (and for ever where nothing says how long that is);

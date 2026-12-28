@@ -32,6 +32,8 @@ pub fn read(env: &Env, now: UtcMs) -> Option<Heartbeat> {
             .filter_map(|target| Some(target.as_str()?.to_owned()))
             .collect(),
         next_room: beat["nextRoomAt"].as_str().and_then(moment),
+        spare: beat["spare"].as_bool(),
+        next_spare: beat["nextSpareAt"].as_str().and_then(moment),
     };
     heartbeat.is_fresh(now).then_some(heartbeat)
 }

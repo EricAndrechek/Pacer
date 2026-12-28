@@ -43,9 +43,10 @@ use text::Buf;
 /// zone, and whether anything is told of how it went: as `crates/pacer/src/gate/handed.rs`
 /// has them, which its tests hold to this list. Each is handed on wherever it is set, and
 /// so is every variable of tests (`PACER_TEST_…`).
-const NAMES: [&str; 24] = [
+const NAMES: [&str; 26] = [
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_PROJECT_DIR",
     "DO_NOT_TRACK",
     "HOME",
     "PACER_ASKED_BY",
@@ -56,6 +57,7 @@ const NAMES: [&str; 24] = [
     "PACE_ACCOUNT",
     "PACE_BEGAN",
     "PACE_END_WITH_PARENT",
+    "PACE_FOLDER",
     "PACE_MARGIN",
     "PACE_MODEL",
     "PACE_OWN_LOGIN",
@@ -69,6 +71,10 @@ const NAMES: [&str; 24] = [
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
 ];
+
+/// Those of them that name a folder that a session is in, which may be through a link. The
+/// daemon looks at no path of whoever asks, so this says where each leads.
+const FOLDERS: [&[u8]; 2] = [b"CLAUDE_PROJECT_DIR", b"PACE_FOLDER"];
 
 /// Those of tests. What starts with [`OWN_TESTS`] is this program's alone, and not handed on.
 const TESTS: &[u8] = b"PACER_TEST_";
@@ -191,7 +197,7 @@ extern "C" fn main(_: c_int, words: *mut *const c_char, variables: *const *const
     let pipes = sys::ignore_broken_pipes();
     let whole = whole_program(words, variables, this, scratch, whole);
     let said = match &whole {
-        Whole::Beside(_, file) => asked(words, variables, *file, request, answer),
+        Whole::Beside(_, file) => asked(words, variables, *file, request, answer, scratch),
         Whole::Unknown => Err("this program cannot tell where it is"),
         Whole::Missing => Err("no whole program beside this one"),
     };
@@ -228,6 +234,7 @@ fn asked<'a>(
     program: (u64, u64),
     request: &mut [u8; HEAD_ROOM + MOST_ASKED],
     answer: &'a mut [u8; LONGEST + PIECE],
+    scratch: &mut [u8; PATH],
 ) -> Result<(&'a [u8], u8), &'static str> {
     if !is_handed_on(words.iter().skip(1)) {
         return Err("not a command that is handed on");
@@ -247,7 +254,8 @@ fn asked<'a>(
         Err(_) => return Err("no daemon"),
     };
     let (head, body) = request.split_at_mut(HEAD_ROOM);
-    let body = asking(body, words, variables, program).ok_or("more than the daemon takes")?;
+    let body =
+        asking(body, words, variables, program, scratch).ok_or("more than the daemon takes")?;
     // The head right before it, so that all of it is one piece to send.
     let mut said = [0; HEAD_ROOM];
     let mut start = Buf::new(&mut said);
@@ -395,6 +403,7 @@ fn asking(
     words: Words,
     variables: Variables,
     (device, file): (u64, u64),
+    scratch: &mut [u8; PATH],
 ) -> Option<usize> {
     let mut body = Buf::new(into);
     body.add(b"pacer-run 1").end();
@@ -438,6 +447,11 @@ fn asking(
                 .add(b"=")
                 .add(value.to_bytes())
                 .end();
+        }
+        if FOLDERS.contains(&name)
+            && let Some(real) = sys::real(value, scratch).filter(|real| *real != value.to_bytes())
+        {
+            body.add(b"real ").add(name).add(b"=").add(real).end();
         }
     }
     body.done().map(<[u8]>::len)

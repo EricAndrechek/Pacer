@@ -99,6 +99,13 @@
       }
     },
     {
+      "here": true,
+      "name": "spare.folders",
+      "value": {
+        "folders": []
+      }
+    },
+    {
       "here": false,
       "name": "menubar"
     },

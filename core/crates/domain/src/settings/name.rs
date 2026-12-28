@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{
     AccountName, AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary,
     DesktopFolders, EARLY_RESET_IS_ON, LimitAlert, MenuBar, ProjectBudget, ProjectColor,
-    SettingValue, Switched,
+    SettingValue, SpareFolders, Switched,
 };
 use crate::{
     AccountId, Extras, FactKey, Invalid, ProjectId, ProjectPair, ProviderId, SettingChange,
@@ -55,6 +55,8 @@ pub enum SettingName {
     AccountName(AccountId),
     /// Where Claude Desktop keeps its sessions too, beside the usual place.
     DesktopFolders,
+    /// Whose work waits for spare capacity on another login.
+    SpareFolders,
     /// What a menu bar or a tray shows.
     MenuBar,
     /// Whether Pacer tells its makers when it crashes, and how long things take.
@@ -64,7 +66,7 @@ pub enum SettingName {
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 17] = [
+pub const ONE_OF_EACH: [SettingName; 18] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
@@ -79,6 +81,7 @@ pub const ONE_OF_EACH: [SettingName; 17] = [
     SettingName::UpdateAutomatic,
     SettingName::ApiPort,
     SettingName::DesktopFolders,
+    SettingName::SpareFolders,
     SettingName::MenuBar,
     SettingName::TelemetryCrashes,
     SettingName::TelemetryUsage,
@@ -205,6 +208,7 @@ impl SettingName {
             Self::UpdateAutomatic => "update.automatic",
             Self::ApiPort => "api.port",
             Self::DesktopFolders => "desktop.folders",
+            Self::SpareFolders => "spare.folders",
             Self::MenuBar => "menubar",
             Self::TelemetryCrashes => "telemetry.crashes",
             Self::TelemetryUsage => "telemetry.usage",
@@ -246,6 +250,7 @@ impl SettingName {
             | Self::UpdateAutomatic
             | Self::ApiPort
             | Self::DesktopFolders
+            | Self::SpareFolders
             | Self::MenuBar
             | Self::TelemetryCrashes
             | Self::TelemetryUsage => vec![],
@@ -290,7 +295,8 @@ impl SettingName {
             | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::ApiPort
-            | Self::DesktopFolders => true,
+            | Self::DesktopFolders
+            | Self::SpareFolders => true,
         }
     }
 
@@ -340,6 +346,7 @@ impl SettingName {
             Self::ApiPort => settled::<ApiPort>(value),
             Self::AccountName(_) => settled::<AccountName>(value),
             Self::DesktopFolders => settled::<DesktopFolders>(value),
+            Self::SpareFolders => settled::<SpareFolders>(value),
             Self::MenuBar => settled::<MenuBar>(value),
         }
     }
@@ -367,6 +374,7 @@ impl SettingName {
             | Self::TelemetryUsage => Some(true.into()),
             Self::ApiPort => Some(ApiPort::default().value()),
             Self::DesktopFolders => Some(DesktopFolders::default().value()),
+            Self::SpareFolders => Some(SpareFolders::default().value()),
             // Depends on who put the program here.
             Self::UpdateAutomatic
             | Self::ProjectPair(..)

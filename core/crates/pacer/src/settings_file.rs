@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use pacer_api::{FileProblem, SettingsFile};
 use pacer_daemon::Set;
-use pacer_domain::settings::SettingName;
+use pacer_domain::settings::{SettingName, SettingValue, SpareFolders};
 use pacer_engine::{NEVER, settings_here};
 use pacer_platform_native::files::{Kept, OwnPlace, make_folder, put};
 use pacer_platform_native::{Locations, SystemClock};
@@ -185,10 +185,7 @@ impl Keeping {
 
     /// This computer's table, by the name that Pacer shows it by.
     fn computer(&self) -> String {
-        let named = self.named.clone().or_else(|| trial("COMPUTER"));
-        let named = named.or_else(|| crate::setup::machine().name);
-        let named = named.map(|name| name.trim().to_owned());
-        let named = named.filter(|name| !name.is_empty());
+        let named = this_computer(self.named.clone());
         named.unwrap_or_else(|| self.store.id().to_string())
     }
 
@@ -207,9 +204,7 @@ impl Keeping {
     /// As they are on the disk now. One that cannot be read is none: then the file only fills
     /// what the store has no word of.
     fn records(&self) -> Records {
-        let text = fs::read(self.here.data.join(LAST)).ok();
-        let records = text.and_then(|text| serde_json::from_slice(&text).ok());
-        records.unwrap_or_default()
+        records(&self.here.data)
     }
 
     /// The record of the file at `place`, which is on `disk`.
@@ -825,6 +820,37 @@ pub fn problems(file: &SettingsFile) -> Vec<String> {
         },
     ));
     lines
+}
+
+/// What somebody calls this computer, or what a test calls it (`named`).
+fn this_computer(named: Option<String>) -> Option<String> {
+    let named = named.or_else(|| trial("COMPUTER"));
+    let named = named.or_else(|| crate::setup::machine().name);
+    let named = named.map(|name| name.trim().to_owned());
+    named.filter(|name| !name.is_empty())
+}
+
+fn records(data: &Path) -> Records {
+    let text = fs::read(data.join(LAST)).ok();
+    let records = text.and_then(|text| serde_json::from_slice(&text).ok());
+    records.unwrap_or_default()
+}
+
+/// The folders whose work waits for spare capacity (`spare.folders`), as this computer's table
+/// in the file has them: for a gate that cannot read the store, where they are kept otherwise.
+/// `None` where the file cannot be read either, or names none. Which table it is the store
+/// would say; without it, each that Pacer called this computer's counts.
+pub fn spare_folders(here: &Locations) -> Option<Vec<String>> {
+    let text = fs::read_to_string(&here.settings).ok()?;
+    let mut names: BTreeSet<_> = this_computer(None).into_iter().collect();
+    names.extend(records(&here.data).files.into_iter().map(|it| it.computer));
+    let named = |computer: &String| {
+        let mut found = form::read(&text, computer).ok()?;
+        let said = found.values.remove(&SettingName::SpareFolders.key())?;
+        Some(SpareFolders::read(&said.value).ok()?.folders)
+    };
+    let folders: Vec<_> = names.iter().filter_map(named).flatten().collect();
+    (!folders.is_empty()).then_some(folders)
 }
 
 /// Where it is now, for `pacer config path`: where a daemon answers, the one it keeps, with a

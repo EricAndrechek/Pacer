@@ -9,6 +9,11 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use pacer_domain::{AccountId, AccountLink, Evidence, Extras, Fact, UtcMs};
+use pacer_engine::{Rules, price_list};
+use pacer_ports::{Batch, Store, WriterRole};
+use pacer_source_claude::provider;
+use pacer_store_sqlite::SqliteStore;
 use serde_json::{Value, json};
 
 use super::{Daemon, Home};
@@ -164,6 +169,81 @@ impl World {
     pub fn verdict(&self, name: &str) -> Value {
         let file = self.home.path(&format!(".claude/pace/{name}.json"));
         serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
+    }
+}
+
+/// The computer is on this login since now, as the daemon learns it from whoever knows; without
+/// a name, on one that nobody knows.
+pub fn sign_in(world: &World, account: &str, evidence: Evidence) {
+    let store = SqliteStore::open(&world.home.data()).unwrap();
+    let link = AccountLink {
+        provider: provider(),
+        writer: store.id().clone(),
+        at: UtcMs(world.now),
+        account: (!account.is_empty()).then(|| AccountId::in_realm("anthropic", account)),
+        session: None,
+        login: None,
+        evidence,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    };
+    let batch = Batch {
+        facts: vec![Fact::from(link)],
+        ..Batch::default()
+    };
+    // A daemon that stores something just now lets go of it in a moment.
+    let start = Instant::now();
+    let mut ledger = loop {
+        match store.writer(WriterRole::Command) {
+            Ok(ledger) => break ledger,
+            Err(error) => assert!(start.elapsed() < WAIT, "{error:?}"),
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    // As the program has them, or it would work out every cost again.
+    ledger
+        .apply(batch, &Rules::new(&price_list(None).0))
+        .unwrap();
+}
+
+/// What a switcher writes at the moment of `world`'s clock.
+pub fn beat(world: &World, active: &str, spare: bool) {
+    let says = json!({"active": active, "holding": true, "targets": [], "spare": spare});
+    beat_of(world, says);
+}
+
+/// The same, with all that it says.
+pub fn beat_of(world: &World, mut says: Value) {
+    let pace = world.home.path(".claude/pace");
+    fs::create_dir_all(&pace).unwrap();
+    let at = world.now / 1000;
+    let (days, rest) = (at.div_euclid(86_400), at.rem_euclid(86_400));
+    says["v"] = json!(1);
+    let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60);
+    says["updatedAt"] = json!(format!("{}T{hour:02}:{minute:02}:{second:02}Z", date(days)));
+    fs::write(pace.join("next"), says.to_string()).unwrap();
+    fs::rename(pace.join("next"), pace.join("rotation.json")).unwrap();
+}
+
+/// The date of a day since 1970.
+fn date(days: i64) -> String {
+    let (mut year, mut day) = (1970, days);
+    loop {
+        let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let of_year = if is_leap { 366 } else { 365 };
+        if day < of_year {
+            let february = if is_leap { 29 } else { 28 };
+            let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            let mut month = 0;
+            while day >= lengths[month] {
+                day -= lengths[month];
+                month += 1;
+            }
+            return format!("{year:04}-{:02}-{:02}", month + 1, day + 1);
+        }
+        day -= of_year;
+        year += 1;
     }
 }
 
