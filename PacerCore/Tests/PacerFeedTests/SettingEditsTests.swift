@@ -97,6 +97,8 @@ struct SettingEditsTests {
         // Off keeps what else a later Pacer put in it, and is an object too.
         let more = try Recorded.read(
             #"{"revision":5,"settings":[{"name":"alert.estimates","here":false,"value":{"on":true,"new":1}}]}"#) as Settings
+        // Until the answer to the first is there, the control goes by what was chosen.
+        #expect(await until { edits.value(.alertEstimates, in: more)?["new"] != nil })
         edits.turnField(.alertEstimates, false, in: more)
         #expect(await until { daemon.changes.count == 2 })
         #expect(daemon.changes.last == #"PUT /v1/settings/alert.estimates {"new":1,"on":false}"#)
