@@ -21,7 +21,7 @@ struct AccountsCard: View {
         let accounts = (sample ?? read.value)?.accounts
         let settings = said.value
         // A program counts for 30 minutes after it was used, also where nothing new is asked. A
-        // login's end is said a few days ahead, by the same clock.
+        // login's end turns orange a few days ahead, by the same clock.
         let now = PacerViewClock.minute.now
         PacerCard("Accounts", content: {
             VStack(alignment: .leading, spacing: 4) {
@@ -33,7 +33,7 @@ struct AccountsCard: View {
                             fiveHourPercent: account.fiveHourPercent, sevenDayPercent: account.sevenDayPercent,
                             hasFiveHour: account.hasFiveHour, isActive: account.isSignedIn,
                             clients: account.clients.chips(at: now),
-                            login: account.login?.chip(at: now, within: AccountLogin.cardAhead)),
+                            login: account.login?.listed(at: now)),
                         onRename: PacerRenameAction { name in
                             edits.set(.accountName(account.id), to: name.isEmpty ? nil : ["name": .text(name)])
                         }

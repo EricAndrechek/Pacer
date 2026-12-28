@@ -147,7 +147,7 @@ struct LoginAlertCard: View {
                     TroubleLine(text: edits.trouble(of: "alert.login"))
                 }
             }, footer: {
-                Text("For every account, the ones not in use too: a day before its login ends, and when it is signed out.")
+                Text("For every account, the ones not in use too: three days and a day before its login ends, and when it is signed out.")
             })
             .disabled(settings == nil)
         }

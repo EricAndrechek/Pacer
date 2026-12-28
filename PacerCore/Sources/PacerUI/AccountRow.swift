@@ -52,7 +52,7 @@ public struct PacerAccountRow<Trailing: View>: View {
         /// exactly the row there was before, which is what a single-account
         /// machine gets.
         public let clients: [PacerClientChip]
-        /// That its login ends soon or is signed out, after the clients. Nil, the default, draws
+        /// When its login ends or that it is signed out, after the clients. Nil, the default, draws
         /// the row there was before.
         public let login: PacerLoginChip?
 

@@ -7,8 +7,7 @@ import PacerUI
 import Testing
 
 /// What the screens say of a login that ends (`/v1/accounts`' `loginEndsAt`, `renewWith`,
-/// `signedOut`): a few days ahead on the pace card and in Settings, a day ahead in the menu, and
-/// nothing further away.
+/// `signedOut`): a few days ahead on the pace card, a day ahead in the menu, and always in Settings.
 @Suite struct AccountLoginTests {
     private static let now = Say.at("15 20:00")
 
@@ -85,6 +84,25 @@ import Testing
         // Until the minute comes when it is three days away.
         let later = Self.now.addingTimeInterval(24 * 3600)
         #expect(inFourDays.chip(at: later, within: AccountLogin.cardAhead)?.kind == .ending)
+    }
+
+    @Test func settingsSaysTheDayOfAnEndThatIsFurtherAwayToo() throws {
+        let hours = 14.0 * 24 + 5
+        let far = try #require(Self.login(endsIn: hours))
+        let ends = Self.now.addingTimeInterval(hours * 3600)
+        let chip = far.listed(at: Self.now)
+        #expect(chip.kind == .later)
+        #expect(chip.text == "login ends \(pacerMonthDay(ends))")
+        #expect(chip.help == "\(pacerMinuteExact(ends)). Renew with `cswap login 1`.")
+        #expect(chip.color == .secondary)
+        // The other screens keep it to themselves until it is near.
+        #expect(far.chip(at: Self.now, within: AccountLogin.cardAhead) == nil)
+
+        // Within three days, past its end and signed out it is what every screen says.
+        for (hours, out) in [(72.0, false), (5, false), (-1, false), (-1, true), (14 * 24, true)] {
+            let near = try #require(Self.login(endsIn: hours, signedOut: out))
+            #expect(near.listed(at: Self.now) == near.chip(at: Self.now, within: AccountLogin.cardAhead))
+        }
     }
 
     @Test func pastItsEndItEndedAndOnceItsSessionsStopItIsSignedOut() throws {
