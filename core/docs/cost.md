@@ -194,7 +194,10 @@ release builds, ten runs each beside two daemons over copies of a real store, by
 | `gate` as the plugin starts it (`PACE_BEGAN`): instructions | 150.5–153.0 M | 150.5–154.6 M | 12.2–12.8 M |
 | the same: peak footprint | 11.9–13.1 MB | 11.6–13.4 MB | 1.33 MB |
 
-Every answer and exit code was the same in all three. The plugin's gate asks for the login a
+Every answer and exit code was the same in all three. Once the daemon looked at every file that a
+command would read or write (`gate.md`, "The small program"), the same ten runs of the branch on
+2026-12-26 gave the same through `pacer-gate`: 12.3, 12.2 and 12.2 M at the median for the three
+(12.2–14.8 M), 1.29–1.33 MB. The plugin's gate asks for the login a
 program began with, which only the store and the keychain tell (`PACE_BEGAN` without
 `PACE_OWN_LOGIN`), so the whole program reads its store for it; through `pacer-gate` the daemon
 does, with a connection of its own for each: its CPU was about 9.5 ms for each such gate on

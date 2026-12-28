@@ -121,11 +121,20 @@ fn variables() -> Env {
     variables_of(std::env::vars_os())
 }
 
-/// Those that can be read: one that is no text is as if it were not set.
+/// Those that can be read: one that is no text is as if it were not set. Of a name that is
+/// there twice, the first, as `getenv` finds it and with it every other part of this program
+/// (`Locations`), and the small program that hands its variables on.
 pub(super) fn variables_of(all: impl IntoIterator<Item = (OsString, OsString)>) -> Env {
-    let all = all.into_iter();
-    all.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
+    let mut env = Env::default();
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, value) in all {
+        if seen.insert(name.clone())
+            && let (Ok(name), Ok(value)) = (name.into_string(), value.into_string())
+        {
+            env.0.insert(name, value);
+        }
+    }
+    env
 }
 
 struct Screen {

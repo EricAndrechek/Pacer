@@ -762,6 +762,55 @@ fn a_gate_that_the_daemon_runs_is_counted_once_as_the_whole_programs() {
     assert_eq!(told, ["ran", "whole: an answer cut short"]);
 }
 
+/// A gate that goes wrong in the daemon is not told by the daemon: it answers that it does not
+/// run it, and the small program runs the whole program, which counts it once, and would tell
+/// of it as its own if it went wrong there too. Told by the daemon as well, it was twice, and
+/// as an end of the daemon, which went on.
+#[test]
+fn a_gate_that_goes_wrong_in_the_daemon_is_not_told_by_it() {
+    if pacer_platform_native::files::user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let (home, makers) = (Home::new(), Makers::new());
+    let told = home.path("told");
+    let wrong = ("PACER_TEST_PANIC", "handed");
+    let mut daemon = makers.command(&home, "daemon");
+    daemon.env(wrong.0, wrong.1);
+    let daemon = Daemon::answering(daemon);
+    wait_for("the first day", || !makers.days().is_empty());
+    let mut gate = makers.command_of(&home, &common::small_program(), "gate --model opus");
+    gate.env("PACER_TEST_GATE_TOLD", &told)
+        .env("PACER_TEST_GATE_HEAD_MS", "10000")
+        .env(wrong.0, wrong.1);
+    gate.output().unwrap();
+    let told = fs::read_to_string(&told).unwrap();
+    assert!(
+        told.starts_with("whole: the daemon does not run it\t"),
+        "{told}"
+    );
+    let gates = || {
+        let state = fs::read_to_string(home.data().join("reports/state.json")).unwrap_or_default();
+        let state: Value = serde_json::from_str(&state).unwrap_or(Value::Null);
+        let codes = state["tally"]["commands"]["gate"].as_object().cloned();
+        codes
+            .unwrap_or_default()
+            .values()
+            .filter_map(Value::as_u64)
+            .sum::<u64>()
+    };
+    wait_for("the whole program's", || gates() == 1);
+    // Long enough for a crash to be told, if there were one.
+    thread::sleep(Duration::from_millis(400));
+    drop(daemon);
+    assert_eq!(gates(), 1);
+    assert!(makers.crashes().is_empty());
+    let noted = ["noted.jsonl", "state.json"].map(|file| home.data().join("reports").join(file));
+    let noted = noted
+        .iter()
+        .filter_map(|file| fs::read_to_string(file).ok());
+    assert!(!noted.collect::<String>().contains("\"crash\""));
+}
+
 #[test]
 fn without_a_daemon_nothing_is_sent_and_a_file_stays_small() {
     let (home, makers) = (Home::new(), Makers::new());

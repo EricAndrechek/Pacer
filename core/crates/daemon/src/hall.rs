@@ -116,8 +116,34 @@ impl Line for Guest {
         self.line.keep()
     }
 
+    // Without it, a command run for the small program could not hear that it went away
+    // (`commands.rs`): every guest would be there for ever.
+    fn is_gone(&mut self) -> bool {
+        self.line.is_gone()
+    }
+
     #[cfg(unix)]
     fn socket(&self) -> Option<&std::os::unix::net::UnixStream> {
         self.line.socket()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A guest says what the connection that it is says, of everything that the line can be
+    /// asked: one that it did not pass on would be answered by the default for every guest.
+    #[cfg(unix)]
+    #[test]
+    fn a_guest_whose_other_end_was_closed_is_gone() {
+        use std::os::unix::net::UnixStream;
+        let (here, there) = UnixStream::pair().unwrap();
+        let hall = Arc::new(Hall::default());
+        let mut guest = hall.receive(Box::new(here), Box::new(|| {}));
+        assert!(!guest.is_gone());
+        assert!(guest.socket().is_some());
+        drop(there);
+        assert!(guest.is_gone());
     }
 }

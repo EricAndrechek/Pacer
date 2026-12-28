@@ -8,6 +8,8 @@ disallowed-methods = [
   { path = "std::time::Instant::now", reason = "take the time from pacer_ports::Clock" },
   { path = "std::thread::sleep", reason = "wait with pacer_ports::Clock::sleep" },
   { path = "std::process::Command::new", reason = "only the platform crate starts processes" },
+  { path = "std::env::set_var", reason = "other threads read the variables, the C library's zone too" },
+  { path = "std::env::remove_var", reason = "other threads read the variables, the C library's zone too" },
 ]
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true

@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use pacer_domain::gate::{Outlook, Stop, go_end, go_life, outlook, pause};
 use pacer_domain::{UtcMs, Zone};
 
-use file::{Locked, StateFile, Trip, Verdict, session_tag};
+use file::{Contents, Locked, Since, StateFile, Trip, Verdict, session_tag};
 use known::{Io, Known, Trouble};
 use options::{NotRead, Options};
 use pacing::Pacing;
@@ -74,10 +74,16 @@ thread_local! {
     static PROCESS: Cell<Option<u32>> = const { Cell::new(None) };
 }
 
-/// The number of the process that this command is. What it leaves beside the files of others
-/// for a moment is named by it, and so is what it asks the daemon.
+/// The number of the process that this command is: what it asks the daemon is named by it.
 fn process_id() -> u32 {
     PROCESS.get().unwrap_or_else(std::process::id)
+}
+
+/// Whether this thread runs a command for the small program that handed it on (`handed.rs`).
+/// What goes wrong in it is not this daemon's to tell: the small program runs the command
+/// again by itself, which tells it once, as its own.
+pub fn runs_for_another() -> bool {
+    PROCESS.get().is_some()
 }
 
 /// Where sessions leave verdicts for each other, the Mac app's too.
@@ -119,6 +125,9 @@ struct Gate<'a> {
     muted: bool,
     /// Who started this run, when it is to end with them.
     parent: Option<u32>,
+    /// When this run began, and its file as it was then: where a daemon runs it for the small
+    /// program, which can run it again meanwhile ([`Gate::write`]).
+    began: Option<(UtcMs, Contents)>,
 }
 
 /// Answers `task`, whose words are still in `words`.
@@ -150,6 +159,11 @@ fn answer(
         io.err(&format!("pace: {warning}.\n"));
     }
     let parent = asked.end_with_parent.then(|| io.parent()).flatten();
+    let file = state_file(asked.state.clone(), env);
+    let began = runs_for_another().then(|| {
+        let then = file.read().unwrap_or_else(Contents::none);
+        (io.now(), then)
+    });
     let mut gate = Gate {
         env,
         io,
@@ -157,12 +171,13 @@ fn answer(
         zone,
         settings: Settings::of(&asked),
         pacing,
-        file: state_file(asked.state.clone(), env),
+        file,
         asked,
         has_lock: false,
         hurried: false,
         muted: false,
         parent,
+        began,
     };
     // Those that read the limits know whose they are first. `status` reads a file.
     if task != Task::Status {
@@ -319,7 +334,7 @@ impl Gate<'_> {
         let note = note.unwrap_or_else(|| self.told(sight).levels());
         let mut verdict = self.verdict("go", Some(sight), &note);
         verdict.go_until = Some(until);
-        self.write(&verdict);
+        self.write(&verdict, Some(sight.now));
         Some(until)
     }
 
@@ -342,13 +357,13 @@ impl Gate<'_> {
         verdict.from_before = sight.session.before.as_ref() == Some(&stop.account);
         verdict.resets_in = left;
         verdict.switch = file::outlook_word(outlook);
-        self.write(&verdict);
+        self.write(&verdict, Some(sight.now));
     }
 
     /// `sight` is the last there was, if any.
     fn record_unknown(&mut self, sight: Option<&Sight>, note: &str) {
         let verdict = self.verdict("unknown", sight, note);
-        self.write(&verdict);
+        self.write(&verdict, sight.map(|sight| sight.now));
     }
 
     fn verdict(&mut self, status: &'static str, sight: Option<&Sight>, note: &str) -> Verdict {
@@ -400,9 +415,19 @@ impl Gate<'_> {
 
     /// Others may be writing, each for a moment, or gating again for a few seconds. A
     /// verdict that is late is better than none, so after a second it goes in without
-    /// the lock.
-    fn write(&mut self, verdict: &Verdict) {
+    /// the lock. One that is about an earlier moment than one written since this began is not
+    /// ([`StateFile::write`]). `judged` is the moment it is about: the one this began at, where
+    /// the limits could not be read.
+    fn write(&mut self, verdict: &Verdict, judged: Option<UtcMs>) {
         const TRIES: usize = 50;
+        // As a daemon that is slow to come to it, for a test.
+        let late = crate::open::trial("WRITE_LATE_MS").and_then(|ms| ms.parse().ok());
+        if let Some(ms) = late.filter(|_| runs_for_another()) {
+            pacer_ports::Clock::sleep(
+                &pacer_platform_native::SystemClock,
+                std::time::Duration::from_millis(ms),
+            );
+        }
         let mut lock = self.file.lock();
         if !self.has_lock {
             for _ in 0..TRIES {
@@ -412,7 +437,18 @@ impl Gate<'_> {
                 self.io.sleep(0.02);
             }
         }
-        if !self.file.write(verdict, self.io.now()) {
+        // Whoever asked a daemon for this went away, and runs it again by itself: this one
+        // would come late, after that one's verdict. And one that is still there may have
+        // waited long enough for another to be written meanwhile, of a later moment: a daemon
+        // keeps that (`StateFile::write`). The whole program writes as the Mac app's does.
+        if !self.io.is_heard() {
+            return;
+        }
+        let since = self.began.as_ref().map(|(at, began)| Since {
+            judged: judged.unwrap_or(*at),
+            began,
+        });
+        if !self.file.write(verdict, self.io.now(), since) {
             let path = self.file.path.display();
             let line = format!(
                 "pace: {path} could not be written, so `pacer status` will not see this verdict."

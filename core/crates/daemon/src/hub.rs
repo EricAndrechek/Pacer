@@ -93,7 +93,7 @@ pub struct Hub {
     reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
-    asking: Mutex<()>,
+    asking: Turn,
     /// Who answers `/v1/look`, where the program gave one.
     looks: OnceLock<Box<dyn Looks>>,
     /// Those that wait there for news.
@@ -209,6 +209,50 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
     topics.chain((news.looked > 0).then_some(Changed::Projects))
 }
 
+/// One at a time, as a lock is, that can also be waited for no longer than so long.
+#[derive(Debug, Default)]
+struct Turn {
+    is_taken: Mutex<bool>,
+    free: Condvar,
+}
+
+/// Somebody's turn, until this is dropped.
+struct Taken<'a>(&'a Turn);
+
+impl Turn {
+    fn take(&self) -> Taken<'_> {
+        let is_taken = self.free.wait_while(self.is_taken(), |taken| *taken);
+        *is_taken.unwrap_or_else(PoisonError::into_inner) = true;
+        Taken(self)
+    }
+
+    /// `None` when it is not free by then.
+    #[cfg(unix)]
+    fn take_within(&self, longest: Duration) -> Option<Taken<'_>> {
+        let waited = self
+            .free
+            .wait_timeout_while(self.is_taken(), longest, |taken| *taken);
+        let (mut is_taken, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        if *is_taken {
+            return None;
+        }
+        *is_taken = true;
+        drop(is_taken);
+        Some(Taken(self))
+    }
+
+    fn is_taken(&self) -> MutexGuard<'_, bool> {
+        self.is_taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *self.0.is_taken() = false;
+        self.0.free.notify_one();
+    }
+}
+
 impl Hub {
     pub fn new(parts: Parts) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
@@ -221,7 +265,7 @@ impl Hub {
             on_disk: OnceLock::new(),
             tokens: OnceLock::new(),
             reports: OnceLock::new(),
-            asking: Mutex::new(()),
+            asking: Turn::default(),
             looks: OnceLock::new(),
             lobby: Lobby::default(),
             #[cfg(unix)]
@@ -818,14 +862,26 @@ impl Hub {
     /// One answer after the other, about `now`: the moment that who asks means, which is the
     /// clock's but for a moment.
     pub(crate) fn in_turn_at<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
-        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        let _asking = self.asking.take();
         self.with(now, ask)
+    }
+
+    /// The same, for one that has something else to do than wait for longer than `longest`.
+    #[cfg(unix)]
+    pub(crate) fn in_turn_within<T>(
+        &self,
+        longest: Duration,
+        now: UtcMs,
+        ask: impl FnOnce(&Answers) -> T,
+    ) -> Option<T> {
+        let _asking = self.asking.take_within(longest)?;
+        Some(self.with(now, ask))
     }
 
     /// What reads the store for no answer, in its turn all the same: every reader at once
     /// has megabytes of its own.
     pub(crate) fn in_its_turn<T>(&self, read: impl FnOnce() -> T) -> T {
-        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        let _asking = self.asking.take();
         read()
     }
 
@@ -835,7 +891,7 @@ impl Hub {
 
     /// One answer after the other. What went wrong is for the caller to say.
     pub(crate) fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
-        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+        let _asking = self.asking.take();
         self.with(self.clock().now(), ask)
     }
 

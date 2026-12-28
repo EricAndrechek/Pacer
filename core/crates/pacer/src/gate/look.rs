@@ -14,7 +14,7 @@ use std::time::Duration;
 use pacer_api::SOCKET;
 use pacer_client::each_read;
 use pacer_daemon::answers::Answers;
-use pacer_daemon::{Beside, LONGEST_WAIT_MS, Looks};
+use pacer_daemon::{Beside, LONGEST_WAIT_MS, Look, Looks};
 use pacer_domain::gate::{Counts, Live, Window};
 use pacer_domain::{AccountLink, Fact, ProviderId, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Login, Owners, Session};
@@ -624,7 +624,7 @@ pub enum Asks<'a> {
     AtTheSocket,
     /// In the daemon, which runs this command for the small program that handed it on: it
     /// answers as at its socket, at once (`/v1/run`).
-    Here(&'a dyn Fn(&str) -> Option<String>),
+    Here(&'a Look<'a>),
 }
 
 pub struct FromDaemon<'a> {
@@ -736,7 +736,7 @@ impl<'a> FromDaemon<'a> {
     /// Where there is no socket nobody is asked.
     fn asked(&self, question: &str, patience: Duration) -> Option<Said> {
         let answer = match self.asks {
-            Asks::Here(look) => look(question)?,
+            Asks::Here(look) => look(question, patience)?,
             Asks::AtTheSocket if !self.data.join(SOCKET).exists() => return None,
             Asks::AtTheSocket => pacer_client::look(&self.data, question, patience)?,
         };

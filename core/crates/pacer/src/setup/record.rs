@@ -388,7 +388,8 @@ mod tests {
 
     #[test]
     fn an_update_renews_the_gate() {
-        for (name, before) in [("gate-older", Some("of 0.0.1")), ("gate-none", None)] {
+        let older = format!("of 0.0.1 … {} — …", carried::GATE_SAYS);
+        for (name, before) in [("gate-older", Some(older.as_str())), ("gate-none", None)] {
             let data = with_an_older_one(name);
             let gate = a_gate(&data);
             if let Some(before) = before {
@@ -487,6 +488,10 @@ mod tests {
         fs::write(&gate.path, "somebody's own").unwrap();
         gate.remove().unwrap();
         assert!(gate_there(&data).is_some());
+        // Nor is it put in the place of somebody's own.
+        gate.write().unwrap();
+        assert_eq!(fs::read(&gate.path).unwrap(), b"somebody's own");
+        fs::remove_file(&gate.path).unwrap();
         gate.write().unwrap();
         gate.remove().unwrap();
         assert_eq!(gate_there(&data), None);

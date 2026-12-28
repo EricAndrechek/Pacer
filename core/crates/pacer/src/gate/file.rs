@@ -6,12 +6,16 @@
 //! comes from an older Pacer still says what it can.
 
 use std::fs::{self, File, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{Cap, Outlook, Recorded, Status, Unread};
+use pacer_domain::gate::{CLOCK_SKEW, Cap, Outlook, Recorded, Status, Unread};
+use pacer_platform_native::files::{open_plain, read_plain};
 
 use super::known::unread_word;
 use super::not_gating;
@@ -146,10 +150,23 @@ fn text(value: &str) -> String {
     format!("\"{}\"", plain(value))
 }
 
+/// Without what would end the quotes or the line, and without what a shell does something with
+/// inside double quotes (`$` and `` ` ``): somebody can name any file for a verdict, as one that
+/// a shell reads as it starts, and a model or a window is any words. Then reading that file runs
+/// nothing; no name of a model, a window or a login has them.
 fn plain(value: &str) -> String {
     let kept = value.chars();
-    kept.filter(|c| !matches!(c, '"' | '\\') && *c >= ' ')
+    kept.filter(|c| !matches!(c, '"' | '\\' | '$' | '`') && *c >= ' ')
         .collect()
+}
+
+/// What a verdict that a daemon writes for the small program is held against (`stands`).
+#[derive(Debug, Clone, Copy)]
+pub struct Since<'a> {
+    /// The moment that the verdict is about.
+    pub judged: UtcMs,
+    /// The file as it was when the command began.
+    pub began: &'a Contents,
 }
 
 #[derive(Debug, Clone)]
@@ -167,8 +184,10 @@ pub fn session_tag(id: Option<&str>) -> Option<String> {
 }
 
 impl StateFile {
+    /// What is in it, if it is a file: not through a link, which a gate would replace with the
+    /// file at its next verdict, and not a pipe, which nobody writes.
     pub fn read(&self) -> Option<Contents> {
-        let bytes = fs::read(&self.path).ok()?;
+        let bytes = read_plain(&self.path).ok()?;
         Some(Contents(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
@@ -183,18 +202,22 @@ impl StateFile {
     }
 
     /// `false` when the disk would not take it. The one before then stays as it was.
-    /// Whoever calls holds the lock, or could not get it.
+    /// Whoever calls holds the lock, or could not get it. Where `since` is given, one that was
+    /// written meanwhile, after the moment that this one is about, stays (see [`stands`]).
+    /// `true` then too, as what is on file is newer.
     #[must_use]
-    pub fn write(&self, verdict: &Verdict, now: UtcMs) -> bool {
-        let before = self.read().unwrap_or(Contents(String::new()));
+    pub fn write(&self, verdict: &Verdict, now: UtcMs, since: Option<Since<'_>>) -> bool {
+        let before = self.read().unwrap_or_else(Contents::none);
         let mine = verdict.key();
         let mut kept = before.verdicts();
+        let latest = before.latest_lines();
+        let latest_stands = latest.is_some() && stands(&before.latest(), since, now);
         // An older Pacer wrote only the latest one. It keeps its place beside the others,
         // so that gating one model does not take the verdict of another away.
-        if let Some(latest) = before.latest_lines() {
+        if let Some(latest) = &latest {
             let key = Entry(latest.join("\n")).key();
             if !kept.iter().any(|(other, _)| *other == key) {
-                kept.insert(0, (key, latest));
+                kept.insert(0, (key, latest.clone()));
             }
         }
         kept.retain(|(key, lines)| {
@@ -202,10 +225,21 @@ impl StateFile {
             *key == mine || age.is_none_or(|age| age <= LIFE)
         });
         let members = verdict.members(now);
+        let mut mine_stands = false;
         match kept.iter_mut().find(|(key, _)| *key == mine) {
+            Some((_, lines)) if stands(&Entry(lines.join("\n")), since, now) => {
+                mine_stands = true;
+            }
             Some((_, lines)) => lines.clone_from(&members),
             None => kept.push((mine, members.clone())),
         }
+        if latest_stands && mine_stands {
+            return true;
+        }
+        let members = match latest {
+            Some(latest) if latest_stands => latest,
+            _ => members,
+        };
 
         let block = |lines: &[String], indent: &str| -> String {
             let lines: Vec<_> = lines
@@ -255,16 +289,75 @@ impl StateFile {
     }
 }
 
-/// Beside it and then in its place, so that nobody reads half a file.
+/// Whether `entry` was written since the command began and after the moment it judged, by a
+/// clock that is not ahead of this one by more than status allows (S3): then it stays. A daemon
+/// that runs a command for the small program can be slow to end it, and the small program then
+/// runs it again by itself (after 30 s at most), which writes a verdict of a later moment; the
+/// late one must not take its place (`Gate::write`). One that was there when the command began
+/// is no newer, whatever its time says: a clock that was set back dates it ahead of now. One
+/// with no time that can be read is replaced, as status gates again for it anyway, and so is one
+/// dated further ahead than status reads, and an `unknown`, which says nothing of the limits. To
+/// the second, as the file has it: a verdict written in the second it was judged in is replaced,
+/// as ever.
+fn stands(entry: &Entry, since: Option<Since<'_>>, now: UtcMs) -> bool {
+    let Some(Since { judged, began }) = since else {
+        return false;
+    };
+    let recorded = entry.recorded();
+    let is_later = recorded.age(judged).is_some_and(|age| age < 0);
+    is_later
+        && recorded.age(now).is_some_and(|age| age >= -CLOCK_SKEW)
+        && recorded.status != Status::Unknown
+        && !began.has(entry)
+}
+
+/// Whether `path` is a verdict file of the pace folder `folder`, by a name that sessions give
+/// theirs: that folder and a plain name, as the words say it, so that what is opened is in that
+/// folder whatever links it has. `state.json`, or `state-` and letters, digits, `-`, `_` and
+/// `.`, never two of those together, and `.json` last. The default ones are such names, and so
+/// is the one that the plugin for agents names (`state-session-<id>-<model>.json`). No other
+/// file of that folder is one: a switcher's heartbeat is there too, a session's pacing mode, and
+/// what programs that are not Pacer's keep.
+pub fn is_in(path: &Path, folder: &Path) -> bool {
+    let bytes = path.as_os_str().as_bytes();
+    let Some(at) = bytes.iter().rposition(|byte| *byte == b'/') else {
+        return false;
+    };
+    let (head, name) = (&bytes[..at], &bytes[at + 1..]);
+    let is_plain = name.len() <= 255
+        && (name == b"state.json" || name.starts_with(b"state-") && name.ends_with(b".json"))
+        && !name.windows(2).any(|two| two == b"..")
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    is_plain && Path::new(std::ffi::OsStr::from_bytes(head)) == folder
+}
+
+/// Beside it and then in its place, so that nobody reads half a file. Beside it by a name of this
+/// process's own that nothing has yet: a daemon writes for the commands that it runs for others
+/// (`handed.rs`), whose numbers are not its own, and a process of another namespace can have
+/// the same number as this one. What somebody put there by that name, a link too, is left as
+/// it is, and the next name is tried.
 pub fn write_beside(path: &Path, whole: &str) -> io::Result<()> {
-    let mut beside = path.to_owned().into_os_string();
-    beside.push(format!(".tmp.{}", super::process_id()));
-    let mut how = File::options();
-    how.write(true).create(true).truncate(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
-    let written = how
-        .open(&beside)
-        .and_then(|mut file| file.write_all(whole.as_bytes()))
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    const TRIES: u32 = 8;
+    let mut tried = 0;
+    let (beside, mut file) = loop {
+        let mut beside = path.to_owned().into_os_string();
+        let nth = NEXT.fetch_add(1, Ordering::Relaxed);
+        beside.push(format!(".tmp.{}.{nth}", std::process::id()));
+        let mut how = File::options();
+        how.write(true).create_new(true).mode(0o600);
+        match open_plain(Path::new(&beside), &mut how) {
+            Ok(file) => break (beside, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && tried + 1 < TRIES => {
+                tried += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    };
+    let written = file
+        .write_all(whole.as_bytes())
         .and_then(|()| fs::rename(&beside, path));
     if written.is_err() {
         let _ = fs::remove_file(&beside);
@@ -292,6 +385,19 @@ impl Contents {
     pub fn latest(&self) -> Entry {
         let end = self.0.find(&format!("\n{OPENING}"));
         Entry(self.0[..end.unwrap_or(self.0.len())].to_owned())
+    }
+
+    /// A file that is not there, or has nothing in it.
+    pub fn none() -> Self {
+        Self(String::new())
+    }
+
+    /// Whether `entry` was in it: the verdict of that key, written then.
+    fn has(&self, entry: &Entry) -> bool {
+        let is_it = |other: &Entry| {
+            other.key() == entry.key() && other.text("updatedAt") == entry.text("updatedAt")
+        };
+        is_it(&self.latest()) || self.entries().iter().any(|(_, other)| is_it(other))
     }
 
     /// Every verdict that is kept, by its key.
@@ -465,8 +571,274 @@ fn open_lock(path: &Path) -> Option<File> {
         let _ = fs::create_dir_all(dir);
     }
     let mut how = File::options();
-    how.create(true).truncate(false).read(true).write(true);
-    // For the person alone, as what is in it says where their limits stand.
-    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
-    how.open(path).ok()
+    // For the person alone, as what is in it says where their limits stand. Not through a
+    // link, which somebody else put there.
+    how.create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .mode(0o600);
+    open_plain(path, &mut how).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T: UtcMs = UtcMs(1_772_366_400_000);
+
+    fn at(seconds: i64) -> UtcMs {
+        UtcMs(T.0 + seconds * 1000)
+    }
+
+    fn verdict(status: &'static str, model: &str) -> Verdict {
+        Verdict {
+            status,
+            model: model.to_owned(),
+            auto_model: false,
+            cap: None,
+            margin: 0,
+            eta: 0,
+            window: "5h".to_owned(),
+            headroom: None,
+            trip: None,
+            resets_in: None,
+            go_until: None,
+            accounts: String::new(),
+            account_flag: String::new(),
+            login: String::new(),
+            follows_login: false,
+            switch: "none",
+            new_session: false,
+            from_before: false,
+            note: String::new(),
+            room_file: None,
+        }
+    }
+
+    /// A file of its own, in a folder that is removed when the test is done.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let folder =
+                std::env::temp_dir().join(format!("pacer-file-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&folder);
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn file(&self) -> StateFile {
+            StateFile {
+                path: self.0.join("state.json"),
+                of_session: false,
+            }
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(self.0.join("state.json")).unwrap()
+        }
+
+        /// The status of the verdict written last, and of each one kept.
+        fn statuses(&self) -> (String, Vec<(String, String)>) {
+            let contents = self.file().read().unwrap();
+            let status = |entry: &Entry| {
+                let line = entry
+                    .0
+                    .lines()
+                    .find(|line| line.contains("\"status\""))
+                    .unwrap();
+                line.split('"').nth(3).unwrap().to_owned()
+            };
+            let kept = contents.entries().into_iter();
+            let kept = kept.map(|(key, entry)| (key, status(&entry)));
+            (status(&contents.latest()), kept.collect())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What a command that began when `file` was as it is now, and judged at `judged`, writes.
+    fn began(file: &StateFile) -> Contents {
+        file.read().unwrap_or_else(Contents::none)
+    }
+
+    fn since(judged: UtcMs, began: &Contents) -> Option<Since<'_>> {
+        Some(Since { judged, began })
+    }
+
+    /// A daemon that is slow to come to its write keeps one written after the moment it judged
+    /// (the small program ran it again meanwhile), of its own model and as the one written last.
+    /// The whole program replaces it, as ever.
+    #[test]
+    fn a_verdict_judged_before_the_one_on_file_was_written_does_not_replace_it() {
+        let scratch = Scratch::new("late");
+        let file = scratch.file();
+        let statuses = || {
+            let (latest, kept) = scratch.statuses();
+            let kept = kept.into_iter().map(|(_, status)| status);
+            (latest, kept.collect::<Vec<_>>())
+        };
+        let none = began(&file);
+        assert!(file.write(&verdict("go", "opus"), at(10), None));
+        // Began and judged at 0, written at 12: the one on file is of a later moment.
+        let before = scratch.text();
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(0), &none)));
+        assert_eq!(scratch.text(), before);
+        assert_eq!(statuses(), ("go".to_owned(), vec!["go".to_owned()]));
+        // Judged in the second it was written, or after it: it is replaced.
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(10), &none)));
+        assert_eq!(statuses(), ("paused".to_owned(), vec!["paused".to_owned()]));
+        // As the whole program writes.
+        let then = began(&file);
+        assert!(file.write(&verdict("go", "opus"), at(13), since(at(13), &then)));
+        assert!(file.write(&verdict("paused", "opus"), at(14), None));
+        assert_eq!(statuses().0, "paused");
+    }
+
+    /// The clock was set back since the one on file was written, which is dated ahead of now
+    /// then: it was there when the command began, so it is no newer, and a pause takes the place
+    /// of its go. One that is written after that, by the same clock, stays.
+    #[test]
+    fn a_clock_that_was_set_back_keeps_no_verdict_from_before() {
+        let scratch = Scratch::new("back");
+        let file = scratch.file();
+        assert!(file.write(&verdict("go", "opus"), at(50), None));
+        assert!(file.write(&verdict("go", "sonnet"), at(50), None));
+        let then = began(&file);
+        assert!(file.write(&verdict("paused", "opus"), at(21), since(at(20), &then)));
+        assert!(file.write(&verdict("paused", "sonnet"), at(22), since(at(20), &then)));
+        let (latest, kept) = scratch.statuses();
+        assert_eq!(latest, "paused");
+        assert!(
+            kept.iter().all(|(_, status)| status == "paused"),
+            "{kept:?}"
+        );
+        // Began with the others, and judged before they were written.
+        assert!(file.write(&verdict("go", "opus"), at(23), since(at(20), &then)));
+        assert_eq!(scratch.statuses().0, "paused");
+        // The one written last was in no list of an older Pacer's file.
+        fs::write(
+            scratch.0.join("state.json"),
+            format!(
+                "{{\n  \"status\": \"go\",\n  \"model\": \"opus\",\n  \"updatedAt\": \"{}\"\n}}\n",
+                stamp(at(50))
+            ),
+        )
+        .unwrap();
+        let then = began(&file);
+        assert!(file.write(&verdict("paused", "opus"), at(21), since(at(20), &then)));
+        let (latest, kept) = scratch.statuses();
+        assert_eq!(latest, "paused");
+        assert!(
+            kept.iter().all(|(_, status)| status == "paused"),
+            "{kept:?}"
+        );
+    }
+
+    /// One dated further ahead than status reads is no later moment: it is replaced.
+    #[test]
+    fn a_verdict_dated_ahead_of_what_status_reads_is_replaced() {
+        let scratch = Scratch::new("ahead");
+        let file = scratch.file();
+        let none = began(&file);
+        assert!(file.write(&verdict("go", "opus"), at(100), None));
+        assert!(file.write(&verdict("paused", "opus"), at(39), since(at(30), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
+        // Within the minute that clocks may differ by, it stays.
+        assert!(file.write(&verdict("go", "opus"), at(100), None));
+        assert!(file.write(&verdict("paused", "opus"), at(40), since(at(30), &none)));
+        assert_eq!(scratch.statuses().0, "go");
+    }
+
+    /// An `unknown` is no word on the limits: a go or a pause that was judged before it was
+    /// written takes its place, and it does not take the place of one written since it began.
+    #[test]
+    fn an_unknown_does_not_stand_in_the_way_of_a_verdict() {
+        let scratch = Scratch::new("unknown");
+        let file = scratch.file();
+        let none = began(&file);
+        assert!(file.write(&verdict("unknown", "opus"), at(10), None));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(5), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
+        assert!(file.write(&verdict("unknown", "opus"), at(14), since(at(5), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
+    }
+
+    /// Of another model, the one written last stays in front, and the late one of its own model
+    /// goes in beside it.
+    #[test]
+    fn a_late_verdict_of_another_model_goes_beside_the_one_written_last() {
+        let scratch = Scratch::new("beside");
+        let file = scratch.file();
+        let none = began(&file);
+        assert!(file.write(&verdict("go", "sonnet"), at(10), None));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(0), &none)));
+        let (latest, kept) = scratch.statuses();
+        assert_eq!(latest, "go");
+        let statuses: Vec<_> = kept.into_iter().map(|(_, status)| status).collect();
+        assert_eq!(statuses, ["go", "paused"]);
+        assert!(
+            scratch.text().starts_with("{\n  \"status\": \"go\""),
+            "{}",
+            scratch.text()
+        );
+    }
+
+    /// A model is any words: what a shell does something with inside double quotes is not
+    /// written, so that a file named for a verdict that a shell reads runs nothing.
+    #[test]
+    fn what_a_shell_would_run_is_not_written() {
+        let scratch = Scratch::new("shell");
+        let file = scratch.file();
+        assert!(file.write(&verdict("go", "$(touch pwned)`id`\"x\\"), T, None));
+        let text = scratch.text();
+        assert!(!text.contains(['$', '`']), "{text}");
+        assert!(text.contains("\"model\": \"(touch pwned)idx\""), "{text}");
+    }
+
+    #[test]
+    fn a_file_of_the_pace_folder_is_one_by_a_plain_name_in_it() {
+        let pace = Path::new("/home/sam/.claude/pace");
+        let is = |path: &str| is_in(Path::new(path), pace);
+        assert!(is("/home/sam/.claude/pace/state.json"));
+        assert!(is(
+            "/home/sam/.claude/pace//state-session-0a1b-claude-opus-4-5.json"
+        ));
+        assert!(is("/home/sam/.claude/pace/./state-night.json"));
+        assert!(is("/home/sam//.claude/pace/state.json"));
+        for not in [
+            "",
+            "state.json",
+            "/home/sam/.claude/pace",
+            "/home/sam/.claude/pace/",
+            "/home/sam/.claude/pace/.json",
+            "/home/sam/.claude/pace/.state.json",
+            "/home/sam/.claude/pace/state..json",
+            "/home/sam/.claude/pace/state.sh",
+            "/home/sam/.claude/pace/st ate.json",
+            "/home/sam/.claude/pace/state$.json",
+            "/home/sam/.claude/pace/sub/state.json",
+            "/home/sam/.claude/pace/../pace/state.json",
+            "/home/sam/.claude/pace/../../.bashrc.json",
+            "/home/other/.claude/pace/state.json",
+            "/home/sam/.claude/pace.json",
+            // Other files of the pace folder, which no gate writes a verdict in.
+            "/home/sam/.claude/pace/rotation.json",
+            "/home/sam/.claude/pace/mode-session-0a1b2c3d.json",
+            "/home/sam/.claude/pace/state.json.json",
+            "/home/sam/.claude/pace/state-night.json.lock",
+            "/home/sam/.claude/pace/resume-night.json",
+            "/home/sam/.claude/pace/a.json",
+        ] {
+            assert!(!is(not), "{not}");
+        }
+        let named = |letters| format!("{}/state-{}.json", pace.display(), "a".repeat(letters));
+        assert!(is(&named(244)));
+        assert!(!is(&named(245)));
+    }
 }
