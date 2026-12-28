@@ -287,6 +287,12 @@ impl Keep {
         Writing(&self.writing)
     }
 
+    /// Up to where an answer has everything for sure. Between a commit of the daemon's and its
+    /// news the store is further on, and answers still are of the days before as they were.
+    pub fn told(&self, store: &dyn Store) -> StoreResult<Revision> {
+        Ok(self.current(store)?.heard)
+    }
+
     /// The revisions at which what was used before today, and before yesterday, or whose it
     /// was, last changed, as far as anyone can tell: what a forecast of today's spend has to
     /// have read.

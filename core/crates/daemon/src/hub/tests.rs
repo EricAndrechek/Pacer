@@ -105,6 +105,43 @@ fn whoever_shows_accounts_hears_when_a_program_begins_or_stops_using_one() {
     assert_eq!(world.programs(), 4);
 }
 
+/// Each batch is a commit of its own, and its news comes after. Whoever asks in between is told
+/// what was known of the days before, and of which revision that is.
+#[test]
+fn what_is_asked_between_a_commit_and_its_news_does_not_stay() {
+    let world = World::new();
+    world.store(vec![used("r1", "s1", 0)]);
+    let all_time = || world.hub.now().unwrap().snapshot.cost.all_time;
+    let one = all_time();
+    assert!(one > 0.0);
+
+    let from = world.store.revision().unwrap();
+    let writing = world.hub.writes();
+    let batch = Batch {
+        facts: vec![used("r2", "s1", -3 * 24 * 60)],
+        ..Batch::default()
+    };
+    let mut ledger = world.store.writer(WriterRole::Daemon).unwrap();
+    let changes = ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    assert!((all_time() - one).abs() < 1e-9);
+    let said = |hub: &Hub| hub.ask(|answers| Ok(answers.settings()?.revision));
+    assert_eq!(said(&world.hub).ok(), Some(from.0));
+
+    world.hub.announce(&News {
+        from,
+        to: changes.revision,
+        topics: changes.topics.into_iter().collect(),
+        oldest: changes.reach.stored,
+        ..News::default()
+    });
+    drop(writing);
+    assert!((all_time() - 2.0 * one).abs() < 1e-9);
+    assert_eq!(said(&world.hub).ok(), Some(changes.revision.0));
+    let topics = world.hub.changes_since(Some(from)).topics;
+    assert!(topics.contains(&Changed::Usage));
+}
+
 struct NoFolders;
 
 impl Folders for NoFolders {

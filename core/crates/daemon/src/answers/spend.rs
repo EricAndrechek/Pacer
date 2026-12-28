@@ -14,7 +14,7 @@ use crate::keep::Midnights;
 impl Answers<'_> {
     /// `/v1/usage/forecast`: of everybody, unless somebody is asked for.
     pub fn spend_forecast(&self, whose: Option<&Whose>) -> StoreResult<SpendForecast> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let today = self.today();
         let asked = self.spent_today(whose, today)?;
         let so_far = NanoUsd(asked.quarters.iter().map(|it| it.0).sum());
@@ -53,7 +53,7 @@ impl Answers<'_> {
 
     /// `/v1/usage/forecast/month`: of everybody, unless somebody is asked for.
     pub fn month_forecast(&self, whose: Option<&Whose>) -> StoreResult<MonthSpendForecast> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let today = self.today();
         let month = today.month();
         let first = month.first_day();
