@@ -787,7 +787,7 @@ as before.
 | Asked with | |
 | --- | --- |
 | `now` | The moment the command means, in milliseconds: its own clock's, taken where it is within 2 s of the daemon's. Everything in the answer is about that moment, as if the command had read the store then. |
-| `session`, `began` | The session to tell of (`CLAUDE_CODE_SESSION_ID`), and when the program that asks began (`PACE_BEGAN`), for one that has a login of its own. |
+| `session`, `began` | The session to tell of (`CLAUDE_CODE_SESSION_ID`), and when the program that asks began (`PACE_BEGAN`), for one that has a login of its own. With `only=logins` it is asked for `spare` alone. |
 | `switched` | The login that an account switcher's heartbeat says the machine is going to. |
 | `folder` | Where this session's login is, unless that is `~/.claude`: `profile` is the login of that folder. |
 | `by` | Which command asks (its process, and when it began to ask). Whose the limits are is worked out for the moment it asks about, and kept for what that command asks within the second after, as it keeps it where it reads the store itself; another command is told of its own moment. |
@@ -804,6 +804,7 @@ as before.
 | `session` | Of the session asked about, where anything is known: its login, since when, its models, and what may still be counted for another login. |
 | `defaultLogin` with `account`, `changed` | The login that the machine is on, and since when. |
 | `profile` | The login of `folder`. |
+| `spare` with `folders[]`, `beganIn` | The folders whose work waits for spare capacity ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity)), and the one that the session's first request was made in. Absent where none is named. |
 | `complaint` | A sentence for whoever runs the command, as that the plugin is newer than Pacer. |
 | `roomFile` | With the limits: where the daemon keeps the file that paused sessions wait on, while it keeps it as it should be, as `/` says it ([`gate.md`](gate.md), "A wait with no process"). A gate that pauses writes it into its verdict. |
 
@@ -826,7 +827,9 @@ Anything else is 409, and the small program runs the whole one with the asker's 
 What is asked is records, each ended by a NUL byte: first `pacer-run 1`, then `program DEV INO`
 (the whole program's file), `pid N`, `parent N` (where there is one), `folder PATH` (where it was
 started), `names A B …` (the variables that it looked for), a `word W` for each word after the
-program's name, and a `set NAME=VALUE` for each of those that is set. At most 256 kB, with a
+program's name, a `set NAME=VALUE` for each of those that is set, and a `real NAME=PATH` for
+`PACE_FOLDER` and `CLAUDE_PROJECT_DIR` where the folder they name is elsewhere once its links are
+followed. The daemon compares those paths and opens none of them. At most 256 kB, with a
 `Content-Length`.
 
 | Status | |

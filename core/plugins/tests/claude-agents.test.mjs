@@ -30,11 +30,12 @@ const settled = async () => {
  * A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error, or what
  * makes one at the moment it is asked.
  */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', small, room } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', small, room, files, root = '/home/acme/work' } = {}) {
   const it = { holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
   it.socket = !!room
+  Object.assign(it.files, files)
   const env = { HOME: '/home/acme', PATH: 'relative:/opt/bin', CLAUDE_CODE_ENTRYPOINT: app, [CEILING]: ceiling, CLAUDE_CODE_OAUTH_TOKEN: token }
   it.env = env
   const answer = async (argv, code = 10) => {
@@ -42,13 +43,13 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     it.asked++
     it.asks.push(argv)
     // What it says is what the gate was when it was asked, however long the look takes.
-    const gate = typeof it.gate === 'function' ? it.gate(argv) : it.gate
+    const gate = typeof it.gate === 'function' ? it.gate(argv, it) : it.gate
     await it.holds.shift()
     if (gate instanceof Error) {
       it.now += gate.after ?? 0
       throw gate
     }
-    if (typeof gate === 'number') return { exitCode: gate }
+    if (typeof gate === 'number') return { exitCode: gate, stdout: it.stdout }
     it.files[file] = typeof gate === 'string' ? gate : JSON.stringify({ status: 'paused', ...gate })
     return { exitCode: code }
   }
@@ -101,7 +102,13 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
       },
     },
     prompt: { submit: async ({ text }) => void it.said.push(text) },
-    session: { authorize: async () => login && { kind: login }, id: async () => 'abcdef01-2345', model: async () => MODEL },
+    session: {
+      authorize: async () => login && { kind: login },
+      id: async () => 'abcdef01-2345',
+      model: async () => MODEL,
+      // Older ones have no word for it.
+      ...(root && { root: async () => root }),
+    },
     // Held by Claude Code for the session, as JSON: a reload of the plugin finds it.
     state: {
       get: async ({ plugin, key }) => it.state[`${plugin}/${key}`] ?? { value: undefined, version: 0 },
@@ -227,9 +234,14 @@ test('each use of $ is a call spelled out', () => {
 
 test('nothing said is a usage to plan with', () => {
   const pause = { limit: '5h', when: '2:30 PM', since: '10:00 AM' }
+  const spare = { limit: 'spare capacity', waitsFor: 'spare', expected: '2:30 PM', since: '10:00 AM' }
   const texts = [...Object.values(words), ...Object.values(words.wake)].map(it => {
     if (typeof it !== 'function') return String(it)
-    return it === words.clock ? '' : it(pause) + it({ ...pause, when: undefined }) + it({ since: pause.since })
+    if (it === words.clock) return ''
+    const held = it(spare) + it({ ...spare, mustWake: true }) + it({ ...spare, expected: undefined })
+    // It is no limit that stops that work, and nobody is told to change the login.
+    assert.doesNotMatch(held, /limit\b|used up|reset|switch|sign in/)
+    return held + it(pause) + it({ ...pause, when: undefined }) + it({ since: pause.since })
   })
   assert.ok(texts.length > 12)
   for (const text of texts) assert.doesNotMatch(text, /%|percent|budget|cheap|undefined|NaN/)
@@ -1257,4 +1269,378 @@ test('/pacer-go ends a pause that waits in place, and nothing of it is left', as
   assert.ok(it.timers.length > 0)
   assert.equal(await it.go(), words.lifted({ limit: '5h', when: '12:00 PM' }))
   assert.deepEqual([it.children, it.timers], [[], []])
+})
+
+// ---------------------------------------------------------------------------------------------
+// Work in a folder that somebody named, which waits for spare capacity on another login (H1 to H9
+// of `core/docs/gate.md`).
+
+const DAY = 24 * HOUR
+const BEAT = '/home/acme/.claude/pace/rotation.json'
+const NONE = { waitsFor: 'spare', tripWindow: 'spare capacity', tripIdentity: 'spare', tripAccount: '', tripLimit: null, resetsInSeconds: 604_800, spareFile: BEAT }
+const HELD_LINE = 'paused until there is spare capacity on another login. /pacer-go goes on now'
+/** What a switcher of logins writes. */
+const says = (at, spare, more) => JSON.stringify({ v: 1, active: 'acme', updatedAt: new Date(at).toISOString(), spare, ...more })
+const beat = (it, spare, more) => void (it.files[BEAT] = says(it.now, spare, more))
+/**
+ * As Pacer judges such work: by what the switcher says, and by `limit` where there is spare
+ * capacity: 0 for room, or a pause.
+ */
+const judged = (limit = 0) => (_, it) => {
+  const said = JSON.parse(it.files[BEAT] ?? '{}')
+  const isSpare = said.spare === true && it.now - Date.parse(said.updatedAt) < 3 * MINUTE
+  if (!isSpare) return { ...NONE, nextSpareAt: said.nextSpareAt }
+  return typeof limit === 'number' ? limit : { ...limit, spareFile: BEAT }
+}
+const named = (spare, more) => ({ gate: judged(), files: { [BEAT]: says(NOW, spare) }, ...more })
+/** So many minutes of the switcher saying the same. */
+const goingOn = async (it, minutes, spare, more) => {
+  for (let minute = 0; minute < minutes; minute++) {
+    beat(it, spare, more)
+    await it.pass(MINUTE - SPREAD)
+    await it.pass(SPREAD)
+  }
+}
+
+test('Pacer hears which folder the session is of, where Claude Code has a word for it', async () => {
+  const it = await session()
+  await it.tool()
+  assert.equal(it.told.PACE_FOLDER, '/home/acme/work')
+  assert.equal(it.child('wait').env.PACE_FOLDER, '/home/acme/work')
+  const older = await session({ root: null })
+  assert.match(await older.tool(), /Stop here/)
+  assert.equal('PACE_FOLDER' in older.told, false)
+})
+
+test('work of a named folder stops for want of spare capacity, and wakes when there is some', async () => {
+  const it = await session(named(false))
+  const note = await it.tool()
+  assert.match(note, /^Pacer: work in this folder waits until there is spare capacity on another login\. Stop here: /)
+  assert.match(note, /a message starts you again when there is spare capacity on another login\.$/)
+  assert.equal(it.line, HELD_LINE)
+  // Nobody knows when. It takes no process, and Pacer is asked every five minutes.
+  const asked = it.asked
+  await goingOn(it, 100, false)
+  assert.ok(it.asked - asked >= 16 && it.asked - asked <= 20, `${it.asked - asked}`)
+  assert.deepEqual([it.children, it.said, it.line], [[], [], HELD_LINE])
+  beat(it, true)
+  await look(it)
+  assert.deepEqual(it.said, ['There is spare capacity again. Go on with the work you stopped at 10:00 AM. If nothing was left, say so in one line.'])
+  assert.deepEqual([it.children, it.timers, it.line], [[], [], undefined])
+})
+
+test('when some is expected is shown as it changes, and ends nothing', async () => {
+  const it = await session(named(false, { files: { [BEAT]: says(NOW, false, { nextSpareAt: new Date(NOW + 5 * HOUR).toISOString() }) } }))
+  assert.match(await it.tool(), /on another login, expected around 3:00 PM\. Stop here/)
+  assert.equal(it.line, 'paused until there is spare capacity on another login, expected around 3:00 PM. /pacer-go goes on now')
+  await goingOn(it, 6, false, { nextSpareAt: new Date(NOW + HOUR).toISOString() })
+  assert.match(it.line, /expected around 11:00 AM/)
+  // That moment passes.
+  await goingOn(it, 70, false, { nextSpareAt: new Date(NOW + HOUR).toISOString() })
+  assert.deepEqual([it.line, it.said], [HELD_LINE, []])
+})
+
+test('a session waits for days, and so does a run: neither goes on because time passed', async () => {
+  for (const isInteractive of [true, false]) {
+    const it = await claudeCode(named(false, { isInteractive }))
+    await it.tool()
+    const main = await it.request()
+    const agent = await it.request({ agentId: 'b', index: 0 })
+    assert.deepEqual([main.isSent, agent.isSent], [isInteractive, false])
+    // An hour at a time, as with a computer that sleeps for most of it.
+    for (let hour = 0; hour < 9 * 24; hour++) {
+      it.now += HOUR - 4 * MINUTE
+      await goingOn(it, 4, false)
+      for (const child of [...it.children]) await child.end(0)
+    }
+    assert.deepEqual([main.isSent, agent.isSent, it.said], [isInteractive, false, []])
+    assert.ok(it.children.every(child => child.name === 'sleep 240'))
+    beat(it, true)
+    await look(it)
+    assert.deepEqual([main.isSent, agent.isSent, it.said.length], [true, true, isInteractive ? 1 : 0])
+    assert.deepEqual([it.children, it.line], [[], undefined])
+  }
+})
+
+test('a run says what it waits for, and its first request is kept back too', async () => {
+  const it = await run(named(false))
+  assert.equal((await it.request({ index: 0 })).isSent, false)
+  assert.equal(it.line, 'this run waits until there is spare capacity on another login')
+  assert.deepEqual(it.logged, ['Pacer: waiting until there is spare capacity on another login. This run goes on by itself.'])
+})
+
+test('work hears within a minute that the spare capacity is gone', async () => {
+  const it = await session(named(true))
+  assert.equal(await it.tool(), undefined)
+  beat(it, false)
+  await it.pass(MINUTE - 1)
+  assert.equal(await it.tool(), undefined)
+  await it.pass(1)
+  assert.match(await it.tool({ agentId: 'a' }), /on another login\. Stop here: .* end with a report/)
+  assert.match(await it.tool(), /Stop here/)
+  assert.match(await it.tool({ tool: 'Agent' }), /has not begun, unless its model has room: it waits until there is spare capacity on another login, then begins/)
+  assert.match(await it.prompt('composer'), /The user wrote this all the same, so do it/)
+  assert.match(await it.prompt('task-notification'), /on another login, so work is paused/)
+})
+
+// The login in use fills, everybody pauses, the switcher says that nothing is spare and moves on.
+// The room of the new login is not for this work.
+for (const [way, room] of [['in place', roomOf(1)], ['by `pacer wait`', undefined]]) {
+  test(`a switch wakes no work that waits for spare capacity, ${way}`, async () => {
+    const it = await session(named(true, { gate: judged(HELD), room }))
+    assert.match(await it.tool(), /^Pacer: the 5h limit is nearly used up/)
+    assert.equal(!!it.child('wait'), !room)
+    // Before the switch.
+    beat(it, false)
+    await look(it)
+    assert.deepEqual([it.line, it.children, it.said], [HELD_LINE, [], []])
+    // The switch: the login of the computer has room.
+    if (room) it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+    it.gate = judged(0)
+    await goingOn(it, 30, false, { active: 'globex' })
+    // The limit of before resets, at noon.
+    if (room) it.files[ROOM] = roomOf(3, [], { active: 'globex' })
+    await goingOn(it, 150, false, { active: 'globex' })
+    assert.deepEqual([it.line, it.children, it.said], [HELD_LINE, [], []])
+    beat(it, true, { active: 'globex' })
+    await look(it)
+    assert.deepEqual([it.said, it.line], [[words.wake.over({ since: '10:00 AM', waitsFor: 'spare' })], undefined])
+    assert.deepEqual([it.children, it.timers], [[], []])
+  })
+
+  test(`a pause turns from a limit to want of spare capacity and back, ${way}`, async () => {
+    const random = Math.random
+    Math.random = () => 0.5
+    try {
+      const it = await session(named(true, { gate: judged(HELD), room }))
+      assert.match(await it.tool(), /5h limit/)
+      const atLimit = 'paused at the 5h limit, goes on at 12:00 PM. /pacer-go goes on now'
+      assert.equal(it.line, atLimit)
+      for (let time = 0; time < 2; time++) {
+        beat(it, false)
+        await look(it)
+        assert.equal(it.line, HELD_LINE)
+        assert.deepEqual(it.children, [])
+        // There is some again, and the login in use is still full.
+        it.gate = judged({ ...HELD, resetsInSeconds: (NOW + 2 * HOUR - it.now) / 1000 - 8, tripLimit: 98 })
+        beat(it, true)
+        await look(it)
+        assert.equal(it.line, atLimit)
+        assert.equal(!!it.child('wait'), !room)
+        // At the level that it paused at, not at the one that rose since everyone stopped.
+        const { value } = it.state['pacer-agents/pauses']
+        assert.deepEqual([value[0].under, value[0].waitsFor, value[0].beneath], [94, undefined, undefined])
+      }
+      assert.deepEqual(it.said, [])
+      it.gate = judged(0)
+      if (room) {
+        it.files[ROOM] = roomOf(2, [])
+        await look(it)
+      } else {
+        await it.room()
+      }
+      assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+    } finally {
+      Math.random = random
+    }
+  })
+}
+
+test('a wait for a limit that gives up does not go on where nothing is spare', async () => {
+  // Too far off for a run, and the switcher takes its word back at that moment.
+  const far = { ...HELD, roomFile: undefined, resetsInSeconds: 3 * 24 * 3600 }
+  const it = await run(named(true, { gate: judged(far) }))
+  const request = await it.request()
+  beat(it, false)
+  await it.child('wait').end(20)
+  assert.equal(request.isSent, false)
+  assert.equal(it.line, 'this run waits until there is spare capacity on another login')
+  assert.equal(it.logged.at(-1), words.runBegins({ waitsFor: 'spare' }))
+  // There is some, and the limit is still too far off: as for any run.
+  beat(it, true)
+  await look(it)
+  await it.child('wait').end(20)
+  assert.equal(request.isSent, true)
+  // It went past that limit, and not past what comes after the switch.
+  await it.pass(MINUTE)
+  beat(it, true)
+  assert.equal((await it.request()).isSent, true)
+  beat(it, false)
+  await it.pass(MINUTE)
+  assert.equal((await it.request()).isSent, false)
+})
+
+for (const [what, text] of Object.entries({
+  'is not there': undefined,
+  'cannot be read': '{"spare": true',
+  'is old': says(NOW - 4 * MINUTE, true),
+  'says nothing of it': says(NOW, undefined),
+  'says it in another way': says(NOW, 'true'),
+  'says no time': JSON.stringify({ spare: true }),
+})) {
+  test(`what a switcher last wrote frees nobody where it ${what}`, async () => {
+    const it = await session(named(false))
+    assert.match(await it.tool(), /Stop here/)
+    // Even with a Pacer that would say so, nobody asks for it before the five minutes are over.
+    const asked = it.asked
+    it.files[BEAT] = text
+    if (text === undefined) delete it.files[BEAT]
+    for (let i = 0; i < 4; i++) await it.pass(MINUTE - 1)
+    assert.equal(it.asked, asked)
+    for (let i = 0; i < 60; i++) await it.pass(MINUTE)
+    assert.deepEqual([it.said, it.line, it.children], [[], HELD_LINE, []])
+  })
+}
+
+test('spare capacity that Pacer does not see yet is asked for once a minute', async () => {
+  const it = await session(named(false))
+  await it.tool()
+  // As after a switch by hand: what is written is of another login than Pacer has the computer on.
+  it.gate = NONE
+  const asked = it.asked
+  await goingOn(it, 10, true)
+  assert.ok(it.asked - asked >= 9 && it.asked - asked <= 11, `${it.asked - asked}`)
+  assert.deepEqual([it.said, it.line], [[], HELD_LINE])
+  it.gate = judged()
+  await goingOn(it, 2, true)
+  assert.equal(it.said.length, 1)
+})
+
+test('a folder that is taken off the list lets its work go on', async () => {
+  const it = await session(named(false))
+  await it.tool()
+  it.gate = 0
+  await goingOn(it, 6, false)
+  assert.equal(it.said.length, 1)
+  assert.equal(it.line, undefined)
+})
+
+test('a Pacer that stays silent holds work back while nothing is spare, and a quarter of an hour where something is', async () => {
+  for (const gate of [2, new Error('ENOEXEC')]) {
+    const it = await session(named(false))
+    await it.tool()
+    it.gate = gate
+    await goingOn(it, 7 * 60, false)
+    assert.deepEqual([it.said, it.line], [[], HELD_LINE])
+    await goingOn(it, 14, true)
+    assert.deepEqual(it.said, [])
+    await goingOn(it, 4, true)
+    assert.deepEqual(it.said, [words.wake.lost({ since: '10:00 AM' })])
+    // It is asked again a minute later, not after the reset of a limit.
+    it.gate = judged()
+    beat(it, false)
+    await it.pass(MINUTE)
+    assert.match(await it.tool(), /Stop here/)
+  }
+})
+
+test('work that needs spare capacity is left alone by a Pacer that broke for a minute only', async () => {
+  const it = await session(named(true))
+  it.stdout = 'pace: GO (work in this folder runs only while there is spare capacity on another login).\n'
+  assert.equal(await it.tool(), undefined)
+  it.gate = new Error('ENOEXEC')
+  await it.pass(MINUTE)
+  assert.equal(await it.tool(), undefined)
+  it.gate = judged()
+  beat(it, false)
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /Stop here/)
+})
+
+test('/pacer-go lets this work go on until there was spare capacity again', async () => {
+  const it = await session(named(false))
+  await it.tool()
+  const agent = await it.request({ agentId: 'b', index: 0 })
+  assert.equal(await it.go(), 'The pause is over. Work here goes on without spare capacity on another login.')
+  assert.equal(agent.isSent, true)
+  assert.match(it.said[0], /^The user says to go on now, although work in this folder waits until there is spare capacity on another login\. Go on/)
+  assert.deepEqual([it.children, it.timers, it.line], [[], [], undefined])
+  // Not told again, for days.
+  for (let hour = 0; hour < 24; hour++) {
+    await it.pass(HOUR)
+    beat(it, false)
+    assert.equal(await it.tool(), undefined)
+  }
+  assert.equal(it.line, undefined)
+  // Nor after a reload.
+  await it.reload()
+  assert.equal(await it.tool(), undefined)
+  // There is some, and then there is none: that is another pause.
+  beat(it, true)
+  await it.pass(MINUTE)
+  assert.equal(await it.tool(), undefined)
+  beat(it, false)
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /on another login\. Stop here/)
+})
+
+test('who went past the one has not gone past the other', async () => {
+  const it = await session(named(false))
+  await it.tool()
+  await it.go()
+  // The login in use is full, with spare capacity on another one.
+  it.gate = judged(HELD)
+  beat(it, true)
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /^Pacer: the 5h limit is nearly used up/)
+  await it.go()
+  await it.pass(MINUTE)
+  beat(it, true)
+  assert.equal(await it.tool(), undefined)
+  // The switch.
+  beat(it, false)
+  await it.pass(MINUTE)
+  assert.match(await it.tool(), /on another login\. Stop here/)
+})
+
+test('a reload waits on for spare capacity, also in a pause that an older plugin kept', async () => {
+  for (const isOlder of [false, true]) {
+    const it = await session(named(false))
+    await it.tool()
+    const kept = it.state['pacer-agents/pauses']
+    if (isOlder) {
+      const { waitsFor, spareFile, ...was } = kept.value[0]
+      assert.deepEqual([waitsFor, spareFile], ['spare', BEAT])
+      kept.value = [{ ...was, spareFile, until: NOW + 7 * DAY, when: 'Monday 10:00 AM' }]
+    }
+    await it.reload()
+    assert.deepEqual([it.line, it.children], [HELD_LINE, []])
+    await goingOn(it, 30, false)
+    assert.deepEqual([it.said, it.line], [[], HELD_LINE])
+    beat(it, true)
+    await look(it)
+    assert.equal(it.said.length, 1)
+  }
+})
+
+test('want of spare capacity is known by what Pacer says, where it could write nothing down', async () => {
+  const it = await run({ gate: 0, files: { [BEAT]: says(NOW, false) } })
+  it.gate = 10
+  it.stdout = 'pace: PAUSE — work in this folder waits until there is spare capacity on another login. Checkpoint.\n'
+  await it.pass(MINUTE)
+  const request = await it.request({ index: 0 })
+  assert.equal(request.isSent, false)
+  assert.equal(it.line, 'this run waits until there is spare capacity on another login')
+  it.gate = 0
+  beat(it, true)
+  await look(it)
+  assert.equal(request.isSent, true)
+})
+
+test('work that nobody named does not look at what the switcher says of it', async () => {
+  for (const room of [roomOf(1), undefined]) {
+    const it = await session({ gate: HELD, room, files: { [BEAT]: says(NOW, true) } })
+    assert.match(await it.tool(), /5h limit/)
+    const stats = it.stats
+    const asked = it.asked
+    beat(it, false)
+    if (!room) {
+      for (let i = 0; i < 10; i++) await look(it)
+      assert.deepEqual([it.stats, it.asked], [stats, asked])
+    }
+    it.files[ROOM] = room && roomOf(2, [])
+    it.gate = 0
+    await (room ? look(it) : it.room())
+    assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+  }
 })

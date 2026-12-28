@@ -82,7 +82,9 @@ people type `pacer`, which stays the whole program.
 
 What it hands on: its words; the variables that a gate and a status read, whether each is set and
 what it is (`NAMES` in `crates/gate/src/main.rs`; `handed_on_is_all_that_a_gate_reads` holds the
-list to every name the gate's code reads, and to the daemon's copy); the `PACER_TEST_` variables of
+list to every name the gate's code reads, and to the daemon's copy); where the links of the two
+that name the session's folder lead (`PACE_FOLDER`, `CLAUDE_PROJECT_DIR`: H1), which the asker
+looks up itself, as the daemon opens no folder for it; the `PACER_TEST_` variables of
 a test build; the folder it was started in; its process and the one that started it; and the
 device and inode of the whole program beside it. The daemon runs the command with those variables,
 the command's own clock, process and parent, and a terminal of its own that keeps what is written.
@@ -284,6 +286,48 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 | R2 | If it is holding, with a `nextRoomAt` before this login's reset and within 7 days: `later`. A wait holds until 10 minutes past it. | now |
 | R3 | A heartbeat over 180 s old, 180 s or more ahead, or unreadable is no switcher. A wait tolerates that for 3 minutes. | now |
 | R4 | If it is still on the login that paused, neither holding nor with a target, it has not answered that limit yet: Pacer can read a limit minutes before a switcher looks again. `pending`, and the gate says to wait. A wait holds 10 minutes from its first such look for a switch, or for R2, whatever the reset; then T5, saying that it did not answer. A sleep or a switcher that answers and goes back starts no new 10 minutes. On a login with room, or on another login than the one that paused, it changes nothing. | now |
+
+### Work that waits for spare capacity
+
+Somebody with several logins can name folders whose work runs only while another login still has a
+real reserve ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity)): large
+work that can wait, so that what cannot always finds room. The program that switches the logins
+says so in its heartbeat (R1), in two more fields:
+
+- `"spare": true` or `false`: another login in its rotation holds a reserve. Of the login in use it
+  says nothing: that one Pacer judges itself, by every rule above.
+- `"nextSpareAt"`: when it expects that to be so, or `null`. It is shown, and nothing else.
+
+Where nobody named a folder none of this is read, written or said. Of work that is in none, neither.
+
+| | Rule | |
+|---|---|---|
+| H1 | Work is named when any of these is in a named folder, or is one: `PACE_FOLDER`, which the agents' plugin sets to the project folder of its session; `CLAUDE_PROJECT_DIR`; and the folder of the session's first request, by its transcript. The folder that the command was started in counts only where none of the three is known, as an agent's shell moves. Folders are compared part by part, as they are written and as their links lead, and in any case where the disk of the named folder takes any. What cannot be asked (a store that cannot be read, a daemon that does not say) is read from the settings file instead, and failing that it is as at the last look, or as the verdict on file says. | now |
+| H2 | There is spare capacity while the heartbeat is fresh (R3), says `spare: true`, and its `active` names the login that Pacer has the computer on (compared as in R4). Not while that login changed in the last 60 s and its limits are still those of the one before (A3; in a `wait` and `gate --hold` for as long as `--switch-grace`). So after a switch by hand nothing is spare until Pacer knows the new login and the switcher wrote of it. | now |
+| H3 | Everything else is none: no heartbeat, an old one, one that cannot be read or says nothing of it, a `spare` that is no `true` or `false`, a login that Pacer does not know. The work waits then: exit 10, and `status: paused`. That comes before anything that is said of limits, also where they cannot be read (E1, E2). A session with a login of its own (`--account`, `CLAUDE_CONFIG_DIR`, a token in its environment, or one it was heard on) is not the one the switcher moves: it waits unless `active` is that very login. With spare capacity the work is judged as any other, up to the login's own limit, and no signal is no signal. | now |
+| H4 | Such a wait ends by spare capacity alone, with room on the login in use by the rules above: not at `nextSpareAt`, a reset or `--max-wait`, not by a switch or one that is expected (A1, R1, R2), not by a silence (T6). `gate`, `gate --hold`, `status`, `wait` and its two other kinds agree. A limit's pause that stood before is kept beneath it, at the limit it began at (T2), and is what there is to wait for once there is spare capacity, if it did not end meanwhile. So one pause can turn from the one into the other and back. | now |
+| H5 | A GO for this work is good for 60 s at most (`goUntil`), and its line says why. | now |
+| H6 | The verdict of such a wait has `waitsFor: "spare"`, `nextSpareAt` where one is still to come, and of a limit beneath it `heldWindow`, `heldIdentity`, `heldAccount`, `heldPercent`, `heldLimit` and `heldResetsAt`. Every verdict of named work has `spareFile`, the heartbeat's path. For whoever knows only limits it names a window `spare capacity`, of no login and with no level, that resets seven days from each look: no switcher takes it for a login that is full, and a plugin from before this waits on. It names no `roomFile`. | now |
+| H7 | `status` looks again (S3) as soon as the heartbeat or the setting says otherwise than the verdict: a wait with spare capacity, a GO with none. A wait that was written in the last 5 s stands, as the gate knows of a login just switched to (A3) what `status` does not ask. | now |
+| H8 | The line is `work in this folder waits until there is spare capacity on another login`, with `, expected around TIME` where `nextSpareAt` is still to come. It speaks of no limit, no login and no switch. | now |
+| H9 | The agents' plugin waits it out with no process: it looks at the heartbeat's size and time every 6 to 8 s, and asks `pacer gate --hold` when that says otherwise than Pacer judged, again each minute while it does, and every 5 minutes in any case. While it waits for a limit it looks at the heartbeat too, so that the line under the prompt says what the work waits for now. | now |
+
+What is not known makes the work wait, and never go on: one that waits a minute too long costs
+less than one that takes the reserve of what cannot wait. Two things keep that from being for good.
+Where the switcher says that there is some and Pacer has no answer for a quarter of an hour, the
+plugin lets the work go on, as Pacer's own trouble does for any other. And where nobody writes
+`spare` at all, `pacer doctor` says that such work never runs.
+
+**A run that nobody sits at** (`claude -p`, the Agent SDK) waits as long as a session does: for as
+long as Pacer says that there is none, and eight days from its last word. For a limit it waits six
+hours at most and then goes on, as Claude may still answer it. Here it would go on into the very
+reserve that its folder was named to keep. So something that starts a run every hour gathers runs
+that wait, each a program of its own: have it ask first in the folder, `pacer gate`, and start
+nothing at exit 10.
+
+**A person decides.** What they type is done, and `/pacer-go` lets the work go on until there was
+spare capacity again or a limit stops it: that is another pause. Setting `spare.folders` anew holds
+from the next look: a minute for work that goes on, five for work that waits.
 
 ### No signal, and the rest
 
@@ -538,6 +582,9 @@ suite fails on any difference.
   waited for again; the rest are dropped and wake nobody. Thirty sessions paused, on a copy of a
   real store: no process, a twentieth of the CPU, and woken 6 to 15 s after the reading that freed
   them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
+- **Work that waits for spare capacity** (no vector; H1 to H9) is of the core alone. The Mac's
+  program never read `spare`. `gate/tests/spare.rs` plays each rule on the recorded cases' clock,
+  and `tests/spare.rs` with the real programs.
 - **A session that was resumed** is a new program. It has the login that was there when it began,
   and W2's doubt is only about one that still runs. The agents' plugin says when a run
   (`claude -p`, the Agent SDK) began, in `PACE_BEGAN` (milliseconds since 1970), and with

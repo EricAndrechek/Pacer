@@ -7,6 +7,9 @@ const LOOK_TAKES_MS = 5_000
 export const LEAVE_ALONE_MS = 15 * 60_000
 // A look can take too long because the computer is busy, so that it gets another chance.
 const TRY_AGAIN_MS = 60_000
+// What Pacer says of work that runs only while another login has some, in a pause for it and in
+// a go (H5 and H8 of `core/docs/gate.md`).
+const SPARE = 'spare capacity'
 
 // What `ask` says when Pacer says there is room. Nothing is what it says when Pacer has no answer.
 export const ROOM = Object.freeze({ room: true })
@@ -17,6 +20,8 @@ let pacer
 // Nobody asks from the one moment to the other. A clock that is set back leaves that time.
 let leaveAlone = { from: 0, until: 0 }
 let wasLate = false
+// Whether this session's work needs spare capacity, as Pacer last said.
+let needsSpare = false
 // What a run says of itself, for `pacer`.
 const self = {}
 
@@ -66,6 +71,20 @@ async function fileOf($, model) {
 }
 
 /**
+ * The folder that the session is of, which no `cd` of its agent moves. Pacer goes by it where
+ * somebody named folders whose work waits for spare capacity. An older Claude Code has no word
+ * for it, and then Pacer goes by what else it knows.
+ */
+async function ownFolder($) {
+  try {
+    const folder = await $.session.root()
+    return typeof folder === 'string' ? { PACE_FOLDER: folder } : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
  * Whether what `pacer gate` last wrote down of `model` in this session is a pause. A pause that a
  * reload finds kept is waited for again only where it is: what Claude Code keeps for a session
  * outlives one that was killed, and a pause that ended meanwhile must wake nobody.
@@ -95,7 +114,10 @@ export async function begins($) {
  * the command that waits for it. `account`, `window` and `under` are the limit's login, its name
  * in Pacer's file of paused sessions, and the level that is room again; `follows`, that the
  * session goes along when the computer's login changes; `room`, that file, where the daemon that
- * answered keeps it.
+ * answered keeps it. `waitsFor` is there where it is no limit that stops the work, but that no
+ * other login has spare capacity: then nobody knows when that ends, `expected` is when a switcher
+ * of logins expects it to, and `spareFile` is where that one says so. Work that needs spare
+ * capacity has `spareFile` in a pause for a limit too.
  * `isHeld`: a pause stands, and the answer is the one that its wait would give.
  * `ROOM` when Pacer says there is room, or no limit of Pacer's is on this session. Nothing when
  * Pacer is absent, broken, slow or has no answer, or is left alone for a while: that says
@@ -116,18 +138,22 @@ export async function ask($, model, { isHeld = false } = {}) {
     const file = await fileOf($, model)
     const about = ['--model', model, '--state', file]
     // A wait outlives a Claude Code that was killed, and nobody reads it then: it ends with its parent.
-    const env = { ...self, CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
+    const env = { ...self, ...(await ownFolder($)), CLAUDE_CODE_SESSION_ID: session, PACE_END_WITH_PARENT: '1' }
     // While a pause stands it is judged as its wait would hold it: at the limit it began at, as a
     // limit that rises because everyone stopped is no room (T2).
     const hold = isHeld ? ['--hold'] : []
-    const { exitCode } = await $.process.run([pacer.gate, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
+    const { exitCode, stdout = '' } = await $.process.run([pacer.gate, 'gate', ...about, ...hold], { env, timeoutMs: LOOK_TAKES_MS })
     wasLate = false
+    if (exitCode === 0) needsSpare = stdout.includes(SPARE)
     if (exitCode === 0) return ROOM
     if (exitCode !== 10) return undefined
     // The exit code is enough. Without the file nobody knows which limit it is, when it resets,
     // and whether Pacer knows this session: its first answer tells that.
-    const said = (await written($, file, now)) ?? { newSession: true }
-    const until = Number.isFinite(said.resetsInSeconds) ? now + said.resetsInSeconds * 1000 : undefined
+    const isSaid = stdout.includes(SPARE)
+    const said = (await written($, file, now)) ?? { newSession: !isSaid, waitsFor: isSaid ? 'spare' : undefined }
+    const waitsFor = said.waitsFor === 'spare' ? said.waitsFor : undefined
+    // Pacer gives a time for the plugins of before, which know only limits.
+    const until = !waitsFor && Number.isFinite(said.resetsInSeconds) ? now + said.resetsInSeconds * 1000 : undefined
     const when = until && clock(until, now)
     const isNew = said.newSession === true
     // As everywhere else in Pacer: enough to tell one's own logins apart.
@@ -137,10 +163,16 @@ export async function ask($, model, { isHeld = false } = {}) {
     // is room again, and where that file is: Pacer says, not the folder this plugin is in.
     const room = typeof said.roomFile === 'string' && said.roomFile.startsWith('/') ? said.roomFile : undefined
     const of = { account: said.tripAccount, window: said.tripIdentity, under: said.tripLimit, follows: said.followsLogin !== false, room }
-    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of }
+    const next = waitsFor ? Date.parse(said.nextSpareAt) : NaN
+    const expected = next > now ? clock(next, now) : undefined
+    const beat = typeof said.spareFile === 'string' ? said.spareFile : undefined
+    const spareFile = beat ?? (waitsFor && `${await $.env.get('HOME')}/.claude/pace/rotation.json`)
+    needsSpare = spareFile !== undefined
+    return { at: now, since: clock(now, now), limit: said.tripWindow, until, when, isNew, before, wait, env, ...of, waitsFor, expected, spareFile }
   } catch {
     const isLate = !wasLate && (await $.clock.now()) - now >= LOOK_TAKES_MS
-    leaveAlone = { from: now, until: now + (isLate ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }
+    // What another login has for others is gone in a quarter of an hour.
+    leaveAlone = { from: now, until: now + (isLate || needsSpare ? TRY_AGAIN_MS : LEAVE_ALONE_MS) }
     wasLate = isLate
     pacer = undefined
     return undefined

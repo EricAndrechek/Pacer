@@ -23,6 +23,15 @@ export type PacerAgentsPause = {
   under?: number
   follows?: boolean
   room?: string
+  /**
+   * There where the work waits for spare capacity on another login and for no limit: when the
+   * switcher of logins expects some, as a time of day, and the limit that the pause was at before.
+   */
+  waitsFor?: 'spare'
+  expected?: string
+  beneath?: { account?: string; window?: string; until?: number; under?: number }
+  /** Where the switcher says whether there is any, for work that needs it. */
+  spareFile?: string
   /** The loops that were told, and whether the session is woken at its end. */
   told: string[]
   mustWake?: boolean
