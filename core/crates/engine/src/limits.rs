@@ -88,6 +88,10 @@ pub struct Session {
     pub may_still_bill_since: Option<UtcMs>,
     /// The login it used before it was resumed, where nothing tells which it has now.
     pub before: Option<String>,
+    /// When its last answer was, where that was of a login that the machine had left by then.
+    /// The request can have been on its way meanwhile, and the next one is the new login's; or
+    /// the session has that login for its own. Only another answer tells.
+    pub late: Option<UtcMs>,
 }
 
 /// The login of sessions that have none of their own.
@@ -226,7 +230,7 @@ impl Asked<'_> {
                 }
                 return Ok(Some(session));
             }
-            Some(_) => {}
+            Some(_) => session.late = owners.was_default(self.here, &account).then_some(at),
             None => {
                 let switched = self.switched_to.filter(|to| same_login(&account, to));
                 session.since = switched.map(|_| at);

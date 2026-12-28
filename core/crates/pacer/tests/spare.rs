@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::limits::{HOUR, MINUTE, World, said};
 use common::{Daemon, Home, OPUS, line};
 use pacer_domain::{AccountId, AccountLink, Evidence, Extras, Fact, UtcMs};
-use pacer_ports::testing::FlatRules;
+use pacer_engine::{Rules, price_list};
 use pacer_ports::{Batch, Store, WriterRole};
 use pacer_source_claude::provider;
 use pacer_store_sqlite::SqliteStore;
@@ -69,7 +69,10 @@ fn sign_in(world: &World, account: &str) {
         ..Batch::default()
     };
     let mut ledger = store.writer(WriterRole::Command).unwrap();
-    ledger.apply(batch, &FlatRules::default()).unwrap();
+    // As the program has them, or it would work out every cost again.
+    ledger
+        .apply(batch, &Rules::new(&price_list(None).0))
+        .unwrap();
 }
 
 fn name(home: &Home, value: &Value) {
@@ -152,6 +155,40 @@ fn a_wait_holds_while_the_daemon_restarts_and_until_there_is_spare() {
     );
     assert_eq!((exit, out), (Some(0), expected));
     assert_eq!(world.verdict("state-session-s1")["status"], "go");
+}
+
+/// H3: the last request of a session that is held was on its way while the login changed, and its
+/// answer is of the login before. It makes no other while it is held, so nothing corrects that: it
+/// is held a little longer than the others, and not until the rotation is at that login again.
+#[test]
+fn an_answer_of_the_login_before_holds_nobody_for_good() {
+    let mut world = world();
+    beat(&world, "acme", false);
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    world.pass(MINUTE);
+    let resets = world.now + 100 * HOUR;
+    world.answer("s9", "globex", 5, resets, &json!({}));
+    sign_in(&world, "globex");
+    world.pass(5_000);
+    world.answer("s1", "acme", 13, resets, &json!({}));
+    beat(&world, "globex", true);
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    world.pass(14 * MINUTE);
+    beat(&world, "globex", true);
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    world.pass(MINUTE);
+    beat(&world, "globex", true);
+    assert_eq!(world.run(GATE, "s1").0, Some(0));
+    // One with a login of its own is another matter: it stays on that.
+    world.env.insert("PACE_OWN_LOGIN", "1".into());
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    world.env.remove("PACE_OWN_LOGIN");
+    assert_eq!(world.run(GATE, "s1").0, Some(0));
+    // And one that is on the login before after all is held again by its next answer.
+    world.pass(MINUTE);
+    beat(&world, "globex", true);
+    world.answer("s1", "acme", 14, resets, &json!({}));
+    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
 }
 
 /// Somebody takes the folder off the list while a session waits in it.

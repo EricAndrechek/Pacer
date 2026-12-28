@@ -174,6 +174,8 @@ struct SessionSaid {
     may_still_bill: Vec<String>,
     may_still_bill_since: Option<i64>,
     before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    late: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -283,6 +285,7 @@ impl From<Session> for SessionSaid {
             may_still_bill: session.may_still_bill,
             may_still_bill_since: session.may_still_bill_since.map(|UtcMs(since)| since),
             before: session.before,
+            late: session.late.map(|UtcMs(at)| at),
         }
     }
 }
@@ -296,6 +299,7 @@ impl From<SessionSaid> for Session {
             may_still_bill: said.may_still_bill,
             may_still_bill_since: said.may_still_bill_since.map(UtcMs),
             before: said.before,
+            late: said.late.map(UtcMs),
         }
     }
 }
