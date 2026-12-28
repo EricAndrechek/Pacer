@@ -56,6 +56,8 @@ impl OfLogin {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Stage {
     Far,
+    /// It ends within three days.
+    Soon,
     /// It ends within a day, or ended and its last token did not yet.
     Ending,
     SignedOut,
