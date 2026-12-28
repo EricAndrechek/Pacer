@@ -449,6 +449,49 @@ fn a_hold_on_file_stands_while_there_is_spare_and_no_answer() {
     is_as_told("no-answer-gate", &inside(), &world, &changes, &steps);
 }
 
+/// H4: nothing tells a wait of news from the switcher, so one that was told to look seldom looks
+/// each minute all the same, for whatever it waits. Work in no named folder looks when it was told.
+#[test]
+fn a_wait_hears_within_a_minute_that_the_spare_capacity_is_gone() {
+    let seldom = |more: &[&str]| {
+        let words = [
+            "wait",
+            "--interval",
+            "600",
+            "--model",
+            "opus",
+            "--cap",
+            "95",
+        ];
+        json!([&words[..], more].concat())
+    };
+    let world = |percent: i64| named(on(ACME, percent), beat(ACME, json!(true)));
+    let changes = json!([
+        {"at": 90, "world": {"switcher": beat(ACME, json!(false))}},
+        {"at": 100, "world": {"readings": used(ACME, 12)}},
+        {"at": 400, "world": {"switcher": beat(ACME, json!(true))}},
+    ]);
+    let until_pause = seldom(&["--until-pause"]);
+    let steps = json!([{"args": until_pause, "expect": {"exit": 10, "took": 120, "out": [PAUSE]}}]);
+    is_as_told("until-pause", &inside(), &world(80), &changes, &steps);
+    let steps = json!([
+        {"args": GATE, "expect": {"exit": 10}},
+        {"args": seldom(&[]), "expect": {"exit": 0, "took": 420, "out": [
+            "pace: paused — waiting for room: a switch to a login with room, or the reset (Wed \
+             9:50 AM)…",
+            WAITS,
+            SPARE_AGAIN,
+        ]}},
+    ]);
+    is_as_told("limit", &inside(), &world(97), &changes, &steps);
+    let beside = json!({"CLAUDE_CODE_SESSION_ID": "s-globex", "PACE_FOLDER": "/w/globex"});
+    let steps = json!([
+        {"args": GATE, "expect": {"exit": 10}},
+        {"args": seldom(&[]), "expect": {"exit": 0, "took": 600}},
+    ]);
+    is_as_told("limit-beside", &beside, &world(97), &changes, &steps);
+}
+
 /// One pause becomes the other and back while it stands. The limit rises as everyone stops, and
 /// is held at what it was (T2), also through the time that the work waited for something else.
 #[test]

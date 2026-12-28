@@ -24,8 +24,8 @@ use crate::reports;
 /// How far a time that somebody else's clock gave may be ahead of this one's.
 const ANSWER_AHEAD_MS: i64 = 60_000;
 
-/// How many seconds a wait for spare capacity rests between two looks at the most, whatever its
-/// `--interval`: nothing tells it of news from a switcher.
+/// How many seconds a wait of work that needs spare capacity rests between two looks at the most,
+/// whatever its `--interval` and whatever it waits for now: nothing tells it of news from a switcher.
 const LOOK_FOR_SPARE: i64 = 60;
 
 impl Gate<'_> {
@@ -323,9 +323,7 @@ impl Gate<'_> {
         if read.is_some() {
             *last = read;
         }
-        // The heartbeat is no news that a rest would be told of.
-        let interval = self.asked.interval.unwrap_or(15);
-        self.rest(interval.min(LOOK_FOR_SPARE), None);
+        self.rest(self.asked.interval.unwrap_or(15), None);
     }
 
     /// Exits when a pause begins, so that whoever runs it can stop in time.
@@ -387,6 +385,10 @@ impl Gate<'_> {
     }
 
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
+        let seconds = match self.listed {
+            Some(true) => seconds.min(LOOK_FOR_SPARE),
+            _ => seconds,
+        };
         let known = &mut *self.known;
         known.let_go();
         self.io.rest(seconds, or_at, known);
