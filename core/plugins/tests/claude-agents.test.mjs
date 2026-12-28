@@ -30,7 +30,7 @@ const settled = async () => {
  * A session. `gate` is what `pacer gate` answers: an exit code, a pause, or an error, or what
  * makes one at the moment it is asked.
  */
-async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', room } = {}) {
+async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 0, ceiling, token, program = '/opt/bin/pacer', small, room } = {}) {
   const it = { holds: [], now: NOW, gate, files: {}, touches: {}, state: {}, load: 0, asks: [], asked: 0, stats: 0, roomReads: 0, children: [], timers: [], slept: 0, line: undefined, said: [], logged: [] }
   // Pacer's file of paused sessions, in its data folder, and the socket of the daemon that keeps it.
   if (room) it.files[ROOM] = room
@@ -65,7 +65,7 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     command: { register: async command => void (it.command = command.name) },
     env: { get: async name => env[name], set: async (name, value) => void (env[name] = value) },
     fs: {
-      exists: async path => (!it.isAbsent && path === program) || (it.socket && path === SOCKET),
+      exists: async path => (!it.isAbsent && (path === program || path === small)) || (it.socket && path === SOCKET),
       read: async path => {
         if (path === ROOM) it.roomReads++
         return it.files[path]
@@ -731,6 +731,20 @@ test('the program in Pacer.app is found by the link that the app keeps', async (
   const it = await session({ program })
   assert.match(await it.tool(), /Stop here/)
   assert.equal(it.child('wait').argv[0], program)
+})
+
+// A gate is asked of the small program beside it, which costs a tenth to start; a wait of `pacer`.
+test('a gate is asked of pacer-gate where it is beside pacer', async () => {
+  const small = '/opt/bin/pacer-gate'
+  const it = await session({ small })
+  assert.match(await it.tool(), /Stop here/)
+  assert.equal(it.asks[0][0], small)
+  assert.equal(it.asks[0][1], 'gate')
+  assert.equal(it.child('wait').argv[0], '/opt/bin/pacer')
+  // And of pacer where there is none.
+  const without = await session()
+  await without.tool()
+  assert.equal(without.asks[0][0], '/opt/bin/pacer')
 })
 
 test('/pacer-go ends this pause for good, and not the next', async () => {

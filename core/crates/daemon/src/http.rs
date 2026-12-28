@@ -31,6 +31,13 @@ pub trait Line: Read + Write + Send {
     fn is_gone(&mut self) -> bool {
         false
     }
+
+    /// The socket of this computer that it is, if it is one: the system says who is at its
+    /// other end.
+    #[cfg(unix)]
+    fn socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        None
+    }
 }
 
 impl Line for std::net::TcpStream {
@@ -61,6 +68,10 @@ impl Line for std::os::unix::net::UnixStream {
 
     fn is_gone(&mut self) -> bool {
         is_closed(self, Self::set_nonblocking)
+    }
+
+    fn socket(&self) -> Option<&std::os::unix::net::UnixStream> {
+        Some(self)
     }
 }
 
@@ -353,6 +364,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         408 => "Request Timeout",
+        409 => "Conflict",
         411 => "Length Required",
         413 => "Content Too Large",
         415 => "Unsupported Media Type",

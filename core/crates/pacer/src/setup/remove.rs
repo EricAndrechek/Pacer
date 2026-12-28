@@ -258,6 +258,11 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         here.take_in_inbox();
         Intake::remove(data).map_err(cannot)?;
         carried::remove(data).map_err(cannot)?;
+        // And what setup wrote beside the program, where it is still that. One that cannot be
+        // taken is no copy that a session would run without the program.
+        if let Some(gate) = carried::gate() {
+            let _ = gate.remove();
+        }
         moment("copies");
         match fs::remove_dir_all(here.inbox()) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),

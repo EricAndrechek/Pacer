@@ -230,23 +230,7 @@ impl Options {
     }
 
     fn take(&mut self, flag: &str, words: &mut lexopt::Parser) -> Result<(), NotRead> {
-        let known = [
-            "--cap",
-            "--margin",
-            "--eta",
-            "--window",
-            "--model",
-            "--resume-headroom",
-            "--account",
-            "--interval",
-            "--max-wait",
-            "--max-age",
-            "--retries",
-            "--switch-grace",
-            "--state",
-            "--pacing",
-        ];
-        if !known.contains(&flag) {
+        if !VALUED.contains(&flag) {
             return Err(wrong(format!("unknown flag: {flag}")));
         }
         // Whatever comes next is its value, even when it starts like a flag: then what
@@ -278,6 +262,24 @@ impl Options {
         Ok(())
     }
 }
+
+/// The flags that take a value: the next word, or what follows `=`.
+pub(super) const VALUED: [&str; 14] = [
+    "--cap",
+    "--margin",
+    "--eta",
+    "--window",
+    "--model",
+    "--resume-headroom",
+    "--account",
+    "--interval",
+    "--max-wait",
+    "--max-age",
+    "--retries",
+    "--switch-grace",
+    "--state",
+    "--pacing",
+];
 
 fn wrong(text: impl Into<String>) -> NotRead {
     NotRead::Wrong(text.into())

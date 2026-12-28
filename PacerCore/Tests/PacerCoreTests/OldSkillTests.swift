@@ -46,13 +46,23 @@ struct OldSkillTests {
 
     @Test func itsCommandFollowsTheApp() throws {
         try install()
-        try write("#!/bin/sh", to: "Pacer.app/Contents/MacOS/pacerd")
-        let program = claude.appending(path: "Pacer.app/Contents/MacOS/pacerd")
+        try write("#!/bin/sh", to: "Pacer.app/Contents/MacOS/pacer-gate")
+        let program = claude.appending(path: "Pacer.app/Contents/MacOS/pacer-gate")
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
         func target() throws -> String {
             try FileManager.default.destinationOfSymbolicLink(atPath: copy.appending(path: "pacer").path)
         }
         try link(to: "/Applications/Pacer.app/Contents/Helpers/PacerCLI.app/Contents/MacOS/pacer")
+        try skill.follow(program)
+        #expect(try target() == program.path)
+        // An earlier build's link to the whole program moves over to the gate.
+        try FileManager.default.removeItem(at: copy.appending(path: "pacer"))
+        try link(to: "/Applications/Pacer.app/Contents/MacOS/pacerd")
+        try skill.follow(program)
+        #expect(try target() == program.path)
+        // An app moved: the link to its gate follows.
+        try FileManager.default.removeItem(at: copy.appending(path: "pacer"))
+        try link(to: "/Applications/Old.app/Contents/MacOS/pacer-gate")
         try skill.follow(program)
         #expect(try target() == program.path)
         // Somebody's own.

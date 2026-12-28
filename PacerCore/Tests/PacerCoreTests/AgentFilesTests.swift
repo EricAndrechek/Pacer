@@ -37,6 +37,10 @@ struct AgentFilesTests {
         try? files.destinationOfSymbolicLink(atPath: root.appending(path: "Pacer/bin/pacer").path)
     }
 
+    private var gateTarget: String? {
+        try? files.destinationOfSymbolicLink(atPath: root.appending(path: "Pacer/bin/pacer-gate").path)
+    }
+
     @Test func theLinkFollowsTheApp() throws {
         let first = try link(to: "One.app")
         #expect(try first.keep())
@@ -48,6 +52,31 @@ struct AgentFilesTests {
         #expect(try moved.keep())
         #expect(target == moved.program.path)
         #expect(try files.contentsOfDirectory(atPath: root.appending(path: "Pacer/bin").path) == ["pacer"])
+    }
+
+    @Test func theGateIsLinkedBesideIt() throws {
+        let new = try link(to: "One.app")
+        // An app without a gate leaves none.
+        #expect(try new.keep())
+        #expect(gateTarget == nil)
+        try write("#!/bin/sh\n", "One.app/Contents/MacOS/pacer-gate", mode: 0o755)
+        #expect(try new.keep())
+        #expect(gateTarget == root.appending(path: "One.app/Contents/MacOS/pacer-gate").path)
+        #expect(try new.keep() == false)
+        // Moved: both follow.
+        let moved = try link(to: "Two.app")
+        try write("#!/bin/sh\n", "Two.app/Contents/MacOS/pacer-gate", mode: 0o755)
+        #expect(try moved.keep())
+        #expect(target == moved.program.path)
+        #expect(gateTarget == root.appending(path: "Two.app/Contents/MacOS/pacer-gate").path)
+        #expect(BackgroundAgent.gatePath == "Contents/MacOS/pacer-gate")
+    }
+
+    @Test func aGateOfTheirOwnStays() throws {
+        try write("theirs", "Pacer/bin/pacer-gate")
+        try write("#!/bin/sh\n", "One.app/Contents/MacOS/pacer-gate", mode: 0o755)
+        #expect(try link(to: "One.app").keep())
+        #expect(read("Pacer/bin/pacer-gate") == "theirs")
     }
 
     @Test func theLinkOfAnOlderPacerIsTakenOver() throws {

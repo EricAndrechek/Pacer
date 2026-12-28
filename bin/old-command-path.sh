@@ -21,7 +21,12 @@ set -euo pipefail
 OLD=Helpers/PacerCLI.app/Contents/MacOS/pacer
 if [ "${1:-}" = "--check" ]; then
   cd "${2:?usage: old-command-path.sh --check <Pacer.app/Contents>}"
-  if [ -x "$OLD" ] && [ "$OLD" -ef MacOS/pacerd ]; then exit 0; fi
+  if [ -x "$OLD" ] && [ "$OLD" -ef MacOS/pacerd ]; then
+    OLD_GATE="$(dirname "$OLD")/pacer-gate"
+    if [ -x "$OLD_GATE" ] && [ "$OLD_GATE" -ef MacOS/pacer-gate ]; then exit 0; fi
+    echo "old-command-path.sh: $OLD_GATE does not lead to MacOS/pacer-gate" >&2
+    exit 1
+  fi
   echo "old-command-path.sh: $OLD does not lead to MacOS/pacerd" >&2
   exit 1
 fi
@@ -31,4 +36,6 @@ mkdir -p Helpers Resources/command/Contents/MacOS
 # A build folder can still have 0.9's app there, and a link would be made inside of it.
 [ -L Helpers/PacerCLI.app ] || rm -rf Helpers/PacerCLI.app
 ln -sfn ../../../../MacOS/pacerd Resources/command/Contents/MacOS/pacer
+# What a Homebrew link to the command's folder finds beside `pacer`, as the plugin looks for it there.
+ln -sfn ../../../../MacOS/pacer-gate Resources/command/Contents/MacOS/pacer-gate
 ln -sfn ../Resources/command Helpers/PacerCLI.app

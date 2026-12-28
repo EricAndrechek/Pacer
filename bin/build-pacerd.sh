@@ -48,4 +48,6 @@ fi
 
 "$REPO_ROOT/core/install/build-mac.sh" "$DEST" "${1:-native}" "${2:-}"
 # Only when it is another one, or Xcode would copy it and sign it anew each time.
+# pacer-gate stays as build-mac.sh wrote it (built from the gate profile): the rename is only
+# pacer -> pacerd. PACER_GATE_PROGRAM is never set for the Mac build: the gate finds pacerd beside it.
 if cmp -s "$DEST/pacer" "$DEST/pacerd"; then rm "$DEST/pacer"; else mv "$DEST/pacer" "$DEST/pacerd"; fi
