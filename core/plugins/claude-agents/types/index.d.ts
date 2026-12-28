@@ -1,5 +1,6 @@
-// What this plugin keeps in the session (`$.state`): a reload of it finds the pauses that stood,
-// and waits out again those that were waited for. Nothing else reads them.
+// What this plugin keeps in the session (`$.state`), for as long as its process runs: a reload of
+// it finds the pauses that stood, and waits out again those that were waited for. A session that
+// is resumed by another process has none of it. Nothing else reads it.
 
 /** A pause as `hooks/agents.js` keeps it: what Pacer said of it, and what became of it. */
 export type PacerAgentsPause = {
@@ -44,6 +45,10 @@ export type PacerAgentsPause = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'pacer-agents': { pauses: PacerAgentsPause[] }
+    'pacer-agents': {
+      pauses: PacerAgentsPause[]
+      /** When a run began (`claude -p`, the Agent SDK), in milliseconds since 1970. */
+      began: number
+    }
   }
 }

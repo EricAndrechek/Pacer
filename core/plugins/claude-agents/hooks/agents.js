@@ -16,7 +16,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, isPausedOnFile, knowsOfSpare, processOf } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, knowsOfSpare } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -115,9 +115,9 @@ const looks = new Map()
 const pauses = new Map()
 // Whether this session has sent a request. Its first answer tells which login it is on.
 let hasBegun = false
-// The pauses, as Claude Code keeps them for the session: a reload of this plugin starts it with
-// none of the above, and no timer of before goes off again. A pause that was waited for is
-// waited for again, and wakes the session as it would have.
+// The pauses, as Claude Code keeps them for as long as its process runs, also over a `/clear`: a
+// reload of this plugin starts it with none of the above, and no timer of before goes off again. A
+// pause that was waited for is waited for again, and wakes the session as it would have.
 const KEPT = { plugin: 'pacer-agents', key: 'pauses' }
 
 // Where no reset is known, only a new reading ends a wait, and a session that waits makes none.
@@ -269,14 +269,15 @@ function kept({ children, looking, isWatched, told, ...pause }) {
 }
 
 /**
- * The pauses of before this load of the plugin: those that were waited for are again. After a
- * reload all of them: the session was told that a message starts it again, and the wait of now
- * finds out what became of the pause. What Claude Code keeps for a session outlives one that was
- * killed too, and one resumed after its pause ended must not be told later that there is room
- * again. So then only those that still stand, and of those in force only the ones that Pacer's
- * verdict on file still holds. The rest are dropped.
+ * The pauses of before this load of the plugin: those that were waited for are again, all of them.
+ * The session was told that a message starts it again, and the wait of now finds out what became
+ * of the pause. Of the rest only those that still stand.
+ *
+ * What is kept here is of this very process, and gone with it. A session that was ended or killed,
+ * and is resumed, has no pause of before, and nothing wakes it by itself: once somebody writes to
+ * it, the result of its first tool tells it of a pause, and that one is waited for.
  */
-async function rearm($, isReload) {
+async function rearm($) {
   const { value } = await $.state.get(KEPT)
   const now = await $.clock.now()
   for (const { told, isWatched, ...was } of Array.isArray(value) ? value : []) {
@@ -290,13 +291,10 @@ async function rearm($, isReload) {
     const pause = { ...was, told: new Set(told), children: new Set() }
     // It ended its turn, and what starts the next one may not be heard of here: it is told again.
     pause.told.delete(MAIN)
-    const isOn = pause.state === 'on'
-    if (!(isReload && isOn && isWatched)) {
-      if (!stands(pause, now)) continue
-      if (isOn && !(await isPausedOnFile($, pause.model))) continue
-    }
+    const isWaitedFor = pause.state === 'on' && isWatched
+    if (!isWaitedFor && !stands(pause, now)) continue
     pauses.set(pause.model, pause)
-    if (isOn && isWatched) void watch(pause)
+    if (isWaitedFor) void watch(pause)
   }
   show($)
 }
@@ -774,13 +772,12 @@ export const register = on => {
       const app = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
       attended = e.isInteractive || /^claude-(vscode|desktop)/.test(app)
       watch = pause => watchPause($, pause)
-      const { began, isReload } = await processOf($)
-      await rearm($, isReload).catch(() => {})
+      await rearm($).catch(() => {})
       if (attended) {
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
       } else {
         // At the prompt a session can change its login, and its first request is never kept back.
-        await begins($, began)
+        await begins($)
         // So that the first request need not wait for it.
         void pauseOf($, await $.session.model())
       }

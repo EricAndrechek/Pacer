@@ -425,8 +425,8 @@ fn nothing_but_spare_capacity_ends_it_not_in_ten_days() {
 }
 
 /// H4: there is spare capacity, and Pacer cannot say whether the login in use has room. That is no
-/// answer, and a hold that is waited out with no process stands on file: a reload of the plugin in
-/// that moment goes by it. A gate that holds nothing writes what it knows (E1).
+/// answer, and a hold that is waited out with no process stands on file. A gate that holds nothing
+/// writes what it knows (E1).
 #[test]
 fn a_hold_on_file_stands_while_there_is_spare_and_no_answer() {
     let world = named(on(ACME, 12), beat(ACME, json!(false)));

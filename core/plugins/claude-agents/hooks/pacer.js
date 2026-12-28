@@ -24,6 +24,8 @@ let wasLate = false
 let needsSpare
 // What a run says of itself, for `pacer`.
 const self = {}
+// When it began, as Claude Code keeps it for as long as the process runs.
+const BEGAN = { plugin: 'pacer-agents', key: 'began' }
 
 const plain = word => word.replace(/[^0-9A-Za-z-]/g, '').slice(0, 60)
 
@@ -95,43 +97,20 @@ export function knowsOfSpare() {
 }
 
 /**
- * Whether what `pacer gate` last wrote down of `model` in this session is a pause. A pause that a
- * reload finds kept is waited for again only where it is: what Claude Code keeps for a session
- * outlives one that was killed, and a pause that ended meanwhile must wake nobody.
+ * A run begins, or this plugin is loaded again in one. It has the login that was there when it
+ * began, whatever the session that it goes on with was last heard on. A token in its environment
+ * counts more than the login file, and Claude Code keeps it from what it starts: `pacer` hears
+ * that there is one, and nothing else of it.
  */
-export async function isPausedOnFile($, model) {
+export async function begins($) {
+  let began = await $.clock.now()
   try {
-    const said = JSON.parse(await $.fs.read(await fileOf($, model)))
-    return said?.status === 'paused' && (typeof said.model !== 'string' || said.model === model)
+    const { value } = await $.state.get(BEGAN)
+    if (Number.isFinite(value)) began = value
+    else await $.state.set(BEGAN, began)
   } catch {
-    return false
+    // A Claude Code without it: a run that is reloaded says when that was.
   }
-}
-
-/**
- * When this process began on its session, and whether that was before this load of the plugin: a
- * reload is told from a session that was ended and resumed by what the process has in its
- * environment. Another one that it starts has that too, and another session.
- */
-export async function processOf($) {
-  const now = await $.clock.now()
-  try {
-    const session = await $.session.id()
-    const [of, began] = ((await $.env.get('PACER_AGENTS_BEGAN')) ?? '').split('@')
-    if (of === session && Number(began) > 0) return { began: Number(began), isReload: true }
-    await $.env.set('PACER_AGENTS_BEGAN', `${session}@${now}`)
-  } catch {
-    // Then a reload is taken for one that was resumed.
-  }
-  return { began: now, isReload: false }
-}
-
-/**
- * A run began at `began`. It has the login that was there then, whatever the session that it goes
- * on with was last heard on. A token in its environment counts more than the login file, and Claude
- * Code keeps it from what it starts: `pacer` hears that there is one, and nothing else of it.
- */
-export async function begins($, began) {
   const given = [await $.env.get('CLAUDE_CODE_OAUTH_TOKEN'), await $.env.get('CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR')]
   if (given.some(Boolean)) self.PACE_OWN_LOGIN = '1'
   self.PACE_BEGAN = `${began}`

@@ -248,8 +248,7 @@ impl Gate<'_> {
                     return Ok(PAUSE);
                 }
                 // The wait that takes the pause on holds it at its limit (T2): an `unknown` in
-                // its place would leave it nothing to hold. Nor does a hold end by silence (H4):
-                // whoever waits it out goes by the file, after a reload of the plugin.
+                // its place would leave it nothing to hold. Nor does a hold end by silence (H4).
                 let on_file = self.asked.hold.then(|| self.on_file()).flatten();
                 let stands = held.is_some() || on_file.is_some_and(|it| it.waits_for_spare());
                 if !stands {
