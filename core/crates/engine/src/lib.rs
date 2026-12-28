@@ -26,5 +26,7 @@ pub use accounts::{Current, Described, Heard, KnownAccounts};
 pub use catch_up::{Engine, Freshness, NEVER, News, Progress, SourceReport, State, Work};
 pub use projects::KnownProjects;
 pub use rules::{Rules, price_list};
-pub use sessions::{SessionNow, last_session, models_of, session_now, sessions_in, sessions_now};
+pub use sessions::{
+    SessionNow, began_in, last_session, models_of, session_now, sessions_in, sessions_now,
+};
 pub use set_up::{BudgetUse, Held, SetUp, choices, holds, settings_here};

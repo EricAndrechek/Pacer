@@ -48,9 +48,10 @@ use crate::reports;
 /// whether to tell anybody how it went. Each that it looks for it names, and one that hands on
 /// others is refused: the two must be of one build. `handed_on_is_all_that_a_gate_reads` holds
 /// this to the code, and to the small program's own list.
-pub const NAMES: [&str; 24] = [
+pub const NAMES: [&str; 26] = [
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_PROJECT_DIR",
     "DO_NOT_TRACK",
     "HOME",
     "PACER_ASKED_BY",
@@ -61,6 +62,7 @@ pub const NAMES: [&str; 24] = [
     "PACE_ACCOUNT",
     "PACE_BEGAN",
     "PACE_END_WITH_PARENT",
+    "PACE_FOLDER",
     "PACE_MARGIN",
     "PACE_MODEL",
     "PACE_OWN_LOGIN",
@@ -285,6 +287,8 @@ impl Commands for HandedOn {
             clock: Arc::clone(&clock),
             is_given,
             parent: asked.parent,
+            folder: asked.folder.to_str().map(str::to_owned),
+            real: real_paths(asked),
             said: vec![],
             caller,
         };
@@ -312,6 +316,17 @@ impl Commands for HandedOn {
     }
 }
 
+/// Each folder that a variable names, and where it leads as the small program found it. Whoever
+/// asked can be in a sandbox: this daemon looks at no path of theirs, and compares what they
+/// say of it.
+fn real_paths(asked: &Asked) -> Vec<(String, String)> {
+    let found = asked.real.iter().filter_map(|(name, real)| {
+        let named = asked.variable(name)?.to_str()?;
+        Some((named.to_owned(), real.to_str()?.to_owned()))
+    });
+    found.collect()
+}
+
 /// Which process the command on this thread is, until this is dropped.
 struct Process;
 
@@ -334,6 +349,10 @@ struct Kept<'a> {
     clock: Arc<dyn Clock>,
     is_given: bool,
     parent: Option<u32>,
+    /// Where the small program was started.
+    folder: Option<String>,
+    /// See [`real_paths`].
+    real: Vec<(String, String)>,
     said: Vec<(Stream, Vec<u8>)>,
     caller: &'a mut dyn Caller,
 }
@@ -366,6 +385,15 @@ impl Io for Kept<'_> {
 
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
         rest(self.clock.as_ref(), self.is_given, seconds, or_at, known);
+    }
+
+    fn folder(&self) -> Option<String> {
+        self.folder.clone()
+    }
+
+    fn without_links(&self, path: &str) -> Option<String> {
+        let found = self.real.iter().find(|(named, _)| named == path);
+        found.map(|(_, real)| real.clone())
     }
 
     fn parent(&self) -> Option<u32> {

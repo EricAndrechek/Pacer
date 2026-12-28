@@ -16,14 +16,17 @@ use pacer_client::each_read;
 use pacer_daemon::answers::Answers;
 use pacer_daemon::{Beside, LONGEST_WAIT_MS, Look, Looks};
 use pacer_domain::gate::{Counts, Live, Window};
-use pacer_domain::{AccountLink, Fact, ProviderId, UtcMs};
+use pacer_domain::settings::{self, SettingName, SettingValue};
+use pacer_domain::{AccountLink, Fact, ProviderId, SessionId, UtcMs};
 use pacer_engine::limits::{Asked, Began, DefaultLogin, Limits, Login, Owners, Session};
+use pacer_engine::{began_in, holds};
 use pacer_ports::{Clock, Revision, Store, StoreResult};
 use pacer_source_claude::Inbox;
 use pacer_store_sqlite::SqliteStore;
 use pacer_update::Program;
 use serde::{Deserialize, Serialize};
 
+use super::known::SpareFolders;
 use super::terminal::{is_one_moment, look_again, waiting_in};
 use super::{Env, rotation};
 use crate::open::{INBOX, VERSION, trial};
@@ -96,6 +99,19 @@ pub struct Said {
     /// where the store was read beside that daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     room_file: Option<String>,
+    /// The folders whose work waits for spare capacity on another login, where somebody named
+    /// any (`core/docs/gate.md`, H1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spare: Option<SpareSaid>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SpareSaid {
+    folders: Vec<String>,
+    /// Where the session that was asked about began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    began_in: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -300,6 +316,33 @@ impl DefaultSaid {
     }
 }
 
+impl From<SpareSaid> for SpareFolders {
+    fn from(said: SpareSaid) -> Self {
+        Self {
+            folders: said.folders,
+            began_in: said.began_in,
+        }
+    }
+}
+
+/// The folders whose work waits for spare capacity, as the store has them, and where the
+/// session `id` of `agent` began, where there are any.
+pub fn spare_folders(
+    store: &dyn Store,
+    agent: &ProviderId,
+    id: Option<&str>,
+) -> StoreResult<SpareFolders> {
+    let said = holds(store, &SettingName::SpareFolders)?;
+    let named = said.and_then(|value| settings::SpareFolders::read(&value).ok());
+    let folders = named.unwrap_or_default().folders;
+    let id = id.filter(|_| !folders.is_empty()).map(SessionId::new);
+    let began_in = match id {
+        Some(id) => began_in(store, agent, &id)?,
+        None => None,
+    };
+    Ok(SpareFolders { folders, began_in })
+}
+
 /// The file of the store in `data`, as the system numbers it.
 fn file_in(data: &Path) -> Option<(u64, u64)> {
     #[cfg(unix)]
@@ -452,6 +495,20 @@ impl Answerer {
         Ok(())
     }
 
+    /// For the session that asks, as of now: read for each, also of those that are told the
+    /// same of the limits.
+    fn spare(
+        &self,
+        store: &dyn Store,
+        given: &dyn Fn(&str) -> Option<String>,
+    ) -> StoreResult<Option<SpareSaid>> {
+        let found = spare_folders(store, &self.agent, given("session").as_deref())?;
+        Ok((!found.folders.is_empty()).then_some(SpareSaid {
+            folders: found.folders,
+            began_in: found.began_in,
+        }))
+    }
+
     fn look(
         &self,
         answers: &Answers<'_>,
@@ -596,9 +653,13 @@ impl Looks for Answerer {
         match only.as_deref() {
             Some(MARK) => said.mark = self.mark(answers.now),
             // Who asks for the logins alone waits for no news, and is told no mark.
-            Some(LOGINS) => self.logins(answers, &given, &mut said)?,
+            Some(LOGINS) => {
+                self.logins(answers, &given, &mut said)?;
+                said.spare = self.spare(answers.store, &given)?;
+            }
             _ => {
                 self.look(answers, &given, together, &mut said)?;
+                said.spare = self.spare(answers.store, &given)?;
                 // As it is now, whoever was answered with the same before.
                 said.room_file.clone_from(&beside.room_file);
             }
@@ -712,6 +773,9 @@ impl<'a> FromDaemon<'a> {
                 if self.looked {
                     asked.push("with=waiting".to_owned());
                 }
+                if let Some(id) = self.env.get("CLAUDE_CODE_SESSION_ID") {
+                    asked.push(pair("session", id));
+                }
             }
             What::Limits => {
                 asked.push(pair("by", &self.by));
@@ -809,6 +873,18 @@ impl<'a> FromDaemon<'a> {
         }
         let said = self.last.as_ref()?;
         Some(said.default_login.as_ref().map(DefaultSaid::login))
+    }
+
+    /// With whatever was answered last: every answer has them, so a look asks for nothing more.
+    pub fn spare_folders(&mut self, id: Option<&str>, now: UtcMs) -> Option<SpareFolders> {
+        if self.env.get("CLAUDE_CODE_SESSION_ID") != id {
+            return None;
+        }
+        if self.last.is_none() {
+            self.ask(What::Logins, now)?;
+        }
+        let said = self.last.as_ref()?.spare.clone();
+        Some(said.map(Into::into).unwrap_or_default())
     }
 
     pub fn profile(&mut self, folder: &str) -> Option<Option<String>> {

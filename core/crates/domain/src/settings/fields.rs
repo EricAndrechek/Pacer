@@ -96,6 +96,18 @@ impl Fields {
         }
     }
 
+    /// Whole paths, or from the home of whoever wrote them (`~/`), for a setting whose reader
+    /// knows where that is.
+    pub fn folders_or_of_home(&mut self, field: &'static str) -> Result<Vec<String>, Invalid> {
+        let folders = self.texts(field)?;
+        let is_of_home = |folder: &str| folder == "~" || folder.starts_with("~/");
+        let mut all = folders.iter();
+        match all.all(|folder| is_whole(folder) || is_of_home(folder)) {
+            true => Ok(folders),
+            false => Err(wrong(field, "has one that is not a whole path")),
+        }
+    }
+
     /// Of dollars or tokens: more than nothing, and not more than there can be. Whoever reads
     /// it may make a whole number of it.
     pub fn amount(&mut self, field: &'static str) -> Result<Option<f64>, Invalid> {
@@ -158,7 +170,7 @@ impl Fields {
 }
 
 /// From the root on: `/w/acme`, `C:\w\acme`.
-fn is_whole(path: &str) -> bool {
+pub fn is_whole(path: &str) -> bool {
     let mut letters = path.chars();
     let drive = letters.next().is_some_and(|it| it.is_ascii_alphabetic());
     path.starts_with('/') || path.starts_with("\\\\") || drive && letters.next() == Some(':')

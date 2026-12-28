@@ -1,4 +1,5 @@
 mod answer;
+mod aside;
 
 use proptest::prelude::*;
 
@@ -64,6 +65,8 @@ impl World {
                 .into_iter()
                 .collect(),
             next_room: room.map(after),
+            spare: None,
+            next_spare: None,
         })
     }
 }

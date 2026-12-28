@@ -13,7 +13,7 @@ use pacer_domain::{UtcMs, Zone};
 use serde_json::{Map, Value, json};
 
 use super::super::file::{Entry, Lock, StateFile, session_tag};
-use super::super::known::{DefaultLogin, Io, Known, Limits, Login, Session, Trouble};
+use super::super::known::{DefaultLogin, Io, Known, Limits, Login, Session, SpareFolders, Trouble};
 use super::super::words::{moment, stamp};
 use super::super::{Env, Task, answer};
 
@@ -51,7 +51,48 @@ pub fn exact_differences(case: &Value) -> Vec<String> {
     differences_of(case, false)
 }
 
+/// What came of each step of `case`, all of it, for cases that are compared with each other.
+pub fn came_of(case: &Value) -> Vec<Value> {
+    let mut all = vec![];
+    play(case, &mut |_, _, came| all.push(Value::Object(came)));
+    all
+}
+
 fn differences_of(case: &Value, in_our_words: bool) -> Vec<String> {
+    let mut wrong = vec![];
+    play(case, &mut |nth, step, came| {
+        for (what, recorded) in object(&step["expect"]) {
+            let came = came.get(&what).unwrap_or(&Value::Null);
+            let (came, recorded) = match what.as_str() {
+                // Where the words are not the Mac app's on purpose.
+                "out" | "err" if in_our_words => (same_words(came), same_words(&recorded)),
+                _ => (came.clone(), recorded),
+            };
+            if came != recorded {
+                let name = case["name"].as_str().unwrap();
+                wrong.push(format!(
+                    "{name}, step {nth} {}, {what}:\n  recorded {recorded}\n  came     {came}",
+                    step["args"]
+                ));
+            }
+        }
+        for what in ["err", "took"] {
+            if step["expect"].get(what).is_none() && came.contains_key(what) {
+                wrong.push(format!(
+                    "{}, step {nth}: {what} {}",
+                    case["name"], came[what]
+                ));
+            }
+        }
+    });
+    wrong
+}
+
+/// Is told which step it was, the step, and what came of it.
+type Each<'a> = dyn FnMut(usize, &Value, Map<String, Value>) + 'a;
+
+/// Runs the steps of `case`, and tells `each` what came of it.
+fn play(case: &Value, each: &mut Each<'_>) {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nth = NEXT.fetch_add(1, Ordering::Relaxed);
     let home = std::env::temp_dir().join(format!("pacer-gate-{}-{nth}", std::process::id()));
@@ -77,40 +118,15 @@ fn differences_of(case: &Value, in_our_words: bool) -> Vec<String> {
     change(&world, 0.0);
 
     let steps = list(&case["steps"]);
-    let mut wrong = vec![];
     for (nth, step) in steps.iter().enumerate() {
         if let Some(at) = step["at"].as_f64() {
             advance(&world, at);
         }
         let last = nth + 1 == steps.len();
-        let came = take(&world, case, step, last);
-        for (what, recorded) in object(&step["expect"]) {
-            let came = came.get(&what).unwrap_or(&Value::Null);
-            let (came, recorded) = match what.as_str() {
-                // Where the words are not the Mac app's on purpose.
-                "out" | "err" if in_our_words => (same_words(came), same_words(&recorded)),
-                _ => (came.clone(), recorded),
-            };
-            if came != recorded {
-                let name = case["name"].as_str().unwrap();
-                wrong.push(format!(
-                    "{name}, step {nth} {}, {what}:\n  recorded {recorded}\n  came     {came}",
-                    step["args"]
-                ));
-            }
-        }
-        for what in ["err", "took"] {
-            if step["expect"].get(what).is_none() && came.contains_key(what) {
-                wrong.push(format!(
-                    "{}, step {nth}: {what} {}",
-                    case["name"], came[what]
-                ));
-            }
-        }
+        each(nth, step, take(&world, case, step, last));
     }
     world.borrow_mut().lock = None;
     let _ = fs::remove_dir_all(home);
-    wrong
 }
 
 fn take(world: &Shared, case: &Value, step: &Value, last: bool) -> Map<String, Value> {
@@ -216,6 +232,10 @@ fn verdict(path: &std::path::Path) -> Value {
             ("limit", bare("tripLimit")),
             ("resets_in", bare("resetsInSeconds")),
             ("switch", some(entry.quoted("switch"))),
+            // Only where the work waits for spare capacity.
+            ("waits_for", some(entry.quoted("waitsFor"))),
+            ("held_window", some(entry.quoted("heldIdentity"))),
+            ("held_account", some(entry.quoted("heldAccount"))),
         ]);
     }
     let found = found.into_iter();
@@ -371,6 +391,13 @@ impl World {
         if let Some(left) = switcher["next_room_in"].as_f64() {
             beat["nextRoomAt"] = json!(stamp(self.at("switcher", left)));
         }
+        // Of any type, as it can come.
+        if let Some(spare) = switcher.get("spare") {
+            beat["spare"] = spare.clone();
+        }
+        if let Some(left) = switcher["next_spare_in"].as_f64() {
+            beat["nextSpareAt"] = json!(stamp(self.at("switcher", left)));
+        }
         fs::write(path, beat.to_string()).unwrap();
     }
 
@@ -509,6 +536,17 @@ impl Io for Screen {
         })
     }
 
+    /// Where the command was started, and where a path leads (`"links": {"/a": "/b"}`).
+    fn folder(&self) -> Option<String> {
+        let world = self.world.borrow();
+        world.part("started_in").as_str().map(str::to_owned)
+    }
+
+    fn without_links(&self, path: &str) -> Option<String> {
+        let world = self.world.borrow();
+        world.part("links")[path].as_str().map(str::to_owned)
+    }
+
     fn sleep(&mut self, seconds: f64) {
         if self.frozen {
             return;
@@ -585,6 +623,20 @@ impl Known for Mac {
         Some(DefaultLogin {
             account: login["account"].as_str()?.to_owned(),
             changed: world.at("default_login", -login["changed_ago"].as_f64()?),
+        })
+    }
+
+    /// `"spare": {"folders": […], "began_in": …}`, and `null` once nobody can say.
+    fn spare_folders(&mut self, id: Option<&str>, _now: UtcMs) -> Option<SpareFolders> {
+        let world = self.0.borrow();
+        let Some((_, spare)) = world.parts.get("spare") else {
+            return Some(SpareFolders::default());
+        };
+        let folders = spare["folders"].as_array()?.iter();
+        let began_in = spare["began_in"].as_str().filter(|_| id.is_some());
+        Some(SpareFolders {
+            folders: folders.map(|it| it.as_str().unwrap().to_owned()).collect(),
+            began_in: began_in.map(str::to_owned),
         })
     }
 

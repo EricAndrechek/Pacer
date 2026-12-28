@@ -72,6 +72,27 @@ pub fn session_now(store: &dyn Store, session: &SessionId) -> StoreResult<Option
     Ok(with_details(store, found)?.pop())
 }
 
+/// The folder of the first request of `session` that says where it was made, as `agent` wrote
+/// it: where it began, whatever folder a command of its went to later. `None` for one that
+/// nothing is known of yet.
+pub fn began_in(
+    views: &dyn Views,
+    agent: &ProviderId,
+    session: &SessionId,
+) -> StoreResult<Option<String>> {
+    let query = UsageQuery {
+        filter: Filter {
+            providers: Some([agent.clone()].into()),
+            ..only(session)
+        },
+        by: vec![Dim::Folder],
+        ..UsageQuery::default()
+    };
+    let rows = views.usage(&query)?.value.into_iter();
+    let folders = rows.filter_map(|row| Some((row.first, row.by.into_iter().next()??)));
+    Ok(folders.min().map(|(_, folder)| folder))
+}
+
 /// Every session that used something `filter` lets through in `span`, the last one first.
 /// What is told of each is of all it ever did.
 pub fn sessions_in(
@@ -359,6 +380,28 @@ mod tests {
         assert_eq!(now.project, None);
         let models = models_of(&machine.store, &only).unwrap();
         assert_eq!(models, [(ModelId::new("small"), UtcMs(NOON))]);
+    }
+
+    /// Where its first request was made, however many it made elsewhere since. What an agent asks
+    /// for itself, before that, says no folder.
+    #[test]
+    fn a_session_began_where_its_first_request_was_made() {
+        let mut requests = vec![("a1", 5, "s1", "small", "/w/acme", 1)];
+        requests.extend([
+            ("a2", 4, "s1", "small", "/w/globex", 900),
+            ("a3", 3, "s1", "large", "/w/globex", 900),
+            ("b1", 9, "s2", "large", "/w/globex", 1),
+        ]);
+        let machine = machine(&requests);
+        let agent = machine.agents[0].id.clone();
+        let of =
+            |session: &str| began_in(&machine.store, &agent, &SessionId::new(session)).unwrap();
+        assert_eq!(of("s1").as_deref(), Some("/w/acme"));
+        assert_eq!(of("s2").as_deref(), Some("/w/globex"));
+        assert_eq!(of("s3"), None);
+        let other = ProviderId::new("agent-b");
+        let of_another = began_in(&machine.store, &other, &SessionId::new("s1"));
+        assert_eq!(of_another.unwrap(), None);
     }
 
     #[test]

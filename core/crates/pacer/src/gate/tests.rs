@@ -3,6 +3,7 @@
 mod plain;
 #[path = "../../tests/recorded/said_otherwise.rs"]
 mod said_otherwise;
+mod spare;
 mod truth;
 mod world;
 

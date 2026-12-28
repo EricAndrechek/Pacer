@@ -27,6 +27,8 @@ pub struct Told<'a> {
     pub clock: Clock<'a>,
     pub max_wait: i64,
     pub max_age: i64,
+    /// This work runs only while there is spare capacity on another login (H1).
+    pub for_spare: bool,
 }
 
 /// What a switch of login would do for a pause, and the room its switcher names.
@@ -50,6 +52,7 @@ impl Told<'_> {
             self.ahead_note(),
             self.full_of_another_model(),
             self.old_readings(),
+            self.spare_note(),
         ]
         .concat();
         if self.gate_only() {
@@ -218,6 +221,16 @@ impl Told<'_> {
             short(login),
             short(&judged)
         )
+    }
+
+    /// The agents' plugin knows by `spare capacity` that it has to ask again soon.
+    fn spare_note(&self) -> String {
+        match self.for_spare {
+            true => aside(
+                "work in this folder runs only while there is spare capacity on another login",
+            ),
+            false => String::new(),
+        }
     }
 
     /// That a limit is full which this work may not draw on, for all anyone knows. It would

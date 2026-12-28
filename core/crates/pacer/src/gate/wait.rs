@@ -16,12 +16,17 @@ use super::known::{Trouble, unread_word};
 use super::pacing::Pacing;
 use super::say::{Prospect, answer_wait};
 use super::sight::Sight;
-use super::words::{human, number, percent, short, stamp};
+use super::spare::Held;
+use super::words::{human, moment, number, percent, short, stamp};
 use super::{Exit, GO, Gate, NO_PACER, PAUSE, TOO_FAR, exit_of};
 use crate::reports;
 
 /// How far a time that somebody else's clock gave may be ahead of this one's.
 const ANSWER_AHEAD_MS: i64 = 60_000;
+
+/// How many seconds a wait for spare capacity rests between two looks at the most, whatever its
+/// `--interval`: nothing tells it of news from a switcher.
+const LOOK_FOR_SPARE: i64 = 60;
 
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
@@ -85,32 +90,24 @@ impl Gate<'_> {
     /// only what this wait calls room, and the pause that stands is written down as the wait
     /// writes it, at the limit it began at.
     pub(super) fn hold(&mut self, held: Anchor, sight: &Sight) -> Result<Exit, Exit> {
+        let ahead = self.login_ahead_of_wait(sight);
+        // Whatever became of the limit: it is held on to beneath (H4).
+        if let Some(waits) = self.waits_for_spare(Some(sight), ahead.is_some()) {
+            let mut wait = self.wait_of(held, sight);
+            let beneath = wait.aside(&sight.look(ahead.as_deref()));
+            self.say_held(Some(sight), &waits, beneath.as_ref());
+            return Ok(PAUSE);
+        }
         // The login moved, and nothing of the new one is read yet (A3). A wait judges nothing
         // until it is: this pause has no answer, and is for a wait to take on.
-        if self.login_ahead_of_wait(sight).is_some() {
+        if ahead.is_some() {
             self.out(
                 "pace: the login changed, and Pacer has no limits of the new one yet. Proceeding \
                  ungated.",
             );
             return Err(NO_PACER);
         }
-        let rules = WaitRules {
-            armed: false,
-            ..self.wait_rules()
-        };
-        let mut wait = Wait::new(rules, Some(held.clone()));
-        // How fast each login filled, the one that was left too (A2).
-        wait.saw(&sight.all.windows);
-        // What the look before this one had full, as the wait that holds the pause looked before:
-        // after a switch, room is judged on the one of them that resets soonest (A2), not on the
-        // one that the pause is named after.
-        let before = sight.all.windows.iter();
-        let before = before.filter(|window| window.account == held.stop.account);
-        let before: Vec<Window> = before
-            .filter(|window| self.binds(window))
-            .cloned()
-            .collect();
-        wait.seed_full(&before);
+        let mut wait = self.wait_of(held.clone(), sight);
         let mut step = wait.look(&sight.look(None));
         match step.end.take() {
             Some(End::Room) => return Ok(self.held_no_more(sight, None)),
@@ -148,6 +145,28 @@ impl Gate<'_> {
         Ok(PAUSE)
     }
 
+    /// The wait that holds `held`, as it would have looked before `sight`.
+    fn wait_of(&self, held: Anchor, sight: &Sight) -> Wait {
+        let rules = WaitRules {
+            armed: false,
+            ..self.wait_rules()
+        };
+        // What the look before this one had full, as the wait that holds the pause looked before:
+        // after a switch, room is judged on the one of them that resets soonest (A2), not on the
+        // one that the pause is named after.
+        let before = sight.all.windows.iter();
+        let before = before.filter(|window| window.account == held.stop.account);
+        let before: Vec<Window> = before
+            .filter(|window| self.binds(window))
+            .cloned()
+            .collect();
+        let mut wait = Wait::new(rules, Some(held));
+        // How fast each login filled, the one that was left too (A2).
+        wait.saw(&sight.all.windows);
+        wait.seed_full(&before);
+        wait
+    }
+
     fn held_no_more(&mut self, sight: &Sight, note: Option<String>) -> Exit {
         let until = self.record_go(sight, note);
         let line = self.told(sight).go(until);
@@ -172,12 +191,25 @@ impl Gate<'_> {
 
     fn until_over(&mut self, mut wait: Wait, interval: i64, found: bool) -> Result<Exit, Exit> {
         let mut last: Option<Sight> = None;
+        // For spare capacity (H4): at the last look, and at any.
+        let (mut is_held, mut was_held) = (false, false);
+        let mut is_checked = found;
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
             }
-            let step = match self.read() {
+            let read = self.read();
+            if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
+                if !std::mem::replace(&mut is_held, true) {
+                    self.say_waits(&waits);
+                }
+                was_held = true;
+                self.rest_for_spare(&mut wait, read.ok(), &waits, &mut last, None);
+                continue;
+            }
+            let step = match read {
                 Err(trouble) => {
+                    is_held = false;
                     let step = wait.unread(self.io.now(), trouble.kind);
                     self.tell_all(&step, last.as_ref());
                     if let Some(end) = &step.end {
@@ -210,12 +242,25 @@ impl Gate<'_> {
                     }
                 }
                 Ok(sight) => {
-                    if last.is_none() && !found {
+                    if !std::mem::replace(&mut is_checked, true) {
                         self.check_window(&sight, true)?;
                     }
                     wait.saw(&sight.windows);
                     let sight = self.catch_up_with_login(sight);
                     let ahead = self.login_ahead_of_wait(&sight);
+                    // There is spare for the login that the machine moved to, and what is
+                    // read is still of the one before (A3).
+                    if ahead.is_some()
+                        && let Some(waits) = self.waits_for_spare(Some(&sight), true)
+                    {
+                        if !std::mem::replace(&mut is_held, true) {
+                            self.say_waits(&waits);
+                        }
+                        was_held = true;
+                        self.rest_for_spare(&mut wait, Some(sight), &waits, &mut last, ahead);
+                        continue;
+                    }
+                    is_held = false;
                     let step = wait.look(&sight.look(ahead.as_deref()));
                     self.tell_all(&step, Some(&sight));
                     if let Some(paused) = &step.record {
@@ -223,6 +268,14 @@ impl Gate<'_> {
                     }
                     if let Some(end) = &step.end {
                         reports::pause_ended(end);
+                        // Room, and no limit had to end for it.
+                        if was_held && *end == End::Room {
+                            let why = match self.listed {
+                                Some(true) => "there is spare capacity on another login again",
+                                _ => "work in this folder waits for no spare capacity any more",
+                            };
+                            self.out(&format!("pace: {why}. Resume.{}", self.rearm()));
+                        }
                         return Ok(self.ended(&sight, end));
                     }
                     last = Some(sight);
@@ -243,6 +296,38 @@ impl Gate<'_> {
         }
     }
 
+    fn say_waits(&mut self, waits: &Held) {
+        let what = waits.what(self.clock());
+        self.progress(&format!("pace: {what}. Holding until then."));
+    }
+
+    /// One look of a wait for spare capacity (H4). It ends by that alone: not by a time that
+    /// was given or expected, not by a reset, a switch or a silence. What the limits say is
+    /// kept for when it is over.
+    fn rest_for_spare(
+        &mut self,
+        wait: &mut Wait,
+        read: Option<Sight>,
+        waits: &Held,
+        last: &mut Option<Sight>,
+        ahead: Option<String>,
+    ) {
+        let beneath = match &read {
+            Some(sight) => {
+                let ahead = ahead.or_else(|| self.login_ahead_of_wait(sight));
+                wait.aside(&sight.look(ahead.as_deref()))
+            }
+            None => wait.held().cloned(),
+        };
+        self.record_held(read.as_ref(), waits, beneath.as_ref());
+        if read.is_some() {
+            *last = read;
+        }
+        // The heartbeat is no news that a rest would be told of.
+        let interval = self.asked.interval.unwrap_or(15);
+        self.rest(interval.min(LOOK_FOR_SPARE), None);
+    }
+
     /// Exits when a pause begins, so that whoever runs it can stop in time.
     fn until_pause(&mut self, rules: &WaitRules) -> Result<Exit, Exit> {
         let started = self.io.now();
@@ -252,7 +337,17 @@ impl Gate<'_> {
             if self.is_orphaned() {
                 return Err(self.orphaned());
             }
-            match self.read() {
+            let read = self.read();
+            if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
+                let sight = read.ok();
+                let stop = sight.as_ref().and_then(|it| {
+                    let stop = pause(&it.binding, rules.bar)?;
+                    Some(Anchor::new(stop, it.now))
+                });
+                self.say_held(sight.as_ref(), &waits, stop.as_ref());
+                return Ok(PAUSE);
+            }
+            match read {
                 Err(trouble) => {
                     if !patience.miss(trouble.kind, rules) {
                         self.tell(&trouble);
@@ -268,6 +363,10 @@ impl Gate<'_> {
                     // The pause of a login just left is not this session's, and nobody has
                     // read the new one yet.
                     let ahead = self.login_ahead_of_wait(&sight).is_some();
+                    if ahead && let Some(waits) = self.waits_for_spare(Some(&sight), true) {
+                        self.say_held(Some(&sight), &waits, None);
+                        return Ok(PAUSE);
+                    }
                     let stop = pause(&sight.binding, rules.bar).filter(|_| !ahead);
                     if let Some(stop) = stop {
                         self.say_pause(&sight, &stop);
@@ -306,15 +405,38 @@ impl Gate<'_> {
     /// The pause a gate wrote down, if this wait would judge it the same way (T2).
     fn pause_on_file(&self, entry: &Entry) -> Option<Anchor> {
         let recorded = entry.recorded();
-        let id = entry.text("tripIdentity");
-        let limit: f64 = entry.bare("tripLimit")?.parse().ok()?;
-        let used: f64 = entry.bare("usedPercent")?.parse().ok()?;
+        let written = recorded.written.zip(recorded.resets_in);
+        // While it waits for spare capacity, the limit that stands meanwhile (H4).
+        let [window, id, account, percent, limit, resets] = match recorded.for_spare {
+            false => [
+                entry.text("tripWindow"),
+                entry.text("tripIdentity"),
+                entry.text("tripAccount"),
+                entry.bare("usedPercent")?,
+                entry.bare("tripLimit")?,
+                "",
+            ],
+            true => [
+                entry.text("heldWindow"),
+                entry.text("heldIdentity"),
+                entry.text("heldAccount"),
+                entry.bare("heldPercent")?,
+                entry.bare("heldLimit")?,
+                entry.text("heldResetsAt"),
+            ],
+        };
+        let resets = match recorded.for_spare {
+            false => written.map(|(written, seconds)| UtcMs(written.0 + seconds * 1000)),
+            true => moment(resets),
+        };
+        let limit: f64 = limit.parse().ok()?;
+        let used: f64 = percent.parse().ok()?;
         let settings = &self.settings;
         let same = recorded.cap == settings.cap.recorded()
             && recorded.margin == settings.margin
             && entry.number("eta").unwrap_or(0) == settings.eta
             && entry.quoted("window").unwrap_or("all") == settings.window;
-        let label = match entry.text("tripWindow") {
+        let label = match window {
             "" => id,
             label => label,
         };
@@ -336,12 +458,11 @@ impl Gate<'_> {
         } else {
             Why::Refused
         };
-        let resets = recorded.written.zip(recorded.resets_in);
         let from_safe = settings.cap.value().is_none_or(|cap| limit < cap);
         Some(Anchor {
-            resets: resets.map(|(written, seconds)| UtcMs(written.0 + seconds * 1000)),
+            resets,
             stop: Stop {
-                account: entry.text("tripAccount").to_owned(),
+                account: account.to_owned(),
                 id: id.to_owned(),
                 label: label.to_owned(),
                 percent: used,

@@ -5,6 +5,16 @@ use pacer_domain::UtcMs;
 use pacer_domain::gate::Unread;
 pub use pacer_engine::limits::{DefaultLogin, Limits, Login, Session};
 
+/// The folders whose work waits for spare capacity on another login (`spare.folders`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpareFolders {
+    /// As somebody wrote them. Empty for nearly everybody.
+    pub folders: Vec<String>,
+    /// Where the session that was asked about began, as its transcript has it. Only looked for
+    /// where there are such folders.
+    pub began_in: Option<String>,
+}
+
 /// What Pacer knows when it is asked.
 pub trait Known {
     /// Every limit of every login.
@@ -18,6 +28,10 @@ pub trait Known {
 
     /// The login of a Claude Code configuration folder.
     fn profile(&mut self, folder: &str) -> Option<String>;
+
+    /// The folders whose work waits for spare capacity, and where the session `id` began.
+    /// `None` where nobody can say.
+    fn spare_folders(&mut self, id: Option<&str>, now: UtcMs) -> Option<SpareFolders>;
 
     /// Whether there may be more to know than at the last look.
     fn has_news(&mut self) -> bool {
@@ -99,6 +113,16 @@ pub trait Io {
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
         let _ = (or_at, known);
         self.sleep(seconds as f64);
+    }
+    /// The folder that this one was started in, where that is known.
+    fn folder(&self) -> Option<String> {
+        None
+    }
+    /// Where `path`, which whoever started this one named, leads once its links are followed.
+    /// `None` where it leads nowhere, or nobody here may look for them.
+    fn without_links(&self, path: &str) -> Option<String> {
+        let _ = path;
+        None
     }
     /// The process that started this one, where there is such a thing. It changes when
     /// that one ends, as an orphan is given to another.

@@ -11,6 +11,7 @@ pub(crate) mod fields;
 mod menubar;
 mod name;
 mod projects;
+mod spare;
 
 pub use accounts::AccountName;
 pub use alerts::{
@@ -22,6 +23,7 @@ pub use desktop::DesktopFolders;
 pub use menubar::{Chip, MenuBar, USED};
 pub use name::{ONE_OF_EACH, SettingName, words};
 pub use projects::{COLOR_SEED, ProjectBudget, ProjectColor};
+pub use spare::{SpareFolders, at_home, is_inside};
 
 use serde::Serialize;
 use serde_json::Value;
