@@ -77,6 +77,8 @@ pub struct Told {
 pub struct Switch {
     pub at: UtcMs,
     pub to: u64,
+    /// Whether the login that was there until then was the one of its account before.
+    pub is_from_its: bool,
     /// How its line begins: the time, as a clock on the wall showed it.
     pub line: String,
 }
@@ -351,7 +353,8 @@ fn switches(log: &Path, zone: &Zone) -> Vec<Switch> {
 }
 
 fn switch(line: &str, zone: &Zone) -> Option<Switch> {
-    let to = match line.split_once("Switched from account ") {
+    let from = line.split_once("Switched from account ");
+    let to = match from {
         Some((_, numbers)) => numbers.split_once(" to ")?.1,
         None => line.split_once(" - Activated account ")?.1,
     };
@@ -364,6 +367,7 @@ fn switch(line: &str, zone: &Zone) -> Option<Switch> {
     Some(Switch {
         at: utc(time::parse(&local)?, zone),
         to: to[..digits].parse().ok()?,
+        is_from_its: from.is_some(),
         line: line.get(..23).unwrap_or(line).to_owned(),
     })
 }

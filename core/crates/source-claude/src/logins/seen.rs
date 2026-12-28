@@ -51,6 +51,9 @@ pub struct Seen {
 pub struct Switched {
     pub account: Option<AccountId>,
     pub at: UtcMs,
+    /// Whether the login of the account before was there until then. Else nobody knows whose
+    /// was.
+    pub is_from_its: bool,
 }
 
 pub enum Look<'a> {
@@ -200,9 +203,13 @@ impl Seen {
             let ends = just_after(last.last_look(now));
             // The log has the switches while nobody looked, and nothing else.
             let is_told = last.is_switched || !is_later(since, last.at);
+            // One that signs in anew to the account that was there leaves nobody in between.
+            let is_from_its = switched.as_ref().is_some_and(|it| {
+                it.is_from_its || (it.account.is_some() && it.account == last.account)
+            });
             match last.is_going_on() {
                 false => last.nobody_from,
-                true if switched.is_some() && is_told => None,
+                true if is_from_its && is_told => None,
                 true => Some(ends),
             }
         });

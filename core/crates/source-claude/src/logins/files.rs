@@ -217,6 +217,7 @@ impl Files {
         is_its.then(|| Switched {
             account: to.account.clone(),
             at: last.at,
+            is_from_its: last.is_from_its,
         })
     }
 
