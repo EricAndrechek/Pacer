@@ -404,6 +404,16 @@ impl FromStore {
         Some(Began { at, login })
     }
 
+    /// Whether the session that asks has a login of its own, by a token or by its folder.
+    fn has_own(&self) -> bool {
+        let is_other = |folder: &str| {
+            let ordinary = locations().map(|here| here.home.join(".claude"));
+            ordinary.is_ok_and(|ordinary| Path::new(folder.trim_end_matches('/')) != ordinary)
+        };
+        self.env.get("PACE_OWN_LOGIN").is_some()
+            || self.env.get("CLAUDE_CONFIG_DIR").is_some_and(is_other)
+    }
+
     fn ask<T>(
         &mut self,
         now: UtcMs,
@@ -434,6 +444,7 @@ impl FromStore {
             switched_to: heartbeat.as_ref().map(|beat| beat.active.as_str()),
             owners: &owners,
             began: None,
+            has_own: false,
         });
         self.owners = Some((of, owners));
         self.links = links;
@@ -603,7 +614,15 @@ impl Known for FromStore {
         self.catch_up(now).ok()?;
         let began = self.began(now);
         let began = began.as_ref();
-        let session = |asked: &Asked<'_>| Asked { began, ..*asked }.session(id);
+        let has_own = self.has_own();
+        let session = |asked: &Asked<'_>| {
+            let its = Asked {
+                began,
+                has_own,
+                ..*asked
+            };
+            its.session(id)
+        };
         self.ask(now, session).ok()?
     }
 

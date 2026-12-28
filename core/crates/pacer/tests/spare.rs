@@ -10,13 +10,9 @@ mod common;
 use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use common::limits::{HOUR, MINUTE, World, said};
+use common::limits::{HOUR, MINUTE, World, beat, said, sign_in};
 use common::{Daemon, Home, OPUS, line};
-use pacer_domain::{AccountId, AccountLink, Evidence, Extras, Fact, UtcMs};
-use pacer_engine::{Rules, price_list};
-use pacer_ports::{Batch, Store, WriterRole};
-use pacer_source_claude::provider;
-use pacer_store_sqlite::SqliteStore;
+use pacer_domain::Evidence;
 use serde_json::{Value, json};
 
 const HELD: &str = "pace: PAUSE — work in this folder waits until there is spare capacity on \
@@ -42,76 +38,17 @@ fn world() -> World {
     world.home.transcript("globex/s0.jsonl", &other);
     let resets = world.now + 100 * HOUR;
     world.answer("s1", "acme", 12, resets, &json!({}));
-    sign_in(&world, "acme");
+    sign_in(&world, "acme", Evidence::Switcher);
     name(&world.home, &json!({"folders": ["~/work/acme"]}));
     let folder = world.home.path("work/acme/app").display().to_string();
     world.env.insert("PACE_FOLDER", folder);
     world
 }
 
-/// The computer is on this login since now, as the daemon learns it from whoever knows.
-fn sign_in(world: &World, account: &str) {
-    let store = SqliteStore::open(&world.home.data()).unwrap();
-    let link = AccountLink {
-        provider: provider(),
-        writer: store.id().clone(),
-        at: UtcMs(world.now),
-        account: Some(AccountId::in_realm("anthropic", account)),
-        session: None,
-        login: None,
-        evidence: Evidence::Response,
-        plan: None,
-        name: None,
-        extras: Extras::default(),
-    };
-    let batch = Batch {
-        facts: vec![Fact::from(link)],
-        ..Batch::default()
-    };
-    let mut ledger = store.writer(WriterRole::Command).unwrap();
-    // As the program has them, or it would work out every cost again.
-    ledger
-        .apply(batch, &Rules::new(&price_list(None).0))
-        .unwrap();
-}
-
 fn name(home: &Home, value: &Value) {
     let mut set = home.command("config set spare.folders");
     let set = set.arg(value.to_string()).output().unwrap();
     assert!(set.status.success(), "{set:?}");
-}
-
-/// What a switcher writes at the moment of `world`'s clock.
-fn beat(world: &World, active: &str, spare: bool) {
-    let pace = world.home.path(".claude/pace");
-    fs::create_dir_all(&pace).unwrap();
-    let at = world.now / 1000;
-    let (days, rest) = (at.div_euclid(86_400), at.rem_euclid(86_400));
-    let written = json!({"v": 1, "active": active, "holding": true, "targets": [], "spare": spare,
-        "updatedAt": format!("{}T{:02}:{:02}:{:02}Z", date(days), rest / 3600, rest / 60 % 60, rest % 60)});
-    fs::write(pace.join("next"), written.to_string()).unwrap();
-    fs::rename(pace.join("next"), pace.join("rotation.json")).unwrap();
-}
-
-/// The date of a day since 1970.
-fn date(days: i64) -> String {
-    let (mut year, mut day) = (1970, days);
-    loop {
-        let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-        let of_year = if is_leap { 366 } else { 365 };
-        if day < of_year {
-            let february = if is_leap { 29 } else { 28 };
-            let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-            let mut month = 0;
-            while day >= lengths[month] {
-                day -= lengths[month];
-                month += 1;
-            }
-            return format!("{year:04}-{:02}-{:02}", month + 1, day + 1);
-        }
-        day -= of_year;
-        year += 1;
-    }
 }
 
 /// Moves on by `minutes`, minute by minute, with a wait that looks each time.
@@ -157,38 +94,36 @@ fn a_wait_holds_while_the_daemon_restarts_and_until_there_is_spare() {
     assert_eq!(world.verdict("state-session-s1")["status"], "go");
 }
 
-/// H3: the last request of a session that is held was on its way while the login changed, and its
-/// answer is of the login before. It makes no other while it is held, so nothing corrects that: it
-/// is held a little longer than the others, and not until the rotation is at that login again.
+/// The last request of a session was on its way while the login changed, and its answer is of the
+/// login before. It is where the switcher went all the same, and work that waits goes on there: it
+/// makes no request that could tell while it is held. One that stayed is held by its next answer.
 #[test]
-fn an_answer_of_the_login_before_holds_nobody_for_good() {
-    let mut world = world();
-    beat(&world, "acme", false);
-    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
-    world.pass(MINUTE);
-    let resets = world.now + 100 * HOUR;
-    world.answer("s9", "globex", 5, resets, &json!({}));
-    sign_in(&world, "globex");
-    world.pass(5_000);
-    world.answer("s1", "acme", 13, resets, &json!({}));
-    beat(&world, "globex", true);
-    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
-    world.pass(14 * MINUTE);
-    beat(&world, "globex", true);
-    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
-    world.pass(MINUTE);
-    beat(&world, "globex", true);
-    assert_eq!(world.run(GATE, "s1").0, Some(0));
-    // One with a login of its own is another matter: it stays on that.
-    world.env.insert("PACE_OWN_LOGIN", "1".into());
-    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
-    world.env.remove("PACE_OWN_LOGIN");
-    assert_eq!(world.run(GATE, "s1").0, Some(0));
-    // And one that is on the login before after all is held again by its next answer.
-    world.pass(MINUTE);
-    beat(&world, "globex", true);
-    world.answer("s1", "acme", 14, resets, &json!({}));
-    assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+fn an_answer_of_the_login_before_holds_nobody() {
+    for how in [Evidence::Switcher, Evidence::LoginFile] {
+        let mut world = world();
+        beat(&world, "acme", false);
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        world.pass(MINUTE);
+        let resets = world.now + 100 * HOUR;
+        world.answer("s9", "globex", 5, resets, &json!({}));
+        sign_in(&world, "globex", how);
+        world.pass(5_000);
+        world.answer("s1", "acme", 13, resets, &json!({}));
+        beat(&world, "globex", false);
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        beat(&world, "globex", true);
+        assert_eq!(world.run(GATE, "s1").0, Some(0));
+        // One with a login of its own is another matter: it stays on that.
+        world.env.insert("PACE_OWN_LOGIN", "1".into());
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        world.env.remove("PACE_OWN_LOGIN");
+        assert_eq!(world.run(GATE, "s1").0, Some(0));
+        world.pass(15 * MINUTE);
+        beat(&world, "globex", true);
+        assert_eq!(world.run(GATE, "s1").0, Some(0));
+        world.answer("s1", "acme", 14, resets, &json!({}));
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    }
 }
 
 /// Somebody takes the folder off the list while a session waits in it.

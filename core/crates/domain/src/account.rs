@@ -82,6 +82,12 @@ impl Switcher {
     }
 }
 
+/// For how long after a computer left a login an answer of that one does not say that the session
+/// stayed there: its request can have been on its way, and Pacer hears of a change of the login
+/// some minutes late. In a real file sessions that did follow it disagreed with it for up to this
+/// long (`core/docs/import-mac.md`).
+pub const UNDER_WAY_MS: i64 = 15 * 60_000;
+
 /// From `at` on, the session or the login belonged to `account`, or to somebody who is not
 /// known.
 ///

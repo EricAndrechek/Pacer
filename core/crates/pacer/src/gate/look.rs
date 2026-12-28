@@ -175,7 +175,7 @@ struct SessionSaid {
     may_still_bill_since: Option<i64>,
     before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    late: Option<i64>,
+    refused: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -285,7 +285,7 @@ impl From<Session> for SessionSaid {
             may_still_bill: session.may_still_bill,
             may_still_bill_since: session.may_still_bill_since.map(|UtcMs(since)| since),
             before: session.before,
-            late: session.late.map(|UtcMs(at)| at),
+            refused: session.refused.map(|UtcMs(at)| at),
         }
     }
 }
@@ -299,7 +299,7 @@ impl From<SessionSaid> for Session {
             may_still_bill: said.may_still_bill,
             may_still_bill_since: said.may_still_bill_since.map(UtcMs),
             before: said.before,
-            late: said.late.map(UtcMs),
+            refused: said.refused.map(UtcMs),
         }
     }
 }
@@ -597,6 +597,7 @@ impl Answerer {
             switched_to: switched_to.as_deref(),
             owners: &same.owners,
             began: None,
+            has_own: false,
         };
         let known = same.limits.iter().find(|(to, _)| *to == switched_to);
         let limits = match known {
@@ -622,7 +623,14 @@ impl Answerer {
             // Who says when it began has a login of its own, and says nothing of whose.
             let began = at.map(|at| Began { at, login: None });
             let began = began.as_ref();
-            let session = Asked { began, ..asked }.session(&id)?;
+            // The folder is told only where it is not the machine's ordinary one.
+            let has_own = given("own").is_some() || given("folder").is_some();
+            let asked = Asked {
+                began,
+                has_own,
+                ..asked
+            };
+            let session = asked.session(&id)?;
             said.session = session.map(Into::into);
         }
         Ok(())
@@ -788,6 +796,9 @@ impl<'a> FromDaemon<'a> {
                 }
                 if let Some(began) = self.env.get("PACE_BEGAN") {
                     asked.push(pair("began", began));
+                }
+                if self.env.get("PACE_OWN_LOGIN").is_some() {
+                    asked.push("own=1".to_owned());
                 }
                 if let Some(switched) = switched {
                     asked.push(pair("switched", switched));

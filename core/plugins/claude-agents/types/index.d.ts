@@ -37,7 +37,6 @@ export type PacerAgentsPause = {
   mustWake?: boolean
   hasWaiting?: boolean
   isWatched: boolean
-  wasActive?: boolean
   lostAt?: number
 }
 

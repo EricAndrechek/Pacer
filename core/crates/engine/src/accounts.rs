@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::settings::{AccountName, SettingName, SettingValue};
-use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UtcMs, WriterId};
+use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UNDER_WAY_MS, UtcMs, WriterId};
 use pacer_ports::{Store, StoreResult};
 
 use crate::set_up::settings_here;
@@ -49,14 +49,59 @@ enum Login {
     Of(Current),
 }
 
+/// What a computer was signed in to, by its links in the order of their time.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Machine {
+    /// The last login of this computer that is not one of several.
+    login: Login,
+    /// When it left each of those that it was on before.
+    left: BTreeMap<AccountId, UtcMs>,
+}
+
+impl Machine {
+    fn signs_in(&mut self, account: Option<AccountId>, at: UtcMs) {
+        let login = match account {
+            // A link that says the same again does not begin anything.
+            Some(account) if matches!(&self.login, Login::Of(it) if it.account == account) => {
+                return;
+            }
+            Some(account) => {
+                self.left.remove(&account);
+                let since = Some(at);
+                Login::Of(Current { account, since })
+            }
+            None => Login::Nobody(at),
+        };
+        if let Login::Of(before) = std::mem::replace(&mut self.login, login) {
+            self.left.insert(before.account, at);
+        }
+    }
+}
+
+/// When the computer `here` left each login that it was on before and is not on now, as far as
+/// `links` tell, which are all that there are.
+pub fn logins_left(
+    links: &[AccountLink],
+    here: &WriterId,
+    now: UtcMs,
+) -> BTreeMap<AccountId, UtcMs> {
+    let is_its = |link: &&AccountLink| link.at <= now && is_of_machine(link, here);
+    let mut links: Vec<_> = links.iter().filter(is_its).collect();
+    links.sort_by_key(|link| link.at);
+    let mut machine = Machine::default();
+    for link in links {
+        machine.signs_in(link.account.clone(), link.at);
+    }
+    machine.left
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnownAccounts {
     pub heard: BTreeMap<AccountId, Heard>,
     pub described: BTreeMap<AccountId, Described>,
     /// What the person calls them, which goes before what anybody else does.
     pub named: BTreeMap<AccountId, String>,
-    /// The last login of this computer that is not one of several.
-    login: Login,
+    machine: Machine,
     /// The last link of each session.
     sessions: BTreeMap<SessionId, (UtcMs, AccountId)>,
     /// Those that do not go along when the login of this computer changes.
@@ -99,7 +144,7 @@ impl KnownAccounts {
             let Some(account) = link.account.clone() else {
                 match &link.session {
                     Some(session) => drop(known.sessions.remove(session)),
-                    None if is_of_machine => known.login = Login::Nobody(at),
+                    None if is_of_machine => known.machine.signs_in(None, at),
                     None => {}
                 }
                 continue;
@@ -109,11 +154,7 @@ impl KnownAccounts {
             if let Some(session) = link.session.clone() {
                 known.sessions.insert(session, (at, account));
             } else if is_of_machine {
-                // A link that says the same again does not begin anything.
-                if !matches!(&known.login, Login::Of(it) if it.account == account) {
-                    let since = Some(at);
-                    known.login = Login::Of(Current { account, since });
-                }
+                known.machine.signs_in(Some(account), at);
             }
         }
         for reading in store.latest_limits(None, now)?.value {
@@ -184,7 +225,7 @@ impl KnownAccounts {
     /// Whose a new session would be: the one that is logged in. While nothing says that
     /// anybody is, the one that answered last.
     pub fn current(&self) -> Option<&Current> {
-        match &self.login {
+        match &self.machine.login {
             Login::Of(login) => Some(login),
             Login::Nobody(_) => None,
             Login::Unheard => self.last.as_ref(),
@@ -199,7 +240,7 @@ impl KnownAccounts {
 
     /// Whose the next request of `session` would be. One on the ordinary login goes
     /// along when that changes. One whose last answer was another account's has a login
-    /// of its own.
+    /// of its own, unless that was the computer's until just before it ([`UNDER_WAY_MS`]).
     pub fn current_of(&self, session: &SessionId) -> Option<Current> {
         let own = self.sessions.get(session);
         let its_own = || {
@@ -212,11 +253,15 @@ impl KnownAccounts {
             return its_own();
         }
         let is_newer = |since: UtcMs| own.is_none_or(|(at, _)| since > *at);
-        match (&self.login, own) {
+        let is_late = own.is_some_and(|(at, account)| {
+            let left = self.machine.left.get(account);
+            left.is_some_and(|left| (left.0..=left.0 + UNDER_WAY_MS).contains(&at.0))
+        });
+        match (&self.machine.login, own) {
             (Login::Nobody(since), _) if is_newer(*since) => return None,
             (Login::Of(login), None) => return Some(login.clone()),
             (Login::Of(login), Some((_, account)))
-                if login.account == *account || login.since.is_some_and(is_newer) =>
+                if login.account == *account || is_late || login.since.is_some_and(is_newer) =>
             {
                 return Some(login.clone());
             }
@@ -371,19 +416,48 @@ mod tests {
 
     #[test]
     fn a_session_follows_a_login_that_came_after_its_last_answer() {
+        let after = |ms| 3 + UNDER_WAY_MS + ms;
         let links = [
             (1, "one", None, None),
             (2, "one", Some("early"), None),
             (3, "two", None, None),
+            // The request can have been on its way while the login changed.
             (4, "one", Some("late"), None),
             (5, "two", Some("same"), None),
+            (after(0), "one", Some("as late as can be"), None),
+            (after(1), "one", Some("stayed"), None),
+            (after(1), "three", Some("its own"), None),
         ];
-        let known = known(&links, 9);
+        let known = known(&links, after(9));
         let of = |session| known.current_of(&SessionId::new(session));
         assert_eq!(of("early"), since("two", Some(3)));
-        assert_eq!(of("late"), since("one", None));
+        assert_eq!(of("late"), since("two", Some(3)));
+        assert_eq!(of("as late as can be"), since("two", Some(3)));
+        assert_eq!(of("stayed"), since("one", None));
+        assert_eq!(of("its own"), since("three", None));
         assert_eq!(of("same"), since("two", Some(3)));
         assert_eq!(of("never heard of"), since("two", Some(3)));
+    }
+
+    /// There and back, and on to a third.
+    #[test]
+    fn a_late_answer_is_of_no_login_that_was_left_just_before_it() {
+        let of = |then: &[(i64, &str)], session| {
+            let mut links = vec![(1, "one", None, None)];
+            links.extend(then.iter().map(|(at, to)| (*at, *to, None, None)));
+            links.push(session);
+            links.sort_by_key(|link| link.0);
+            known(&links, 9 + UNDER_WAY_MS).current_of(&SessionId::new("its"))
+        };
+        let its = |at, whose| (at, whose, Some("its"), None);
+        let back = [(3, "two"), (5, "one")];
+        assert_eq!(of(&back, its(6, "two")), since("one", Some(5)));
+        assert_eq!(of(&back, its(6, "one")), since("one", Some(5)));
+        let on = [(3, "two"), (5, "three")];
+        assert_eq!(of(&on, its(6, "two")), since("three", Some(5)));
+        assert_eq!(of(&on, its(6, "one")), since("three", Some(5)));
+        let stayed = its(4 + UNDER_WAY_MS, "one");
+        assert_eq!(of(&on, stayed), since("one", None));
     }
 
     /// Claude Desktop's: who signs in to Claude Code since then changes nothing.

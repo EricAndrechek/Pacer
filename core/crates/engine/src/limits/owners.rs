@@ -294,6 +294,44 @@ impl Owners {
         links.any(|link| link_name(link).as_deref() == Some(account))
     }
 
+    /// When the machine left the login `account`, as it was at `at`: nothing while it was on it,
+    /// or if it never had been.
+    pub(super) fn left(&self, here: &WriterId, account: &str, at: UtcMs) -> Option<UtcMs> {
+        let (mut is_on, mut left) = (false, None);
+        for link in self.default_links(here).take_while(|link| link.at <= at) {
+            let was_on = is_on;
+            is_on = link_name(link).as_deref() == Some(account);
+            if is_on {
+                left = None;
+            } else if was_on {
+                left = Some(link.at);
+            }
+        }
+        left
+    }
+
+    /// Whether requests did not go through on the login `account` at `at`, as an answer of that
+    /// moment said. It is stored where it is news of the login, and not for each session again.
+    pub(super) fn refused_at(&self, account: &str, at: UtcMs) -> bool {
+        let mut windows = BTreeMap::new();
+        for (reading, whose) in &self.told {
+            let is_its = || {
+                whose
+                    .as_ref()
+                    .is_some_and(|whose| name_of(whose) == account)
+            };
+            if let Some(refusing) = reading.refusing
+                && reading.at <= at
+                && !reading.undated
+                && is_its()
+            {
+                let is_open = reading.resets.is_none_or(|resets| resets > at);
+                windows.insert(reading.identity(), refusing && is_open);
+            }
+        }
+        windows.into_values().any(|refusing| refusing)
+    }
+
     /// Of the machine's ordinary login, from whoever can know it.
     fn default_links<'a>(&'a self, here: &'a WriterId) -> impl Iterator<Item = &'a AccountLink> {
         let links = self.links.iter();

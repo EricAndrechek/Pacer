@@ -1,0 +1,194 @@
+//! The gate where the login of the computer changes while a request is on its way: its answer comes
+//! after the change and is of the login before. It says nothing of where the next one goes, and a
+//! session that is paused makes none that could tell.
+
+#![allow(clippy::unwrap_used, clippy::disallowed_methods)]
+
+mod common;
+
+use common::limits::{HOUR, MINUTE, NINE, World, beat, said, sign_in};
+use pacer_domain::Evidence;
+use serde_json::{Value, json};
+
+const GATE: &str = "gate --model opus";
+const HOLD: &str = "gate --model opus --hold";
+const SECOND: i64 = 1_000;
+/// When Acme's limit resets.
+const RESET: i64 = NINE + 4 * HOUR;
+
+fn refused() -> Value {
+    json!({"unified-status": "rejected", "unified-5h-status": "rejected"})
+}
+
+/// `s1` works on Acme's login, which is full, and Globex's has room.
+fn full() -> World {
+    let mut world = World::new();
+    world.answer("s9", "globex", 5, NINE + 5 * HOUR, &json!({}));
+    world.answer("s1", "acme", 99, RESET, &json!({}));
+    sign_in(&world, "acme", Evidence::Switcher);
+    world.pass(MINUTE);
+    assert_eq!(world.run(GATE, "s1").0, Some(10));
+    world
+}
+
+/// The computer goes to Globex's login, and `more` of Acme's comes 5 s after that.
+fn switch(world: &mut World, how: Evidence, more: &Value) {
+    sign_in(world, "globex", how);
+    world.pass(5 * SECOND);
+    world.answer("s1", "acme", 99, RESET, more);
+}
+
+/// What each way to ask says now.
+fn asked(world: &World) -> [Option<i32>; 2] {
+    [HOLD, GATE].map(|line| world.run(line, "s1").0)
+}
+
+/// How long a wait that began before `then` goes on after it, in steps of `step`: up to `most`.
+fn wait_over(world: &mut World, step: i64, most: i64, then: impl FnOnce(&mut World)) -> i64 {
+    let mut wait = world.start("wait", "s1");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
+    then(world);
+    let from = world.now;
+    world.pass(step);
+    while world.asleep(&mut wait) {
+        let is_late = world.now - from > most;
+        if is_late {
+            wait.kill().unwrap();
+        }
+        assert!(!is_late, "it waits on after {most} ms");
+        world.pass(step);
+    }
+    let (exit, out) = said(wait);
+    assert!(exit == Some(0) && out.ends_with("Resume.\n"), "{out}");
+    world.now - from
+}
+
+/// It asks nothing while it is paused, and need not: by a switcher, whether that says that it
+/// runs or not.
+#[test]
+fn an_answer_that_was_on_its_way_pauses_nobody() {
+    for beats in [false, true] {
+        let mut world = full();
+        if beats {
+            beat(&world, "globex", false);
+        }
+        switch(&mut world, Evidence::Switcher, &json!({}));
+        assert_eq!(asked(&world), [Some(0); 2], "{beats}");
+        // Nor later, with nothing more heard of it.
+        world.pass(HOUR);
+        if beats {
+            beat(&world, "globex", false);
+        }
+        assert_eq!(asked(&world), [Some(0); 2], "{beats}");
+
+        let mut world = full();
+        let took = wait_over(&mut world, 15 * SECOND, 2 * MINUTE, |world| {
+            if beats {
+                beat(world, "globex", false);
+            }
+            switch(world, Evidence::Switcher, &json!({}));
+        });
+        assert!(took <= MINUTE, "{took}");
+    }
+}
+
+/// W2: nobody knows whether a session follows, so both logins are judged, as of one that had no
+/// answer since. Its wait ends at the reset of the one before.
+#[test]
+fn after_a_switch_by_hand_it_is_judged_on_both() {
+    for beats in [false, true] {
+        let mut world = full();
+        if beats {
+            beat(&world, "globex", false);
+        }
+        switch(&mut world, Evidence::LoginFile, &json!({}));
+        assert_eq!(asked(&world), [Some(10); 2], "{beats}");
+        let (_, out) = world.run(GATE, "s1");
+        assert!(out.contains("it may still be on acme"), "{out}");
+        let left = RESET - world.now;
+        let took = wait_over(&mut world, 5 * MINUTE, 5 * HOUR, |_| {});
+        assert!((left..left + 15 * MINUTE).contains(&took), "{took}");
+    }
+    // The switcher says so a moment after the login file showed it: then all of them moved.
+    let mut world = full();
+    switch(&mut world, Evidence::LoginFile, &json!({}));
+    assert_eq!(asked(&world), [Some(10); 2]);
+    let took = wait_over(&mut world, 15 * SECOND, 2 * MINUTE, |world| {
+        sign_in(world, "globex", Evidence::Switcher);
+    });
+    assert!(took <= MINUTE, "{took}");
+}
+
+/// One that stays on the login before, and works on: room until an answer comes more than a
+/// quarter of an hour after the change, and from then on the pause of that login, to its reset.
+#[test]
+fn one_that_stays_is_held_by_its_first_answer_after_a_quarter_of_an_hour() {
+    let mut world = full();
+    switch(&mut world, Evidence::Switcher, &json!({}));
+    let mut said = vec![];
+    for minute in 1..=30 {
+        world.pass(MINUTE);
+        // It works for as long as it may.
+        if said.last() != Some(&Some(10)) {
+            // Another one says the same first: a level that did not move is stored for the login.
+            world.answer("s2", "acme", 99, RESET, &json!({}));
+            world.answer("s1", "acme", 99, RESET, &json!({}));
+        }
+        said.push(world.run(GATE, "s1").0);
+        assert_eq!(world.run(HOLD, "s1").0, said[said.len() - 1], "{minute}");
+    }
+    let went = said.iter().take_while(|exit| **exit == Some(0)).count();
+    assert_eq!(went, 14, "{said:?}");
+    assert!(
+        said[went..].iter().all(|exit| *exit == Some(10)),
+        "{said:?}"
+    );
+    let left = RESET - world.now;
+    let took = wait_over(&mut world, 5 * MINUTE, 5 * HOUR, |_| {});
+    assert!((left..left + 15 * MINUTE).contains(&took), "{took}");
+}
+
+/// One whose request the login before refused is not sent into the next refusal at once, and does
+/// not wait for that login's reset either. If it stays there for good it tries a few times, each
+/// after twice as long, and is held then.
+#[test]
+fn one_that_is_refused_tries_again_a_few_times_and_settles() {
+    let mut world = full();
+    let changed = world.now;
+    switch(&mut world, Evidence::Switcher, &refused());
+    let (exit, out) = world.run(GATE, "s1");
+    assert_eq!(exit, Some(10), "{out}");
+    assert!(out.contains("acme still refused a request"), "{out}");
+    let mut tries = vec![];
+    while world.now < changed + 40 * MINUTE {
+        world.pass(20 * SECOND);
+        if world.run(HOLD, "s1").0 == Some(0) {
+            tries.push((world.now - changed) / SECOND);
+            world.answer("s2", "acme", 99, RESET, &refused());
+            world.answer("s1", "acme", 99, RESET, &refused());
+        }
+    }
+    assert!((3..=6).contains(&tries.len()), "{tries:?}");
+    let last = *tries.last().unwrap();
+    assert!((900..=1_800).contains(&last), "{tries:?}");
+    let left = RESET - world.now;
+    let took = wait_over(&mut world, 5 * MINUTE, 5 * HOUR, |_| {});
+    assert!((left..left + 15 * MINUTE).contains(&took), "{took}");
+
+    // One that did follow goes on after a minute, and its wait ends by itself.
+    let mut world = full();
+    let took = wait_over(&mut world, 15 * SECOND, 5 * MINUTE, |world| {
+        switch(world, Evidence::Switcher, &refused());
+    });
+    assert!((45 * SECOND..=2 * MINUTE).contains(&took), "{took}");
+}
+
+/// All of the above beside a daemon, both ways.
+#[test]
+#[cfg_attr(
+    not(feature = "online"),
+    ignore = "a look is the same without `online`"
+)]
+fn everything_here_comes_out_the_same_beside_a_daemon() {
+    common::limits::beside_a_daemon(&[]);
+}

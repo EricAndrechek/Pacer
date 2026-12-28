@@ -34,11 +34,6 @@ const IDENTITY: &str = "spare";
 /// says a time that is far off, anew with each look. Pacer itself goes by nothing of it.
 const FAR_OFF: i64 = 7 * 86_400;
 
-/// For how long an answer of a login that the machine had left says that the session is on that
-/// one still. Sessions that did follow a switch disagreed with it for up to a quarter of an hour
-/// (`core/docs/import-mac.md`).
-const LATE_MS: i64 = 15 * 60_000;
-
 /// The work has to wait, though the login in use may have room (H2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Held {
@@ -144,21 +139,14 @@ impl Gate<'_> {
         if !named.is_empty() && named != EVERY_LOGIN {
             return Own::Login(named.clone());
         }
-        let folder = self.env.get("CLAUDE_CONFIG_DIR");
-        let is_apart = folder.is_some() || self.env.get("PACE_OWN_LOGIN").is_some();
         if let Some(account) = &session.account {
-            // Its last request can have been on its way while the login changed. Held, it makes
-            // no other that could tell, and would wait until the machine is on that login again.
-            // If it is on that one for good, its next answer says so, and holds it anew.
-            let is_over = |at: UtcMs| self.io.now().0 - at.0 >= LATE_MS;
-            return match session.late.is_some_and(is_over) && !is_apart {
-                true => Own::Machine,
-                false => Own::Login(account.clone()),
-            };
+            return Own::Login(account.clone());
         }
-        match folder {
-            Some(folder) => self.known.profile(folder).map_or(Own::Unknown, Own::Login),
-            None if is_apart => Own::Unknown,
+        if let Some(folder) = self.env.get("CLAUDE_CONFIG_DIR") {
+            return self.known.profile(folder).map_or(Own::Unknown, Own::Login);
+        }
+        match self.env.get("PACE_OWN_LOGIN") {
+            Some(_) => Own::Unknown,
             None => Own::Machine,
         }
     }

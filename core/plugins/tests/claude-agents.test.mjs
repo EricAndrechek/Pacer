@@ -953,8 +953,12 @@ test('a limit that rises because everyone stopped wakes nobody, after a quarter 
   assert.equal(it.asked, asked + 1)
   assert.deepEqual(it.asks.at(-1).slice(-1), ['--hold'])
   assert.deepEqual([it.said, it.children], [[], []])
+  // Whether it does can turn out with no word of it in the file: asked every minute for five, and
+  // then every five.
   await kept(it, 60)
-  assert.deepEqual([it.asked, it.said, it.children], [asked + 1, [], []])
+  assert.ok(it.asked - asked > 10 && it.asked - asked <= 17, `${it.asked - asked}`)
+  assert.ok(it.asks.slice(asked).every(argv => argv.at(-1) === '--hold'))
+  assert.deepEqual([it.said, it.children], [[], []])
   // Used less than where it paused.
   it.files[ROOM] = roomOf(3, [held({ percent: 93 })], { active: 'globex' })
   it.gate = 0
@@ -1160,14 +1164,21 @@ test('a pause wakes when it is used less than where it paused, though another li
 })
 
 test('a pause wakes when the computer moves to another login, unless it has a login of its own', async () => {
-  for (const follows of [true, false]) {
-    const it = await waiting({ gate: { ...HELD, followsLogin: follows } })
-    assert.match(await it.tool(), /Stop here/)
-    it.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
-    it.gate = 0
-    await look(it)
-    assert.equal(it.said.length, follows ? 1 : 0)
-  }
+  const goesAlong = await waiting()
+  assert.match(await goesAlong.tool(), /Stop here/)
+  goesAlong.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  goesAlong.gate = 0
+  await look(goesAlong)
+  assert.equal(goesAlong.said.length, 1)
+  // Pacer knows which it is: asked once for each move, it says that this one stays, and why else
+  // should anybody ask again?
+  const stays = await waiting({ gate: { ...HELD, followsLogin: false } })
+  assert.match(await stays.tool(), /Stop here/)
+  stays.gate = holding(stays, 0, { followsLogin: false })
+  const before = stays.asked
+  stays.files[ROOM] = roomOf(2, [held()], { active: 'globex' })
+  await kept(stays, 60)
+  assert.deepEqual([stays.asked, stays.said, stays.children], [before + 1, [], []])
   // On another login than the computer's from the start: that is no move.
   const it = await waiting({ room: roomOf(1, [held()], { active: 'globex' }) })
   assert.match(await it.tool(), /Stop here/)
@@ -1175,6 +1186,50 @@ test('a pause wakes when the computer moves to another login, unless it has a lo
   const asked = it.asked
   await look(it)
   assert.deepEqual([it.asked, it.said, it.children], [asked, [], []])
+})
+
+// An answer of the login before that came late, or a session that Pacer took for one that stayed on
+// it: `pacer wait` looks whose the session is each time, and a wait in this process only heard of a
+// move off the very login that it was paused on.
+test('a pause on a login that the computer had left before wakes at the next move', async () => {
+  for (const followsLogin of [true, false]) {
+    const it = await waiting({ gate: { ...HELD, followsLogin }, room: roomOf(1, [held()], { active: 'globex' }) })
+    assert.match(await it.tool(), /Stop here/)
+    it.gate = holding(it, 0, { followsLogin })
+    await look(it)
+    assert.deepEqual(it.said, [])
+    const more = JSON.parse(roomOf(2, [held()], { active: 'initech' }))
+    more.logins.push({ account: 'initech', active: true, room: true, full: [] })
+    it.files[ROOM] = JSON.stringify(more)
+    it.gate = 0
+    await look(it)
+    assert.deepEqual(it.said, [words.wake.over({ since: '10:00 AM' })])
+    assert.deepEqual([it.children, it.timers], [[], []])
+  }
+})
+
+test('a pause on a login that the computer left ends when Pacer is sure, with no word in the file', async () => {
+  for (const [minutes, atMost] of [
+    [1, 2 * MINUTE],
+    [40, 7 * MINUTE],
+  ]) {
+    // The login changed, the one before refused a request that was on its way, and the turn ended.
+    const room = roomOf(1, [held()], { active: 'globex' })
+    const it = await session({ gate: 0, room })
+    await it.tool()
+    it.gate = HELD
+    await it.end('turn.complete', { reason: 'error' })
+    assert.match(it.line, /^paused at the 5h limit/)
+    it.gate = holding(it)
+    await kept(it, minutes)
+    assert.deepEqual([it.said, it.children], [[], []])
+    it.gate = 0
+    const from = it.now
+    while (it.said.length === 0 && it.now - from < HOUR) await kept(it, 1)
+    assert.ok(it.now - from <= atMost, `${(it.now - from) / MINUTE} minutes`)
+    assert.equal(it.said.length, 1)
+    assert.deepEqual([it.children, it.timers, it.line], [[], [], undefined])
+  }
 })
 
 test('the sessions that the same news frees ask one after the other', async () => {

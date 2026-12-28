@@ -9,6 +9,7 @@ use super::*;
 use crate::testing::{HOUR, Machine, NOON, agent, request};
 
 mod at_work;
+mod late;
 mod logins;
 mod numbered;
 mod resumed;
@@ -133,6 +134,7 @@ impl World {
             switched_to: None,
             owners: &owners,
             began: None,
+            has_own: false,
         })
         .unwrap()
     }
@@ -280,13 +282,10 @@ fn a_change_of_the_machines_login_leaves_its_sessions_in_doubt() {
     world.learn([link(1, "acme", Some("s1"))]);
     let s1 = world.session("s1");
     assert_eq!((s1.account.as_deref(), s1.since), (Some("acme"), None));
-    // Or it was on its way while the login changed, which nobody can tell from this.
-    assert_eq!(s1.late, Some(UtcMs(NOON - MINUTE)));
     // One with a login of its own was never moved.
     world.learn([link(400, "initech", Some("ci"))]);
     let ci = world.session("ci");
     assert_eq!((ci.account.as_deref(), ci.since), (Some("initech"), None));
-    assert_eq!(ci.late, None);
 }
 
 #[test]
@@ -541,6 +540,7 @@ fn what_is_not_stored_yet_counts_as_if_it_were() {
             switched_to: None,
             owners: &owners,
             began: None,
+            has_own: false,
         };
         (asked.limits().unwrap(), asked.session("s2").unwrap())
     };

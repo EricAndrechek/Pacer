@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use pacer_domain::gate::{Window, same_login};
 use pacer_domain::{
     AccountId, AccountLink, LimitReading, ProjectId, ProviderId, SLOT_MS, SessionId, Slot,
-    SlotSpan, UtcMs, WriterId,
+    SlotSpan, UNDER_WAY_MS, UtcMs, WriterId,
 };
 use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
 
@@ -41,6 +41,9 @@ pub struct Asked<'a> {
     pub owners: &'a Owners,
     /// Of the program that asks for its session, if it says so.
     pub began: Option<&'a Began>,
+    /// That program says that it has a login of its own, as by a token in its environment, or one
+    /// from another folder than the machine's: no change of the machine's takes it along.
+    pub has_own: bool,
 }
 
 /// The beginning of a program that runs a session. One that was ended and is resumed is
@@ -88,10 +91,9 @@ pub struct Session {
     pub may_still_bill_since: Option<UtcMs>,
     /// The login it used before it was resumed, where nothing tells which it has now.
     pub before: Option<String>,
-    /// When its last answer was, where that was of a login that the machine had left by then.
-    /// The request can have been on its way meanwhile, and the next one is the new login's; or
-    /// the session has that login for its own. Only another answer tells.
-    pub late: Option<UtcMs>,
+    /// When the login that the machine had left refused it, which is why it may still use that
+    /// one, for a while.
+    pub refused: Option<UtcMs>,
 }
 
 /// The login of sessions that have none of their own.
@@ -99,6 +101,15 @@ pub struct Session {
 pub struct DefaultLogin {
     pub account: String,
     pub changed: UtcMs,
+}
+
+/// When a session that the login `left` refused at `at` is to try again: twice as long after the
+/// change as it was then. Claude Code can go on for a while with the login that it has read, and a
+/// session that tried at once would be refused again. One that is on that login for good tries so
+/// a handful of times, until that is known of it ([`UNDER_WAY_MS`]).
+fn tried_again(left: UtcMs, at: UtcMs) -> UtcMs {
+    const AT_LEAST_MS: i64 = 60_000;
+    UtcMs(at.0 + (at.0 - left.0).max(AT_LEAST_MS))
 }
 
 /// Every limit of every agent and login, for whoever shows them. Of the logins that nobody
@@ -216,21 +227,31 @@ impl Asked<'_> {
             }
         }
         let is_apart = owners.is_apart(&id);
+        let left = owners.left(self.here, &account, at);
+        // Its request can have been on its way while the login changed: that says nothing of the
+        // next one. By when it came alone, as a session that is paused has no other answer.
+        let is_late = !self.has_own && left.is_some_and(|left| at.0 <= left.0 + UNDER_WAY_MS);
         match owners.default_login(self.here) {
             _ if is_apart => {}
             Some(login) if login.account == account => session.since = Some(login.changed),
             // It worked on the login that was the machine's before, and has had no answer
-            // since it changed. Whether it followed is not known.
-            Some(login) if at < login.changed && owners.was_default(self.here, &account) => {
+            // since it changed but such a one. Whether it followed is not known.
+            Some(login)
+                if is_late || at < login.changed && owners.was_default(self.here, &account) =>
+            {
                 session.since = Some(login.changed);
                 session.account = Some(login.account);
-                if !owners.all_moved(self.here) {
+                let left = left.filter(|_| owners.refused_at(&account, at));
+                session.refused = left
+                    .filter(|left| self.now < tried_again(*left, at))
+                    .and(Some(at));
+                if session.refused.is_some() || !owners.all_moved(self.here) {
                     session.may_still_bill_since = Some(login.changed);
                     session.may_still_bill = vec![account];
                 }
                 return Ok(Some(session));
             }
-            Some(_) => session.late = owners.was_default(self.here, &account).then_some(at),
+            Some(_) => {}
             None => {
                 let switched = self.switched_to.filter(|to| same_login(&account, to));
                 session.since = switched.map(|_| at);

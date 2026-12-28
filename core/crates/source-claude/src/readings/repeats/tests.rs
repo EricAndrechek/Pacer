@@ -40,6 +40,22 @@ fn reading(at: i64, percent: u32, resets: Option<i64>) -> LimitReading {
     }
 }
 
+/// Whose the answer to `s1` was that came at `at`.
+fn link(at: i64, account: &str) -> AccountLink {
+    AccountLink {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        at: UtcMs(at),
+        account: Some(AccountId::in_realm("anthropic", account)),
+        session: Some(SessionId::new("s1")),
+        login: None,
+        evidence: pacer_domain::Evidence::Response,
+        plan: None,
+        name: None,
+        extras: Extras::default(),
+    }
+}
+
 /// The minutes and levels that are stored, for readings taken in this order.
 fn stored(readings: impl IntoIterator<Item = LimitReading>) -> Vec<(i64, f64)> {
     let mut repeats = Repeats::default();
@@ -153,18 +169,7 @@ fn a_clock_that_was_set_back_holds_nothing_back() {
     // Nor is the statusline silent until the day comes that the clock named.
     let mut repeats = Repeats::default();
     let session = Some(SessionId::new("s1"));
-    repeats.is_new_link(&AccountLink {
-        provider: ProviderId::new("claude-code"),
-        writer: WriterId::new("w1"),
-        at: UtcMs(900 * MINUTE),
-        account: Some(AccountId::in_realm("anthropic", "acme")),
-        session: session.clone(),
-        login: None,
-        evidence: pacer_domain::Evidence::Response,
-        plan: None,
-        name: None,
-        extras: Extras::default(),
-    });
+    repeats.is_new_link(&link(900 * MINUTE, "acme"), false, |_| None);
     let drawn = |at: i64| LimitReading {
         account: None,
         session: session.clone(),
@@ -195,4 +200,32 @@ fn what_is_remembered_does_not_grow() {
         repeats.take(one);
     }
     assert!(repeats.limits.len() <= MANY + 1);
+}
+
+/// The account of a session is told once, and again where the computer left that login: whether
+/// the session stayed there is known by when it answered, so its first answer after the change
+/// says something, each that refused it, and the first that was on its way for no change.
+#[test]
+fn a_session_that_is_still_on_a_login_that_was_left_is_told_of_again() {
+    const LEFT: i64 = 100;
+    // The minute of an answer, and whether it was a refusal: those that are told.
+    let told = |answers: &[(i64, bool)], left: Option<i64>| {
+        let mut repeats = Repeats::default();
+        let left = left.map(|left| UtcMs(left * MINUTE));
+        let is_new = |&&(at, is_refused): &&(i64, bool)| {
+            repeats.is_new_link(&link(at * MINUTE, "acme"), is_refused, |_| left)
+        };
+        let new: Vec<_> = answers.iter().filter(is_new).map(|(at, _)| *at).collect();
+        new
+    };
+    let answers = [90, 95, 100, 101, 110, 115, 116, 117, 200, 900].map(|at| (at, false));
+    assert_eq!(told(&answers, None), [90]);
+    assert_eq!(told(&answers, Some(LEFT)), [90, 100, 116]);
+    let refused = answers.map(|(at, _)| (at, at >= 101));
+    assert_eq!(told(&refused, Some(LEFT)), [90, 100, 101, 110, 115, 116]);
+    // It answered nothing in between.
+    assert_eq!(
+        told(&[(90, false), (400, false), (401, false)], Some(LEFT)),
+        [90, 400]
+    );
 }

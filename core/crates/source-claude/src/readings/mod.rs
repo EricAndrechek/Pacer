@@ -24,16 +24,21 @@
 //! another account than the one that answers, as people switch under a running session.
 
 mod inbox;
+mod left;
 mod plugin;
 mod repeats;
 mod statusline;
 mod usage;
 pub(crate) mod windows;
 
-use pacer_domain::{AccountLink, Extras, Fact, LimitReading, SourceId, UtcMs, WriterId};
+use std::sync::Arc;
+
+use pacer_domain::{AccountId, AccountLink, Extras, Fact, LimitReading, SourceId, UtcMs, WriterId};
 use pacer_ports::Pass;
 
 pub use inbox::Inbox;
+use left::Left;
+pub use left::LoginsLeft;
 pub(crate) use plugin::REALM;
 use repeats::Repeats;
 pub use windows::{API_WINDOWS, ApiWindow};
@@ -91,16 +96,19 @@ struct Received {
 struct Decoder {
     writer: WriterId,
     seen: Repeats,
+    /// `None` where nobody told how to ask.
+    left: Option<Arc<Left>>,
     redraws: statusline::Redraws,
     scopes: plugin::Scopes,
 }
 
 impl Decoder {
     /// `writer` is the store's id, which every fact from this machine carries.
-    fn new(writer: WriterId) -> Self {
+    fn new(writer: WriterId, left: Option<Arc<Left>>) -> Self {
         Self {
             writer,
             seen: Repeats::default(),
+            left,
             redraws: statusline::Redraws::default(),
             scopes: plugin::Scopes::default(),
         }
@@ -141,8 +149,13 @@ impl Decoder {
             let guessed = readings.iter_mut().filter(|it| it.at == received);
             guessed.for_each(|reading| reading.undated = true);
         }
-        if let Some(link) = link.filter(|link| self.seen.is_new_link(link)) {
-            self.keep(link.into(), said);
+        if let Some(link) = link {
+            let is_refused = readings.iter().any(|it| it.refusing == Some(true));
+            let left = self.left.as_ref();
+            let left = |account: &AccountId| left?.when(account, is_refused);
+            if self.seen.is_new_link(&link, is_refused, left) {
+                self.keep(link.into(), said);
+            }
         }
         for reading in readings {
             for reading in self.seen.take(reading) {

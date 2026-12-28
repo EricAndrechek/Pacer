@@ -788,6 +788,7 @@ as before.
 | --- | --- |
 | `now` | The moment the command means, in milliseconds: its own clock's, taken where it is within 2 s of the daemon's. Everything in the answer is about that moment, as if the command had read the store then. |
 | `session`, `began` | The session to tell of (`CLAUDE_CODE_SESSION_ID`), and when the program that asks began (`PACE_BEGAN`), for one that has a login of its own. With `only=logins` it is asked for `spare` alone. |
+| `own` | `1` where that program says that it has a login of its own (`PACE_OWN_LOGIN`). A change of the computer's login then takes the session nowhere. |
 | `switched` | The login that an account switcher's heartbeat says the machine is going to. |
 | `folder` | Where this session's login is, unless that is `~/.claude`: `profile` is the login of that folder. |
 | `by` | Which command asks (its process, and when it began to ask). Whose the limits are is worked out for the moment it asks about, and kept for what that command asks within the second after, as it keeps it where it reads the store itself; another command is told of its own moment. |

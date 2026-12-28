@@ -74,7 +74,9 @@ const QUIET_SPREAD_MS = 2 * MINUTE_MS
 // What a switcher of logins last said of spare capacity is looked at as that file is. It says it
 // anew each minute, and what is older than this says nothing (R3).
 const BEAT_LASTS_MS = 3 * MINUTE_MS
-// Pacer is asked all the same this often, as somebody may take the folder off the list.
+// Pacer is asked all the same this often, as somebody may take the folder off the list; and by a
+// session that is held on another login than the computer's, for as long after the last switch
+// every minute.
 const ASK_AGAIN_MS = 5 * MINUTE_MS
 
 const MAIN = 'main'
@@ -344,15 +346,20 @@ function eased(held, pause) {
   return undefined
 }
 
+/** The login that the computer is on, where Pacer knows it. */
+const activeOf = said => said.logins.find(line => line.active)?.account
+
 /**
  * Why `said` can mean room for `pause`, if it can: its limit is not held any more, it eased, or
- * the computer moved off its login and it goes along. Only `pacer gate` says that there is room.
+ * the computer, which was on the login `active`, moved to another one than that of the pause. Also
+ * where it was on another one before: the session can go along with this move. Only `pacer gate`
+ * says that there is room.
  */
-function news(said, pause) {
+function news(said, pause, active) {
   const { line, held } = lineOf(said, pause)
   if (!line) return 'gone'
-  const isMoved = pause.wasActive && !line.active && said.logins.some(other => other.active)
-  if (pause.follows && isMoved) return 'switched'
+  const to = activeOf(said)
+  if (to !== undefined && to !== active && to !== pause.account) return 'switched'
   return held ? eased(held, pause) : 'released'
 }
 
@@ -393,11 +400,7 @@ function otherHeld(said, pause, now) {
 async function agreed($, pause, file) {
   for (let tries = 0; pause.state === 'on'; tries++) {
     const said = await readRoom($, file)
-    if (said && holds(said, pause)) {
-      // A move off the login is news only from the login the file had the computer on.
-      pause.wasActive = lineOf(said, pause).line.active === true
-      return said
-    }
+    if (said && holds(said, pause)) return said
     if (!said || tries >= AGREE_TRIES) return undefined
     await rest($, pause, AGREE_MS)
   }
@@ -464,6 +467,10 @@ async function inPlace($, pause) {
   let daemonSeen = -Infinity
   let quietAt = quietFrom(await $.clock.now())
   const beat = { askedAt: pause.at }
+  let active = said && activeOf(said)
+  // When Pacer was asked last, and since when the computer is on the login that it is on.
+  let askedAt = pause.at
+  let movedAt = pause.at
   while (said && pause.state === 'on' && !pause.waitsFor) {
     const seen = said.rev
     await rest($, pause, LOOK_EVERY_MS * (0.75 + Math.random() / 4))
@@ -487,13 +494,23 @@ async function inPlace($, pause) {
     if (!said) return undefined
     const isQuiet = now >= quietAt || now < quietAt - QUIET_MS - QUIET_SPREAD_MS
     if (!isDue && isQuiet) return undefined
-    if (!isDue && !mayHaveTurned && !(said.rev !== seen && news(said, pause))) continue
+    const isNews = said.rev !== seen && news(said, pause, active)
+    const to = activeOf(said)
+    if (to !== active) movedAt = now
+    active = to
+    // A session that is held on a login that the computer left is held in doubt, and that can end
+    // with no word of it in the file.
+    const isInDoubt = pause.follows && active !== undefined && active !== pause.account
+    const often = Math.abs(now - movedAt) < ASK_AGAIN_MS ? MINUTE_MS : ASK_AGAIN_MS
+    const mayBeSure = isInDoubt && Math.abs(now - askedAt) >= often
+    if (!isDue && !mayHaveTurned && !mayBeSure && !isNews) continue
     await rest($, pause, Math.random() * NEWS_SPREAD_MS)
     if (pause.state !== 'on') break
     const answer = await ask($, pause.model, HELD)
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): what it says is
     // of nothing now.
     if (pause.state !== 'on') break
+    askedAt = now
     quietAt = quietFrom(await $.clock.now())
     if (answer === ROOM) return 'over'
     // No answer before the reset is for `pacer wait` to judge, by its own rules: that Pacer has no

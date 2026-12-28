@@ -161,6 +161,14 @@ impl Told<'_> {
             );
         };
         let when = utc_clock(when);
+        if let Some(refused) = session.refused {
+            return format!(
+                "judged on every login this session may be billing: the login moved to {own} at \
+                 {when}, and at {} {} still refused a request of this session",
+                utc_clock(refused),
+                shorts(others),
+            );
+        }
         format!(
             "judged on every login this session may be billing: the login moved to {own} at {when} \
              without a switch that running sessions follow, and this session was running before \
