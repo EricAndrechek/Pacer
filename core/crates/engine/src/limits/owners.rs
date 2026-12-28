@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use pacer_domain::gate::reach_ms;
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitId, LimitReading, LoginId,
-    ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
+    LoginsLeft, ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
@@ -294,20 +294,37 @@ impl Owners {
         links.any(|link| link_name(link).as_deref() == Some(account))
     }
 
-    /// When the machine left the login `account`, as it was at `at`: nothing while it was on it,
-    /// or if it never had been.
+    /// When the machine left the login `account`, or one that nobody had heard of, as it was at
+    /// `at`: nothing while it was on it, or if it never had been.
     pub(super) fn left(&self, here: &WriterId, account: &str, at: UtcMs) -> Option<UtcMs> {
-        let (mut is_on, mut left) = (false, None);
-        for link in self.default_links(here).take_while(|link| link.at <= at) {
-            let was_on = is_on;
-            is_on = link_name(link).as_deref() == Some(account);
-            if is_on {
-                left = None;
-            } else if was_on {
-                left = Some(link.at);
+        let mut left = LoginsLeft::default();
+        let mut now = None;
+        for link in self.default_links(here) {
+            // The switcher says so a moment after the login file showed it.
+            if link.at > at && now != Some(&link.account) {
+                break;
             }
+            now = Some(&link.account);
+            let is_switch = link.evidence == Evidence::Switcher;
+            left.signs_in(link_name(link), link.at, is_switch);
         }
-        left
+        left.left(&account.to_owned())
+    }
+
+    /// Whether nobody knew at `at` which login the machine was on, and a switcher said since that
+    /// it left that one: it names the login it goes to alone. So the login before the first switch
+    /// that Pacer hears of is any that a session was heard on.
+    pub(super) fn was_unheard(&self, here: &WriterId, at: UtcMs) -> bool {
+        let links: Vec<_> = self.default_links(here).collect();
+        let (before, after) = links.split_at(links.partition_point(|link| link.at <= at));
+        let is_known = before.last().is_some_and(|link| link.account.is_some());
+        let mut named = after.iter().skip_while(|link| link.account.is_none());
+        let Some(first) = named.next().filter(|_| !is_known) else {
+            return false;
+        };
+        let again = named.take_while(|link| link.account == first.account);
+        let mut says_it = std::iter::once(first).chain(again);
+        says_it.any(|link| link.evidence == Evidence::Switcher)
     }
 
     /// Whether requests did not go through on the login `account` at `at`, as an answer of that

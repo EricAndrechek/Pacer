@@ -22,10 +22,17 @@ fn refused() -> Value {
 
 /// `s1` works on Acme's login, which is full, and Globex's has room.
 fn full() -> World {
+    full_and(true)
+}
+
+/// The same, where Pacer may not know that Acme's is the computer's.
+fn full_and(is_known: bool) -> World {
     let mut world = World::new();
     world.answer("s9", "globex", 5, NINE + 5 * HOUR, &json!({}));
     world.answer("s1", "acme", 99, RESET, &json!({}));
-    sign_in(&world, "acme", Evidence::Switcher);
+    if is_known {
+        sign_in(&world, "acme", Evidence::Switcher);
+    }
     world.pass(MINUTE);
     assert_eq!(world.run(GATE, "s1").0, Some(10));
     world
@@ -89,6 +96,26 @@ fn an_answer_that_was_on_its_way_pauses_nobody() {
             switch(world, Evidence::Switcher, &json!({}));
         });
         assert!(took <= MINUTE, "{took}");
+    }
+}
+
+/// A switcher's log names the login that it went to. Where that is the first that Pacer hears of,
+/// as on a new store with a login that it may not read, the one before has no name.
+#[test]
+fn the_first_switch_that_is_heard_of_pauses_nobody() {
+    for more in [None, Some(json!({}))] {
+        let mut world = full_and(false);
+        let took = wait_over(&mut world, 15 * SECOND, 2 * MINUTE, |world| match &more {
+            Some(more) => switch(world, Evidence::Switcher, more),
+            None => sign_in(world, "globex", Evidence::Switcher),
+        });
+        assert!(took <= 2 * MINUTE, "{took}");
+        assert_eq!(asked(&world), [Some(0); 2]);
+        // It has one of its own after all, and says so later.
+        world.pass(15 * MINUTE);
+        world.answer("s2", "acme", 99, RESET, &json!({}));
+        world.answer("s1", "acme", 99, RESET, &json!({}));
+        assert_eq!(asked(&world), [Some(10); 2]);
     }
 }
 

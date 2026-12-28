@@ -100,6 +100,51 @@ fn of_several_changes_the_last_login_counts() {
     }
 }
 
+/// A switcher says which login it went to, and not which it was on: before the first switch that
+/// Pacer hears of, as on a new store, or after a time in which nobody knew, that was any that a
+/// session was heard on.
+#[test]
+fn the_login_before_the_first_switch_is_any_that_a_session_was_heard_on() {
+    let whose_of = |facts: Vec<Fact>| whose(&World::new(facts).session("s1")).0;
+    // The switch was half an hour ago, and the last answer.
+    for (last, account) in [
+        (200, "globex"),
+        (31, "globex"),
+        (30, "globex"),
+        (15, "globex"),
+        (14, "acme"),
+    ] {
+        let first = |how| {
+            vec![
+                link(last, "acme", Some("s1")),
+                moved(30, "globex", None, how),
+            ]
+        };
+        assert_eq!(whose_of(first(SWITCHER)), account, "{last}");
+        // A login file says who is there, and not that somebody else had been.
+        assert_eq!(whose_of(first(BY_HAND)), "acme", "{last}");
+        let mut again = first(BY_HAND);
+        again.push(moved(29, "globex", None, SWITCHER));
+        let account = if last == 14 { "globex" } else { account };
+        assert_eq!(whose_of(again), account, "{last}");
+        // Nobody knew for a while.
+        let mut unheard = vec![link(900, "initech", None), moved(300, "", None, BY_HAND)];
+        unheard.extend(first(SWITCHER));
+        let expected = if last == 14 { "acme" } else { "globex" };
+        assert_eq!(whose_of(unheard), expected, "{last}");
+        // It was on another one, as everybody knew.
+        let mut known = vec![link(900, "initech", None)];
+        known.extend(first(SWITCHER));
+        assert_eq!(whose_of(known), "acme", "{last}");
+        let world = World::new(first(SWITCHER));
+        let own = |asked: Asked| {
+            let has_own = true;
+            Asked { has_own, ..asked }.session("s1")
+        };
+        assert_eq!(whose(&world.ask(own).unwrap()).0, "acme", "{last}");
+    }
+}
+
 /// Left alone, so that nothing of this is about them.
 #[test]
 fn a_login_of_its_own_and_a_machine_that_did_not_change_are_as_ever() {

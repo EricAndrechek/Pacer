@@ -18,7 +18,7 @@ pub use logins::{
     LoginState, NoLogin, Outcome, Place, Removed, Round, TokenRow, TokenSource, check, id_of_token,
     keychain_item, logins, mac, signed_in_at, switcher_now,
 };
-pub use readings::{API_WINDOWS, ApiWindow, Inbox, LoginsLeft, PLUGIN_USAGE};
+pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
 pub use telemetry::Telemetry;
 pub use transcript::{ClientVersion, NO_FOLDER, Places, Transcripts, Used, is_of_desktop};
 

@@ -29,6 +29,13 @@ fn now() -> i64 {
 
 /// The machine is on Acme's login, which has room, and `work/acme` waits.
 fn world() -> World {
+    let world = world_of_nobody();
+    sign_in(&world, "acme", Evidence::Switcher);
+    world
+}
+
+/// The same, where nobody told Pacer which login the machine is on.
+fn world_of_nobody() -> World {
     let mut world = World::at(now());
     fs::create_dir_all(world.home.path("work/acme/app")).unwrap();
     // Somebody else's session, which a daemon reads last.
@@ -38,7 +45,6 @@ fn world() -> World {
     world.home.transcript("globex/s0.jsonl", &other);
     let resets = world.now + 100 * HOUR;
     world.answer("s1", "acme", 12, resets, &json!({}));
-    sign_in(&world, "acme", Evidence::Switcher);
     name(&world.home, &json!({"folders": ["~/work/acme"]}));
     let folder = world.home.path("work/acme/app").display().to_string();
     world.env.insert("PACE_FOLDER", folder);
@@ -121,6 +127,35 @@ fn an_answer_of_the_login_before_holds_nobody() {
         world.pass(15 * MINUTE);
         beat(&world, "globex", true);
         assert_eq!(world.run(GATE, "s1").0, Some(0));
+        world.answer("s1", "acme", 14, resets, &json!({}));
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+    }
+}
+
+/// The switcher's first word that Pacer hears is where it went. The session worked on the login
+/// that it left, which nobody ever named as the computer's, and goes on with it.
+#[test]
+fn the_login_before_the_first_switch_holds_nobody() {
+    for is_late in [false, true] {
+        let mut world = world_of_nobody();
+        beat(&world, "acme", false);
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        let resets = world.now + 100 * HOUR;
+        world.answer("s9", "globex", 5, resets, &json!({}));
+        world.pass(MINUTE);
+        sign_in(&world, "globex", Evidence::Switcher);
+        world.pass(5_000);
+        if is_late {
+            world.answer("s1", "acme", 13, resets, &json!({}));
+        }
+        beat(&world, "globex", true);
+        assert_eq!(world.run(GATE, "s1").0, Some(0));
+        // One that says that it has a login of its own is not moved by anybody.
+        world.env.insert("PACE_OWN_LOGIN", "1".into());
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        world.env.remove("PACE_OWN_LOGIN");
+        world.pass(16 * MINUTE);
+        beat(&world, "globex", true);
         world.answer("s1", "acme", 14, resets, &json!({}));
         assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
     }

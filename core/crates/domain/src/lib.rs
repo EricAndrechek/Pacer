@@ -31,7 +31,9 @@ mod time;
 mod tokens;
 mod total;
 
-pub use account::{AccountLink, AccountLinks, Evidence, LoginEnd, Renew, Switcher, UNDER_WAY_MS};
+pub use account::{
+    AccountLink, AccountLinks, Evidence, LoginEnd, LoginsLeft, Renew, Switcher, UNDER_WAY_MS,
+};
 pub use batch_file::{BatchError, BatchFile, BatchHeader, read_batch, write_batch};
 pub use clock::{CLOCK_SLACK_MS, FromLater, nobody_after, put_back};
 pub use error::{ErrorKind, ProviderError, settle_errors};
