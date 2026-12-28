@@ -7,10 +7,11 @@ use pacer_api::{
     Series, Window, percent, public_id, seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
+use pacer_engine::KnownAccounts;
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
-use super::accounts::in_order;
+use super::accounts::{MOST_SESSIONS, in_order};
 use super::live::Asking;
 use super::{Answers, Whose};
 
@@ -22,17 +23,44 @@ const USUAL_BUCKET: i64 = 15 * 60;
 const USUAL_LENGTH_MS: i64 = 7 * 24 * HOUR * 1000;
 
 impl Answers<'_> {
-    /// Whose limits to show: the one asked for, else the one that is logged in. Several
-    /// accounts have no limit together.
+    /// Whose limits to show: the one asked for, else the one that is logged in, else the one that
+    /// is used. Several accounts have no limit together.
     pub(crate) fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
         Ok(match whose {
             Some(Whose::Account(account)) => Some(account.clone()),
             Some(Whose::Nobody) => None,
             None => {
                 let accounts = self.keep.accounts(self.store, self.now)?;
-                accounts.current().map(|current| current.account.clone())
+                match accounts.current() {
+                    Some(current) => Some(current.account.clone()),
+                    None => self.most_used(&accounts)?,
+                }
             }
         })
+    }
+
+    /// The account that most sessions of the last hour are of: what somebody wants to see while
+    /// nobody knows who is logged in, as a session can say whose it is where the login does not.
+    /// Only what they said since that login is there, as the one before it was left because it was
+    /// used up. `None` where nothing was said, and then that is whose the limits are too.
+    fn most_used(&self, accounts: &KnownAccounts) -> StoreResult<Option<AccountId>> {
+        let hour = UtcMs(self.now.0 - HOUR * 1000);
+        let since = accounts
+            .unknown_since()
+            .map_or(hour, |since| since.max(hour));
+        let mut used: BTreeMap<AccountId, usize> = BTreeMap::new();
+        for session in self.keep.sessions_now(self.store, hour, MOST_SESSIONS)? {
+            // One with a login of its own says nothing of the computer's.
+            if session.last < since || accounts.is_apart(&session.session) {
+                continue;
+            }
+            if let Some(its) = accounts.current_of(&session.session) {
+                *used.entry(its.account).or_default() += 1;
+            }
+        }
+        // Of as many each always the same one, or the screens would go back and forth.
+        let most = used.into_iter().max_by_key(|(_, count)| *count);
+        Ok(most.map(|(account, _)| account))
     }
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {

@@ -61,11 +61,22 @@ impl Asking {
         for (nth, own) in files.own.iter().enumerate() {
             let name = own_name(nth, &own.folder);
             closed.remove(&name);
+            let seen = kept.own.get(&name);
+            // One that was renewed since is there as long as the one before it.
+            let since = |login: &Login| {
+                let same = seen.filter(|seen| seen.is_there() && seen.is(login));
+                same.map_or(login.since, |seen| seen.since)
+            };
             let look = match &own.login {
                 Err(NoLogin::Unreadable) if files.is_unsure => continue,
                 Err(_) if nth == 0 && is_closed => Look::Closed,
                 Err(_) => Look::Gone,
-                Ok(login) if nth == 0 => Look::Login(login, files.switched(login, now.at)),
+                Ok(login) if nth == 0 => {
+                    let token = kept.tokens.get(&login.mark.id);
+                    let known = token.and_then(|token| token.account.as_ref());
+                    let switched = files.switched(login, since(login), known, now.at);
+                    Look::Login(login, switched)
+                }
                 Ok(login) => Look::Login(login, None),
             };
             let mut seen = kept.own.remove(&name);

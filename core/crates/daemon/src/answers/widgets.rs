@@ -73,7 +73,9 @@ impl Answers<'_> {
         let today = self.today();
         let known = self.keep.accounts(self.store, self.now)?;
         let mut projects = self.keep.projects(self.store, None)?;
-        let active = known.current().map(|current| &current.account);
+        // Whose limits a widget shows that was not told of an account.
+        let active = self.limited(None)?;
+        let active = active.as_ref();
 
         let mut owners: Vec<Owner> = known.heard.keys().cloned().map(Some).collect();
         owners.sort_by_key(|owner| owner.as_ref() != active);

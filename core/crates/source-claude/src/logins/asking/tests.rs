@@ -21,6 +21,8 @@ use world::*;
 
 use super::hindrance::Hindrance;
 
+/// What [`TOKEN`] is once it was renewed.
+const THIRD_TOKEN: &str = "sk-ant-oat01-MARKER-renewed";
 const ULTRA: &str = r#","subscriptionType":"max","rateLimitTier":"default_claude_max_20x""#;
 
 #[test]
@@ -413,6 +415,203 @@ fn parked_logins_are_asked_about_too_and_a_switch_is_followed() {
     world.round();
     assert_eq!(links(&world.facts, world.now()).len(), 6);
     assert!(world.says.is_empty(), "{:?}", world.says);
+}
+
+/// On a Mac it keeps a short login in a keychain item of its own, which nobody else reads.
+/// [`TOKEN`] is acme's, number 1, and [`SECOND`] globex's, number 2.
+struct Elsewhere {
+    world: World,
+    log: String,
+}
+
+impl Elsewhere {
+    /// Globex is signed in, whose copy can be read.
+    fn new() -> Self {
+        let world = World::with_keychain();
+        // Nobody hears from the server whose they are, as while the switcher asks with the one
+        // in use all the time.
+        for token in [TOKEN, SECOND, THIRD_TOKEN] {
+            world.server.refuses(token, 429);
+        }
+        let log = String::new();
+        let mut new = Self { world, log };
+        new.active(2);
+        new.world.park(2, "two@globex.example", SECOND, "");
+        new.world.sign_in(SECOND, &whose::sign_in_number(1));
+        new.world.round();
+        new
+    }
+
+    /// The account in use, as the switcher has it.
+    fn active(&self, number: u64) {
+        let roster = ROSTER_TEXT.replace(
+            "\"activeAccountNumber\": 1",
+            &format!("\"activeAccountNumber\": {number}"),
+        );
+        self.put("sequence.json", &roster);
+    }
+
+    fn put(&self, file: &str, text: &str) {
+        self.world
+            .put(&format!(".local/share/claude-swap/{file}"), text);
+    }
+
+    /// So many milliseconds after the first look.
+    fn at(&mut self, ms: i64) -> &mut Self {
+        self.world.clock.set(UtcMs(NOW + ms));
+        self
+    }
+
+    fn signs_in(&mut self, token: &str, nth: i64) {
+        self.world.sign_in(token, &whose::sign_in_number(nth));
+    }
+
+    fn writes(&mut self, words: &str) {
+        let ms = self.world.now().0 - NOW;
+        let (seconds, ms) = (ms / 1000, ms % 1000);
+        self.log += &format!("2026-12-18 12:00:{seconds:02},{ms:03} - INFO - {words}\n");
+        self.put("claude-swap.log", &self.log);
+    }
+
+    /// Of whom the computer was told to be, by the time since when.
+    fn told(&mut self) -> Vec<(String, Evidence)> {
+        self.world.round();
+        let mut told = links(&self.world.facts, self.world.now());
+        told.retain(|link| link.0.is_empty());
+        told.sort_by_key(|link| std::cmp::Reverse(link.2));
+        let told = told.into_iter().map(|link| (link.1, link.3));
+        told.collect()
+    }
+
+    /// Who it is now.
+    fn is(&mut self) -> String {
+        let last = self.told().pop().unwrap();
+        last.0.trim_start_matches("anthropic/").to_owned()
+    }
+}
+
+#[test]
+fn a_switch_is_followed_where_the_switcher_has_its_copy_elsewhere() {
+    let globex = ("anthropic/globex".to_owned(), Evidence::LoginFile);
+    let acme = ("anthropic/acme".to_owned(), Evidence::Switcher);
+    // The keychain says the second, so that the login seems to come after the line.
+    for login in [3_200, 2_900] {
+        let mut it = Elsewhere::new();
+        it.at(login).signs_in(TOKEN, 2);
+        it.active(1);
+        it.at(3_764).writes("Switched from account 2 to 1");
+        let told = [globex.clone(), acme.clone()];
+        assert_eq!(it.at(5_000).told(), told, "{login}");
+        // Renewed, and by another daemon: still that one's.
+        it.at(7 * HOUR).signs_in(THIRD_TOKEN, 2);
+        it.world.restart();
+        assert_eq!(it.told(), told, "{login}");
+    }
+}
+
+#[test]
+fn one_that_the_switcher_did_not_put_there_is_not_taken_for_its() {
+    let of = |login: i64, token, active: u64| {
+        let mut it = Elsewhere::new();
+        it.at(3_000).signs_in(TOKEN, 2);
+        it.active(1);
+        it.at(3_764).writes("Switched from account 2 to 1");
+        it.at(login).signs_in(token, 3);
+        it.active(active);
+        it.at(login.max(3_764) + 1_000).is()
+    };
+    // Somebody signed in right after it, or a minute.
+    assert_eq!(of(5_000, THIRD_TOKEN, 1), "");
+    assert_eq!(of(50_000, THIRD_TOKEN, 1), "");
+    // The switcher has another for the one in use.
+    assert_eq!(of(3_900, THIRD_TOKEN, 2), "");
+    // Its own copy names another.
+    assert_eq!(of(3_900, SECOND, 1), "globex");
+}
+
+/// Line after line, whoever looks in between.
+#[test]
+fn two_switches_within_seconds_end_with_the_last() {
+    let mut it = Elsewhere::new();
+    it.at(900).signs_in(TOKEN, 2);
+    it.active(1);
+    it.at(1_000).writes("Switched from account 2 to 1");
+    assert_eq!(it.at(2_000).is(), "acme");
+    // No copy of the other one can be read either.
+    let copy = ".local/share/claude-swap/credentials/.creds-2-two@globex.example.enc";
+    std::fs::remove_file(it.world.home.path().join(copy)).unwrap();
+    it.at(5_850).signs_in(THIRD_TOKEN, 3);
+    it.active(2);
+    it.at(5_900).told();
+    it.at(6_100).writes("Switched from account 1 to 2");
+    assert_eq!(it.at(7_000).is(), "globex");
+}
+
+#[test]
+fn an_activated_account_is_the_one_in_use() {
+    let mut it = Elsewhere::new();
+    it.at(3_000).signs_in(TOKEN, 2);
+    it.active(1);
+    it.at(3_764).writes("Switched from account 2 to 1");
+    assert_eq!(it.at(5_000).is(), "acme");
+    // Somebody signed in anew to the same one.
+    it.at(20_000).signs_in(THIRD_TOKEN, 3);
+    it.at(20_100)
+        .writes("Activated account 1 (forced, backup of current login skipped)");
+    assert_eq!(it.at(21_000).is(), "acme");
+    // To the other one, whatever was there.
+    it.at(23_000).signs_in(SECOND, 1);
+    it.active(2);
+    it.at(23_100)
+        .writes("Activated account 2 (no prior live account)");
+    assert_eq!(it.at(24_000).is(), "globex");
+}
+
+/// Somebody signs in to an account that the switcher does not have, while nobody looks. It says
+/// so, by not saying from which account it goes.
+#[test]
+fn an_activated_account_says_that_somebody_else_was_there() {
+    for (words, is_known) in [
+        ("Switched from account 1 to 2", true),
+        ("Activated account 2 (no prior live account)", false),
+    ] {
+        let mut it = Elsewhere::new();
+        it.at(3_000).signs_in(TOKEN, 2);
+        it.active(1);
+        it.at(3_764).writes("Switched from account 2 to 1");
+        assert_eq!(it.at(5_000).is(), "acme");
+        it.at(50_000).signs_in(SECOND, 1);
+        it.active(2);
+        it.at(50_100).writes(words);
+        it.at(55_000).world.restart();
+        let told = it.told().into_iter().map(|(account, _)| account);
+        let mut all = vec!["anthropic/globex", "anthropic/acme", "", "anthropic/globex"];
+        if is_known {
+            all.remove(2);
+        }
+        assert_eq!(told.collect::<Vec<_>>(), all, "{words}");
+    }
+}
+
+/// As it was kept by a version that did not know this rule: the line was told of, and then
+/// that nobody knows whose the login is.
+#[test]
+fn a_login_that_was_nobodys_is_named_later() {
+    for is_renewed in [false, true] {
+        let mut it = Elsewhere::new();
+        it.at(3_200).signs_in(TOKEN, 2);
+        it.at(3_764).writes("Switched from account 2 to 1");
+        // Which is what the switcher has of the one in use here.
+        assert_eq!(it.at(5_000).is(), "");
+        it.at(HOUR);
+        if is_renewed {
+            it.signs_in(THIRD_TOKEN, 2);
+        }
+        assert_eq!(it.at(HOUR + 1_000).is(), "");
+        it.active(1);
+        it.world.restart();
+        assert_eq!(it.is(), "acme", "{is_renewed}");
+    }
 }
 
 #[test]

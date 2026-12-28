@@ -69,7 +69,7 @@ when that was. It is written down when something changes, and every five minutes
 | any other login | nobody's from the last look until its file came, then its own. Its name goes there when it is heard, or never |
 | no login | nobody's from the last look on |
 | limits are off | nobody's from the last look on. When they are on again, as in the other lines |
-| claude-swap's log says when it was put there | as the log has it |
+| claude-swap's log says when it was put there | as the log has it. The login is the one of the log when claude-swap's copy of it is the same. Its copy can be in a keychain item of its own, which Pacer does not read: then it is when the login came within the five seconds before that line, claude-swap still has that account for the one in use, and nothing names another |
 
 The gate uses the same marks to tell whether a run that was resumed has another login than the
 session had before ([gate](gate.md#where-the-core-differs)).

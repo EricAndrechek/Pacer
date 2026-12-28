@@ -163,6 +163,7 @@ fn switches_are_read_in_the_time_of_the_wall() {
         nonsense é Switched from account x to y\n\
         Switched from account 1 to 2\n\
         2026-12-18 13:30:00,500 - INFO - Switched from account 2 to 1 (auto)\n\
+        2026-12-18 13:30:30,000 - INFO - Activated account 2 (forced, backup skipped)\n\
         2026-12-18 13:31:00,500 - INFO - Switched from account 1 to ";
     home.file("claude-swap.log", log);
     let file = home.path().join("claude-swap.log");
@@ -172,13 +173,15 @@ fn switches_are_read_in_the_time_of_the_wall() {
         told.collect::<Vec<_>>()
     };
     const HOUR: i64 = 3_600_000;
-    let (first, second) = (1_796_112_000_001, 1_797_600_600_500);
-    assert_eq!(hours_east(0), [(first, 2), (second, 1)]);
-    assert_eq!(hours_east(1), [(first - HOUR, 2), (second - HOUR, 1)]);
-    assert_eq!(
-        hours_east(-8),
-        [(first + 8 * HOUR, 2), (second + 8 * HOUR, 1)]
-    );
+    let all = [
+        (1_796_112_000_001, 2),
+        (1_797_600_600_500, 1),
+        (1_797_600_630_000, 2),
+    ];
+    for hours in [0, 1, -8] {
+        let there = all.map(|(at, to)| (at - i64::from(hours) * HOUR, to));
+        assert_eq!(hours_east(hours), there);
+    }
 }
 
 #[test]
