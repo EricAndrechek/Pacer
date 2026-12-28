@@ -424,6 +424,31 @@ fn nothing_but_spare_capacity_ends_it_not_in_ten_days() {
     is_as_told("ten-days", &inside(), &world, &changes, &steps);
 }
 
+/// H4: there is spare capacity, and Pacer cannot say whether the login in use has room. That is no
+/// answer, and a hold that is waited out with no process stands on file: a reload of the plugin in
+/// that moment goes by it. A gate that holds nothing writes what it knows (E1).
+#[test]
+fn a_hold_on_file_stands_while_there_is_spare_and_no_answer() {
+    let world = named(on(ACME, 12), beat(ACME, json!(false)));
+    let changes = json!([
+        {"at": 100, "world": {"pacer": "off", "switcher": beat(ACME, json!(true))}},
+        {"at": 1000, "world": {"pacer": null}},
+    ]);
+    let steps = json!([
+        {"args": GATE, "expect": {"exit": 10}},
+        {"at": 200, "args": hold_of(GATE),
+            "expect": {"exit": 2, "took": 3, "verdict": held(None)}},
+        {"at": 1001, "args": hold_of(GATE), "expect": {"exit": 0}},
+    ]);
+    is_as_told("no-answer", &inside(), &world, &changes, &steps);
+    let steps = json!([
+        {"args": GATE, "expect": {"exit": 10}},
+        {"at": 200, "args": GATE,
+            "expect": {"exit": 2, "took": 3, "verdict": {"status": "unknown"}}},
+    ]);
+    is_as_told("no-answer-gate", &inside(), &world, &changes, &steps);
+}
+
 /// One pause becomes the other and back while it stands. The limit rises as everyone stops, and
 /// is held at what it was (T2), also through the time that the work waited for something else.
 #[test]

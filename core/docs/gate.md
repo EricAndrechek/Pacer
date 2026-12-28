@@ -562,7 +562,8 @@ suite fails on any difference.
   the pause: room ends it, another pause is waited for in turn, on the file that its verdict
   names. A gate with no
   answer before the reset (exit 1, 2 or 4) hands the pause to `pacer wait`, which judges that by
-  its own rules. `--hold` with no answer leaves the pause on file, not `unknown` (E2), so that the
+  its own rules. `--hold` with no answer leaves the pause on file, also one for want of spare
+  capacity (H4), not `unknown` (E2), so that the
   wait holds it at its limit (T2), and the plugin tells the wait when Pacer last answered for it
   (`PACE_WAIT_ANSWERED`, in milliseconds since 1970): a first look with no answer is then a miss
   of a wait that was answered (T6), with `--max-age` of patience and silence held until the
