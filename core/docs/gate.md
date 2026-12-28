@@ -86,7 +86,9 @@ list to every name the gate's code reads, and to the daemon's copy); the `PACER_
 a test build; the folder it was started in; its process and the one that started it; and the
 device and inode of the whole program beside it. The daemon runs the command with those variables,
 the command's own clock, process and parent, and a terminal of its own that keeps what is written.
-It reads the limits as the daemon's own `/v1/look` answers them, at once.
+It reads the limits as the daemon's own `/v1/look` answers them, at once; where others keep the
+daemon busy for longer than a command waits at the socket (400 ms), it reads the store itself, as
+the whole program does then.
 
 **The daemon runs it only where that comes out as the whole program would, and does nothing
 that whoever asked could not do.** The daemon runs as the same user, but not in whatever sandbox
@@ -109,8 +111,10 @@ rights:
   session began with, are read from it. Compared as paths (`/a/` is `/a`), never through links: a
   link, or `/b/../a`, names a place that the daemon did not pick, and is refused;
 - the verdict file is one of the daemon's pace folder (`~/.claude/pace` of its `HOME`), named in
-  the words as that folder and a plain name: letters, digits, `-`, `_` and `.` (never first, never
-  two together), ending `.json`. That is so of the files that S1 names by default, of
+  the words as that folder and the plain name of a verdict: `state.json`, or `state-` and letters,
+  digits, `-`, `_` and `.` (never two together), ending `.json`. No other file there is one: a
+  switcher's heartbeat, a session's pacing mode (`mode-session-…`), and what others keep in that
+  folder are not the daemon's to write a verdict in. That is so of the files that S1 names by default, of
   `PACE_RUN` that is a plain name, and of the one that the plugin's hook names for each session
   and model. `--state`, `PACE_STATE` (also where `--state` is given) and `PACE_RUN` are each held to
   it, so a path elsewhere, a relative one, `--state=` and `PACE_RUN=a/../..` are all refused. The
@@ -149,13 +153,14 @@ would send is more than the daemon takes (256 KiB), where the answer is longer t
 in the daemon is answered as one it does not run (503); the daemon goes on, and tells of it nowhere,
 as the whole program does if it goes wrong there too. The whole program is `pacerd` beside it in
 Pacer.app and `pacer` elsewhere, found by the small program's own file with every link followed;
-it never runs itself. Where it cannot tell where its file is (Linux with no `/proc`, or its file
-replaced since it started) it runs the `pacer` in `PATH`, once: one there that starts it again is
-told so by `PACER_GATE_FROM_PATH`. Without one it says `pace: no Pacer to ask` and ends with 2, as a
+it never runs itself. Where the system does not say where its file is (Linux with no `/proc`, or
+its file replaced since it started) the path that it was started by does, which the plugin's hook
+and the skill's script give whole. Where that does not tell either, it runs the `pacer` in `PATH`,
+once: one there that starts it again is told so by `PACER_GATE_FROM_PATH`. Without one it says `pace: no Pacer to ask` and ends with 2, as a
 gate without Pacer does. Where it is put: [setup](setup.md#the-small-program-beside-it). Every case
 comes out the same: the 162 recorded cases through it, step by step, to the byte
 (`recorded_cases_come_out_the_same_through_the_small_program`; the two that name a folder of
-Claude's are run by the whole program), and each case above in `crates/pacer/tests/handed.rs` and
+Claude's, and the one that names its verdict file `flag.json`, are run by the whole program), and each case above in `crates/pacer/tests/handed.rs` and
 `crates/gate/tests/whole.rs`.
 
 **A connection that ends after the daemon began** (the daemon was stopped, or the command fell
@@ -168,8 +173,11 @@ hold it: the same answer, unless room came in between, and then the newer one. A
 pause held each come out the same (`a_connection_that_ends_after_the_daemon_began_is_run_again_whole`).
 A daemon that is slow to end it writes nothing of its own after the small program gave up on it:
 it looks whether the small program is still there before it writes, and it keeps a verdict on
-file that was written after the moment it judged (by a clock not more than a minute ahead, as S3
-reads), of its model and as the one written last; one with no time that can be read it replaces.
+file that was written since the command began and after the moment it judged (by a clock not more
+than a minute ahead, as S3 reads), of its model and as the one written last. It replaces one that
+was there when the command began, whatever its time says (a clock that was set back dates it ahead
+of now), one with no time that can be read, and an `unknown`, which says nothing of the limits. A
+gate that could not read the limits is about the moment it began.
 Either is enough on its own: `a_daemon_that_ends_late_writes_nothing_after_the_whole_program`
 fails only without both, the tests in `gate/file.rs` hold the second, and
 `a_guest_whose_other_end_was_closed_is_gone` (`daemon/src/hall.rs`) the connection that the first

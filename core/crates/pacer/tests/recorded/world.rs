@@ -23,6 +23,8 @@ use super::{list, object, texts};
 
 /// Said of a step that names a folder of Claude's, as the daemon is started with none.
 pub const ANOTHER_FOLDER: &str = ", for another folder of Claude's";
+/// Said of a step that names a file for its verdict as no session names one.
+pub const ANOTHER_NAME: &str = ", for a file that is named otherwise";
 
 /// What is different from the record, all that came of each step, how often a daemon was
 /// asked for a look, and what the small program said of each step: the command, and whether
@@ -205,6 +207,12 @@ impl World {
             // The daemon runs nothing for another folder of Claude's than its own.
             if object(env).contains_key("CLAUDE_CONFIG_DIR") {
                 word.push_str(ANOTHER_FOLDER);
+            }
+            // Nor for a verdict file that could be any other of the pace folder's.
+            let state = self.state_path(env, &args);
+            let named = state.file_name().unwrap_or_default().to_string_lossy();
+            if named != "state.json" && !named.starts_with("state-") {
+                word.push_str(ANOTHER_NAME);
             }
             self.told.push((word, said.unwrap_or_default().to_owned()));
         }

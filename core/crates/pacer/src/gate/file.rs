@@ -160,6 +160,15 @@ fn plain(value: &str) -> String {
         .collect()
 }
 
+/// What a verdict that a daemon writes for the small program is held against (`stands`).
+#[derive(Debug, Clone, Copy)]
+pub struct Since<'a> {
+    /// The moment that the verdict is about.
+    pub judged: UtcMs,
+    /// The file as it was when the command began.
+    pub began: &'a Contents,
+}
+
 #[derive(Debug, Clone)]
 pub struct StateFile {
     pub path: PathBuf,
@@ -193,16 +202,16 @@ impl StateFile {
     }
 
     /// `false` when the disk would not take it. The one before then stays as it was.
-    /// Whoever calls holds the lock, or could not get it. `judged`, where it is given, is the
-    /// moment that the verdict is about: one on file that was written after it stays (see
-    /// [`stands`]). `true` then too, as what is on file is newer.
+    /// Whoever calls holds the lock, or could not get it. Where `since` is given, one that was
+    /// written meanwhile, after the moment that this one is about, stays (see [`stands`]).
+    /// `true` then too, as what is on file is newer.
     #[must_use]
-    pub fn write(&self, verdict: &Verdict, now: UtcMs, judged: Option<UtcMs>) -> bool {
-        let before = self.read().unwrap_or(Contents(String::new()));
+    pub fn write(&self, verdict: &Verdict, now: UtcMs, since: Option<Since<'_>>) -> bool {
+        let before = self.read().unwrap_or_else(Contents::none);
         let mine = verdict.key();
         let mut kept = before.verdicts();
         let latest = before.latest_lines();
-        let latest_stands = latest.is_some() && stands(&before.latest(), judged, now);
+        let latest_stands = latest.is_some() && stands(&before.latest(), since, now);
         // An older Pacer wrote only the latest one. It keeps its place beside the others,
         // so that gating one model does not take the verdict of another away.
         if let Some(latest) = &latest {
@@ -218,7 +227,7 @@ impl StateFile {
         let members = verdict.members(now);
         let mut mine_stands = false;
         match kept.iter_mut().find(|(key, _)| *key == mine) {
-            Some((_, lines)) if stands(&Entry(lines.join("\n")), judged, now) => {
+            Some((_, lines)) if stands(&Entry(lines.join("\n")), since, now) => {
                 mine_stands = true;
             }
             Some((_, lines)) => lines.clone_from(&members),
@@ -280,27 +289,35 @@ impl StateFile {
     }
 }
 
-/// Whether `entry` was written after the moment `judged`, by a clock that is not ahead of this
-/// one by more than status allows (S3): then it stays. A daemon that runs a command for the
-/// small program can be slow to end it, and the small program then runs it again by itself
-/// (after 30 s at most), which writes a verdict of a later moment; the late one must not take
-/// its place (`Gate::write`). One with no time that can be read is replaced, as status gates
-/// again for it anyway, and so is one dated further ahead than status reads. To the second, as
-/// the file has it: a verdict written in the second it was judged in is replaced, as ever.
-fn stands(entry: &Entry, judged: Option<UtcMs>, now: UtcMs) -> bool {
-    let Some(judged) = judged else {
+/// Whether `entry` was written since the command began and after the moment it judged, by a
+/// clock that is not ahead of this one by more than status allows (S3): then it stays. A daemon
+/// that runs a command for the small program can be slow to end it, and the small program then
+/// runs it again by itself (after 30 s at most), which writes a verdict of a later moment; the
+/// late one must not take its place (`Gate::write`). One that was there when the command began
+/// is no newer, whatever its time says: a clock that was set back dates it ahead of now. One
+/// with no time that can be read is replaced, as status gates again for it anyway, and so is one
+/// dated further ahead than status reads, and an `unknown`, which says nothing of the limits. To
+/// the second, as the file has it: a verdict written in the second it was judged in is replaced,
+/// as ever.
+fn stands(entry: &Entry, since: Option<Since<'_>>, now: UtcMs) -> bool {
+    let Some(Since { judged, began }) = since else {
         return false;
     };
     let recorded = entry.recorded();
     let is_later = recorded.age(judged).is_some_and(|age| age < 0);
-    is_later && recorded.age(now).is_some_and(|age| age >= -CLOCK_SKEW)
+    is_later
+        && recorded.age(now).is_some_and(|age| age >= -CLOCK_SKEW)
+        && recorded.status != Status::Unknown
+        && !began.has(entry)
 }
 
-/// Whether `path` is a file of the pace folder `folder`, by a name that sessions give theirs:
-/// that folder and a plain name, as the words say it, so that what is opened is in that folder
-/// whatever links it has. Letters, digits, `-`, `_` and `.`, never first, never two together,
-/// and `.json` last. The default ones are such names, and so is the one that the plugin for
-/// agents names (`state-session-<id>-<model>.json`).
+/// Whether `path` is a verdict file of the pace folder `folder`, by a name that sessions give
+/// theirs: that folder and a plain name, as the words say it, so that what is opened is in that
+/// folder whatever links it has. `state.json`, or `state-` and letters, digits, `-`, `_` and
+/// `.`, never two of those together, and `.json` last. The default ones are such names, and so
+/// is the one that the plugin for agents names (`state-session-<id>-<model>.json`). No other
+/// file of that folder is one: a switcher's heartbeat is there too, a session's pacing mode, and
+/// what programs that are not Pacer's keep.
 pub fn is_in(path: &Path, folder: &Path) -> bool {
     let bytes = path.as_os_str().as_bytes();
     let Some(at) = bytes.iter().rposition(|byte| *byte == b'/') else {
@@ -308,8 +325,7 @@ pub fn is_in(path: &Path, folder: &Path) -> bool {
     };
     let (head, name) = (&bytes[..at], &bytes[at + 1..]);
     let is_plain = name.len() <= 255
-        && name.ends_with(b".json")
-        && name.first() != Some(&b'.')
+        && (name == b"state.json" || name.starts_with(b"state-") && name.ends_with(b".json"))
         && !name.windows(2).any(|two| two == b"..")
         && name
             .iter()
@@ -369,6 +385,19 @@ impl Contents {
     pub fn latest(&self) -> Entry {
         let end = self.0.find(&format!("\n{OPENING}"));
         Entry(self.0[..end.unwrap_or(self.0.len())].to_owned())
+    }
+
+    /// A file that is not there, or has nothing in it.
+    pub fn none() -> Self {
+        Self(String::new())
+    }
+
+    /// Whether `entry` was in it: the verdict of that key, written then.
+    fn has(&self, entry: &Entry) -> bool {
+        let is_it = |other: &Entry| {
+            other.key() == entry.key() && other.text("updatedAt") == entry.text("updatedAt")
+        };
+        is_it(&self.latest()) || self.entries().iter().any(|(_, other)| is_it(other))
     }
 
     /// Every verdict that is kept, by its key.
@@ -633,6 +662,15 @@ mod tests {
         }
     }
 
+    /// What a command that began when `file` was as it is now, and judged at `judged`, writes.
+    fn began(file: &StateFile) -> Contents {
+        file.read().unwrap_or_else(Contents::none)
+    }
+
+    fn since(judged: UtcMs, began: &Contents) -> Option<Since<'_>> {
+        Some(Since { judged, began })
+    }
+
     /// A daemon that is slow to come to its write keeps one written after the moment it judged
     /// (the small program ran it again meanwhile), of its own model and as the one written last.
     /// The whole program replaces it, as ever.
@@ -642,26 +680,64 @@ mod tests {
         let file = scratch.file();
         let statuses = || {
             let (latest, kept) = scratch.statuses();
-            (
-                latest,
-                kept.into_iter()
-                    .map(|(_, status)| status)
-                    .collect::<Vec<_>>(),
-            )
+            let kept = kept.into_iter().map(|(_, status)| status);
+            (latest, kept.collect::<Vec<_>>())
         };
+        let none = began(&file);
         assert!(file.write(&verdict("go", "opus"), at(10), None));
-        // Judged at 0, written at 12: the one on file is of a later moment.
+        // Began and judged at 0, written at 12: the one on file is of a later moment.
         let before = scratch.text();
-        assert!(file.write(&verdict("pause", "opus"), at(12), Some(at(0))));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(0), &none)));
         assert_eq!(scratch.text(), before);
         assert_eq!(statuses(), ("go".to_owned(), vec!["go".to_owned()]));
         // Judged in the second it was written, or after it: it is replaced.
-        assert!(file.write(&verdict("pause", "opus"), at(12), Some(at(10))));
-        assert_eq!(statuses(), ("pause".to_owned(), vec!["pause".to_owned()]));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(10), &none)));
+        assert_eq!(statuses(), ("paused".to_owned(), vec!["paused".to_owned()]));
         // As the whole program writes.
-        assert!(file.write(&verdict("go", "opus"), at(13), Some(at(13))));
-        assert!(file.write(&verdict("pause", "opus"), at(14), None));
-        assert_eq!(statuses().0, "pause");
+        let then = began(&file);
+        assert!(file.write(&verdict("go", "opus"), at(13), since(at(13), &then)));
+        assert!(file.write(&verdict("paused", "opus"), at(14), None));
+        assert_eq!(statuses().0, "paused");
+    }
+
+    /// The clock was set back since the one on file was written, which is dated ahead of now
+    /// then: it was there when the command began, so it is no newer, and a pause takes the place
+    /// of its go. One that is written after that, by the same clock, stays.
+    #[test]
+    fn a_clock_that_was_set_back_keeps_no_verdict_from_before() {
+        let scratch = Scratch::new("back");
+        let file = scratch.file();
+        assert!(file.write(&verdict("go", "opus"), at(50), None));
+        assert!(file.write(&verdict("go", "sonnet"), at(50), None));
+        let then = began(&file);
+        assert!(file.write(&verdict("paused", "opus"), at(21), since(at(20), &then)));
+        assert!(file.write(&verdict("paused", "sonnet"), at(22), since(at(20), &then)));
+        let (latest, kept) = scratch.statuses();
+        assert_eq!(latest, "paused");
+        assert!(
+            kept.iter().all(|(_, status)| status == "paused"),
+            "{kept:?}"
+        );
+        // Began with the others, and judged before they were written.
+        assert!(file.write(&verdict("go", "opus"), at(23), since(at(20), &then)));
+        assert_eq!(scratch.statuses().0, "paused");
+        // The one written last was in no list of an older Pacer's file.
+        fs::write(
+            scratch.0.join("state.json"),
+            format!(
+                "{{\n  \"status\": \"go\",\n  \"model\": \"opus\",\n  \"updatedAt\": \"{}\"\n}}\n",
+                stamp(at(50))
+            ),
+        )
+        .unwrap();
+        let then = began(&file);
+        assert!(file.write(&verdict("paused", "opus"), at(21), since(at(20), &then)));
+        let (latest, kept) = scratch.statuses();
+        assert_eq!(latest, "paused");
+        assert!(
+            kept.iter().all(|(_, status)| status == "paused"),
+            "{kept:?}"
+        );
     }
 
     /// One dated further ahead than status reads is no later moment: it is replaced.
@@ -669,13 +745,28 @@ mod tests {
     fn a_verdict_dated_ahead_of_what_status_reads_is_replaced() {
         let scratch = Scratch::new("ahead");
         let file = scratch.file();
+        let none = began(&file);
         assert!(file.write(&verdict("go", "opus"), at(100), None));
-        assert!(file.write(&verdict("pause", "opus"), at(39), Some(at(30))));
-        assert_eq!(scratch.statuses().0, "pause");
+        assert!(file.write(&verdict("paused", "opus"), at(39), since(at(30), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
         // Within the minute that clocks may differ by, it stays.
         assert!(file.write(&verdict("go", "opus"), at(100), None));
-        assert!(file.write(&verdict("pause", "opus"), at(40), Some(at(30))));
+        assert!(file.write(&verdict("paused", "opus"), at(40), since(at(30), &none)));
         assert_eq!(scratch.statuses().0, "go");
+    }
+
+    /// An `unknown` is no word on the limits: a go or a pause that was judged before it was
+    /// written takes its place, and it does not take the place of one written since it began.
+    #[test]
+    fn an_unknown_does_not_stand_in_the_way_of_a_verdict() {
+        let scratch = Scratch::new("unknown");
+        let file = scratch.file();
+        let none = began(&file);
+        assert!(file.write(&verdict("unknown", "opus"), at(10), None));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(5), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
+        assert!(file.write(&verdict("unknown", "opus"), at(14), since(at(5), &none)));
+        assert_eq!(scratch.statuses().0, "paused");
     }
 
     /// Of another model, the one written last stays in front, and the late one of its own model
@@ -684,12 +775,13 @@ mod tests {
     fn a_late_verdict_of_another_model_goes_beside_the_one_written_last() {
         let scratch = Scratch::new("beside");
         let file = scratch.file();
+        let none = began(&file);
         assert!(file.write(&verdict("go", "sonnet"), at(10), None));
-        assert!(file.write(&verdict("pause", "opus"), at(12), Some(at(0))));
+        assert!(file.write(&verdict("paused", "opus"), at(12), since(at(0), &none)));
         let (latest, kept) = scratch.statuses();
         assert_eq!(latest, "go");
         let statuses: Vec<_> = kept.into_iter().map(|(_, status)| status).collect();
-        assert_eq!(statuses, ["go", "pause"]);
+        assert_eq!(statuses, ["go", "paused"]);
         assert!(
             scratch.text().starts_with("{\n  \"status\": \"go\""),
             "{}",
@@ -735,14 +827,18 @@ mod tests {
             "/home/sam/.claude/pace/../../.bashrc.json",
             "/home/other/.claude/pace/state.json",
             "/home/sam/.claude/pace.json",
+            // Other files of the pace folder, which no gate writes a verdict in.
+            "/home/sam/.claude/pace/rotation.json",
+            "/home/sam/.claude/pace/mode-session-0a1b2c3d.json",
+            "/home/sam/.claude/pace/state.json.json",
+            "/home/sam/.claude/pace/state-night.json.lock",
+            "/home/sam/.claude/pace/resume-night.json",
+            "/home/sam/.claude/pace/a.json",
         ] {
             assert!(!is(not), "{not}");
         }
-        let long = format!("/home/sam/.claude/pace/{}.json", "a".repeat(251));
-        assert!(!is(&long));
-        assert!(is(&format!(
-            "/home/sam/.claude/pace/{}.json",
-            "a".repeat(250)
-        )));
+        let named = |letters| format!("{}/state-{}.json", pace.display(), "a".repeat(letters));
+        assert!(is(&named(244)));
+        assert!(!is(&named(245)));
     }
 }

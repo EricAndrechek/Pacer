@@ -266,6 +266,32 @@ fn a_look_is_answered_at_once_about_the_moment_it_asks_about() {
     assert!(world.is_empty(), "nobody waits");
 }
 
+/// A command that runs here waits for its turn no longer than it says, and reads the store
+/// itself then; and it has its answer once nobody else is asked for.
+#[cfg(unix)]
+#[test]
+fn a_command_here_does_not_wait_for_what_others_ask() {
+    let world = World::new();
+    let hub = &world.hub;
+    let look = |patience| hub.look_here("session=s1", patience);
+    let (begin, began) = channel();
+    let (end, ended) = channel::<()>();
+    thread::scope(|scope| {
+        scope.spawn(move || {
+            hub.in_its_turn(|| {
+                begin.send(()).unwrap();
+                ended.recv().unwrap();
+            });
+        });
+        began.recv().unwrap();
+        assert_eq!(look(Duration::from_millis(50)), None);
+        let waits = scope.spawn(|| look(SOON));
+        end.send(()).unwrap();
+        assert_eq!(waits.join().unwrap(), Some(format!("a at {NOW} for s1")));
+    });
+    assert_eq!(look(Duration::ZERO), Some(format!("a at {NOW} for s1")));
+}
+
 #[test]
 fn who_saw_what_there_is_waits_until_there_is_news() {
     let world = World::new();

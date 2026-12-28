@@ -228,7 +228,8 @@ const _: () = {
     assert!(offset_of!(Address, path) == 2);
 };
 
-/// Milliseconds since some moment, by a clock that only goes on: what a wait is measured by.
+/// Milliseconds since some moment, by a clock that nobody sets, so that it never goes back: what
+/// a wait is measured by. It can go a little faster or slower while the system corrects its time.
 pub fn now_ms() -> u64 {
     let mut now = Moment {
         seconds: 0,
@@ -286,6 +287,11 @@ impl Words {
 
     pub fn iter(self) -> impl Iterator<Item = &'static [u8]> {
         List(self.0.cast_const()).iter().map(CStr::to_bytes)
+    }
+
+    /// The name it was started by.
+    pub fn name(self) -> Option<&'static CStr> {
+        List(self.0.cast_const()).iter().next()
     }
 }
 
@@ -481,9 +487,14 @@ pub fn this_program<'a>(into: &'a mut [u8; PATH], scratch: &mut [u8; PATH]) -> O
         }
         CStr::from_bytes_until_nul(&scratch[..]).ok()?
     };
-    // SAFETY: `found` ends with a zero, and `into` has the `PATH_MAX` bytes that `realpath`
+    real(found, into)
+}
+
+/// The file at `path` with every link followed (`canonicalize`), in `into`.
+pub fn real<'a>(path: &CStr, into: &'a mut [u8; PATH]) -> Option<&'a [u8]> {
+    // SAFETY: `path` ends with a zero, and `into` has the `PATH_MAX` bytes that `realpath`
     // may write.
-    let real = unsafe { realpath(found.as_ptr(), into.as_mut_ptr().cast()) };
+    let real = unsafe { realpath(path.as_ptr(), into.as_mut_ptr().cast()) };
     if real.is_null() {
         return None;
     }
@@ -560,11 +571,12 @@ pub fn exec(program: &CStr, words: Words, pipes: Pipes) -> Errno {
     why
 }
 
-/// Sets the variable `name` to `value`, for a program that starts in this one's place.
-pub fn set(name: &CStr, value: &CStr) {
+/// Sets the variable `name` to `value`, for a program that starts in this one's place: whether
+/// that worked, as it does unless there is no memory left.
+pub fn set(name: &CStr, value: &CStr) -> bool {
     // SAFETY: both end with a zero, and the C library copies them. This program has one
     // thread, and nothing reads the variables while this changes them.
-    unsafe { setenv(name.as_ptr(), value.as_ptr(), 1) };
+    unsafe { setenv(name.as_ptr(), value.as_ptr(), 1) == 0 }
 }
 
 /// What the system calls `number`, as the standard library says it (`strerror_r`), in `into`.

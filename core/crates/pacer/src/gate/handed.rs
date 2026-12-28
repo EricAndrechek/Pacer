@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use pacer_daemon::{Asked, Caller, Commands, NotHere, Ran, Stream};
+use pacer_daemon::{Asked, Caller, Commands, Look, NotHere, Ran, Stream};
 use pacer_domain::UtcMs;
 use pacer_platform_native::files::{user, user_at_the_other_end};
 use pacer_platform_native::process::Stopwatch;
@@ -264,12 +264,7 @@ impl Commands for HandedOn {
         self.user != 0 && there == Some(self.user)
     }
 
-    fn run(
-        &self,
-        asked: &Asked,
-        look: &dyn Fn(&str) -> Option<String>,
-        caller: &mut dyn Caller,
-    ) -> Result<Ran, NotHere> {
+    fn run(&self, asked: &Asked, look: &Look<'_>, caller: &mut dyn Caller) -> Result<Ran, NotHere> {
         let took = Stopwatch::start();
         // From here on what goes wrong on this thread is the command's (`runs_for_another`).
         let _process = Process::is(asked.pid);
@@ -431,8 +426,11 @@ mod tests {
             &["--state", &session, "--hold"],
             &[("PACE_END_WITH_PARENT", "1")]
         ));
-        assert!(runs(&[&format!("--state={ours}/flag.json")], &[]));
-        assert!(runs(&[], &[("PACE_STATE", &format!("{ours}//env.json"))]));
+        assert!(runs(&[&format!("--state={ours}/state-flag.json")], &[]));
+        assert!(runs(
+            &[],
+            &[("PACE_STATE", &format!("{ours}//state-env.json"))]
+        ));
         assert!(runs(
             &[],
             &[("PACE_RUN", "night"), ("HOME", "/nowhere/sam/")]
@@ -449,16 +447,25 @@ mod tests {
         ));
         assert!(runs(&["--help"], &[]));
 
+        let in_ours = |name: &str| format!("{ours}/{name}");
         for (words, set) in [
             (vec!["--state", "/nowhere/sam/.bashrc"], vec![]),
             (vec!["--state", "/elsewhere/rc.sh"], vec![]),
             (vec!["--state", "state.json"], vec![]),
             (vec!["--state="], vec![]),
-            (vec!["--state", &*format!("{ours}/../pace/a.json")], vec![]),
-            (vec!["--state", &*format!("{ours}/sub/a.json")], vec![]),
-            (vec!["--state", &*format!("{ours}/.hidden.json")], vec![]),
-            (vec!["--state", &*format!("{ours}/a.sh")], vec![]),
-            (vec!["--state", &*format!("{ours}/a b.json")], vec![]),
+            (vec!["--state", &*in_ours("../pace/state-a.json")], vec![]),
+            (vec!["--state", &*in_ours("sub/state-a.json")], vec![]),
+            (vec!["--state", &*in_ours(".state-a.json")], vec![]),
+            (vec!["--state", &*in_ours("state-a.sh")], vec![]),
+            (vec!["--state", &*in_ours("state-a b.json")], vec![]),
+            // Files of that folder that are no verdict's.
+            (vec!["--state", &*in_ours("rotation.json")], vec![]),
+            (
+                vec!["--state", &*in_ours("mode-session-0a1b2c3d.json")],
+                vec![],
+            ),
+            (vec!["--state", &*in_ours("a.json")], vec![]),
+            (vec![], vec![("PACE_STATE", &*in_ours("rotation.json"))]),
             (vec![], vec![("PACE_STATE", "/elsewhere/rc.sh")]),
             (vec![], vec![("PACE_RUN", "a/../..")]),
             (vec![], vec![("PACE_RUN", "../x")]),
@@ -470,7 +477,7 @@ mod tests {
             assert!(!runs(&words, &set), "{words:?} {set:?}");
         }
         // One that is named as well as given is held to it all the same.
-        let state = format!("{ours}/a.json");
+        let state = format!("{ours}/state-a.json");
         assert!(!runs(
             &["--state", &state],
             &[("PACE_STATE", "/elsewhere/rc.sh")]

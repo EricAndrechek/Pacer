@@ -33,6 +33,7 @@ use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::http::{self, Line, Request};
 use crate::hub::Hub;
@@ -63,6 +64,10 @@ const NOBODY_RUNS: &str = "This daemon runs no commands\n";
 const BUSY: &str = "Too many commands run here now: run this one yourself\n";
 const FELL_OVER: &str = "The command went wrong here: run it yourself\n";
 
+/// Answers a look that is asked with the first, for one that waits its turn no longer than the
+/// second.
+pub type Look<'a> = dyn Fn(&str, Duration) -> Option<String> + 'a;
+
 /// Who runs a command that is handed on: the program that the daemon is.
 pub trait Commands: Send + Sync {
     /// Whether whoever is at the other end of `socket` is the user this daemon runs as, by
@@ -70,14 +75,10 @@ pub trait Commands: Send + Sync {
     fn is_owners(&self, socket: &std::os::unix::net::UnixStream) -> bool;
 
     /// Runs what `asked` says as the program would run it, if it can be run here as it would
-    /// run there. `look` answers a look at the limits as `/v1/look` would, at once. `caller`
+    /// run there. `look` answers a look at the limits as `/v1/look` would, at once, or not at
+    /// all where others are asked for longer than it is given. `caller`
     /// is told that it runs, once, before it does, and says whether it is still there.
-    fn run(
-        &self,
-        asked: &Asked,
-        look: &dyn Fn(&str) -> Option<String>,
-        caller: &mut dyn Caller,
-    ) -> Result<Ran, NotHere>;
+    fn run(&self, asked: &Asked, look: &Look<'_>, caller: &mut dyn Caller) -> Result<Ran, NotHere>;
 
     /// What it ran was told to whoever asked, whole. Only then is it a run: where the
     /// connection ends before that, whoever asked runs it again by itself, and that one is the
@@ -270,7 +271,7 @@ pub(crate) fn answer(line: &mut dyn Line, hub: &Hub, request: &mut Request) -> i
     if one.is_none() || hub.bell.is_stopping() {
         return http::write(line, &Reply::text(503, BUSY));
     }
-    let look = |query: &str| hub.look_here(query);
+    let look = |query: &str, patience| hub.look_here(query, patience);
     let mut caller = AtTheSocket {
         line,
         has_begun: false,
@@ -350,11 +351,11 @@ pub fn frames(ran: &Ran) -> Vec<u8> {
 
 impl Hub {
     /// One look for a command that runs here, as `/v1/look` answers one that asks about a
-    /// moment: at once. `None` where nobody answers looks, or the store could not be read.
-    pub(crate) fn look_here(&self, query: &str) -> Option<String> {
-        let looks = self.looks()?;
-        let reply = self.look(looks, &pairs(query));
-        (reply.status == 200).then_some(reply.body)
+    /// moment: at once. `None` where nobody answers looks, or the store could not be read, or
+    /// others are asked for longer than `patience`: the command reads the store itself then, as
+    /// the whole program does where the socket does not answer.
+    pub(crate) fn look_here(&self, query: &str, patience: Duration) -> Option<String> {
+        self.look_within(patience, self.looks()?, &pairs(query))
     }
 }
 
@@ -473,12 +474,7 @@ mod tests {
             true
         }
 
-        fn run(
-            &self,
-            _: &Asked,
-            _: &dyn Fn(&str) -> Option<String>,
-            caller: &mut dyn Caller,
-        ) -> Result<Ran, NotHere> {
+        fn run(&self, _: &Asked, _: &Look<'_>, caller: &mut dyn Caller) -> Result<Ran, NotHere> {
             assert!(self.falls != Falls::Before, "a command that goes wrong");
             caller.begins();
             assert!(self.falls != Falls::After, "a command that goes wrong");

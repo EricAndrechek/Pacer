@@ -189,7 +189,7 @@ extern "C" fn main(_: c_int, words: *mut *const c_char, variables: *const *const
         whole,
     } = room;
     let pipes = sys::ignore_broken_pipes();
-    let whole = whole_program(variables, this, scratch, whole);
+    let whole = whole_program(words, variables, this, scratch, whole);
     let said = match &whole {
         Whole::Beside(_, file) => asked(words, variables, *file, request, answer),
         Whole::Unknown => Err("this program cannot tell where it is"),
@@ -213,7 +213,8 @@ enum Whole<'a> {
     /// Beside this one: its path, and the device and number of its file.
     Beside(&'a CStr, (u64, u64)),
     /// This program cannot tell where it is itself: on Linux with no `/proc`, or where its
-    /// file was replaced or taken away since it started.
+    /// file was replaced or taken away since it started; and there is none beside the path
+    /// that it was started by.
     Unknown,
     /// Nowhere beside it.
     Missing,
@@ -488,18 +489,27 @@ fn written(said: &[u8]) {
 
 /// The whole program in the folder this one is in, as the system has it: through links,
 /// which a Homebrew install and the Mac app's command folder are. With the device and number
-/// of its file.
+/// of its file. Where the system does not say, the path that this one was started by tells: the
+/// plugin's hook and the skill's script give a whole one. A name without a folder does not, as
+/// it was looked for in `PATH`.
 fn whole_program<'a>(
+    words: Words,
     variables: Variables,
     this: &mut [u8; PATH],
     scratch: &mut [u8; PATH],
     into: &'a mut [u8; PATH + 8],
 ) -> Whole<'a> {
-    let this = sys::this_program(this, scratch).filter(|_| !is_unknown(variables));
-    let Some(this) = this else {
-        return Whole::Unknown;
-    };
-    beside(this, into).map_or(Whole::Missing, |(path, file)| Whole::Beside(path, file))
+    if !is_unknown(variables)
+        && let Some(this) = sys::this_program(this, scratch)
+    {
+        return beside(this, into).map_or(Whole::Missing, |(path, file)| Whole::Beside(path, file));
+    }
+    let named = words
+        .name()
+        .filter(|name| name.to_bytes().contains(&b'/'))
+        .and_then(|name| sys::real(name, scratch));
+    let found = named.and_then(|this| beside(this, into));
+    found.map_or(Whole::Unknown, |(path, file)| Whole::Beside(path, file))
 }
 
 /// In a build for tests, whether a test has this program not know where it is.
@@ -552,7 +562,8 @@ fn is_in_an_app(folder: &[u8]) -> bool {
 
 /// Runs the whole program in place of this one: the same process, with the same words,
 /// variables, folder and input. Where this one cannot tell where it is itself (Linux with no
-/// `/proc`), the `pacer` in `PATH`, once. It comes back only if that could not be started, and
+/// `/proc`, and started by its name alone), the `pacer` in `PATH`, once: where it cannot be
+/// marked that this was done, not at all. It comes back only if that could not be started, and
 /// then this one says so, in `room`, and ends with 2, as a gate does without Pacer.
 fn run_whole(
     whole: &Whole,
@@ -566,8 +577,9 @@ fn run_whole(
     let program = match whole {
         Whole::Beside(path, _) => Some(*path),
         // Never this program, which is not named `pacer`; and only once.
-        Whole::Unknown if variables.get(FROM_PATH.to_bytes()).is_none() => {
-            sys::set(FROM_PATH, c"1");
+        Whole::Unknown
+            if variables.get(FROM_PATH.to_bytes()).is_none() && sys::set(FROM_PATH, c"1") =>
+        {
             Some(c"pacer")
         }
         Whole::Unknown => {

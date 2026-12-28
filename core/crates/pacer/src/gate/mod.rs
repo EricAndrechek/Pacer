@@ -33,7 +33,7 @@ use std::path::PathBuf;
 use pacer_domain::gate::{Outlook, Stop, go_end, go_life, outlook, pause};
 use pacer_domain::{UtcMs, Zone};
 
-use file::{Locked, StateFile, Trip, Verdict, session_tag};
+use file::{Contents, Locked, Since, StateFile, Trip, Verdict, session_tag};
 use known::{Io, Known, Trouble};
 use options::{NotRead, Options};
 use pacing::Pacing;
@@ -125,6 +125,9 @@ struct Gate<'a> {
     muted: bool,
     /// Who started this run, when it is to end with them.
     parent: Option<u32>,
+    /// When this run began, and its file as it was then: where a daemon runs it for the small
+    /// program, which can run it again meanwhile ([`Gate::write`]).
+    began: Option<(UtcMs, Contents)>,
 }
 
 /// Answers `task`, whose words are still in `words`.
@@ -156,6 +159,11 @@ fn answer(
         io.err(&format!("pace: {warning}.\n"));
     }
     let parent = asked.end_with_parent.then(|| io.parent()).flatten();
+    let file = state_file(asked.state.clone(), env);
+    let began = runs_for_another().then(|| {
+        let then = file.read().unwrap_or_else(Contents::none);
+        (io.now(), then)
+    });
     let mut gate = Gate {
         env,
         io,
@@ -163,12 +171,13 @@ fn answer(
         zone,
         settings: Settings::of(&asked),
         pacing,
-        file: state_file(asked.state.clone(), env),
+        file,
         asked,
         has_lock: false,
         hurried: false,
         muted: false,
         parent,
+        began,
     };
     // Those that read the limits know whose they are first. `status` reads a file.
     if task != Task::Status {
@@ -325,7 +334,7 @@ impl Gate<'_> {
         let note = note.unwrap_or_else(|| self.told(sight).levels());
         let mut verdict = self.verdict("go", Some(sight), &note);
         verdict.go_until = Some(until);
-        self.write(&verdict, sight.now);
+        self.write(&verdict, Some(sight.now));
         Some(until)
     }
 
@@ -348,14 +357,13 @@ impl Gate<'_> {
         verdict.from_before = sight.session.before.as_ref() == Some(&stop.account);
         verdict.resets_in = left;
         verdict.switch = file::outlook_word(outlook);
-        self.write(&verdict, sight.now);
+        self.write(&verdict, Some(sight.now));
     }
 
     /// `sight` is the last there was, if any.
     fn record_unknown(&mut self, sight: Option<&Sight>, note: &str) {
         let verdict = self.verdict("unknown", sight, note);
-        let judged = sight.map_or_else(|| self.io.now(), |sight| sight.now);
-        self.write(&verdict, judged);
+        self.write(&verdict, sight.map(|sight| sight.now));
     }
 
     fn verdict(&mut self, status: &'static str, sight: Option<&Sight>, note: &str) -> Verdict {
@@ -407,9 +415,10 @@ impl Gate<'_> {
 
     /// Others may be writing, each for a moment, or gating again for a few seconds. A
     /// verdict that is late is better than none, so after a second it goes in without
-    /// the lock. One that is about an earlier moment than the one on file is not (`judged`,
-    /// [`StateFile::write`]).
-    fn write(&mut self, verdict: &Verdict, judged: UtcMs) {
+    /// the lock. One that is about an earlier moment than one written since this began is not
+    /// ([`StateFile::write`]). `judged` is the moment it is about: the one this began at, where
+    /// the limits could not be read.
+    fn write(&mut self, verdict: &Verdict, judged: Option<UtcMs>) {
         const TRIES: usize = 50;
         // As a daemon that is slow to come to it, for a test.
         let late = crate::open::trial("WRITE_LATE_MS").and_then(|ms| ms.parse().ok());
@@ -435,8 +444,11 @@ impl Gate<'_> {
         if !self.io.is_heard() {
             return;
         }
-        let judged = runs_for_another().then_some(judged);
-        if !self.file.write(verdict, self.io.now(), judged) {
+        let since = self.began.as_ref().map(|(at, began)| Since {
+            judged: judged.unwrap_or(*at),
+            began,
+        });
+        if !self.file.write(verdict, self.io.now(), since) {
             let path = self.file.path.display();
             let line = format!(
                 "pace: {path} could not be written, so `pacer status` will not see this verdict."

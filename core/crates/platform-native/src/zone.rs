@@ -19,9 +19,11 @@ static FIRST: std::sync::OnceLock<Option<Seen>> = std::sync::OnceLock::new();
 /// The local zone, with every change between `from` and `to`. Outside of them the
 /// first and the last offset go on. UTC on a system that does not know its zone.
 pub fn local_zone(from: UtcMs, to: UtcMs) -> Zone {
-    look_again();
+    // Before the C library reads that file: one that changes in between is then another than
+    // this says, and a command is not run here, where the other way round nobody would know.
     #[cfg(target_env = "musl")]
     FIRST.get_or_init(|| Seen::of(std::path::Path::new(LOCALTIME)));
+    look_again();
     between(from, to, local_minutes)
 }
 
@@ -73,7 +75,9 @@ fn look_again() {
         // In every C library of Linux and in a Mac's: `<time.h>`, with nothing to say.
         fn tzset();
     }
-    // SAFETY: takes nothing, and the C library takes its own lock for the zone it keeps.
+    // SAFETY: takes nothing, and the C library takes its own lock for the zone it keeps. It
+    // reads the variable `TZ`, which nothing changes meanwhile: no crate here sets or removes a
+    // variable of its own process (`clippy.toml` refuses it).
     unsafe { tzset() }
 }
 
