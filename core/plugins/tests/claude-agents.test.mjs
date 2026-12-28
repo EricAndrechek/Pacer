@@ -156,6 +156,14 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     it.line = undefined
     await it.reload()
   }
+  /** The plugin is turned off. Its calls are answered until its hook returns, and no longer. */
+  it.turnOff = async () => {
+    await hooks['session.end']($, { reason: 'unload' }, async () => {})
+    it.load++
+    it.timers.length = 0
+    it.children.length = 0
+    await settled()
+  }
   /** `/clear`: the process goes on under another session, and nothing starts. */
   it.clear = async () => {
     await it.end('session.end', { reason: 'clear' })
@@ -1095,6 +1103,35 @@ test('a reload while a pause ends, or after it did, wakes the session all the sa
     if (it.child('wait')) await it.room()
     assert.equal(it.said.length, 1)
     assert.deepEqual([it.children, it.line], [[], undefined])
+  }
+})
+
+// The session went on without it, and has long done what it was stopped at.
+test('a plugin that is turned on again wakes nobody from a pause of before', async () => {
+  for (const more of [named(false), { gate: HELD, room: roomOf(1) }, { gate: HELD }]) {
+    for (const passes of [MINUTE, 2 * DAY]) {
+      const it = await session(more)
+      assert.match(await it.tool(), /Stop here/)
+      await it.turnOff()
+      it.now += passes
+      await it.reload()
+      it.gate = 0
+      beat(it, true)
+      if (it.files[ROOM]) it.files[ROOM] = roomOf(2, [])
+      await (it.child('wait') ? it.room() : look(it))
+      assert.deepEqual([it.said, it.children, it.line], [[], [], undefined])
+      // It is told and woken as ever, of the next one.
+      it.gate = more.gate
+      await it.pass(MINUTE)
+      beat(it, false)
+      if (it.files[ROOM]) it.files[ROOM] = roomOf(3, [held({ until: it.now + 2 * HOUR })])
+      assert.match(await it.tool(), /Stop here/)
+      it.gate = 0
+      beat(it, true)
+      if (it.files[ROOM]) it.files[ROOM] = roomOf(4, [])
+      await (it.child('wait') ? it.room() : look(it))
+      assert.equal(it.said.length, 1)
+    }
   }
 })
 

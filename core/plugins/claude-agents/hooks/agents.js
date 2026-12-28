@@ -257,9 +257,10 @@ function show($) {
   const pause = [...pauses.values()].find(it => it.state === 'on')
   $.ui.status(pause && (attended ? words.line(pause) : words.runWaits(pause)))
   try {
-    void $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {})
+    return $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {})
   } catch {
     // A Claude Code without it loses them at a reload.
+    return undefined
   }
 }
 
@@ -854,18 +855,17 @@ export const register = on => {
   })
 
   // At `/clear` the pause goes on, but what was stopped is not in the next conversation. At
-  // an exit it goes on too: a request that was let go now would still be sent. Nobody left where
-  // Claude Code starts itself again, was ended from outside, or this plugin was turned off for a
-  // while: what comes back to the session then wakes it, as after a crash.
+  // an exit it goes on too: a request that was let go now would still be sent. Where this plugin
+  // alone is turned off, the session goes on without it: turned on again, days later perhaps, it
+  // finds the pause and wakes nobody from it. That has to be kept before this returns.
   on('session.end', async ($, e, next) => {
-    const isLeft = e.reason !== 'other' && e.reason !== 'unload'
     hasBegun = false
     models.delete(MAIN)
     for (const pause of pauses.values()) {
-      if (isLeft) pause.mustWake = false
+      pause.mustWake = false
       pause.told.delete(MAIN)
     }
-    show($)
+    await show($)
     return next(e)
   })
 }
