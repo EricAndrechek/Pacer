@@ -113,6 +113,11 @@ fn came(home: &Home, mut command: Command) -> Came {
 /// without) these variables for both: they must be the same. And what the small one said of
 /// how it ran.
 fn both(home: &Home, line: &str, set: &[(&str, &str)]) -> (String, String) {
+    both_in(home, "", line, set)
+}
+
+/// The same, started in `folder` of the home.
+fn both_in(home: &Home, folder: &str, line: &str, set: &[(&str, &str)]) -> (String, String) {
     let with = |mut command: Command| {
         for (name, value) in set {
             match value.is_empty() {
@@ -120,7 +125,7 @@ fn both(home: &Home, line: &str, set: &[(&str, &str)]) -> (String, String) {
                 false => command.env(name, value),
             };
         }
-        command.current_dir(home.path(""));
+        command.current_dir(home.path(folder));
         command
     };
     let through = came(home, with(small(home, line)));
@@ -353,6 +358,89 @@ fn the_daemon_writes_nothing_that_it_would_not_pick_itself() {
     let left: Vec<_> = fs::read_dir(&outside).unwrap().flatten().collect();
     assert!(left.is_empty(), "{left:?}");
     assert!(!home.path("pwned").exists());
+}
+
+/// The folders whose work waits for spare capacity, of a home where no switcher says that there
+/// is any.
+fn waiting(home: &Home, folders: &[&str]) {
+    let folders = json!({"folders": folders}).to_string();
+    let mut set = home.command("config set spare.folders");
+    assert!(set.arg(folders).output().unwrap().status.success());
+}
+
+/// Which folder a session is in is found here as where it was started: by what it says of it, by
+/// where a link leads, and by the folder it was started in where nothing says more (H1).
+#[test]
+fn work_in_a_named_folder_waits_through_the_daemon_as_without_it() {
+    if user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let home = home();
+    for folder in ["work/acme/app", "work/acmes", "side", "other"] {
+        fs::create_dir_all(home.path(folder)).unwrap();
+    }
+    let link = home.path("link");
+    std::os::unix::fs::symlink(home.path("work/acme"), &link).unwrap();
+    waiting(&home, &["~/work/acme", home.path("side").to_str().unwrap()]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let at = |inside: &str| home.path(inside).to_str().unwrap().to_owned();
+    let (inside, beside) = (at("work/acme/app"), at("work/acmes"));
+    let through = at("link/app");
+    for (started_in, name, value, is_held) in [
+        ("other", "PACE_FOLDER", inside.as_str(), true),
+        ("other", "CLAUDE_PROJECT_DIR", &inside, true),
+        ("other", "PACE_FOLDER", &through, true),
+        ("other", "CLAUDE_PROJECT_DIR", &through, true),
+        ("other", "PACE_FOLDER", &beside, false),
+        // Where it was started says nothing once the session says where it is.
+        ("work/acme", "PACE_FOLDER", &beside, false),
+        ("work/acme/app", "", "", true),
+        ("side", "", "", true),
+        ("other", "", "", false),
+    ] {
+        let set = [(name, value)];
+        let set = if name.is_empty() { &[][..] } else { &set };
+        let (said, out) = both_in(&home, started_in, "gate --model opus", set);
+        assert_eq!(said, "ran");
+        let what = "pace: PAUSE — work in this folder waits until there is spare capacity on \
+             another login. Checkpoint, then run `pacer wait` in the background: it resumes then.\n";
+        assert_eq!(out == what, is_held, "{started_in} {name}={value}: {out}");
+        assert_eq!(out.starts_with("pace: GO"), !is_held, "{out}");
+    }
+}
+
+/// Whoever asks can be in a sandbox that the daemon is not in. It compares what they say of
+/// their folder, and where they say that it leads, and looks at neither itself: a link that they
+/// did not follow is no more than its name.
+#[test]
+fn the_daemon_looks_at_no_folder_of_whoever_asks() {
+    if user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let home = home();
+    let folder = home.path("work/acme");
+    fs::create_dir_all(&folder).unwrap();
+    let link = home.path("link");
+    std::os::unix::fs::symlink(&folder, &link).unwrap();
+    waiting(&home, &["~/work/acme"]);
+    let daemon = Daemon::start(&home);
+    daemon.wait_until_up_to_date();
+    let says = |set: &[(&str, &str)], real: &str| {
+        let mut body = run_body(&home, &["gate", "--model", "opus"], set);
+        body.push_str(real);
+        let answer = daemon.ask(&request("POST", "/v1/run", "", &body));
+        let (status, said) = parts(&answer);
+        assert_eq!(status, 200, "{answer}");
+        said.contains("pace: PAUSE")
+    };
+    let set = [("PACE_FOLDER", link.to_str().unwrap())];
+    assert!(!says(&set, ""));
+    let real = |name: &str| format!("real {name}={}\0", folder.display());
+    assert!(says(&set, &real("PACE_FOLDER")));
+    // Of a variable that is not there, or of another one.
+    assert!(!says(&set, &real("CLAUDE_PROJECT_DIR")));
+    assert!(!says(&[], &real("PACE_FOLDER")));
 }
 
 /// The file that the plugin for agents names for each session and model is one of the pace

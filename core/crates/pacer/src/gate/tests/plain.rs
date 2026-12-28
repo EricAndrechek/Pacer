@@ -7,7 +7,7 @@ use super::super::Task;
 use super::super::help;
 use super::world::exact_differences;
 
-fn logins() -> Value {
+pub(super) fn logins() -> Value {
     json!([
         {"account": "acme0001-main", "active": true, "plan": "max", "sessions": 2},
         {"account": "glob0002-side", "active": false, "plan": "", "sessions": 0}
@@ -16,17 +16,23 @@ fn logins() -> Value {
 
 /// What the recorded cases call the two limits of a login. The names belong to the one
 /// crate that reads them (`cargo xtask check`), so they are put together here.
-fn short_limit() -> String {
+pub(super) fn short_limit() -> String {
     let number = "five";
     format!("{number}_hour")
 }
 
-fn long_limit() -> String {
+pub(super) fn long_limit() -> String {
     let number = "seven";
     format!("{number}_day")
 }
 
-fn reading(account: &str, window: &str, used: i64, resets_in: i64, more: Value) -> Value {
+pub(super) fn reading(
+    account: &str,
+    window: &str,
+    used: i64,
+    resets_in: i64,
+    more: Value,
+) -> Value {
     let mut it = json!({
         "account": account, "window": window, "used": used,
         "resets_in": resets_in, "read_ago": 60
@@ -37,13 +43,13 @@ fn reading(account: &str, window: &str, used: i64, resets_in: i64, more: Value) 
     it
 }
 
-fn is_as_told(name: &str, world: Value, steps: Value) {
+pub(super) fn is_as_told(name: &str, world: Value, steps: Value) {
     let case = json!({"name": name, "world": world, "steps": steps});
     let wrong = exact_differences(&case);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-const WHOSE: &str = "(2 logins are signed in, and Pacer cannot tell which one this session \
+pub(super) const WHOSE: &str = "(2 logins are signed in, and Pacer cannot tell which one this session \
      uses. This goes by the active login, which may be the wrong one; pass --account to \
      name the right one)";
 

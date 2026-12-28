@@ -21,6 +21,8 @@
 //! names NAME NAME …            the variables that it hands on where they are set
 //! word W                       each word after the program's name, in their order
 //! set NAME=VALUE               each of those variables that is set
+//! real NAME=PATH               where the folder that such a variable names leads, if that is
+//!                              another path than it says
 //! ```
 //!
 //! The answer is a head that says that it runs, at once, and once it is done what it wrote to
@@ -112,6 +114,9 @@ pub struct Asked {
     pub words: Vec<OsString>,
     /// Those of [`Self::names`] that are set, with what they say.
     pub variables: Vec<(String, OsString)>,
+    /// Where the folders lead that some of them name, once their links are followed: whoever
+    /// asked looked there, and this daemon does not.
+    pub real: Vec<(String, OsString)>,
 }
 
 impl Asked {
@@ -155,7 +160,7 @@ impl Asked {
                     asked.names = names.map(str::to_owned).collect();
                 }
                 b"word" => asked.words.push(OsString::from_vec(said.to_vec())),
-                b"set" => {
+                b"set" | b"real" => {
                     let at = said
                         .iter()
                         .position(|byte| *byte == b'=')
@@ -163,7 +168,11 @@ impl Asked {
                     let name =
                         std::str::from_utf8(&said[..at]).map_err(|_| "A name that is no text\n")?;
                     let value = OsString::from_vec(said[at + 1..].to_vec());
-                    asked.variables.push((name.to_owned(), value));
+                    let into = match word {
+                        b"set" => &mut asked.variables,
+                        _ => &mut asked.real,
+                    };
+                    into.push((name.to_owned(), value));
                 }
                 // A newer program may say more, which this one does not need.
                 _ => {}

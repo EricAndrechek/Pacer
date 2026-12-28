@@ -12,6 +12,9 @@ use super::{Exit, GO, Gate, PAUSE, UNKNOWN};
 /// How often to look whether the one that gates is done, a tenth of a second apart.
 const LOOKS: usize = 30;
 
+/// For how many seconds a pause for want of spare capacity stands as it was written.
+const JUST_HELD: i64 = 5;
+
 impl Gate<'_> {
     pub fn status(&mut self) -> Result<Exit, Exit> {
         if self.asked.refresh {
@@ -108,7 +111,19 @@ impl Gate<'_> {
         let follows = recorded.follows_login;
         let login = follows.then(|| self.known.default_login(now)).flatten();
         let login = login.as_ref().map(|login| login.account.as_str());
-        recorded.stale(now, self.asked.max_age, login)
+        let stale = recorded.stale(now, self.asked.max_age, login);
+        // Only a verdict of such work asks whether there is spare, so nobody else pays for it
+        // (H7). The pause of a limit is one whether there is some or not.
+        let is_go = recorded.status == Status::Go;
+        let of_spare = is_go && entry.is_for_spare() || recorded.for_spare;
+        // What a gate knew that held a moment ago, as that the limits are not of the new login
+        // yet (A3), is not looked for again.
+        let is_new = recorded.for_spare && recorded.age(now).is_some_and(|age| age < JUST_HELD);
+        if stale.is_some() || !of_spare || is_new {
+            return stale;
+        }
+        self.spare_has_changed(!is_go)
+            .then_some(Stale::SpareChanged)
     }
 
     /// What makes it another question than this caller's, in words.
@@ -184,6 +199,13 @@ impl Gate<'_> {
                  is at its limit by now; re-gate",
                 utc_clock(*until)
             ),
+            Stale::SpareChanged => {
+                let now = match entry.waits_for_spare() {
+                    true => "this work waits for no spare capacity any more",
+                    false => "there is no spare capacity on another login now",
+                };
+                format!("{now}; re-gate")
+            }
             Stale::LoginMoved(to) => {
                 let of = entry.text("account").split(',');
                 let of: Vec<_> = of.filter(|id| !id.is_empty()).map(short).collect();
@@ -203,6 +225,9 @@ impl Gate<'_> {
 
     /// A pause on file, for an agent that sees no numbers.
     fn what_to_do(&self, entry: &Entry) -> String {
+        if entry.waits_for_spare() {
+            return format!("checkpoint and wait — {}", entry.text("note"));
+        }
         let resets_in = entry.number("resetsInSeconds");
         let beyond = resets_in.is_some_and(|seconds| seconds > self.asked.max_wait);
         // A wait that gave up wrote this down: the reset is further off than it sleeps.
@@ -321,5 +346,10 @@ fn why(stale: &Stale, entry: Option<&Entry>) -> String {
         ),
         Stale::Spent(until) => format!("the go verdict ran out at {}", utc_clock(*until)),
         Stale::LoginMoved(to) => format!("the login moved to {}", short(to)),
+        Stale::SpareChanged => {
+            let waited = entry.is_some_and(Entry::waits_for_spare);
+            let now = if waited { "is over" } else { "began" };
+            format!("a wait for spare capacity {now}")
+        }
     }
 }

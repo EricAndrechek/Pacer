@@ -23,7 +23,7 @@ const DAY_MS: i64 = 24 * 3_600_000;
 struct Readings(RefCell<Decoder>);
 
 fn readings() -> Readings {
-    Readings(RefCell::new(Decoder::new(WriterId::new("w1"))))
+    Readings(RefCell::new(Decoder::new(WriterId::new("w1"), None)))
 }
 
 impl Readings {

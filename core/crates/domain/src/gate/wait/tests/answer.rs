@@ -24,6 +24,8 @@ fn heartbeat(written: i64, active: &str, holding: bool, next_room: Option<i64>) 
         holding,
         targets: vec![],
         next_room: next_room.map(after),
+        spare: None,
+        next_spare: None,
     }
 }
 

@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -19,13 +19,13 @@ use pacer_ports::{Clock, Revision, SourceError, Store, StoreResult, WriterRole};
 use pacer_source_claude::Inbox;
 use pacer_store_sqlite::LimitsMark;
 
-use super::known::{Io, Known, Trouble};
-use super::look::{Asks, FromDaemon};
+use super::known::{Io, Known, SpareFolders, Trouble};
+use super::look::{Asks, FromDaemon, spare_folders};
 use super::{Env, Exit, Task, answer, rotation, state_file};
 use crate::clock::clock;
 use crate::online::login_at;
 use crate::open::{Pacer, locations};
-use crate::{Failure, reports};
+use crate::{Failure, reports, settings_file};
 
 /// How often a wait looks whether there is anything new. Looking costs one small read, or two.
 const GLANCE: i64 = 2_000;
@@ -171,6 +171,14 @@ impl Io for Screen {
         self.clock.sleep(Duration::from_secs_f64(seconds.max(0.0)));
     }
 
+    fn folder(&self) -> Option<String> {
+        text(std::env::current_dir().ok()?)
+    }
+
+    fn without_links(&self, path: &str) -> Option<String> {
+        text(fs::canonicalize(path).ok()?)
+    }
+
     #[cfg(unix)]
     fn parent(&self) -> Option<u32> {
         Some(std::os::unix::process::parent_id())
@@ -192,6 +200,11 @@ impl Io for Screen {
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
         rest(self.clock.as_ref(), self.is_given, seconds, or_at, known);
     }
+}
+
+/// A path that is text. One that is not is in no folder that a setting names.
+fn text(path: PathBuf) -> Option<String> {
+    path.into_os_string().into_string().ok()
 }
 
 /// [`Io::rest`], by `clock`. `is_given`: a test gives the time.
@@ -391,6 +404,16 @@ impl FromStore {
         Some(Began { at, login })
     }
 
+    /// Whether the session that asks has a login of its own, by a token or by its folder.
+    fn has_own(&self) -> bool {
+        let is_other = |folder: &str| {
+            let ordinary = locations().map(|here| here.home.join(".claude"));
+            ordinary.is_ok_and(|ordinary| Path::new(folder.trim_end_matches('/')) != ordinary)
+        };
+        self.env.get("PACE_OWN_LOGIN").is_some()
+            || self.env.get("CLAUDE_CONFIG_DIR").is_some_and(is_other)
+    }
+
     fn ask<T>(
         &mut self,
         now: UtcMs,
@@ -421,6 +444,7 @@ impl FromStore {
             switched_to: heartbeat.as_ref().map(|beat| beat.active.as_str()),
             owners: &owners,
             began: None,
+            has_own: false,
         });
         self.owners = Some((of, owners));
         self.links = links;
@@ -590,7 +614,15 @@ impl Known for FromStore {
         self.catch_up(now).ok()?;
         let began = self.began(now);
         let began = began.as_ref();
-        let session = |asked: &Asked<'_>| Asked { began, ..*asked }.session(id);
+        let has_own = self.has_own();
+        let session = |asked: &Asked<'_>| {
+            let its = Asked {
+                began,
+                has_own,
+                ..*asked
+            };
+            its.session(id)
+        };
         self.ask(now, session).ok()?
     }
 
@@ -607,6 +639,23 @@ impl Known for FromStore {
             return Some(self.default_login(now)?.account);
         }
         self.ask_of_logins(now, |logins, here| logins.of_folder(here, folder))
+    }
+
+    /// Without a store, as the settings file has them: a store that cannot be read must not let
+    /// work go on that somebody holds back.
+    fn spare_folders(&mut self, id: Option<&str>, _: UtcMs) -> Option<SpareFolders> {
+        let of_store = self.open().ok().and_then(|pacer| {
+            let agent = &pacer.agents[0].id;
+            spare_folders(pacer.store.as_ref(), agent, id).ok()
+        });
+        of_store.or_else(|| {
+            let folders = settings_file::spare_folders(&locations().ok()?)?;
+            Some(SpareFolders {
+                folders,
+                began_in: None,
+                by_file: true,
+            })
+        })
     }
 
     fn has_news(&mut self) -> bool {
@@ -709,6 +758,11 @@ impl Known for Either<'_> {
             Some(login) => login,
             None => self.store.default_login(now),
         }
+    }
+
+    fn spare_folders(&mut self, id: Option<&str>, now: UtcMs) -> Option<SpareFolders> {
+        let told = self.daemon().and_then(|it| it.spare_folders(id, now));
+        told.or_else(|| self.store.spare_folders(id, now))
     }
 
     fn profile(&mut self, folder: &str) -> Option<String> {

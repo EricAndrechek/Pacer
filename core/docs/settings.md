@@ -275,6 +275,33 @@ read as the others are, on any system. **Where nothing was said** there is none.
 - One that is not there, as on a disk that is not connected, stays in the setting and is read when
   it comes back, half an hour later at most. `pacer doctor` names it.
 
+## Several logins
+
+### `spare.folders`: work that waits for spare capacity
+
+```json
+{"name":"spare.folders","scope":"machine","scope_of":"w1","value":{"folders":["~/work/acme","/w/batch"]},"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. Somebody can have several Claude logins and a program that moves this computer
+from one to the next. The sessions in the folders named here run only while another login still has
+a real reserve, which that program says; the last of it stays for everything else. What counts as
+one, and what such a session hears, is in [gate.md](gate.md#work-that-waits-for-spare-capacity).
+**Where nothing was said** there is none, and nothing is any different.
+
+- Folders are whole paths, or start with `~/`, which is this computer's home folder (`~` alone is
+  all of it). Everything inside counts. A folder does not have to be there.
+- A git worktree that is beside the folder and not in it is another folder: name it as well.
+- A change holds at the next look: within about a minute for a session that works, and five for one
+  that waits.
+- Without a program that says whether there is spare capacity **that work never runs**. `pacer
+  doctor` says so.
+
+```sh
+pacer config set spare.folders 'folders=["~/work/acme"]'
+pacer config unset spare.folders
+```
+
 ## The menu bar
 
 ### `menubar`: what it shows

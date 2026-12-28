@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use pacer_domain::{Fact, LimitReading, SourceId, UtcMs, WriterId};
+use pacer_domain::{AccountId, Fact, LimitReading, LoginsLeft, SourceId, UtcMs, WriterId};
 use pacer_ports::{Batch, Checkpoint, Clock, Pass, SourceError, Stop, UsageSource, Wake};
 
+use super::left::Left;
 use super::{Decoder, Origin, Received, Said, Unused, plugin};
 
 /// Younger than this, a file that cannot be read may be in the middle of being written,
@@ -36,6 +37,7 @@ pub struct Inbox {
     folder: PathBuf,
     clock: Arc<dyn Clock>,
     writer: WriterId,
+    left: Option<Arc<Left>>,
     /// None until something was stored.
     decoder: Mutex<Option<Decoder>>,
 }
@@ -71,8 +73,20 @@ impl Inbox {
             folder,
             clock,
             writer,
+            left: None,
             decoder: Mutex::new(None),
         }
+    }
+
+    /// Tells it how to learn when this computer left each login that it was on before, as of a
+    /// moment: a session that is on one still is then heard of again.
+    #[must_use]
+    pub fn and_left(
+        mut self,
+        left: impl Fn(UtcMs) -> LoginsLeft<AccountId> + Send + Sync + 'static,
+    ) -> Self {
+        self.left = Some(Arc::new(Left::new(self.clock.clone(), left)));
+        self
     }
 
     /// Makes the folder, for its owner only. Its being there is what tells the plugin and
@@ -112,7 +126,7 @@ impl Inbox {
                 }
             }
         }
-        let mut decoder = Decoder::new(self.writer.clone());
+        let mut decoder = Decoder::new(self.writer.clone(), self.left.clone());
         let mut said = Said::default();
         for ((file, message), received) in in_order(messages, |(file, _)| file, now) {
             // Whoever takes them says what could not be read.
@@ -246,7 +260,8 @@ impl UsageSource for Inbox {
         // ends. It says all it knows. Later ones keep the last repeat of a limit to
         // themselves until the limit moves.
         let is_first = before.is_none();
-        let mut decoder = before.unwrap_or_else(|| Decoder::new(self.writer.clone()));
+        let mut decoder =
+            before.unwrap_or_else(|| Decoder::new(self.writer.clone(), self.left.clone()));
         let mut said = Said::default();
         let (mut done, mut newer) = (Vec::new(), Vec::new());
         for (file, received) in &files {

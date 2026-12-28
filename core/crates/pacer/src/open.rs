@@ -13,12 +13,12 @@ use pacer_daemon::answers::Answers;
 use pacer_daemon::{Keep, LimitsOnline};
 use pacer_domain::Switcher;
 use pacer_domain::settings::{DesktopFolders, SettingName, SettingValue};
-use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work, holds};
+use pacer_engine::{Engine, Freshness, NEVER, News, Rules, State, Work, holds, logins_left};
 use pacer_platform_native::files::user;
 use pacer_platform_native::git::GitFolders;
 use pacer_platform_native::{Locations, SystemClock, ThisHost, Unclear};
 use pacer_ports::{
-    Clock, Ledger, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Wake,
+    Clock, Ledger, Provider, Rederive, Store, StoreError, StoreResult, UsageSource, Views, Wake,
     WriterRole,
 };
 use pacer_source_claude::{API_WINDOWS, Inbox, Places, Telemetry, Transcripts};
@@ -206,14 +206,20 @@ impl Pacer {
         let folder = here.data.join(INBOX);
         // Setup makes it. Until then usage is no less complete without.
         let has_inbox = what != For::Usage || folder.is_dir();
-        let inbox = Arc::new(Inbox::new(folder, store.id().clone(), clock.clone()));
+        let store = Arc::new(store);
+        let said = Arc::clone(&store);
+        let inbox = Inbox::new(folder, store.id().clone(), clock.clone());
+        // Where nobody can say, it is as if there had been no change.
+        let inbox = Arc::new(inbox.and_left(move |now| {
+            let links = said.account_links().map(|links| links.value);
+            logins_left(&links.unwrap_or_default(), said.id(), now)
+        }));
         let mut sources: Vec<Arc<dyn UsageSource>> = vec![];
         // First, or a daemon would know no limit until it has read a long history.
         if has_inbox {
             sources.push(inbox.clone());
         }
         let transcripts = Transcripts::new(places(&here), store.id().clone());
-        let store = Arc::new(store);
         let said = Arc::clone(&store);
         let transcripts = Arc::new(transcripts.and_desktops(move || desktops(said.as_ref())));
         if what != For::Limits {

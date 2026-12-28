@@ -86,7 +86,11 @@ syncs what it knows. The code is `crates/domain/src/record.rs` and
   something said it. The provider's own words for the plan are extras. **Without `account`
   nobody is known from `at` on:** another one may have signed in. That is no name and no
   account of its own. What was used from there on is nobody's until the next link, and a
-  name that is heard later takes the same key. `evidence` says how it became known, best
+  name that is heard later takes the same key. A session's account is written again, though it is
+  the same, where the computer left that login since: at the session's first answer after that, at
+  each in the next 15 minutes that refused it, at the first one after those, and at the first one
+  after each later change of the computer's login. When it still had
+  that login is what tells whether it stayed there (W2 of [the gate](gate.md)). `evidence` says how it became known, best
   first: `person`, `response`, `session_record`, `login_file`, `switcher`, `reset_time`, and
   `imported` for what the Mac app had worked out and nobody saw.
 - **folder**: `made` is when git made the repository there. A rename does not change it, a

@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::settings::{AccountName, SettingName, SettingValue};
-use pacer_domain::{AccountId, AccountLink, Evidence, SessionId, UtcMs, WriterId};
+use pacer_domain::{
+    AccountId, AccountLink, Evidence, LoginsLeft, SessionId, UNDER_WAY_MS, UtcMs, WriterId,
+};
 use pacer_ports::{Store, StoreResult};
 
 use crate::set_up::settings_here;
@@ -49,14 +51,53 @@ enum Login {
     Of(Current),
 }
 
+/// What a computer was signed in to, by its links in the order of their time.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Machine {
+    /// The last login of this computer that is not one of several.
+    login: Login,
+    left: LoginsLeft<AccountId>,
+}
+
+impl Machine {
+    fn signs_in(&mut self, link: &AccountLink) {
+        let (account, at) = (link.account.clone(), link.at);
+        let is_switch = link.evidence == Evidence::Switcher;
+        self.left.signs_in(account.clone(), at, is_switch);
+        self.login = match account {
+            // A link that says the same again does not begin anything.
+            Some(account) if matches!(&self.login, Login::Of(it) if it.account == account) => {
+                return;
+            }
+            Some(account) => {
+                let since = Some(at);
+                Login::Of(Current { account, since })
+            }
+            None => Login::Nobody(at),
+        };
+    }
+}
+
+/// When the computer `here` left each login that it was on before and is not on now, as far as
+/// `links` tell, which are all that there are.
+pub fn logins_left(links: &[AccountLink], here: &WriterId, now: UtcMs) -> LoginsLeft<AccountId> {
+    let is_its = |link: &&AccountLink| link.at <= now && is_of_machine(link, here);
+    let mut links: Vec<_> = links.iter().filter(is_its).collect();
+    links.sort_by_key(|link| link.at);
+    let mut machine = Machine::default();
+    for link in links {
+        machine.signs_in(link);
+    }
+    machine.left
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct KnownAccounts {
     pub heard: BTreeMap<AccountId, Heard>,
     pub described: BTreeMap<AccountId, Described>,
     /// What the person calls them, which goes before what anybody else does.
     pub named: BTreeMap<AccountId, String>,
-    /// The last login of this computer that is not one of several.
-    login: Login,
+    machine: Machine,
     /// The last link of each session.
     sessions: BTreeMap<SessionId, (UtcMs, AccountId)>,
     /// Those that do not go along when the login of this computer changes.
@@ -99,7 +140,7 @@ impl KnownAccounts {
             let Some(account) = link.account.clone() else {
                 match &link.session {
                     Some(session) => drop(known.sessions.remove(session)),
-                    None if is_of_machine => known.login = Login::Nobody(at),
+                    None if is_of_machine => known.machine.signs_in(link),
                     None => {}
                 }
                 continue;
@@ -109,11 +150,7 @@ impl KnownAccounts {
             if let Some(session) = link.session.clone() {
                 known.sessions.insert(session, (at, account));
             } else if is_of_machine {
-                // A link that says the same again does not begin anything.
-                if !matches!(&known.login, Login::Of(it) if it.account == account) {
-                    let since = Some(at);
-                    known.login = Login::Of(Current { account, since });
-                }
+                known.machine.signs_in(link);
             }
         }
         for reading in store.latest_limits(None, now)?.value {
@@ -184,7 +221,7 @@ impl KnownAccounts {
     /// Whose a new session would be: the one that is logged in. While nothing says that
     /// anybody is, the one that answered last.
     pub fn current(&self) -> Option<&Current> {
-        match &self.login {
+        match &self.machine.login {
             Login::Of(login) => Some(login),
             Login::Nobody(_) => None,
             Login::Unheard => self.last.as_ref(),
@@ -199,7 +236,7 @@ impl KnownAccounts {
 
     /// Whose the next request of `session` would be. One on the ordinary login goes
     /// along when that changes. One whose last answer was another account's has a login
-    /// of its own.
+    /// of its own, unless that was the computer's until just before it ([`UNDER_WAY_MS`]).
     pub fn current_of(&self, session: &SessionId) -> Option<Current> {
         let own = self.sessions.get(session);
         let its_own = || {
@@ -212,11 +249,15 @@ impl KnownAccounts {
             return its_own();
         }
         let is_newer = |since: UtcMs| own.is_none_or(|(at, _)| since > *at);
-        match (&self.login, own) {
+        let is_late = own.is_some_and(|(at, account)| {
+            let left = self.machine.left.left(account);
+            left.is_some_and(|left| (left.0..=left.0 + UNDER_WAY_MS).contains(&at.0))
+        });
+        match (&self.machine.login, own) {
             (Login::Nobody(since), _) if is_newer(*since) => return None,
             (Login::Of(login), None) => return Some(login.clone()),
             (Login::Of(login), Some((_, account)))
-                if login.account == *account || login.since.is_some_and(is_newer) =>
+                if login.account == *account || is_late || login.since.is_some_and(is_newer) =>
             {
                 return Some(login.clone());
             }
@@ -371,19 +412,97 @@ mod tests {
 
     #[test]
     fn a_session_follows_a_login_that_came_after_its_last_answer() {
+        let after = |ms| 3 + UNDER_WAY_MS + ms;
         let links = [
             (1, "one", None, None),
             (2, "one", Some("early"), None),
             (3, "two", None, None),
+            // The request can have been on its way while the login changed.
             (4, "one", Some("late"), None),
             (5, "two", Some("same"), None),
+            (after(0), "one", Some("as late as can be"), None),
+            (after(1), "one", Some("stayed"), None),
+            (after(1), "three", Some("its own"), None),
         ];
-        let known = known(&links, 9);
+        let known = known(&links, after(9));
         let of = |session| known.current_of(&SessionId::new(session));
         assert_eq!(of("early"), since("two", Some(3)));
-        assert_eq!(of("late"), since("one", None));
+        assert_eq!(of("late"), since("two", Some(3)));
+        assert_eq!(of("as late as can be"), since("two", Some(3)));
+        assert_eq!(of("stayed"), since("one", None));
+        assert_eq!(of("its own"), since("three", None));
         assert_eq!(of("same"), since("two", Some(3)));
         assert_eq!(of("never heard of"), since("two", Some(3)));
+    }
+
+    /// There and back, and on to a third.
+    #[test]
+    fn a_late_answer_is_of_no_login_that_was_left_just_before_it() {
+        let of = |then: &[(i64, &str)], session| {
+            let mut links = vec![(1, "one", None, None)];
+            links.extend(then.iter().map(|(at, to)| (*at, *to, None, None)));
+            links.push(session);
+            links.sort_by_key(|link| link.0);
+            known(&links, 9 + UNDER_WAY_MS).current_of(&SessionId::new("its"))
+        };
+        let its = |at, whose| (at, whose, Some("its"), None);
+        let back = [(3, "two"), (5, "one")];
+        assert_eq!(of(&back, its(6, "two")), since("one", Some(5)));
+        assert_eq!(of(&back, its(6, "one")), since("one", Some(5)));
+        let on = [(3, "two"), (5, "three")];
+        assert_eq!(of(&on, its(6, "two")), since("three", Some(5)));
+        assert_eq!(of(&on, its(6, "one")), since("three", Some(5)));
+        let stayed = its(4 + UNDER_WAY_MS, "one");
+        assert_eq!(of(&on, stayed), since("one", None));
+    }
+
+    /// The inbox asks when an answer of an account says that a session stayed there.
+    #[test]
+    fn the_login_before_the_first_switch_was_left_at_that_switch() {
+        let here = WriterId::new("here");
+        let left = |links: &[(i64, &str, Evidence)], of: &str| {
+            let link = |(at, whose, evidence): &(i64, &str, Evidence)| AccountLink {
+                provider: ProviderId::new("agent"),
+                writer: here.clone(),
+                at: UtcMs(*at),
+                account: (!whose.is_empty()).then(|| account(whose)),
+                session: None,
+                login: None,
+                evidence: evidence.clone(),
+                plan: None,
+                name: None,
+                extras: Extras::default(),
+            };
+            let links: Vec<_> = links.iter().map(link).collect();
+            let left = logins_left(&links, &here, UtcMs(2 * UNDER_WAY_MS)).left(&account(of));
+            left.map(|at| at.0)
+        };
+        let (switched, read) = (Evidence::Switcher, Evidence::LoginFile);
+        let first = [(3, "two", switched.clone())];
+        assert_eq!((left(&first, "one"), left(&first, "two")), (Some(3), None));
+        assert_eq!(left(&[(3, "two", read.clone())], "one"), None);
+        // First the login, then the log.
+        let both = [(3, "two", read.clone()), (4, "two", switched.clone())];
+        assert_eq!(left(&both, "one"), Some(4));
+        // Of the one that was there before the name is known, and another one never was there.
+        let on = [first[0].clone(), (5, "three", switched.clone())];
+        assert_eq!((left(&on, "two"), left(&on, "one")), (Some(5), Some(3)));
+        let known = [(1, "one", read.clone()), (5, "three", switched.clone())];
+        assert_eq!((left(&known, "one"), left(&known, "two")), (Some(5), None));
+        // While nobody knows who is there, and after: in a moment without a name it was no other.
+        let gone = [known[0].clone(), (4, "", read.clone())];
+        assert_eq!((left(&gone, "one"), left(&gone, "two")), (Some(4), None));
+        let after = |ms: i64, to| {
+            let mut gone = gone.to_vec();
+            gone.extend([(4 + ms, to, read.clone()), (5 + ms, to, switched.clone())]);
+            (left(&gone, "one"), left(&gone, "two"))
+        };
+        let long = UNDER_WAY_MS + 1;
+        assert_eq!(after(UNDER_WAY_MS, "three"), (Some(4), None));
+        assert_eq!(after(long, "three"), (Some(5 + long), Some(5 + long)));
+        assert_eq!(after(1, "one"), (None, None));
+        assert_eq!(after(long, "one"), (None, Some(5 + long)));
+        assert_eq!(left(&[], "one"), None);
     }
 
     /// Claude Desktop's: who signs in to Claude Code since then changes nothing.

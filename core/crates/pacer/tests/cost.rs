@@ -1569,6 +1569,43 @@ fn what_a_status_costs() {
     );
 }
 
+/// What one look costs more where somebody named folders whose work waits for spare capacity
+/// (`spare.folders`): where the session began is read then. 10 statements and 439 steps on
+/// 2026-12-28, for the session with the most requests here (851).
+const SPARE: Budget = Budget {
+    statements: 20,
+    steps: 900,
+};
+
+#[test]
+fn what_the_folders_that_wait_cost_a_look() {
+    let (home, made) = home_of(HEAVY);
+    let longest = made.sessions.iter().max_by_key(|session| session.count);
+    let path = format!("/v1/look?only=logins&session={}", longest.unwrap().id);
+    let mut engine = Engine::in_home(home, "daemon", |_| {});
+    engine.ask(&path);
+    let before = engine.ask(&path);
+    let set = "config set spare.folders folders=[\"~/work\"]";
+    assert!(engine.home.run(set).status.success());
+    engine.ask(&path);
+    let after = engine.ask(&path);
+    let why = || after.dearest(6);
+    let statements = after.statements - before.statements;
+    within(
+        "a look with folders named: statements more",
+        statements,
+        SPARE.statements,
+        why,
+    );
+    let steps = after.all.steps - before.all.steps;
+    within(
+        "a look with folders named: steps more",
+        steps,
+        SPARE.steps,
+        why,
+    );
+}
+
 /// What the daemon may ask its store in six seconds for all the commands that wait at it for
 /// news (`pacer wait`, one in every session, all day), while it stores what agents write and
 /// nothing of the limits: where the store's two tables of limits and logins end, every 2 s and

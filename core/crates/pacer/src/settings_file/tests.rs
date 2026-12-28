@@ -220,6 +220,9 @@ folders = ["/w/Claude-Acme"]
 
 [computer."Acme laptop".online]
 desktop = true
+
+[computer."Acme laptop".spare.folders]
+folders = ["~/work/acme", "/w/batch"]
 "##;
 
 /// The page's examples, in a store.
@@ -257,6 +260,24 @@ fn every_setting_on_the_page_is_written_and_read_back_as_it_was() {
     for (key, value) in &all {
         assert_eq!(new.said()[key].to_string(), value.to_string(), "{key}");
     }
+}
+
+/// For a gate that cannot open the store: this computer's table, by the name that Pacer wrote it
+/// under, and nobody else's.
+#[test]
+fn the_folders_that_wait_for_spare_capacity_are_read_from_the_file_alone() {
+    let place = everything();
+    let folders = || super::spare_folders(&place.here());
+    assert_eq!(folders(), None);
+    place.look(&mut place.keeping());
+    let named = ["~/work/acme", "/w/batch"].map(str::to_owned).to_vec();
+    assert_eq!(folders(), Some(named));
+    place.write(&place.text().replace(HERE, "Globex desk"));
+    assert_eq!(folders(), None);
+    place.write("[computer.\"Acme laptop\".spare.folders]\nfolders = \"~/work\"\n");
+    assert_eq!(folders(), None);
+    place.write("not a file of settings");
+    assert_eq!(folders(), None);
 }
 
 #[test]
