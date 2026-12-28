@@ -28,6 +28,21 @@ const ANSWER_AHEAD_MS: i64 = 60_000;
 /// whatever its `--interval` and whatever it waits for now: nothing tells it of news from a switcher.
 const LOOK_FOR_SPARE: i64 = 60;
 
+/// From when the login file shows a switch until whoever made it says so.
+const SAID_WITHIN_MS: i64 = 2 * 60_000;
+
+/// Whether `stop` is of the login that the computer left, and may count for this session for a
+/// moment more only (W2): that login refused a request that was on its way, or nobody has said
+/// yet which login it is now or whether the sessions went along. How far off its reset is says
+/// nothing then (T5).
+fn is_in_doubt(sight: &Sight, stop: &Stop) -> bool {
+    let session = &sight.session;
+    let was_left = &session.may_still_bill;
+    let is_new = |since: UtcMs| (0..SAID_WITHIN_MS).contains(&(sight.now.0 - since.0));
+    (was_left.is_empty() || was_left.contains(&stop.account))
+        && (session.refused.is_some() || session.may_still_bill_since.is_some_and(is_new))
+}
+
 impl Gate<'_> {
     pub fn wait(&mut self) -> Result<Exit, Exit> {
         let before = self.accepted_on_file();
@@ -261,7 +276,13 @@ impl Gate<'_> {
                         continue;
                     }
                     is_held = false;
-                    let step = wait.look(&sight.look(ahead.as_deref()));
+                    let mut step = wait.look(&sight.look(ahead.as_deref()));
+                    if let Some(End::TooFar(far)) = &step.end
+                        && is_in_doubt(&sight, &far.paused.stop)
+                    {
+                        step.record = Some(far.paused.clone());
+                        step.end = None;
+                    }
                     self.tell_all(&step, Some(&sight));
                     if let Some(paused) = &step.record {
                         self.record_wait(&sight, paused);

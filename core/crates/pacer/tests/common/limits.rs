@@ -209,13 +209,20 @@ pub fn sign_in(world: &World, account: &str, evidence: Evidence) {
 
 /// What a switcher writes at the moment of `world`'s clock.
 pub fn beat(world: &World, active: &str, spare: bool) {
+    let says = json!({"active": active, "holding": true, "targets": [], "spare": spare});
+    beat_of(world, says);
+}
+
+/// The same, with all that it says.
+pub fn beat_of(world: &World, mut says: Value) {
     let pace = world.home.path(".claude/pace");
     fs::create_dir_all(&pace).unwrap();
     let at = world.now / 1000;
     let (days, rest) = (at.div_euclid(86_400), at.rem_euclid(86_400));
-    let written = json!({"v": 1, "active": active, "holding": true, "targets": [], "spare": spare,
-        "updatedAt": format!("{}T{:02}:{:02}:{:02}Z", date(days), rest / 3600, rest / 60 % 60, rest % 60)});
-    fs::write(pace.join("next"), written.to_string()).unwrap();
+    says["v"] = json!(1);
+    let (hour, minute, second) = (rest / 3600, rest / 60 % 60, rest % 60);
+    says["updatedAt"] = json!(format!("{}T{hour:02}:{minute:02}:{second:02}Z", date(days)));
+    fs::write(pace.join("next"), says.to_string()).unwrap();
     fs::rename(pace.join("next"), pace.join("rotation.json")).unwrap();
 }
 

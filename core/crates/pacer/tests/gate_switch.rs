@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::limits::{HOUR, MINUTE, NINE, World, beat, said, sign_in};
+use common::limits::{HOUR, MINUTE, NINE, World, beat, beat_of, said, sign_in};
 use pacer_domain::Evidence;
 use serde_json::{Value, json};
 
@@ -210,6 +210,143 @@ fn after_a_switch_by_hand_it_is_judged_on_both() {
         sign_in(world, "globex", Evidence::Switcher);
     });
     assert!(took <= MINUTE, "{took}");
+}
+
+/// An answer of a week that is full on Acme's login, for three days more.
+fn full_week(more: Value) -> Value {
+    let mut week = json!({"unified-7d-utilization": "0.99"});
+    let all = more.as_object().unwrap().clone();
+    week.as_object_mut().unwrap().extend(all);
+    week
+}
+
+fn refused_for_days() -> Value {
+    full_week(json!({"unified-status": "rejected", "unified-7d-status": "rejected"}))
+}
+
+/// `s1` waits for a switcher with a login to go to, as Acme's reset is further off than a wait
+/// holds for by itself (T5).
+fn full_for_days() -> (World, std::process::Child) {
+    let mut world = World::new();
+    world.answer("s9", "globex", 5, NINE + 5 * HOUR, &json!({}));
+    world.answer("s1", "acme", 12, RESET, &full_week(json!({})));
+    sign_in(&world, "acme", Evidence::Switcher);
+    world.pass(MINUTE);
+    beat_of(
+        &world,
+        json!({"active": "acme", "holding": false, "targets": ["globex"]}),
+    );
+    assert_eq!(world.run(GATE, "s1").0, Some(10));
+    let mut wait = world.start("wait", "s1");
+    assert!(world.asleep(&mut wait), "{:?}", said(wait));
+    (world, wait)
+}
+
+/// Exit 20 is the end of work that nobody sits at: a wait does not say it for the login that was
+/// left while it only may still count, and that is over in a moment.
+#[test]
+fn a_wait_ends_for_no_far_reset_of_the_login_that_was_left_while_in_doubt() {
+    // It looks after each step of the switch, but for the last; the refusal comes in one of them.
+    for refused in [None, Some(1), Some(2), Some(3)] {
+        let (mut world, mut wait) = full_for_days();
+        beat(&world, "globex", false);
+        let mut step = 0;
+        switch_in_steps(&mut world, |world| {
+            step += 1;
+            if refused == Some(step) {
+                world.answer("s1", "acme", 12, RESET, &refused_for_days());
+            }
+            if step < 3 {
+                world.pass(15 * SECOND);
+                assert!(world.asleep(&mut wait), "{refused:?} {step}");
+            }
+        });
+        let from = world.now;
+        world.pass(5 * SECOND);
+        while world.asleep(&mut wait) {
+            assert!(world.now - from < 3 * MINUTE, "{refused:?}");
+            world.pass(15 * SECOND);
+        }
+        let (exit, out) = said(wait);
+        assert!(
+            exit == Some(0) && out.ends_with("Resume.\n"),
+            "{exit:?} {out}"
+        );
+    }
+}
+
+/// The same for a request that took some minutes: the session asks after the refusal only.
+#[test]
+fn a_wait_that_begins_in_doubt_ends_for_no_far_reset_either() {
+    let mut world = World::new();
+    world.answer("s9", "globex", 5, NINE + 5 * HOUR, &json!({}));
+    world.answer("s1", "acme", 12, RESET, &full_week(json!({})));
+    sign_in(&world, "acme", Evidence::Switcher);
+    world.pass(MINUTE);
+    sign_in(&world, "globex", Evidence::Switcher);
+    let switched = world.now;
+    world.pass(5 * MINUTE);
+    world.answer("s1", "acme", 12, RESET, &refused_for_days());
+    world.pass(SECOND);
+    assert_eq!(world.run(GATE, "s1").0, Some(10));
+    let mut wait = world.start("wait", "s1");
+    while world.asleep(&mut wait) {
+        assert!(world.now - switched < 11 * MINUTE);
+        world.pass(15 * SECOND);
+    }
+    let (exit, out) = said(wait);
+    assert!(
+        exit == Some(0) && out.ends_with("Resume.\n"),
+        "{exit:?} {out}"
+    );
+    assert!(world.now - switched >= 10 * MINUTE);
+}
+
+/// How long until `wait` ends for a reset that is too far off.
+fn too_far_after(world: &mut World, mut wait: std::process::Child) -> i64 {
+    let from = world.now;
+    while world.asleep(&mut wait) {
+        assert!(world.now - from < 5 * MINUTE);
+        world.pass(15 * SECOND);
+    }
+    let (exit, out) = said(wait);
+    assert!(
+        exit == Some(20) && out.contains("beyond --max-wait"),
+        "{exit:?} {out}"
+    );
+    world.now - from
+}
+
+/// Where nobody says that the sessions went along, or it is the login of now that is full for
+/// days, the reset is too far off all the same, once that is sure.
+#[test]
+fn a_wait_still_ends_for_a_reset_that_is_too_far_off() {
+    let (mut world, wait) = full_for_days();
+    beat(&world, "globex", false);
+    sign_in(&world, "globex", Evidence::LoginFile);
+    world.pass(15 * SECOND);
+    let took = too_far_after(&mut world, wait);
+    assert!((MINUTE..=3 * MINUTE).contains(&took), "{took}");
+
+    for how in [Evidence::Switcher, Evidence::LoginFile] {
+        let (mut world, wait) = full_for_days();
+        let later = (NINE + 100 * HOUR) / 1000;
+        let longer = full_week(json!({"unified-7d-reset": later.to_string()}));
+        world.answer("s9", "globex", 5, NINE + 5 * HOUR, &longer);
+        beat(&world, "globex", false);
+        sign_in(&world, "globex", how.clone());
+        world.pass(SECOND);
+        // Of the login of now there is no doubt, which a gate names and its wait. The one before
+        // holds to the pause that it began with, while that may count.
+        assert_eq!(world.run(GATE, "s1").0, Some(10));
+        let anew = world.start("wait", "s1");
+        assert_eq!(too_far_after(&mut world, anew), 0, "{how:?}");
+        world.pass(15 * SECOND);
+        let took = too_far_after(&mut world, wait);
+        let is_known = how == Evidence::Switcher;
+        let most = if is_known { MINUTE } else { 3 * MINUTE };
+        assert!(took <= most, "{how:?} {took}");
+    }
 }
 
 /// One that stays on the login before, and works on: room until an answer comes more than a

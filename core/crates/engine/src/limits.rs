@@ -88,6 +88,8 @@ pub struct Session {
     pub models: Vec<String>,
     /// Logins it may still use, having begun before the last one changed.
     pub may_still_bill: Vec<String>,
+    /// When that one changed. Without any of them it is `account` that the machine has left, and
+    /// nobody has said yet for which.
     pub may_still_bill_since: Option<UtcMs>,
     /// The login it used before it was resumed, where nothing tells which it has now.
     pub before: Option<String>,
@@ -231,10 +233,10 @@ impl Asked<'_> {
         // Its request can have been on its way while the login changed: that says nothing of the
         // next one. By when it came alone, as a session that is paused has no other answer.
         let is_late = !self.has_own && left.is_some_and(|left| at.0 <= left.0 + UNDER_WAY_MS);
-        let was_here = |login: &DefaultLogin| {
+        let was_here = |changed: UtcMs| {
             let was_unheard = || owners.was_unheard(self.here, at);
             !self.has_own
-                && at < login.changed
+                && at < changed
                 && (owners.was_default(self.here, &account) || was_unheard())
         };
         match owners.default_login(self.here) {
@@ -242,7 +244,7 @@ impl Asked<'_> {
             Some(login) if login.account == account => session.since = Some(login.changed),
             // It worked on the login that was the machine's before, and has had no answer
             // since it changed but such a one. Whether it followed is not known.
-            Some(login) if is_late || was_here(&login) => {
+            Some(login) if is_late || was_here(login.changed) => {
                 session.since = Some(login.changed);
                 session.account = Some(login.account);
                 let left = left.filter(|_| owners.refused_at(&account, at));
@@ -259,6 +261,8 @@ impl Asked<'_> {
             None => {
                 let switched = self.switched_to.filter(|to| same_login(&account, to));
                 session.since = switched.map(|_| at);
+                let nobody = owners.nobody_since(self.here);
+                session.may_still_bill_since = nobody.filter(|since| is_late || was_here(*since));
             }
         }
         session.may_still_bill = owners.may_be_on(&id, &account, at).into_iter().collect();
