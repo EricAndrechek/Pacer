@@ -2,7 +2,8 @@ import Foundation
 import PacerTestSandbox
 import Testing
 
-/// What an app's build runs so that Homebrew's link goes on leading to `pacer`.
+/// What an app's build runs so that Homebrew's link goes on leading to `pacer`, with `pacer-gate`
+/// beside it.
 @Suite struct OldCommandPathTests {
     private static let repo = URL(filePath: #filePath).appending(path: "../../../..").standardizedFileURL
     private static let old = "Helpers/PacerCLI.app/Contents/MacOS/pacer"
@@ -18,29 +19,38 @@ import Testing
         return script.terminationStatus
     }
 
-    /// `contents` is an app's, with the engine in it.
+    /// `contents` is an app's, with the engine and `pacer-gate` in it.
     static func make(_ contents: URL) throws {
         #expect(try run([contents.path]) == 0)
     }
 
     private func app() throws -> URL {
         let contents = URL(filePath: TestSandbox.path).appending(path: "\(UUID().uuidString)/Pacer.app/Contents")
-        let engine = contents.appending(path: "MacOS/pacerd")
-        try FileManager.default.createDirectory(at: engine.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "#!/bin/sh\necho pacer 1.0.0\n".write(to: engine, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.path)
+        let programs = contents.appending(path: "MacOS")
+        try FileManager.default.createDirectory(at: programs, withIntermediateDirectories: true)
+        for name in ["pacerd", "pacer-gate"] {
+            let program = programs.appending(path: name)
+            try "#!/bin/sh\necho pacer 1.0.0\n".write(to: program, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        }
         return contents
     }
 
-    @Test func theOldPathLeadsToTheEngine() throws {
+    @Test func theOldPathLeadsToTheEngineAndTheGateBesideIt() throws {
         let contents = try app()
         #expect(try Self.run(["--check", contents.path]) != 0)
         try Self.make(contents)
         // In a build folder it is there already.
         try Self.make(contents)
         #expect(try Self.run(["--check", contents.path]) == 0)
-        let there = contents.appending(path: Self.old).resolvingSymlinksInPath().path
-        #expect(there == contents.appending(path: "MacOS/pacerd").resolvingSymlinksInPath().path)
+        for (link, program) in [("pacer", "pacerd"), ("pacer-gate", "pacer-gate")] {
+            let old = contents.appending(path: Self.old).deletingLastPathComponent().appending(path: link)
+            #expect(old.resolvingSymlinksInPath().path
+                == contents.appending(path: "MacOS/\(program)").resolvingSymlinksInPath().path)
+        }
+        // An app that was put together without the gate is not one to sign.
+        try FileManager.default.removeItem(at: contents.appending(path: "MacOS/pacer-gate"))
+        #expect(try Self.run(["--check", contents.path]) != 0)
     }
 
     /// Links alone: what is an app of its own has to be signed, and codesign refuses a folder with
