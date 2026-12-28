@@ -9,6 +9,7 @@ import PacerUI
 /// renews it. After its end the account's sessions go on until the last token it gave ends, and
 /// then they stop. With several accounts one of them falls due about every week, so each screen
 /// that names an account says it a little ahead (`chip(at:within:)`), and nothing further away.
+/// Settings lists the accounts to look after them, and says each one's day always (`listed(at:)`).
 public struct AccountLogin: Equatable, Sendable {
     public enum Renew: Equatable, Sendable {
         /// `/login` in Claude Code.
@@ -23,7 +24,7 @@ public struct AccountLogin: Equatable, Sendable {
     public let renew: Renew
     public let isSignedOut: Bool
 
-    /// How far ahead the pace card and Settings say it.
+    /// How far ahead the pace card says it, and Settings in orange.
     public static let cardAhead: TimeInterval = 3 * 86_400
     /// How far ahead the menu says it: it is read at a glance, and has room for little.
     public static let menuAhead: TimeInterval = 86_400
@@ -63,5 +64,13 @@ public struct AccountLogin: Equatable, Sendable {
         // Within a few days the weekday says which one.
         let text = "login ends \(pacerWeekdayShort(endsAt)) \(pacerClockTime(endsAt))"
         return PacerLoginChip(kind: .ending, text: text, help: help)
+    }
+
+    /// The same for the list of accounts in Settings, which also says the day of an end that is
+    /// further away, quietly. The weekday would not say which week, and the tooltip has the time.
+    public func listed(at now: Date) -> PacerLoginChip {
+        if let chip = chip(at: now, within: Self.cardAhead) { return chip }
+        return PacerLoginChip(kind: .later, text: "login ends \(pacerMonthDay(endsAt))",
+                              help: "\(pacerMinuteExact(endsAt)). \(help).")
     }
 }

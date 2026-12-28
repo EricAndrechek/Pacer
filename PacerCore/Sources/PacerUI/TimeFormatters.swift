@@ -73,6 +73,12 @@ public func pacerWeekdayShort(_ date: Date) -> String {
     Cached.weekday.string(from: date)
 }
 
+/// Month and day, locale-aware: `"Jan 14"`, `"14 Jan"`. For a day within the next weeks, which
+/// needs no year.
+public func pacerMonthDay(_ date: Date) -> String {
+    Cached.monthDay.string(from: date)
+}
+
 // MARK: - Relative time
 
 /// Relative time string that avoids `RelativeDateTimeFormatter`'s
@@ -209,6 +215,12 @@ private enum Cached {
         f.locale = .current
         f.dateStyle = .medium
         f.timeStyle = .short
+        return f
+    }()
+    static let monthDay: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = .current
+        f.setLocalizedDateFormatFromTemplate("MMM d")
         return f
     }()
     static let clockTime: DateFormatter = {

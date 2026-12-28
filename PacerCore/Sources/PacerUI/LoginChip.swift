@@ -1,13 +1,15 @@
 import PacerCore
 import SwiftUI
 
-/// That an account's login ends soon, ended or is signed out, beside its name: "login ends Fri
-/// 8:15 PM", "signed out". Its tooltip says how to sign in again.
+/// When an account's login ends, that it ended or that it is signed out, beside its name: "login
+/// ends Fri 8:15 PM", "signed out". Its tooltip says how to sign in again.
 ///
 /// One value for the pace card, Settings and the menu, so that the three say it in the same words
 /// and the same colours.
 public struct PacerLoginChip: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
+        /// Its end is further away: only Settings says it, for whoever wants to plan.
+        case later
         /// Within a few days of its end.
         case ending
         /// Its end passed. Its sessions go on until the last token it gave ends.
@@ -27,9 +29,14 @@ public struct PacerLoginChip: Equatable, Sendable {
         self.help = help
     }
 
-    /// Of the ramp every limit is drawn in: orange for what is coming, red for what stopped.
+    /// Of the ramp every limit is drawn in: orange for what is coming, red for what stopped. Quiet
+    /// where nothing has to be done yet.
     public var color: Color {
-        kind == .signedOut ? UsageBand.red.color : UsageBand.orange.color
+        switch kind {
+        case .later: .secondary
+        case .ending, .ended: UsageBand.orange.color
+        case .signedOut: UsageBand.red.color
+        }
     }
 }
 

@@ -96,7 +96,7 @@ struct SettingsRender: View {
     }
 
     /// Acme's login ends in two days (claude-swap's account 1), in five hours (Claude Code's), it
-    /// is signed out, or nothing is near. Globex's ends in three weeks, which nothing says.
+    /// is signed out, or nothing is near. Globex's ends in three weeks, of which the day is said.
     private static var logins: [(name: String, accounts: Accounts)] {
         let now = PacerClock.now
         let iso = ISO8601DateFormatter()
