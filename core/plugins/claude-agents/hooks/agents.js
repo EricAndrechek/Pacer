@@ -16,7 +16,7 @@
 // Works from Claude Code 2.1.300 on. It reads the source before it loads it: `$` may only
 // go to functions at the top of a file, and only be used as `$.noun.call(...)`.
 
-import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, isPausedOnFile, knowsOfSpare } from './pacer.js'
+import { LEAVE_ALONE_MS, ROOM, ask, begins, heartbeatOf, isPausedOnFile, knowsOfSpare, processOf } from './pacer.js'
 import * as words from './words.js'
 
 const MINUTE_MS = 60_000
@@ -269,12 +269,14 @@ function kept({ children, looking, isWatched, told, ...pause }) {
 }
 
 /**
- * The pauses of before a reload of this plugin: those that were waited for are again. Only those
- * that still stand, and of those in force only the ones that Pacer's verdict on file still holds:
- * what Claude Code keeps for a session outlives one that was killed, and a session resumed after
- * its pause ended must not be told later that there is room again. The rest are dropped.
+ * The pauses of before this load of the plugin: those that were waited for are again. After a
+ * reload all of them: the session was told that a message starts it again, and the wait of now
+ * finds out what became of the pause. What Claude Code keeps for a session outlives one that was
+ * killed too, and one resumed after its pause ended must not be told later that there is room
+ * again. So then only those that still stand, and of those in force only the ones that Pacer's
+ * verdict on file still holds. The rest are dropped.
  */
-async function rearm($) {
+async function rearm($, isReload) {
   const { value } = await $.state.get(KEPT)
   const now = await $.clock.now()
   for (const { told, isWatched, ...was } of Array.isArray(value) ? value : []) {
@@ -288,10 +290,13 @@ async function rearm($) {
     const pause = { ...was, told: new Set(told), children: new Set() }
     // It ended its turn, and what starts the next one may not be heard of here: it is told again.
     pause.told.delete(MAIN)
-    if (!stands(pause, now)) continue
-    if (pause.state === 'on' && !(await isPausedOnFile($, pause.model))) continue
+    const isOn = pause.state === 'on'
+    if (!(isReload && isOn && isWatched)) {
+      if (!stands(pause, now)) continue
+      if (isOn && !(await isPausedOnFile($, pause.model))) continue
+    }
     pauses.set(pause.model, pause)
-    if (pause.state === 'on' && isWatched) void watch(pause)
+    if (isOn && isWatched) void watch(pause)
   }
   show($)
 }
@@ -769,12 +774,13 @@ export const register = on => {
       const app = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
       attended = e.isInteractive || /^claude-(vscode|desktop)/.test(app)
       watch = pause => watchPause($, pause)
-      await rearm($).catch(() => {})
+      const { began, isReload } = await processOf($)
+      await rearm($, isReload).catch(() => {})
       if (attended) {
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
       } else {
         // At the prompt a session can change its login, and its first request is never kept back.
-        await begins($)
+        await begins($, began)
         // So that the first request need not wait for it.
         void pauseOf($, await $.session.model())
       }
@@ -851,11 +857,15 @@ export const register = on => {
   })
 
   // At `/clear` the pause goes on, but what was stopped is not in the next conversation. At
-  // an exit it goes on too: a request that was let go now would still be sent.
+  // an exit it goes on too: a request that was let go now would still be sent. Nobody left where
+  // Claude Code starts itself again, was ended from outside, or this plugin was turned off for a
+  // while: what comes back to the session then wakes it, as after a crash.
   on('session.end', async ($, e, next) => {
+    const isLeft = e.reason !== 'other' && e.reason !== 'unload'
     hasBegun = false
+    models.delete(MAIN)
     for (const pause of pauses.values()) {
-      pause.mustWake = false
+      if (isLeft) pause.mustWake = false
       pause.told.delete(MAIN)
     }
     show($)

@@ -38,6 +38,8 @@ export type PacerAgentsPause = {
   hasWaiting?: boolean
   isWatched: boolean
   lostAt?: number
+  /** When the user went past it. */
+  liftedAt?: number
 }
 
 declare module 'claude-code' {

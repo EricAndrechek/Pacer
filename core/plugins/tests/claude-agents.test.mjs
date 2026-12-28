@@ -150,6 +150,11 @@ async function claudeCode({ isInteractive = true, login = 'bearer', app, gate = 
     register((event, ...rest) => (hooks[event] = rest.at(-1)))
   }
   await load()
+  /** The session is resumed by another process, after this one was killed. */
+  it.resume = async () => {
+    delete env.PACER_AGENTS_BEGAN
+    await it.reload()
+  }
   /** A reload of the plugin, as when its files change: a new copy, which starts again. */
   it.reload = async () => {
     it.load++
@@ -1027,7 +1032,7 @@ test('a reload of the plugin waits out the pause it was waiting for, and wakes t
 
 // The third review: what Claude Code keeps for a session outlives one that was killed. Resumed
 // later, it must not wake into a pause that ended meanwhile, or one that Pacer no longer holds.
-test('a reload waits again only for a pause that still stands, and that Pacer still holds', async () => {
+test('a session that is resumed waits again only for a pause that still stands, and that Pacer still holds', async () => {
   for (const what of ['ended on file', 'past its reset']) {
     const it = await waiting()
     assert.match(await it.tool(), /Stop here/)
@@ -1036,7 +1041,7 @@ test('a reload waits again only for a pause that still stands, and that Pacer st
     if (what === 'ended on file') it.files[file] = JSON.stringify({ status: 'go' })
     else it.now += 3 * HOUR
     it.gate = 0
-    await it.reload()
+    await it.resume()
     // Room, as a pause that was waited for would hear of it.
     it.files[ROOM] = roomOf(2, [])
     await look(it)
@@ -1044,6 +1049,59 @@ test('a reload waits again only for a pause that still stands, and that Pacer st
     assert.deepEqual([it.said, it.children, it.line], [[], [], undefined], what)
     assert.deepEqual(it.state['pacer-agents/pauses'].value, [], what)
   }
+})
+
+// The session was told that a message starts it again: a reload in the wrong moment takes nothing
+// of that back.
+test('a reload while a pause ends, or after it did, wakes the session all the same', async () => {
+  for (const [more, end] of [
+    // The wait is over, and this session goes on at some point in the next minute.
+    [{ room: undefined }, async it => it.child('wait').end(0)],
+    // The computer slept past the reset.
+    [{}, async it => void (it.now += 3 * HOUR)],
+    [{ room: undefined }, async it => void (it.now += 3 * HOUR)],
+    // Pacer could write nothing down.
+    [{ gate: 10, room: undefined }, async () => {}],
+  ]) {
+    const it = await waiting(more)
+    assert.match(await it.tool(), /Stop here/)
+    await end(it)
+    it.files[FILE] = JSON.stringify({ status: 'go' })
+    it.gate = 0
+    if (it.files[ROOM]) it.files[ROOM] = roomOf(2, [])
+    await it.reload()
+    for (let tries = 0; tries < 5 && !it.child('wait'); tries++) await it.pass(2_000)
+    if (it.child('wait')) await it.room()
+    assert.equal(it.said.length, 1)
+    assert.deepEqual([it.children, it.line], [[], undefined])
+  }
+})
+
+test('a session that came back by itself is woken, and one that somebody left is not', async () => {
+  for (const [reason, isWoken] of [['other', true], ['unload', true], ['prompt_input_exit', false], ['clear', false], [undefined, false]]) {
+    const it = await waiting()
+    assert.match(await it.tool(), /Stop here/)
+    await it.end('session.end', { reason })
+    await it.resume()
+    it.files[ROOM] = roomOf(2, [])
+    it.gate = 0
+    await look(it)
+    assert.equal(it.said.length, isWoken ? 1 : 0, reason)
+  }
+})
+
+test('a run says when it began, also after a reload', async () => {
+  const it = await run()
+  await it.request()
+  assert.equal(it.told.PACE_BEGAN, `${NOW}`)
+  await it.pass(HOUR)
+  await it.reload()
+  await it.request()
+  assert.equal(it.told.PACE_BEGAN, `${NOW}`)
+  await it.pass(HOUR)
+  await it.resume()
+  await it.request()
+  assert.equal(it.told.PACE_BEGAN, `${NOW + 2 * HOUR}`)
 })
 
 test('a reload finds a pause that `pacer wait` waits for, and one that was lifted', async () => {
