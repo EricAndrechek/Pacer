@@ -114,12 +114,17 @@ fn an_answer_of_the_login_before_holds_nobody() {
         world.answer("s9", "globex", 5, resets, &json!({}));
         sign_in(&world, "globex", how);
         world.pass(5_000);
+        // One that says that it has a login of its own goes nowhere, whenever it answered.
+        beat(&world, "globex", true);
+        world.env.insert("PACE_OWN_LOGIN", "1".into());
+        assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
+        world.env.remove("PACE_OWN_LOGIN");
+        assert_eq!(world.run(GATE, "s1").0, Some(0));
         world.answer("s1", "acme", 13, resets, &json!({}));
         beat(&world, "globex", false);
         assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
         beat(&world, "globex", true);
         assert_eq!(world.run(GATE, "s1").0, Some(0));
-        // One with a login of its own is another matter: it stays on that.
         world.env.insert("PACE_OWN_LOGIN", "1".into());
         assert_eq!(world.run(GATE, "s1"), (Some(10), HELD.to_owned()));
         world.env.remove("PACE_OWN_LOGIN");
