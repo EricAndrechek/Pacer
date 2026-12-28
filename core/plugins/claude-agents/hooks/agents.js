@@ -748,9 +748,12 @@ async function* hold($, { model, agentId }) {
   for (let left = longestWait(pause) + HOUR_MS; left > 0 && pause.state === 'on'; left -= STEP_MS) {
     const ended = await until($, pause, ['sleep', `${STEP_MS / 1000}`], 2 * STEP_MS)
     if (pause.state !== 'on') return
-    // A computer that slept makes it late, which is no reason to go on without spare capacity.
-    const isLate = ended === 'late' && !!pause.waitsFor
-    if (ended !== 0 && !isLate) return void (await $.clock.sleep(ENDING_MS))
+    // A computer that slept makes it late, and somebody can end it: no reason to go on for work that
+    // needs spare capacity, also while it is a limit that it waits for.
+    if (ended !== 0) {
+      if (ended !== 'late' || !pause.spareFile) await $.clock.sleep(ENDING_MS)
+      if (!pause.spareFile) return
+    }
     // Claude Code ends a subagent that has shown nothing for ten minutes. This shows nothing
     // either, and is not recorded, but it counts.
     if (agentId !== undefined) yield { kind: 'thinking', index: 0, text: '' }

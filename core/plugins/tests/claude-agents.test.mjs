@@ -1642,6 +1642,29 @@ test('the first look after a reload may fail, and work that needs spare capacity
   }
 })
 
+test('a computer that slept lets no request of this work go, nor does a command that somebody ended', async () => {
+  for (const isInteractive of [true, false]) {
+    for (const [spare, gate] of [[false, judged()], [true, judged({ ...HELD, roomFile: undefined })]]) {
+      const it = await claudeCode(named(spare, { isInteractive, gate }))
+      const request = await it.request({ agentId: 'b', index: 0 })
+      assert.equal(request.isSent, false)
+      // It wakes to a switcher that has said nothing since, and the wait for the limit is over.
+      it.gate = judged()
+      await it.pass(HOUR)
+      assert.equal(request.isSent, false)
+      const step = it.children.find(child => child.name === 'sleep 240')
+      assert.ok(step)
+      await step.end(143)
+      assert.equal(request.isSent, false)
+      assert.ok(it.children.some(child => child.name === 'sleep 240'))
+      beat(it, true)
+      await look(it)
+      if (it.child('wait')) await it.room()
+      assert.equal(request.isSent, true)
+    }
+  }
+})
+
 test('/pacer-go lets this work go on until there was spare capacity again', async () => {
   const it = await session(named(false))
   await it.tool()
