@@ -119,6 +119,27 @@ fn the_first_switch_that_is_heard_of_pauses_nobody() {
     }
 }
 
+/// W2: a session that says that it has a login of its own goes with no switch, before its next
+/// answer as after it. Without the word it is as any other.
+#[test]
+fn one_with_a_login_of_its_own_is_held_through_a_switch() {
+    for how in [Evidence::Switcher, Evidence::LoginFile] {
+        let mut world = full();
+        world.env.insert("PACE_OWN_LOGIN", "1".into());
+        assert_eq!(asked(&world), [Some(10); 2]);
+        sign_in(&world, "globex", how.clone());
+        for pass in [SECOND, 5 * MINUTE, HOUR] {
+            world.pass(pass);
+            assert_eq!(asked(&world), [Some(10); 2], "{how:?} {pass}");
+            let (_, out) = world.run(GATE, "s1");
+            assert!(!out.contains("may still be on"), "{out}");
+        }
+        world.env.remove("PACE_OWN_LOGIN");
+        let expected = if how == Evidence::Switcher { 0 } else { 10 };
+        assert_eq!(asked(&world), [Some(expected); 2], "{how:?}");
+    }
+}
+
 /// A switch as a daemon hears of it that sees the login file first: somebody else is signed in, a
 /// moment later it is Globex, and then the switcher says so.
 fn switch_in_steps(world: &mut World, mut then: impl FnMut(&mut World)) {

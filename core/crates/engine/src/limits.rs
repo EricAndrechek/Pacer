@@ -232,8 +232,10 @@ impl Asked<'_> {
         // next one. By when it came alone, as a session that is paused has no other answer.
         let is_late = !self.has_own && left.is_some_and(|left| at.0 <= left.0 + UNDER_WAY_MS);
         let was_here = |login: &DefaultLogin| {
-            let was_unheard = || !self.has_own && owners.was_unheard(self.here, at);
-            at < login.changed && (owners.was_default(self.here, &account) || was_unheard())
+            let was_unheard = || owners.was_unheard(self.here, at);
+            !self.has_own
+                && at < login.changed
+                && (owners.was_default(self.here, &account) || was_unheard())
         };
         match owners.default_login(self.here) {
             _ if is_apart => {}
