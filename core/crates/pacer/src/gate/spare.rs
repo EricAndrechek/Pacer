@@ -58,22 +58,18 @@ impl Gate<'_> {
     /// a store that cannot be read, it is as it was at the last look, or in the verdict on file.
     ///
     /// The folder that this command was started in counts only where nothing else is known, as an
-    /// agent's shell goes from one folder to another.
+    /// agent's shell goes from one folder to another. It says nothing of a session whose
+    /// transcript nobody could look at: with no verdict on file that one is not held.
     pub fn is_listed(&mut self) -> bool {
         let id = self.env.get("CLAUDE_CODE_SESSION_ID");
         let listed = match self.known.spare_folders(id, self.io.now()) {
             Some(named) if named.folders.is_empty() => false,
             Some(named) => match self.says_it_is_in(&named) {
                 // Its transcript can say otherwise, and nobody could look.
-                said @ (None | Some(false)) if named.by_file && id.is_some() => {
-                    let before = self
-                        .listed
-                        .or_else(|| self.is_named_on_file().then_some(true));
-                    before.unwrap_or_else(|| said.is_none() && self.is_run_in(&named))
-                }
+                None | Some(false) if named.by_file && id.is_some() => self.as_before(),
                 said => said.unwrap_or_else(|| self.is_run_in(&named)),
             },
-            None => self.listed.unwrap_or_else(|| self.is_named_on_file()),
+            None => self.as_before(),
         };
         self.listed = Some(listed);
         listed
@@ -106,10 +102,14 @@ impl Gate<'_> {
         folders.any(|folder| has_one_of(&folder, paths))
     }
 
-    /// The verdict on file is of such work: a hold, or a go that ran on spare capacity.
-    fn is_named_on_file(&self) -> bool {
-        let contents = self.file.read();
-        contents.is_some_and(|contents| contents.latest().is_for_spare())
+    /// As it was at the last look, or as the verdict on file has it: one of such work, a hold or a
+    /// go that ran on spare capacity, or not.
+    fn as_before(&self) -> bool {
+        let is_on_file = || {
+            let contents = self.file.read();
+            contents.is_some_and(|contents| contents.latest().is_for_spare())
+        };
+        self.listed.unwrap_or_else(is_on_file)
     }
 
     /// Whether this work has to wait for spare capacity (H2, H3). `is_ahead`: the login just

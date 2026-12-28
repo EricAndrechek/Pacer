@@ -765,6 +765,47 @@ fn a_session_that_its_transcript_named_stays_named_while_nobody_can_look() {
     }
 }
 
+/// H1: an agent's shell goes through a named folder while neither a daemon nor the store can be
+/// read. A session goes by its verdict on file then, and one with none by what it says of itself:
+/// it hears what it would if nobody had named a folder.
+#[test]
+fn a_shell_in_a_named_folder_holds_no_session_while_nobody_can_look() {
+    let says_nothing = json!({"CLAUDE_CODE_SESSION_ID": "s-acme"});
+    let says_another = and(says_nothing.clone(), json!({"PACE_FOLDER": "/w/globex"}));
+    let gone = |folders: &Value| {
+        json!({"pacer": "off", "started_in": "/w/acme/src",
+            "spare": {"folders": folders, "by_file": true}})
+    };
+    let world = named(on(ACME, 12), beat(ACME, json!(false)));
+    let is_as_ever = |name: &str, env: &Value, folders: Value| {
+        // A verdict of before, then the `unknown` of the first look without Pacer.
+        let began = json!({"spare": {"folders": folders, "began_in": "/w/globex"}});
+        let changes = json!([{"at": 100, "world": gone(&folders)}]);
+        let steps = json!([
+            {"args": GATE, "expect": {"exit": 0}},
+            {"at": 200, "args": GATE, "expect": {"exit": 2, "took": 3}},
+            {"at": 300, "args": hold_of(GATE), "expect": {"exit": 2, "took": 3}},
+            {"at": 400, "args": ["status"], "expect": {"exit": 3, "took": 3,
+                "err": ["pace: the verdict was 1m old — re-gated."]}},
+        ]);
+        let before = and(world.clone(), began);
+        is_as_told(&format!("shell-{name}"), env, &before, &changes, &steps);
+        let steps = json!([{"args": GATE, "expect": {"exit": 2, "took": 3}}]);
+        let now = and(world.clone(), gone(&folders));
+        is_as_told(&format!("new-{name}"), env, &now, &json!([]), &steps);
+    };
+    for env in [says_nothing, says_another] {
+        is_as_ever("nobody", &env, json!([]));
+        is_as_ever("named", &env, json!(["/w/acme"]));
+    }
+    // What says that it is in there waits, and so does a command of no session.
+    let steps = json!([{"args": GATE, "expect": {"exit": 10, "took": 3}}]);
+    let now = and(world.clone(), gone(&json!(["/w/acme"])));
+    for (nth, env) in [inside(), json!({})].iter().enumerate() {
+        is_as_told(&format!("in-{nth}"), env, &now, &json!([]), &steps);
+    }
+}
+
 /// H5 and H7: a go is good for a minute, and one on file is over the moment that nobody has a
 /// reserve. A hold on file is over when it need not wait.
 #[test]
