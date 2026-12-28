@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use pacer_domain::gate::reach_ms;
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitId, LimitReading, LoginId,
-    LoginsLeft, ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
+    LoginsLeft, ProviderId, SessionId, SourceId, UNDER_WAY_MS, UtcMs, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
@@ -313,7 +313,8 @@ impl Owners {
 
     /// Whether nobody knew at `at` which login the machine was on, and a switcher said since that
     /// it left that one: it names the login it goes to alone. So the login before the first switch
-    /// that Pacer hears of is any that a session was heard on.
+    /// that Pacer hears of is any that a session was heard on. Not in a moment without a name after
+    /// one that was known ([`LoginsLeft::signs_in`]).
     pub(super) fn was_unheard(&self, here: &WriterId, at: UtcMs) -> bool {
         let links: Vec<_> = self.default_links(here).collect();
         let (before, after) = links.split_at(links.partition_point(|link| link.at <= at));
@@ -322,6 +323,13 @@ impl Owners {
         let Some(first) = named.next().filter(|_| !is_known) else {
             return false;
         };
+        let nobody = before.iter().rev();
+        let nobody = nobody.take_while(|link| link.account.is_none());
+        let is_moment = |since: UtcMs| first.at.0 - since.0 <= UNDER_WAY_MS;
+        let was_known = before.iter().any(|link| link.account.is_some());
+        if was_known && nobody.last().is_some_and(|link| is_moment(link.at)) {
+            return false;
+        }
         let again = named.take_while(|link| link.account == first.account);
         let mut says_it = std::iter::once(first).chain(again);
         says_it.any(|link| link.evidence == Evidence::Switcher)

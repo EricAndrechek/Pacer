@@ -172,14 +172,15 @@ impl World {
     }
 }
 
-/// The computer is on this login since now, as the daemon learns it from whoever knows.
+/// The computer is on this login since now, as the daemon learns it from whoever knows; without
+/// a name, on one that nobody knows.
 pub fn sign_in(world: &World, account: &str, evidence: Evidence) {
     let store = SqliteStore::open(&world.home.data()).unwrap();
     let link = AccountLink {
         provider: provider(),
         writer: store.id().clone(),
         at: UtcMs(world.now),
-        account: Some(AccountId::in_realm("anthropic", account)),
+        account: (!account.is_empty()).then(|| AccountId::in_realm("anthropic", account)),
         session: None,
         login: None,
         evidence,

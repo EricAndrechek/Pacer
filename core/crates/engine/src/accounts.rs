@@ -474,7 +474,7 @@ mod tests {
                 extras: Extras::default(),
             };
             let links: Vec<_> = links.iter().map(link).collect();
-            let left = logins_left(&links, &here, UtcMs(9)).left(&account(of));
+            let left = logins_left(&links, &here, UtcMs(2 * UNDER_WAY_MS)).left(&account(of));
             left.map(|at| at.0)
         };
         let (switched, read) = (Evidence::Switcher, Evidence::LoginFile);
@@ -489,11 +489,19 @@ mod tests {
         assert_eq!((left(&on, "two"), left(&on, "one")), (Some(5), Some(3)));
         let known = [(1, "one", read.clone()), (5, "three", switched.clone())];
         assert_eq!((left(&known, "one"), left(&known, "two")), (Some(5), None));
-        // While nobody knows who is there, and after.
-        let mut gone = vec![known[0].clone(), (4, "", read)];
+        // While nobody knows who is there, and after: in a moment without a name it was no other.
+        let gone = [known[0].clone(), (4, "", read.clone())];
         assert_eq!((left(&gone, "one"), left(&gone, "two")), (Some(4), None));
-        gone.push((6, "three", switched));
-        assert_eq!((left(&gone, "one"), left(&gone, "two")), (Some(6), Some(6)));
+        let after = |ms: i64, to| {
+            let mut gone = gone.to_vec();
+            gone.extend([(4 + ms, to, read.clone()), (5 + ms, to, switched.clone())]);
+            (left(&gone, "one"), left(&gone, "two"))
+        };
+        let long = UNDER_WAY_MS + 1;
+        assert_eq!(after(UNDER_WAY_MS, "three"), (Some(4), None));
+        assert_eq!(after(long, "three"), (Some(5 + long), Some(5 + long)));
+        assert_eq!(after(1, "one"), (None, None));
+        assert_eq!(after(long, "one"), (None, Some(5 + long)));
         assert_eq!(left(&[], "one"), None);
     }
 

@@ -119,6 +119,51 @@ fn the_first_switch_that_is_heard_of_pauses_nobody() {
     }
 }
 
+/// A switch as a daemon hears of it that sees the login file first: somebody else is signed in, a
+/// moment later it is Globex, and then the switcher says so.
+fn switch_in_steps(world: &mut World, mut then: impl FnMut(&mut World)) {
+    for (account, how) in [
+        ("", Evidence::LoginFile),
+        ("globex", Evidence::LoginFile),
+        ("globex", Evidence::Switcher),
+    ] {
+        sign_in(world, account, how);
+        world.pass(SECOND);
+        then(world);
+        world.pass(SECOND);
+    }
+}
+
+/// In between nobody knows the login for some seconds. That is no time in which it can have been
+/// any: a session on a login that the computer never was on stays there, and says nothing of it.
+#[test]
+fn a_moment_without_a_name_moves_no_session_of_another_login() {
+    for (its, others, exit) in [(99, 5, 10), (20, 99, 0)] {
+        for step in 0..=3 {
+            let mut world = World::new();
+            world.answer("s9", "globex", others, RESET, &json!({}));
+            sign_in(&world, "acme", Evidence::Switcher);
+            world.pass(HOUR);
+            // Its last answer comes before the switch, or after one of its steps.
+            let mut nth = 0;
+            let mut answers = |world: &mut World| {
+                if nth == step {
+                    world.answer("s1", "initech", its, RESET, &json!({}));
+                }
+                nth += 1;
+            };
+            answers(&mut world);
+            world.pass(SECOND);
+            switch_in_steps(&mut world, answers);
+            for pass in [0, MINUTE, 10 * MINUTE, 20 * MINUTE] {
+                world.pass(pass);
+                let case = format!("{its}% {step} {pass}");
+                assert_eq!(asked(&world), [Some(exit); 2], "{case}");
+            }
+        }
+    }
+}
+
 /// W2: nobody knows whether a session follows, so both logins are judged, as of one that had no
 /// answer since. Its wait ends at the reset of the one before.
 #[test]
