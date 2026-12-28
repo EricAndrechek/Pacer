@@ -108,13 +108,15 @@ public extension PaceChartView.Data {
             .filter { $0.time >= cycleStart && $0.time <= now }
             .sorted { $0.time < $1.time }
             .map { Point(time: $0.time, value: $0.value) }
+        points = withoutLateOnes(points, used: latestUsed)
         // Gaps are found on the raw readings and each run decimated on its
         // own, so a gap's edges survive and decimation can't invent a gap
         // between two kept points (#423).
         let runs = Point.runs(of: Point.markingGaps(points))
         let total = max(1, runs.reduce(0) { $0 + $1.count })
+        let nearest = nearest(in: duration)
         points = runs.flatMap {
-            decimate($0, to: max(4, plotPointCap * $0.count / total))
+            apart(decimate($0, to: max(4, plotPointCap * $0.count / total)), by: nearest)
         }
         var tailTime = min(now, resetsAt)
         if grain != nil {
@@ -125,7 +127,10 @@ public extension PaceChartView.Data {
                 points[points.count - 1] = Point(time: last.time, value: latestUsed, gapBefore: last.gapBefore)
             }
         }
-        if points.last?.time != tailTime {
+        if let last = points.last, last.value != latestUsed, tailTime.timeIntervalSince(last.time) < nearest {
+            // A step up to it within that pixel. A level line to it is no step.
+            points[points.count - 1] = Point(time: tailTime, value: latestUsed, gapBefore: last.gapBefore)
+        } else if points.last?.time != tailTime {
             // The tail is where the line reaches "now". If the last reading
             // is a gap old, the tail starts a run of its own: no line is
             // drawn from the reading to now.
@@ -135,6 +140,61 @@ public extension PaceChartView.Data {
         return PaceChartView.Data(
             cycleStart: cycleStart, resetsAt: resetsAt, durationSeconds: duration,
             points: points, usedPct: latestUsed)
+    }
+
+    /// How long a lower reading can be one that came late, and no fall.
+    private static let late: TimeInterval = 10 * 60
+
+    /// `points` without those that came late. Several sources tell of one limit, seconds apart, and
+    /// one of them says for some minutes what the others said before: 84, 83, 84. Within its window
+    /// a limit only rises, unless it is given back, and then it stays low. So a lower reading is
+    /// left out where the limit is back at the level before it within ten minutes, or where nothing was
+    /// read after them and `used`, where it stands now, is not below that level.
+    static func withoutLateOnes(_ points: [Point], used: Double) -> [Point] {
+        var out: [Point] = []
+        out.reserveCapacity(points.count)
+        for (index, point) in points.enumerated() {
+            if let level = out.last?.value, point.value < level {
+                let next = points[(index + 1)...].prefix { $0.time.timeIntervalSince(point.time) <= late }
+                let isAll = next.endIndex == points.endIndex
+                if next.contains(where: { $0.value >= level }) || (isAll && used >= level) { continue }
+            }
+            out.append(point)
+        }
+        return out
+    }
+
+    /// Nearer than this, two points are one: a pixel of the widest card. A smooth line through
+    /// readings a second apart in a chart of a week has no width to turn in, and shoots up and down
+    /// instead: on 2026-12-28 a week that went from 0 to 84% was drawn as a comb between 25 and
+    /// 100%, once three sources told of it.
+    private static func nearest(in duration: TimeInterval) -> TimeInterval { duration / 1000 }
+
+    /// A run of points, each at least `nearest` after the one before, with its first and its last. Where some
+    /// are left out and then nothing comes for a while, the last of them stays, moved by less than
+    /// that pixel: it is the level that the line goes on at.
+    static func apart(_ run: [Point], by nearest: TimeInterval) -> [Point] {
+        guard var before = run.first else { return run }
+        var out = [before]
+        var left: Point?
+        for point in run.dropFirst() {
+            let since = point.time.timeIntervalSince(before.time)
+            guard since >= nearest else {
+                left = point
+                continue
+            }
+            if let left, since >= 2 * nearest {
+                out.append(Point(time: before.time.addingTimeInterval(nearest), value: left.value))
+            }
+            left = nil
+            out.append(point)
+            before = point
+        }
+        if let left {
+            if out.count > 1 { out.removeLast() }
+            out.append(left)
+        }
+        return out
     }
 
     /// How many points a line may carry into the chart.
