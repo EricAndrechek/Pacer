@@ -325,8 +325,9 @@ reserve that its folder was named to keep. So something that starts a run every 
 that wait, each a program of its own: have it ask first in the folder, `pacer gate`, and start
 nothing at exit 10.
 
-**A person decides.** What they type is done, and `/pacer-go` lets the work go on until there was
-spare capacity again or a limit stops it: that is another pause. Setting `spare.folders` anew holds
+**A person decides.** What they type is done, and `/pacer-go` lets the work go on until Pacer was
+asked while there was spare capacity again, for a day at most, or a limit stops it: that is another
+pause. Setting `spare.folders` anew holds
 from the next look: a minute for work that goes on, five for work that waits, and for work that
 somebody let go on past a limit.
 

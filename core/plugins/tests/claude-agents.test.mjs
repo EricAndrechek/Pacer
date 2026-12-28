@@ -1650,8 +1650,8 @@ test('/pacer-go lets this work go on until there was spare capacity again', asyn
   assert.equal(agent.isSent, true)
   assert.match(it.said[0], /^The user says to go on now, although work in this folder waits until there is spare capacity on another login\. Go on/)
   assert.deepEqual([it.children, it.timers, it.line], [[], [], undefined])
-  // Not told again, for days.
-  for (let hour = 0; hour < 24; hour++) {
+  // Not told again, for a day.
+  for (let hour = 0; hour < 23; hour++) {
     await it.pass(HOUR)
     beat(it, false)
     assert.equal(await it.tool(), undefined)
@@ -1667,6 +1667,27 @@ test('/pacer-go lets this work go on until there was spare capacity again', asyn
   beat(it, false)
   await it.pass(MINUTE)
   assert.match(await it.tool(), /on another login\. Stop here/)
+})
+
+// Nobody asks while a session is idle, so that there may have been some meanwhile.
+test('/pacer-go past want of spare capacity is over after a day, also after a reload', async () => {
+  for (const reloads of [false, true]) {
+    const it = await session(named(false))
+    await it.tool()
+    // Pacer said it last long before.
+    it.gate = 2
+    await goingOn(it, 5 * 60, false)
+    it.gate = judged()
+    await it.go()
+    if (reloads) await it.reload()
+    for (const [hours, note] of [[1, undefined], [22, undefined], [1, /on another login\. Stop here/]]) {
+      await it.pass(hours * HOUR)
+      beat(it, false)
+      const said = await it.tool()
+      if (note) assert.match(said, note)
+      else assert.equal(said, undefined)
+    }
+  }
 })
 
 test('who went past the one has not gone past the other', async () => {

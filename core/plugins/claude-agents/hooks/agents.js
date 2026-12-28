@@ -35,6 +35,8 @@ const LATE_MS = 5 * MINUTE_MS
 const RUN_WAITS_MS = 6 * HOUR_MS
 // A session waits out any limit: that costs nothing, and the user can end it.
 const SESSION_WAITS_MS = 8 * 24 * HOUR_MS
+// How long the user's word to go on without spare capacity holds, at the most.
+const LIFTED_MS = 24 * HOUR_MS
 // Every session of a login sees room at the same moment, and `pacer wait` does not spread
 // them. Each goes on at some point in this time, if there is still room then.
 const SPREAD_S = 60
@@ -140,10 +142,19 @@ async function modelOf($, loop) {
   return [...pauses.keys()].find(known => short(known) === short(model)) ?? model
 }
 
-/** Whether what became of `pause` still holds. Not before it began: then the clock was set back. */
+/**
+ * Whether what became of `pause` still holds. Not before it began: then the clock was set back.
+ * What the user went past for want of spare capacity ends where Pacer says that there is some
+ * (`isPast`). A session that is idle meanwhile asks nothing, and nobody knows then whether this is
+ * still the same want: so it is over after a day.
+ */
 function stands(pause, now) {
   const alone = pause.spareFile ? MINUTE_MS : LEAVE_ALONE_MS
   if (pause.state === 'lost') return now >= pause.lostAt && now < pause.lostAt + alone
+  if (pause.waitsFor && pause.state === 'lifted') {
+    const liftedAt = pause.liftedAt ?? pause.at
+    return now >= liftedAt && now < liftedAt + LIFTED_MS
+  }
   const unknown = pause.waitsFor ? SESSION_WAITS_MS : RUN_WAITS_MS
   return now >= pause.at && now < (pause.until ?? pause.at + unknown) + LATE_MS
 }
@@ -772,8 +783,12 @@ export const register = on => {
 
   on('command.run', { command: 'pacer-go' }, async $ => {
     const lifted = [...pauses.values()].filter(pause => pause.state === 'on')
+    const liftedAt = await $.clock.now()
     // The watch of each starts the turn: Claude Code refuses a prompt from a command.
-    for (const pause of lifted) settle($, pause, 'lifted')
+    for (const pause of lifted) {
+      pause.liftedAt = liftedAt
+      settle($, pause, 'lifted')
+    }
     return { text: lifted.length > 0 ? words.lifted(lifted[0]) : words.nothingToLift }
   })
 
