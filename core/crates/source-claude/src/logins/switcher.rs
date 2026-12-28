@@ -336,8 +336,10 @@ fn moment(seconds: Amount) -> Option<UtcMs> {
     Some(UtcMs((seconds * 1000.0) as i64))
 }
 
-/// When it switched, from its log:
-/// `2026-11-24 09:15:02,123 - INFO - Switched from account 1 to 2`.
+/// When it put a login there, from its log:
+/// `2026-11-24 09:15:02,123 - INFO - Switched from account 1 to 2`, or `Activated account 2 (…)`
+/// where it did not keep the one before: nobody was signed in, it was told to do it all the same,
+/// or somebody signed in anew to the one in use.
 fn switches(log: &Path, zone: &Zone) -> Vec<Switch> {
     let Ok((text, _)) = file::content(log) else {
         return vec![];
@@ -349,8 +351,10 @@ fn switches(log: &Path, zone: &Zone) -> Vec<Switch> {
 }
 
 fn switch(line: &str, zone: &Zone) -> Option<Switch> {
-    let (_, numbers) = line.split_once("Switched from account ")?;
-    let (_, to) = numbers.split_once(" to ")?;
+    let to = match line.split_once("Switched from account ") {
+        Some((_, numbers)) => numbers.split_once(" to ")?.1,
+        None => line.split_once(" - Activated account ")?.1,
+    };
     let digits = to.find(|c: char| !c.is_ascii_digit()).unwrap_or(to.len());
     let part = line
         .get(20..23)

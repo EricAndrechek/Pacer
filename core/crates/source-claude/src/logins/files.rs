@@ -16,7 +16,7 @@ use super::held::Source;
 use super::kept::Kept;
 use super::keychain::{self, Watched};
 use super::schedule::Lane;
-use super::seen::{Switched, is_at_once};
+use super::seen::{Switched, is_right_before};
 use super::switcher;
 use crate::Places;
 
@@ -191,15 +191,28 @@ impl Files {
     ///
     /// On a Mac that copy can be in a keychain item of the switcher's, which is not ours to
     /// read: there it puts every login that is short enough, as one is without those of MCP
-    /// servers. Then it is the one that came as the log says that it switched. Nobody signs in
-    /// by hand within those seconds.
-    pub fn switched(&self, login: &Login, since: UtcMs, now: UtcMs) -> Option<Switched> {
+    /// servers. Then it is the one that was put there right before the log says so, where the
+    /// switcher still has that account for the one in use and nothing names another: the login
+    /// comes first, then the number of its account, and the line last. `known`, whose the token
+    /// is by what the server said.
+    pub fn switched(
+        &self,
+        login: &Login,
+        since: UtcMs,
+        known: Option<&AccountId>,
+        now: UtcMs,
+    ) -> Option<Switched> {
         let mut switches = self.switcher.switches.iter();
         let last = switches.rfind(|it| it.at <= now)?;
         let to = self.of_number(last.to)?;
         let is_its = match &to.login {
             Ok(its) => its.mark.is(&login.mark),
-            Err(_) => is_at_once(last.at, since),
+            Err(_) => {
+                let known = known.cloned().or_else(|| self.account_of(login));
+                is_right_before(since, last.at)
+                    && self.switcher.active == Some(last.to)
+                    && known.is_none_or(|known| to.account == Some(known))
+            }
         };
         is_its.then(|| Switched {
             account: to.account.clone(),

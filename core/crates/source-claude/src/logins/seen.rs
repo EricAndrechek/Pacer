@@ -233,9 +233,11 @@ impl Seen {
     }
 }
 
-/// Whether a login that is there since `since` came with the switch of `switched`.
-pub fn is_at_once(switched: UtcMs, since: UtcMs) -> bool {
-    since.0.abs_diff(switched.0) <= AT_ONCE_MS.unsigned_abs()
+/// Whether a login that is there since `since` came right before what a switcher wrote down at
+/// `switched`. One that came after that is somebody else's doing. `since` can be up to a second
+/// late, as the keychain has no parts of one ([`super::keychain::surely_by`]).
+pub fn is_right_before(since: UtcMs, switched: UtcMs) -> bool {
+    (-AT_ONCE_MS..1000).contains(&(since.0 - switched.0))
 }
 
 pub fn is_later(at: UtcMs, than: UtcMs) -> bool {
