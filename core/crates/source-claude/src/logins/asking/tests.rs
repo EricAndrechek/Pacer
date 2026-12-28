@@ -473,11 +473,12 @@ impl Elsewhere {
         self.put("claude-swap.log", &self.log);
     }
 
-    /// Of whom the computer was told to be, one after the other.
+    /// Of whom the computer was told to be, by the time since when.
     fn told(&mut self) -> Vec<(String, Evidence)> {
         self.world.round();
         let mut told = links(&self.world.facts, self.world.now());
         told.retain(|link| link.0.is_empty());
+        told.sort_by_key(|link| std::cmp::Reverse(link.2));
         let told = told.into_iter().map(|link| (link.1, link.3));
         told.collect()
     }
@@ -564,6 +565,32 @@ fn an_activated_account_is_the_one_in_use() {
     it.at(23_100)
         .writes("Activated account 2 (no prior live account)");
     assert_eq!(it.at(24_000).is(), "globex");
+}
+
+/// Somebody signs in to an account that the switcher does not have, while nobody looks. It says
+/// so, by not saying from which account it goes.
+#[test]
+fn an_activated_account_says_that_somebody_else_was_there() {
+    for (words, is_known) in [
+        ("Switched from account 1 to 2", true),
+        ("Activated account 2 (no prior live account)", false),
+    ] {
+        let mut it = Elsewhere::new();
+        it.at(3_000).signs_in(TOKEN, 2);
+        it.active(1);
+        it.at(3_764).writes("Switched from account 2 to 1");
+        assert_eq!(it.at(5_000).is(), "acme");
+        it.at(50_000).signs_in(SECOND, 1);
+        it.active(2);
+        it.at(50_100).writes(words);
+        it.at(55_000).world.restart();
+        let told = it.told().into_iter().map(|(account, _)| account);
+        let mut all = vec!["anthropic/globex", "anthropic/acme", "", "anthropic/globex"];
+        if is_known {
+            all.remove(2);
+        }
+        assert_eq!(told.collect::<Vec<_>>(), all, "{words}");
+    }
 }
 
 /// As it was kept by a version that did not know this rule: the line was told of, and then
