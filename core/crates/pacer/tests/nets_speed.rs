@@ -20,11 +20,13 @@ use pacer_forecast_nets::timestral::Timestral;
 /// How many times as fast as the portable kernels the chosen ones must be, at the least, for
 /// an answer of hours and one of days, in the dev profile that CI tests in. Measured on an
 /// Apple-silicon Mac (release; dev): Accelerate 2.8 and 3.8 times (2.5–2.9 and 2.8–2.9); on a
-/// Xeon, AVX2 1.65 (release) and 2.1 (dev). The bounds leave a margin for a busy runner.
+/// Xeon, AVX2 1.65 (release) and 2.1 (dev), and on GitHub's runners, whose processors differ,
+/// 1.39 to 2.6 (dev). The bounds leave a margin for a busy runner: kernels that were not chosen
+/// at all measure 1.0.
 fn at_least(kernels: &Kernels) -> Option<[f64; 2]> {
     match kernels.name {
         "accelerate" => Some([1.8, 2.2]),
-        "avx2-fma" => Some([1.4, 1.4]),
+        "avx2-fma" => Some([1.15, 1.15]),
         _ => None,
     }
 }
