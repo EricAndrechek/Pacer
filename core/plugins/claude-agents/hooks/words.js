@@ -121,5 +121,7 @@ export const lifted = ({ limit, when, waitsFor }) =>
     ? 'The pause is over. Work here goes on without spare capacity on another login.'
     : `The pause is over. ${limit ? `The ${limit}` : 'A usage'} limit may still stop Claude${when ? ` until ${when}` : ''}.`
 export const nothingToLift = 'Nothing is paused.'
+/** The same where an earlier process of the session was paused, and Pacer has not said yet whether that stands. */
+export const dropped = 'The pause from before is over. Write to go on with the work.'
 
 export const command = 'Go on now, although a usage limit is nearly reached'

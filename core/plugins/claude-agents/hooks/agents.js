@@ -86,6 +86,8 @@ const SIGN_MS = 5 * MINUTE_MS
 // starts one again in seconds, and a computer that restarts takes minutes. Somebody who opens it
 // later may only want to read, and finds nothing at work because of a pause that is over.
 const SOON_MS = 15 * MINUTE_MS
+// Where the store refuses, or `ps` says nothing, it is asked again each minute, this often in all.
+const TRIES = 5
 
 const MAIN = 'main'
 // How a wait ends where the work waits for something else now: a limit, or spare capacity.
@@ -128,17 +130,23 @@ const KEPT = { plugin: 'pacer-agents', key: 'pauses' }
 // What the session is owed a wake from is in the plugin's store too, which outlives the process:
 // under this and the session's id, for as long as the pause lasts.
 const OWED = 'pause/'
-// How the process that this runs in is told from any other, also one that has its number later.
+// How the process that this runs in is told from any other, also one that has its number later,
+// what came of that, and how often it was asked.
 const OWN = ['sh', '-c', 'ps -o pid=,lstart= -p $PPID']
-// The place in the store that is this process's, which it was told from others by, and what it
-// wrote there last. Nothing while the session is owed nothing.
+let own
+let ownAsked = 0
+// The place in the store that is this process's, and what it wrote there last. Nothing while the
+// session is owed nothing.
 let mine
-// What is done there is done one after the other.
+// `write` and `forget`, for the session as `watch` is, and what is done there one after the other.
+let keep
+let letGo
 let turn = Promise.resolve()
 let hasSwept = false
 // The pauses that an earlier process of this session left there, until it is known what became of
-// them.
+// them, and whether they are still looked for.
 let before = []
+let isFinding = false
 // Whether a pause of an earlier process was over when this one began, and nothing was started.
 let isPassed = false
 
@@ -280,7 +288,9 @@ function show($) {
   const pause = [...pauses.values()].find(it => it.state === 'on')
   const line = pause && (attended ? words.line(pause) : words.runWaits(pause))
   $.ui.status(line ?? (isPassed ? words.passed : undefined))
-  const isWritten = keep($)
+  // What the conversation met itself wakes it, and not once more what was left of it.
+  before = before.filter(({ model }) => !pauses.get(model)?.mustWake)
+  const isWritten = keep()
   try {
     return $.state.set(KEPT, [...pauses.values()].map(kept)).catch(() => {}).then(() => isWritten)
   } catch {
@@ -300,7 +310,7 @@ function kept({ children, looking, isWatched, told, ...pause }) {
  * of the pause. Of the rest only those that still stand.
  *
  * What is kept here is of this very process, and gone with it. Of a session that was killed, and is
- * resumed, `takeUp` finds the pause. One that somebody ended has none of before, and nothing wakes
+ * resumed, `claim` finds the pause. One that somebody ended has none of before, and nothing wakes
  * it by itself: once somebody writes to it, the result of its first tool tells it of a pause, and
  * that one is waited for.
  */
@@ -326,8 +336,14 @@ async function rearm($) {
   show($)
 }
 
-/** Does `work` in the store once all that was begun there before is done. */
-const inTurn = work => (turn = turn.catch(() => {}).then(work))
+/**
+ * Does `work` in the store once all that was begun there before is done. Where that fails it is
+ * done again each minute, a few times: this ends with the first.
+ */
+function insist($, work, tries = TRIES) {
+  const again = () => void (tries > 1 && $.clock.after(MINUTE_MS, () => void insist($, work, tries - 1)))
+  return (turn = turn.then(work).catch(again))
+}
 
 /** What another process needs of the pauses that the session was stopped for and is to be woken from. */
 function owed() {
@@ -338,31 +354,38 @@ function owed() {
 
 /**
  * Has the store say what the session is owed, and does nothing for one that is not paused. Where
- * the store refuses, or an older Claude Code has none, a pause ends with the process. `isSign`:
- * also where nothing is new but that the session is still there.
+ * the store refuses for good, or an older Claude Code has none, a pause ends with the process.
+ * `isSign`: also where nothing is new but that the session is still there.
  */
-const keep = ($, isSign = false) => inTurn(() => write($, isSign)).catch(() => {})
-
-async function write($, isSign) {
+async function write($, isSign = false) {
   const now = owed()
   const said = JSON.stringify([now, before])
-  const isNone = now.length + before.length === 0
-  if (isNone ? !mine : !isSign && mine?.said === said) return
+  if (now.length + before.length === 0) return mine && forget($, mine.key)
+  if (!isSign && mine?.said === said) return
   const at = await $.clock.now()
   if (!hasSwept) await sweep($, at)
-  const place = mine ?? { key: OWED + (await $.session.id()), by: await processOf($, OWN) }
-  const { key, by } = place
+  const key = mine?.key ?? OWED + (await $.session.id())
   const { value: was, version } = await $.store.get(key, { isVersioned: true })
-  // If not, another process has this session open, and wakes there. Or nobody can say.
-  const isOurs = by && (was === undefined || isSame(was?.by, by))
-  mine = isOurs && !isNone ? place : undefined
-  if (isOurs && !isNone) {
-    const pauses = [...now.map(pause => ({ ...pause, at })), ...before]
-    const { isSet } = await $.store.set(key, { v: 1, by, pauses }, { ifVersion: version })
-    if (isSet) place.said = said
-  } else if (isOurs && was !== undefined) {
-    await $.store.delete(key, { ifVersion: version })
+  // If not, another process has this session open, and wakes there.
+  if (was !== undefined && !(await isFree($, was))) return void (mine = undefined)
+  const pauses = [...now.map(pause => ({ ...pause, at })), ...before]
+  const { isSet } = await $.store.set(key, { v: 1, by: await self($), pauses }, { ifVersion: version })
+  if (!isSet) throw new Error('written by another one meanwhile')
+  mine = { key, said }
+}
+
+/**
+ * Takes away what the store has under `place`, or else of this session, unless another process that
+ * still runs is owed it. Where nobody can say, that one writes it again at its next sign.
+ */
+async function forget($, place) {
+  const key = place ?? OWED + (await $.session.id())
+  const { value: was, version } = await $.store.get(key, { isVersioned: true })
+  if (was !== undefined && (await isFree($, was).catch(() => true))) {
+    const { isDeleted } = await $.store.delete(key, { ifVersion: version })
+    if (!isDeleted) throw new Error('written by another one meanwhile')
   }
+  if (mine?.key === key) mine = undefined
 }
 
 /** Takes away what is left of sessions that never came back: no pause lasts that long. */
@@ -378,47 +401,62 @@ async function sweep($, now) {
 /** The pauses that `value` of the store tells of, or nothing where it cannot be read. */
 const pausesIn = value => (value?.v === 1 && Array.isArray(value.pauses) && value.pauses.every(it => typeof it?.model === 'string') ? value.pauses : undefined)
 
-/** The process that `argv` asks `ps` for: nothing where there is none, or no `ps`. */
+/** The process that `argv` asks `ps` for, or nothing where there is none. */
 async function processOf($, argv) {
-  const { stdout = '' } = await $.process.run(argv, { env: { LC_ALL: 'C', TZ: 'UTC' }, timeoutMs: FRESH_MS })
+  const { exitCode, stdout } = await $.process.run(argv, { env: { LC_ALL: 'C', TZ: 'UTC' }, timeoutMs: FRESH_MS })
   const [, pid, began] = /^\s*(\d+)\s+(\S.*?)\s*$/.exec(stdout) ?? []
+  if (!pid && exitCode !== 1) throw new Error('`ps` does not say')
   return pid && { pid: Number(pid), began: Date.parse(`${began} UTC`) }
+}
+
+/** The process that this runs in. Where there is no `ps`, that is asked for a few times and no more. */
+async function self($) {
+  if (!own && ownAsked++ < TRIES) own = await processOf($, OWN)
+  if (!own) throw new Error('nobody says which process this is')
+  return own
 }
 
 /** Whether both are the same process. `ps` can say the same moment a second apart. */
 const isSame = (one, other) => one?.pid === other?.pid && Math.abs(one?.began - other?.began) < FRESH_MS
 
-/**
- * Takes on the pauses that an earlier process of this session left in the store. Of several that
- * resume the session at once only one gets them, and none while the one that wrote them still runs.
- */
-async function claim($) {
-  const key = OWED + (await $.session.id())
-  const { value: was, version } = await $.store.get(key, { isVersioned: true })
-  if (was === undefined) return
-  const left = pausesIn(was)
-  if (!left) return void (await $.store.delete(key, { ifVersion: version }))
-  const by = await processOf($, OWN)
-  // Nobody can say then whether the other one still runs.
-  if (!by) return
-  // It is the same one where this plugin was loaded again.
-  if (!isSame(was.by, by)) {
-    if (isSame(was.by, await processOf($, ['ps', '-o', 'pid=,lstart=', '-p', `${was.by?.pid}`]))) return
-    const { isSet } = await $.store.set(key, { ...was, by }, { ifVersion: version })
-    if (!isSet) return
-  }
-  mine = { key, by }
-  before = left.filter(({ model }) => !pauses.has(model))
+/** Whether `was`, of the store, is from this process, or from one that does not run any more. */
+async function isFree($, was) {
+  if (isSame(was?.by, await self($))) return true
+  return !isSame(was?.by, await processOf($, ['ps', '-o', 'pid=,lstart=', '-p', `${was?.by?.pid}`]))
 }
 
 /**
  * Goes on with what an earlier process of this session was owed: one that was killed, crashed, or
- * went with the computer.
+ * went with the computer. Of several that resume the session at once only one gets that, and none
+ * while the one that wrote it still runs.
  */
-async function takeUp($) {
-  await inTurn(() => claim($))
-  for (const pause of before) void judge($, pause).catch(() => {})
-  await keep($)
+async function claim($) {
+  if (!isFinding) return
+  const key = OWED + (await $.session.id())
+  const { value: was, version } = await $.store.get(key, { isVersioned: true })
+  const left = pausesIn(was)
+  if (left && (await isFree($, was))) {
+    const { isSet } = await $.store.set(key, { ...was, by: own }, { ifVersion: version })
+    // The next look finds who did.
+    if (!isSet) throw new Error('taken by another one')
+    // Somebody ended the session meanwhile, or its turn: that takes it away next.
+    if (!isFinding) return
+    mine = { key }
+    before = left.filter(({ model }) => !pauses.has(model))
+    for (const pause of before) void judge($, pause).catch(() => {})
+    // Those of before a reload are there already.
+    void keep()
+  } else if (was !== undefined && !left) {
+    await forget($, key)
+  }
+  isFinding = false
+}
+
+/** Somebody has the session go on, or stops it: what an earlier process left does nothing any more. */
+function drop() {
+  before = []
+  if (isFinding) void letGo()
+  isFinding = false
 }
 
 /**
@@ -429,49 +467,59 @@ async function takeUp($) {
  * minute for as long as the pause can stand.
  */
 async function judge($, was) {
-  const isSoon = Math.abs((await $.clock.now()) - was.at) < SOON_MS
-  if (was.waitsFor) knowsOfSpare()
+  const now = await $.clock.now()
+  const isSoon = Math.abs(now - was.at) < SOON_MS
   const pause = { ...was, state: 'on', told: new Set(), children: new Set() }
+  if (was.waitsFor) knowsOfSpare()
+  // Later it is over at its reset, whatever else is full by then. Spare capacity comes and goes with
+  // no such time, and nobody knows then whether there was some meanwhile.
+  const canStand = isSoon || (!was.waitsFor && stands(pause, now))
   let said
-  for (let ms = Math.random() * NEWS_SPREAD_MS; ; ms = MINUTE_MS) {
+  for (let ms = Math.random() * NEWS_SPREAD_MS; canStand; ms = MINUTE_MS) {
     await rest($, pause, ms)
     said = await ask($, pause.model, HELD)
-    const now = await $.clock.now()
-    // Somebody ended the session, or its turn.
-    if (!before.includes(was)) return
-    if (said || pauses.has(pause.model) || !stands(pause, now)) break
+    const isOver = !stands(pause, await $.clock.now())
+    if (said || isOver || pauses.has(pause.model) || !before.includes(was)) break
   }
+  // Somebody ended the session, or its turn, or it met the pause itself.
+  if (!before.includes(was)) return
   before = before.filter(it => it !== was)
-  // The conversation can have met it by itself meanwhile.
+  // A subagent can have met it meanwhile.
   if (said && said !== ROOM && !pauses.has(pause.model)) pauses.set(pause.model, Object.assign(pause, said, { since: was.since }))
-  const known = pauses.get(pause.model)
+  const known = canStand && pauses.get(pause.model)
   if (known) {
     known.mustWake = true
     return void (known.state === 'on' ? watch(known) : show($))
   }
   isPassed = !isSoon
-  await show($)
+  void show($)
   // Also where it had a turn since: Claude Code has a session in the background go on when its
   // process died, and one that was told to stop may have said just that.
   if (isSoon) await $.prompt.submit({ text: (said ? words.wake.over : words.wake.lost)(pause) })
 }
 
-/** Says every few minutes that the session is still there, for as long as it is in `pause`. */
+/**
+ * Says every few minutes that the session is still there, for as long as it is in `pause`. Where
+ * that is another process's to say, or there is no `ps`, it is looked at once an hour.
+ */
 async function sign($, pause) {
-  while (pause.state === 'on') {
-    // Many sessions pause at the same moment, and the store can refuse one of them.
-    await rest($, pause, mine ? SIGN_MS : MINUTE_MS)
-    if (pause.state === 'on') await keep($, true)
+  for (let looks = 1; ; looks++) {
+    await rest($, pause, SIGN_MS)
+    if (pause.state !== 'on') return
+    if (mine || looks % (HOUR_MS / SIGN_MS) === 0) await keep(true)
   }
 }
 
 /**
  * The process ends, and nobody at this session said so: it was killed, it is started again, or the
- * computer is. What it is owed stays in the store for the next one.
+ * computer is. Says whether the store is left to the next one: with what the session is owed, or as
+ * it was found, where nothing `hasGoneOn` here since.
  */
-async function leave($) {
-  await write($, true).catch(() => {})
-  mine = undefined
+async function leave($, hasGoneOn) {
+  const isOwed = owed().length + before.length > 0
+  if (isOwed) await write($, true).catch(() => {})
+  if (isOwed) mine = undefined
+  return isOwed || isFinding || !hasGoneOn
 }
 
 function settle($, pause, state) {
@@ -949,16 +997,20 @@ export const register = on => {
       const app = (await $.env.get('CLAUDE_CODE_ENTRYPOINT')) ?? ''
       attended = e.isInteractive || /^claude-(vscode|desktop)/.test(app)
       watch = pause => watchPause($, pause)
+      keep = isSign => insist($, () => write($, isSign))
+      letGo = key => insist($, () => forget($, key))
       await rearm($).catch(() => {})
       if (attended) {
-        // Not of a run: whoever resumes one has just started it, and wants it to go on.
-        void takeUp($).catch(() => {})
+        isFinding = true
+        void insist($, () => claim($))
         await $.command.register({ name: 'pacer-go', description: words.command, immediate: true })
       } else {
         // At the prompt a session can change its login, and its first request is never kept back.
         await begins($)
         // So that the first request need not wait for it.
         void pauseOf($, asRequested(await $.session.model()))
+        // Whoever resumes a session as a run has the work go on there: nobody is owed it then.
+        void forget($).catch(() => {})
       }
     } catch {
       // Without the command there is still the pause's own end.
@@ -974,7 +1026,15 @@ export const register = on => {
       pause.liftedAt = liftedAt
       settle($, pause, 'lifted')
     }
-    return { text: lifted.length > 0 ? words.lifted(lifted[0]) : words.nothingToLift }
+    // What an earlier process left is not shown before Pacer has said what became of it, and may
+    // just be being read.
+    if (isFinding) await turn
+    const left = before
+    for (const was of left) pauses.set(was.model, { ...was, state: 'lifted', liftedAt, told: new Set(), children: new Set() })
+    drop()
+    if (left.length > 0) show($)
+    if (lifted.length > 0) return { text: words.lifted(lifted[0]) }
+    return { text: left.length > 0 ? words.dropped : words.nothingToLift }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -1020,7 +1080,7 @@ export const register = on => {
       } else if (attended && e.isAborted) {
         // The user stopped it: it is theirs to start again.
         for (const pause of pauses.values()) pause.mustWake = false
-        before = []
+        drop()
         show($)
       } else if (attended && e.reason === 'error') {
         // Perhaps the limit itself came first.
@@ -1043,18 +1103,26 @@ export const register = on => {
   // finds the pause and wakes nobody from it. That has to be kept before this returns.
   //
   // `other` is every end that nobody chose at the prompt. A window that was closed is one too, and
-  // so is `claude stop`: Claude Code says the same of them as of a computer that shuts down.
+  // so is `claude stop`: Claude Code says the same of them as of a computer that shuts down. After
+  // any other the store has nothing of this session, also not of a process of it that died before.
   on('session.end', async ($, e, next) => {
+    const hasGoneOn = hasBegun
     hasBegun = false
     isPassed = false
     models.delete(MAIN)
-    if (e.reason === 'other') await inTurn(() => leave($))
+    const isLeft = e.reason === 'other' && (await insist($, () => leave($, hasGoneOn)))
     before = []
+    isFinding = false
     for (const pause of pauses.values()) {
       pause.mustWake = false
       pause.told.delete(MAIN)
     }
+    if (attended && !isLeft) {
+      await letGo(OWED + (await $.session.id()))
+    }
     await show($)
+    // The next conversation has a place of its own.
+    mine = undefined
     return next(e)
   })
 }

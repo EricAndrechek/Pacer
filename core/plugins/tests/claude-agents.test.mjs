@@ -28,12 +28,12 @@ const settled = async () => {
 
 /**
  * What the sessions of a computer share: the plugin's store, which counts what is asked of it, and
- * the processes that run, by when each began. `hasPs`: whether there is a `ps`, and `held` what
- * it waits for before it answers.
+ * the processes that run, by when each began. `hasPs`: whether there is a `ps`, `ran` how often it
+ * was asked, and `held` what it waits for before it answers.
  */
 const computer = () => {
   const values = new Map()
-  const it = { values, processes: new Map(), pids: 100, versions: 0, reads: 0, writes: 0, isRefusing: false, hasPs: true }
+  const it = { values, processes: new Map(), pids: 100, versions: 0, reads: 0, writes: 0, ran: 0, isRefusing: false, hasPs: true }
   const at = key => values.get(key)?.version ?? 0
   const change = async (key, options, work) => {
     if (it.isRefusing) throw new Error('the store is held')
@@ -61,6 +61,7 @@ const computer = () => {
     keys: async () => [...values.keys()],
   }
   it.ps = async (own, argv) => {
+    it.ran++
     await it.held
     const pid = argv[0] === 'sh' ? own : Number(argv.at(-1))
     const began = it.processes.get(pid)
@@ -245,7 +246,11 @@ async function claudeCode({ on = computer(), id = 'abcdef01-2345', isInteractive
   }
   it.pass = async ms => {
     it.now += ms
-    for (const timer of it.timers.filter(timer => timer.at <= it.now)) timer.work()
+    for (const timer of it.timers.filter(timer => timer.at <= it.now)) {
+      // Each goes off once.
+      timer.cancel()
+      timer.work()
+    }
     await settled()
   }
   /** A request. Says whether it has been sent yet. */
@@ -304,9 +309,15 @@ const session = more => claudeCode({ gate: FULL, ...more })
 // so to the user at every start.
 test('each use of $ is a call spelled out', () => {
   for (const file of ['agents.js', 'pacer.js']) {
-    const uses = readFileSync(new URL(file, HOOKS), 'utf8').match(/\$(\.|\?|\[).{0,40}/g)
+    const text = readFileSync(new URL(file, HOOKS), 'utf8')
+    const uses = text.match(/\$(\.|\?|\[).{0,40}/g)
     assert.ok(uses.length > 5)
     for (const use of uses) assert.match(use, /^\$\.\w+\.\w+\(/)
+    // It is named once in what has it, and given only to a function of the top of a file.
+    for (const line of text.split('\n')) if (/\$(, [^()]*\))? =>/.test(line)) assert.match(line, /^(  on\(|const )/)
+    const tops = new Set([...text.matchAll(/^(?:export )?(?:async )?(?:function\*?|const) (\w+)/gm)].map(([, name]) => name))
+    const imported = [...text.matchAll(/^import \{([^}]*)\}/gm)].flatMap(([, names]) => names.match(/\w+/g))
+    for (const [, name] of text.matchAll(/(\w+)\(\$[,)]/g)) assert.ok(tops.has(name) || imported.includes(name) || name === 'async' || name === 'function', name)
   }
 })
 
@@ -2084,7 +2095,7 @@ const inStore = it => [...it.on.values.values()].map(({ value }) => value)
 test('a paused session that dies is still paused when it is resumed, and is woken when there is room', async () => {
   for (const [more, line] of PAUSED) {
     for (const reason of [undefined, 'other']) {
-      for (const away of [0, 90]) {
+      for (const away of more.gate === still ? [0, 90] : [0, 9]) {
         const it = await session(more)
         assert.match(await it.tool(), /Stop here/)
         await waits(it, 10)
@@ -2151,6 +2162,37 @@ test('a pause that is over when the session is resumed wakes it soon after it di
   }
 })
 
+// What is full by then is another pause: that one is told to who works there, and wakes nobody else.
+test('a pause that is over when the session is resumed much later is not taken for the one of then', async () => {
+  for (const [more, away] of [[{ gate: still, room: roomOf(1) }, 3 * DAY], [{ gate: still }, 3 * DAY], [named(false), 16 * MINUTE]]) {
+    const it = await session(more)
+    assert.match(await it.tool(), /Stop here/)
+    it.now += away
+    if (it.files[BEAT]) beat(it, false)
+    else it.gate = { ...HELD, resetsInSeconds: 4 * 3600 }
+    const { asked } = it
+    await it.resume()
+    await it.pass(MINUTE)
+    assert.deepEqual([it.line, it.asked - asked, it.children, it.timers, inStore(it)], [words.passed, 0, [], [], []])
+    free(it)
+    await it.pass(MINUTE)
+    assert.deepEqual(it.said, [])
+  }
+})
+
+test('a pause of a week is the same one two days later', async () => {
+  const week = (_, it) => ({ tripWindow: '7d', resetsInSeconds: (NOW + 4 * DAY - it.now) / 1000 })
+  const it = await waiting({ gate: week })
+  assert.match(await it.tool(), /Stop here/)
+  it.now += 2 * DAY
+  await it.resume()
+  await it.pass(SPREAD)
+  assert.match(it.line, /^paused at the 7d limit/)
+  free(it)
+  await hears(it)
+  assert.equal(it.said.length, 1)
+})
+
 test('a session that somebody ended, stopped or let go on is woken by nothing of before', async () => {
   const ends = {
     ...Object.fromEntries(['prompt_input_exit', 'clear', 'resume', 'logout', 'unload'].map(reason => [reason, it => it.end('session.end', { reason })])),
@@ -2193,6 +2235,53 @@ test('who ends the session, or its turn, before Pacer has said what became of th
     await it.pass(MINUTE)
     assert.deepEqual([it.said, it.timers], [[], []])
   }
+})
+
+// The process of `it` died, and what it was owed is still in the store.
+const TAKEN_OVER = {
+  '`/resume` in another session': async it => {
+    const other = await waiting({ gate: 0, on: it.on, id: 'fedcba98-7654' })
+    await other.end('session.end', { reason: 'resume' })
+    other.session = it.session
+    await other.prompt('composer')
+    await other.request()
+    return other
+  },
+  'a store that refused': async it => {
+    it.on.isRefusing = true
+    const other = await waiting({ gate: 0, on: it.on })
+    it.on.isRefusing = false
+    return other
+  },
+}
+
+test('a session that goes on elsewhere and is ended there leaves nothing of a process that died', async () => {
+  const ends = [['a store that refused', 'prompt_input_exit'], ...['prompt_input_exit', 'clear', 'other'].map(reason => ['`/resume` in another session', reason])]
+  for (const [how, reason] of ends) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    it.on.processes.delete(it.pid)
+    const other = await TAKEN_OVER[how](it)
+    assert.equal(inStore(it).length, 1)
+    await other.end('session.end', { reason })
+    assert.deepEqual(inStore(it), [], `${how}, ${reason}`)
+    const again = await waiting({ gate: 0, on: it.on })
+    await again.pass(MINUTE)
+    assert.deepEqual([again.said, again.line], [[], undefined])
+  }
+})
+
+test('a second window that outlives the first leaves nothing of it once it is closed', async () => {
+  const it = await waiting({ gate: still })
+  assert.match(await it.tool(), /Stop here/)
+  const second = await waiting({ gate: still, on: it.on })
+  await second.pass(MINUTE)
+  it.on.processes.delete(it.pid)
+  // Nothing went on there, and the computer is shut down: the one that died is still owed it.
+  await second.end('session.end', { reason: 'other' })
+  assert.equal(inStore(it).length, 1)
+  await second.end('session.end', { reason: 'prompt_input_exit' })
+  assert.deepEqual(inStore(it), [])
 })
 
 // Claude Code itself has a session in the background go on when its process died: the turn begins
@@ -2292,18 +2381,31 @@ test('a paused session that is opened a second time keeps its pause, also when t
   assert.deepEqual([it.said.length, second.said], [1, []])
 })
 
-test('a fork, a run and another session find nothing of it', async () => {
+test('a fork, and another session or run, find nothing of it', async () => {
   const it = await waiting({ gate: still })
   assert.match(await it.tool(), /Stop here/)
   it.on.processes.delete(it.pid)
   const [kept] = inStore(it)
   const fork = await waiting({ gate: still, on: it.on, id: 'fedcba98-7654' })
-  const resumed = await claudeCode({ on: it.on, gate: 0, isInteractive: false })
-  for (const one of [fork, resumed]) {
+  const other = await claudeCode({ on: it.on, gate: 0, isInteractive: false, id: '01234567-89ab' })
+  for (const one of [fork, other]) {
     await one.pass(MINUTE)
     assert.deepEqual([one.line, one.said], [undefined, []])
   }
   assert.deepEqual(inStore(it), [kept])
+})
+
+test('a run that resumes the session has the work, and nobody is woken for it later', async () => {
+  for (const hasDied of [true, false]) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    if (hasDied) it.on.processes.delete(it.pid)
+    const resumed = await claudeCode({ on: it.on, gate: 0, isInteractive: false })
+    await resumed.pass(MINUTE)
+    assert.deepEqual([resumed.line, resumed.said], [undefined, []])
+    // One that still waits is owed it as ever.
+    assert.equal(inStore(it).length, hasDied ? 0 : 1)
+  }
 })
 
 // As after a restart of the computer: Pacer has no reading yet.
@@ -2312,7 +2414,7 @@ test('a pause that Pacer says nothing of yet is asked for each minute, as long a
     const it = await session(more)
     assert.match(await it.tool(), /Stop here/)
     const { gate } = it
-    it.now += 30 * MINUTE
+    it.now += gate === still ? 30 * MINUTE : 10 * MINUTE
     it.gate = 2
     await it.resume()
     const { asked } = it
@@ -2338,7 +2440,7 @@ test('a pause that Pacer says nothing of yet is asked for each minute, as long a
   assert.equal(it.line, words.passed)
 })
 
-test('a session that is not paused asks the store once, and writes nothing there', async () => {
+test('a session that is not paused asks the store as it starts and ends, and writes nothing there', async () => {
   for (const isInteractive of [true, false]) {
     const it = await claudeCode({ isInteractive })
     for (let i = 0; i < 50; i++) {
@@ -2347,13 +2449,14 @@ test('a session that is not paused asks the store once, and writes nothing there
       await it.pass(MINUTE)
     }
     await it.end('turn.complete', { isAborted: true })
-    await it.end('session.end', { reason: 'other' })
-    assert.deepEqual([it.on.reads, it.on.writes], [isInteractive ? 1 : 0, 0])
+    assert.deepEqual([it.on.reads, it.on.ran, it.on.writes], [1, 0, 0])
+    await it.end('session.end', { reason: isInteractive ? 'prompt_input_exit' : 'other' })
+    assert.deepEqual([it.on.reads, it.on.ran, it.on.writes], [isInteractive ? 2 : 1, 0, 0])
   }
   // Nor does a run that waits, which nobody wakes.
   const it = await run()
   await it.request()
-  assert.deepEqual([it.on.reads, it.on.writes], [0, 0])
+  assert.deepEqual([it.on.reads, it.on.ran, it.on.writes], [1, 0, 0])
 })
 
 test('a paused session writes seldom, and nothing of who or where it is', async () => {
@@ -2401,7 +2504,7 @@ test('without a store, or with one that refuses, a pause ends with the process',
     assert.equal(it.line, line, what)
     await dies(it, 'other')
     await it.resume()
-    await it.pass(MINUTE)
+    for (let minute = 0; minute < 5; minute++) await it.pass(MINUTE)
     assert.deepEqual([it.line, it.children, it.timers, it.said], [undefined, [], [], []], what)
     assert.match(await it.tool(), /Stop here/)
     free(it)
@@ -2429,6 +2532,145 @@ test('a store that refuses for a moment is asked again', async () => {
   it.on.isRefusing = false
   await waits(it, 2)
   assert.equal(inStore(it).length, 1)
+})
+
+test('a store or a `ps` that fails as the session is resumed is asked again', async () => {
+  const fails = {
+    'a store that refuses': on => {
+      on.isRefusing = true
+      return () => (on.isRefusing = false)
+    },
+    ...Object.fromEntries(
+      Object.entries({
+        'a `ps` that says nothing': async () => ({ exitCode: 0, stdout: '' }),
+        'a `ps` that fails': async () => ({ exitCode: 1, stdout: '' }),
+        'a `ps` that hangs': async () => Promise.reject(new Error('timeout')),
+      }).map(([what, fail]) => [
+        what,
+        on => {
+          const { ps } = on
+          on.ps = fail
+          return () => (on.ps = ps)
+        },
+      ]),
+    ),
+  }
+  for (const [what, fail] of Object.entries(fails)) {
+    for (const minutes of [1, 4, 5]) {
+      const it = await waiting({ gate: still })
+      assert.match(await it.tool(), /Stop here/)
+      const mend = fail(it.on)
+      await it.resume()
+      await it.pass(SPREAD)
+      assert.equal(it.line, undefined)
+      for (let minute = 1; minute < minutes; minute++) await it.pass(MINUTE)
+      mend()
+      await it.pass(MINUTE)
+      await it.pass(SPREAD)
+      free(it)
+      if (minutes > 4) {
+        // It is given up on, and the pause is met as ever.
+        assert.deepEqual([it.line, it.timers], [undefined, []], what)
+        continue
+      }
+      assert.match(it.line, /^paused at the 5h limit/, what)
+      await hears(it)
+      assert.deepEqual([it.said.length, inStore(it)], [1, []], what)
+    }
+  }
+})
+
+test('a session is not woken once more where the store refused to forget its pause', async () => {
+  for (const minutes of [1, 4]) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    free(it)
+    it.on.isRefusing = true
+    await hears(it)
+    assert.deepEqual([it.said.length, inStore(it).length], [1, 1])
+    for (let minute = 1; minute < minutes; minute++) await it.pass(MINUTE)
+    it.on.isRefusing = false
+    await it.pass(MINUTE)
+    assert.deepEqual([inStore(it), it.timers], [[], []])
+    await it.resume()
+    await it.pass(MINUTE)
+    assert.equal(it.said.length, 1)
+  }
+})
+
+test('/pacer-go lets the work go on also before Pacer has said what became of the pause', async () => {
+  // Also while it is not read yet, and where the store refuses.
+  for (const when of ['known', 'being read', 'refused']) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    it.gate = 2
+    let release
+    if (when === 'being read') it.on.held = new Promise(done => (release = done))
+    it.on.isRefusing = when === 'refused'
+    await it.resume()
+    it.on.isRefusing = false
+    const answer = it.go()
+    release?.()
+    assert.equal(await answer, when === 'refused' ? words.nothingToLift : words.dropped, when)
+    assert.deepEqual(inStore(it), [])
+    it.gate = still
+    for (let minute = 0; minute < 6; minute++) await it.pass(MINUTE)
+    assert.deepEqual([it.line, it.said, it.children, it.timers], [undefined, [], [], []], when)
+    // As after any `/pacer-go`: the same pause does not come back.
+    if (when !== 'refused') assert.equal(await it.tool(), undefined)
+  }
+})
+
+test('a conversation that meets the pause itself is woken from it once', async () => {
+  for (const isRead of [true, false]) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    it.gate = 2
+    const { ps } = it.on
+    if (!isRead) it.on.ps = async () => ({ exitCode: 0, stdout: '' })
+    await it.resume()
+    await it.pass(SPREAD)
+    it.on.ps = ps
+    it.gate = still
+    assert.match(await it.tool(), /Stop here/)
+    free(it)
+    await hears(it)
+    assert.equal(it.said.length, 1)
+    await it.pass(MINUTE)
+    await it.pass(MINUTE)
+    assert.deepEqual([it.said.length, inStore(it), it.timers], [1, [], []])
+  }
+})
+
+test('who ends the session while its pause is being read is not woken by it, nor is the next conversation', async () => {
+  for (const reason of ['prompt_input_exit', 'clear']) {
+    const it = await waiting({ gate: still })
+    assert.match(await it.tool(), /Stop here/)
+    let release
+    it.on.held = new Promise(done => (release = done))
+    await it.resume()
+    const end = reason === 'clear' ? it.clear() : it.end('session.end', { reason })
+    await settled()
+    release()
+    await end
+    assert.deepEqual(inStore(it), [], reason)
+    free(it)
+    await it.pass(MINUTE)
+    assert.deepEqual([it.said, it.line, it.timers], [[], undefined, []])
+  }
+})
+
+test('a paused session that has nothing to say in the store runs `ps` seldom', async () => {
+  const none = await waiting({ gate: still, on: Object.assign(computer(), { hasPs: false }) })
+  const first = await waiting({ gate: still })
+  assert.match(await first.tool(), /Stop here/)
+  const second = await waiting({ gate: still, on: first.on })
+  for (const it of [none, second]) {
+    assert.match(await it.tool(), /Stop here/)
+    const { ran } = it.on
+    await waits(it, 90)
+    assert.ok(it.on.ran - ran <= 5, `${it.on.ran - ran}`)
+  }
 })
 
 test('what is left of sessions that never came back is taken away', async () => {
