@@ -139,8 +139,9 @@ let ownAsked = 0
 // session is owed nothing.
 let mine
 // `write` and `forget`, for the session as `watch` is, and what is done there one after the other.
-let keep
-let letGo
+// Before the session has begun there is nothing to keep.
+let keep = () => {}
+let letGo = () => {}
 let turn = Promise.resolve()
 let hasSwept = false
 // The pauses that an earlier process of this session left there, until it is known what became of
@@ -380,6 +381,8 @@ async function write($, isSign = false) {
  */
 async function forget($, place) {
   const key = place ?? OWED + (await $.session.id())
+  // Tried again after the store refused, and the session has paused anew since.
+  if (mine?.key === key && owed().length > 0) return
   const { value: was, version } = await $.store.get(key, { isVersioned: true })
   if (was !== undefined && (await isFree($, was).catch(() => true))) {
     const { isDeleted } = await $.store.delete(key, { ifVersion: version })

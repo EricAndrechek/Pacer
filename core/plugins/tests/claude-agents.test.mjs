@@ -2580,6 +2580,22 @@ test('a store or a `ps` that fails as the session is resumed is asked again', as
   }
 })
 
+test('a store that refused to forget takes away no pause that the session has met since', async () => {
+  const it = await waiting({ gate: still })
+  assert.match(await it.tool(), /Stop here/)
+  it.on.isRefusing = true
+  await it.resume()
+  await it.pass(SPREAD)
+  await it.end('turn.complete', { isAborted: true })
+  it.on.isRefusing = false
+  assert.match(await it.tool(), /Stop here/)
+  assert.equal(inStore(it).length, 1)
+  for (let minute = 0; minute < 5; minute++) {
+    await it.pass(MINUTE)
+    assert.equal(inStore(it).length, 1)
+  }
+})
+
 test('a session is not woken once more where the store refused to forget its pause', async () => {
   for (const minutes of [1, 4]) {
     const it = await waiting({ gate: still })
