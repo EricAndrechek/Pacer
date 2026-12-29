@@ -234,6 +234,7 @@ public struct PlacedWidget: Hashable, Sendable {
                 look.say(limit.readBeside)
                 // The countdown counts by itself, from here.
                 look.count(from: resetsAt)
+                look.say(PacerCountdownUnit(from: limit.moment, to: resetsAt).rawValue)
                 if isChart {
                     // Beside the number, how full it would be at an even pace, and the colour of both.
                     look.say(pacerWholePercent(limit.evenPercent))
@@ -298,6 +299,7 @@ public struct PlacedWidget: Hashable, Sendable {
         case WidgetKinds.paceChart, WidgetKinds.paceGauges:
             let limits = WidgetLimits(file, account: account, at: moment)
             all = limits.resets + limits.estimateEnds
+                + shown(of: limits).compactMap(\.resetsAt).flatMap(PacerCountdownUnit.steps)
             if kind == WidgetKinds.paceChart {
                 // The pace beside the number is by the clock: a step for each whole percent of it.
                 // And its colour, which is of the number against that pace.

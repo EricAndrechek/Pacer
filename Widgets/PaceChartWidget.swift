@@ -85,7 +85,8 @@ struct PaceChartWidgetView: View {
                 // `compact: true` shortens "in 2 hr. · 10:23 AM" to
                 // "in 2h · 10p" so the 7-day form (~22 chars) clears the
                 // single-line budget on a 158pt small canvas.
-                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: target.duration, compact: true)
+                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: target.duration, compact: true,
+                                        at: target.moment)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)
@@ -178,7 +179,8 @@ struct PaceChartWidgetView: View {
                 // by the chart filling vertically below. Compact format
                 // keeps the 7-day form ("resets in 4d · Mon 3p", ~22
                 // chars) inside the column width budget.
-                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: true)
+                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: true,
+                                        at: limit.moment)
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .lineLimit(2)
@@ -235,7 +237,8 @@ struct PaceChartWidgetView: View {
                 // looks identical to the app card; dense stacks drop to
                 // `.compact` so every row keeps a legible height.
                 chart(limit, style: dense ? .compact : .detailed)
-                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: dense)
+                pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: dense,
+                                        at: limit.moment)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

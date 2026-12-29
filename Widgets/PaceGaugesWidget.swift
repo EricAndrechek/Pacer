@@ -192,7 +192,8 @@ struct PaceGaugesWidgetView: View {
         case .idle: Text("no data")
         case .over: Text("cycle reset")
         case .running(_, let resetsAt, _):
-            pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: compact)
+            pacerWidgetResetCaption(resetsAt: resetsAt, durationSeconds: limit.duration, compact: compact,
+                                    at: limit.moment)
         }
     }
 

@@ -209,7 +209,8 @@ struct WidgetReloadTests {
         let chart = PlacedWidget(kind: WidgetKinds.paceChart, size: .medium)
         let (all, more) = chart.moments(file, account: nil, after: now)
         let limits = WidgetLimits(file, account: nil, at: now)
-        let steps = all.filter { !limits.resets.contains($0) && !limits.estimateEnds.contains($0) }
+        let units = limits.all.compactMap(\.resetsAt).flatMap(PacerCountdownUnit.steps)
+        let steps = all.filter { !(limits.resets + limits.estimateEnds + units).contains($0) }
         #expect(!steps.isEmpty && steps.count <= PlacedWidget.paceSteps)
         #expect(steps == steps.sorted() && steps.allSatisfy { $0 > now })
         if steps.count == PlacedWidget.paceSteps { #expect(more == steps.last) }
@@ -225,7 +226,23 @@ struct WidgetReloadTests {
         }
         // The gauges show no pace.
         let gauges = PlacedWidget(kind: WidgetKinds.paceGauges, size: .medium).moments(file, account: nil, after: now)
-        #expect(Set(gauges.all) == Set((limits.resets + limits.estimateEnds).filter { $0 > now }) && gauges.more == nil)
+        #expect(Set(gauges.all) == Set((limits.resets + limits.estimateEnds + units).filter { $0 > now }) && gauges.more == nil)
+    }
+
+    /// The countdown counts by itself, but in one unit: at a day, an hour and a minute before the
+    /// reset the widget is drawn for the next smaller one.
+    @Test func aWidgetIsDrawnAgainWhenItsCountdownIsInAnotherUnit() throws {
+        let file = try RecordedWidgetFile.read()
+        let gauge = PlacedWidget(kind: WidgetKinds.paceGauges, size: .small)
+        let limit = try #require(gauge.shown(of: WidgetLimits(file, account: nil, at: now)).first)
+        let resetsAt = try #require(limit.resetsAt)
+        let coming = PacerCountdownUnit.steps(to: resetsAt).filter { $0 > now }
+        #expect(!coming.isEmpty)
+        let moments = gauge.moments(file, account: nil, after: now).all
+        for step in coming {
+            #expect(moments.contains(step))
+            #expect(gauge.look(file, account: nil, at: step) != gauge.look(file, account: nil, at: step.addingTimeInterval(-2)))
+        }
     }
 
     /// While the app runs it says when a widget would look different, and the timelines ask for

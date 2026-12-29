@@ -167,9 +167,13 @@ public func pacerResetClock(_ resetsAt: Date, durationSeconds: TimeInterval, com
 
 /// `pacerResetCaption` for a widget: "resets in 2h · 9p", its countdown
 /// kept current by the system between timeline refreshes (a widget cannot
-/// run `PacerMinuteTimeline`). The same words as the string form at the
-/// moment it is drawn, rounded to the unit the way the system's relative
-/// styles round.
+/// run `PacerMinuteTimeline`). What is left is rounded down, as in the string
+/// form: "6 days" on the dashboard was "7d" here (#893), as the system's
+/// relative styles round up.
+///
+/// The styles that round down have no unit that changes by itself, so it is
+/// the one of `moment`, for which this is drawn, and the widget is drawn
+/// again when that is another one (`PacerCountdownUnit.steps`).
 ///
 /// In the README screenshot build the widget clock is pinned (`PacerClock`)
 /// and self-updating text would read the real clock, so the countdown is
@@ -177,18 +181,53 @@ public func pacerResetClock(_ resetsAt: Date, durationSeconds: TimeInterval, com
 public func pacerWidgetResetCaption(
     resetsAt: Date,
     durationSeconds: TimeInterval,
-    compact: Bool = false
+    compact: Bool = false,
+    at moment: Date
 ) -> Text {
-    // `.narrow` is `RelativeDateTimeFormatter`'s `.abbreviated` ("in 2h"),
-    // `.abbreviated` its `.short` ("in 2 hr."): the string form's words.
-    let countdown = Date.AnchoredRelativeFormatStyle(
-        anchor: resetsAt, allowedFields: [.day, .hour, .minute], presentation: .named,
-        unitsStyle: compact ? .narrow : .abbreviated)
+    let countdown = PacerCountdownUnit(from: moment, to: resetsAt).style(compact: compact)
     let clock = pacerResetClock(resetsAt, durationSeconds: durationSeconds, compact: compact)
-    guard PacerClock.pinned == nil else {
-        return Text(verbatim: "resets \(countdown.format(PacerClock.now)) · \(clock)")
+    if let now = PacerClock.pinned {
+        return Text(verbatim: "resets in \(countdown.format(min(now, resetsAt)..<resetsAt)) · \(clock)")
     }
-    return Text("resets \(Text(.currentDate, format: countdown)) · \(clock)")
+    return Text("resets in \(Text(.dateRange(endingAt: resetsAt), format: countdown)) · \(clock)")
+}
+
+/// What a countdown of one number is counted in: the largest unit of which one is left.
+public enum PacerCountdownUnit: String, CaseIterable, Sendable {
+    case day, hour, minute, second
+
+    public init(from moment: Date, to end: Date) {
+        self = Self.allCases.first { $0.begins(before: end) >= moment } ?? .second
+    }
+
+    /// When the countdown to `end` goes on in the next smaller unit. A second later, so that no
+    /// rounding has it a moment early, when it would say "0 days".
+    public static func steps(to end: Date) -> [Date] {
+        [day, hour, minute].map { $0.begins(before: end).addingTimeInterval(1) }
+    }
+
+    /// The last moment with a whole one left. By the calendar, as the styles count: a day on
+    /// which the clocks change is no 24 hours.
+    private func begins(before end: Date) -> Date {
+        let component: Calendar.Component = switch self {
+        case .day: .day
+        case .hour: .hour
+        case .minute: .minute
+        case .second: .second
+        }
+        return Calendar.current.date(byAdding: component, value: -1, to: end) ?? end
+    }
+
+    /// "6d" and "6 days", "2h" and "2 hr", of what is left whole.
+    func style(compact: Bool) -> Date.ComponentsFormatStyle {
+        let field: Date.ComponentsFormatStyle.Field = switch self {
+        case .day: .day
+        case .hour: .hour
+        case .minute: .minute
+        case .second: .second
+        }
+        return Date.ComponentsFormatStyle(style: compact ? .narrow : .abbreviated, fields: [field])
+    }
 }
 
 // MARK: - Cached formatters
