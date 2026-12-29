@@ -583,12 +583,39 @@ suite fails on any difference.
   does here. The plugin keeps the pauses in the session's state (`$.state`, its contract in
   `types/index.d.ts`), so that a reload of it, which starts it with no timer of before, waits out
   again those that it was waiting out, either way, and wakes the session as it would have, also
-  where the pause ended a moment before. That state is of the process, and gone with it: a session
-  that was ended or killed, and is resumed, has no pause of before, and nothing wakes it by itself.
-  Once somebody writes to it, the result of its first tool tells it of a pause that stands, and
-  that one is waited for. A run (`claude -p`) keeps there when it began, too. Thirty sessions
+  where the pause ended a moment before. A run (`claude -p`) keeps there when it began, too. That
+  state is of the process, and gone with it; the next bullet is about one that dies. Thirty sessions
   paused, on a copy of a real store: no process, a twentieth of the CPU, and woken 6 to 15 s after
   the reading that freed them, against 4 to 64 s ([`cost.md`](cost.md#waits-with-no-process)).
+- **A paused session whose process dies** (no vector) is still paused when it is resumed. While a
+  session at a prompt waits to be woken, the plugin has that in its store (`$.store`, a file that
+  all sessions share) under the session's id: the model, since when, until when, whether it waits
+  for spare capacity, which process waits (its number, and when `ps` says that it began), and, every
+  5 minutes, that it is still there. It is gone when the pause is, what is older than 8 days is
+  taken away by the next session that pauses, and one that is not paused reads there once, as it
+  starts, and writes nothing.
+
+  Claude Code keeps the id over `--resume`, `--continue` and a background session that its
+  supervisor starts again, and does not tell a plugin which of them it was. So the process that
+  finds a pause under its id takes it, if the one that wrote it is gone: of several at once only one
+  does (`ifVersion`), and the others hear of a pause at the result of their first tool, as does a
+  fork, which has an id of its own. It believes nothing of it, and asks `pacer gate --hold`:
+
+  | Pacer says | The session |
+  | --- | --- |
+  | a pause | is paused, as its line says, and is woken when there is room |
+  | room, and the last process was there up to 15 minutes before | is woken now |
+  | room, and it was longer ago | starts nothing. The line under the prompt says that the pause is over, until somebody writes |
+  | nothing, as on a computer that has just started | asks again each minute, for as long as the pause can stand; then as with room |
+
+  A supervisor is back in seconds and a computer in minutes; who opens a session later may only want
+  to read it. A pause is kept only over an end that nobody chose at the prompt: a crash, a kill, the
+  computer. After `/exit`, `/clear`, `/pacer-go`, a stopped turn or this plugin turned off there is
+  none, and nothing wakes the session until a tool's result tells it of a pause again. Claude Code
+  says `other` of a window that was closed and of `claude stop`, as of a kill, so that these count
+  as one. `/resume` inside a running session does not look for a pause either, as nothing starts
+  there. A run that is resumed was just started by somebody, and is judged as any other. Where
+  the store refuses, there is no `ps` or Claude Code is older, the pause ends with the process.
 - **Work that waits for spare capacity** (no vector; H1 to H9) is of the core alone. The Mac's
   program never read `spare`. `gate/tests/spare.rs` plays each rule on the recorded cases' clock,
   and `tests/spare.rs` with the real programs.

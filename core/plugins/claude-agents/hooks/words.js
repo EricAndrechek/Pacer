@@ -82,6 +82,9 @@ export const line = pause => {
   return `${what}. /pacer-go goes on now`
 }
 
+/** The same where the pause was over when the session was opened again, long after its process died. */
+export const passed = 'the pause from before is over. Write to go on with the work'
+
 /** The same for a run that nobody sits at, for what started it: `ui_status` in its stream. */
 export const runWaits = pause => `this run waits ${pause.waitsFor ? '' : `at ${its(pause)} `}until ${room(pause)}`
 
