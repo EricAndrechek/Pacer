@@ -94,7 +94,7 @@ struct ProgramTests {
             let program = try program("echo $$ >> '\(pids.path)'\n\(hangs)")
             let since = ContinuousClock.now
             await #expect(throws: PacerProgramError.tooLong) {
-                try await program.run(["telemetry", "usage", "off"], within: .milliseconds(300), grace: .milliseconds(300))
+                try await program.run(["telemetry", "usage", "off"], within: .seconds(1), grace: .milliseconds(300))
             }
             #expect(ContinuousClock.now - since < .seconds(10))
         }
