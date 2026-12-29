@@ -1,6 +1,7 @@
 // What this plugin keeps in the session (`$.state`), for as long as its process runs: a reload of
-// it finds the pauses that stood, and waits out again those that were waited for. A session that
-// is resumed by another process has none of it. Nothing else reads it.
+// it finds the pauses that stood, and waits out again those that were waited for. Nothing else
+// reads it. A session that is resumed by another process has none of it, but finds in the plugin's
+// store what it is owed a wake from (`PacerAgentsOwed`).
 
 /** A pause as `hooks/agents.js` keeps it: what Pacer said of it, and what became of it. */
 export type PacerAgentsPause = {
@@ -41,6 +42,18 @@ export type PacerAgentsPause = {
   lostAt?: number
   /** When the user went past it. */
   liftedAt?: number
+}
+
+/**
+ * What is in the plugin's store (`$.store`) under `pause/` and the session's id, for as long as a
+ * session waits to be woken: enough to ask Pacer again, and to say what it was stopped at.
+ */
+export type PacerAgentsOwed = {
+  v: 1
+  /** The process that waits, so that another one that opens the session leaves it alone. */
+  by: { pid: number; began: number }
+  /** `at`: when that process was last there, every five minutes. */
+  pauses: { model: string; since: string; until?: number; waitsFor?: 'spare'; at: number }[]
 }
 
 declare module 'claude-code' {
