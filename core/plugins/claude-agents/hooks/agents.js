@@ -45,7 +45,8 @@ const STEP_MS = 4 * MINUTE_MS
 // Claude Code kills the commands it runs half a second before it ends. A request that went
 // on at once, because its wait is gone, would still be sent and paid for.
 const ENDING_MS = 2_000
-// How often a wait may find the room gone again. More than that is no limit, but a fault.
+// How often a wait may find the room gone again on one login. More than that is no limit, but a
+// fault.
 const ROUNDS = 3
 // A session waits with no process of its own, on the file in which Pacer says which limits work
 // waits for (`core/docs/gate.md`, "A wait with no process"). It looks at it this often, at some
@@ -868,7 +869,8 @@ async function endTurned($, pause, child) {
 
 /** The same with `pacer wait`, a process for each pause. */
 async function byWaiting($, pause) {
-  for (let round = 0; round < ROUNDS; round++) {
+  let round = 0
+  while (round < ROUNDS) {
     const left = (pause.until ?? Infinity) - (await $.clock.now())
     const longest = longestWait(pause)
     const wait = [...pause.wait, '--max-wait', `${longest / 1000}`]
@@ -897,6 +899,9 @@ async function byWaiting($, pause) {
     // Settled while the look was out (room, per `stillOn`, or `/pacer-go`): not armed again.
     if (pause.state !== 'on') return pause.state
     if (!said || said === ROOM) return 'over'
+    // Room on the login that work moved to was there, however soon that one is full too.
+    const hasMoved = said.account && pause.account && said.account !== pause.account
+    if (!hasMoved) round++
     retake($, pause, said)
     if (pause.waitsFor) return TURNED
   }
