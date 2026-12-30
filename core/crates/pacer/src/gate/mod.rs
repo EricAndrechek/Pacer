@@ -196,7 +196,12 @@ fn answer(
         gate.find_model();
     }
     let done = match task {
-        Task::Gate => gate.gate(),
+        Task::Gate => {
+            // Asked by whoever waits a pause out with no wait of its own: the pause is judged as
+            // the wait would hold it (T2), not by the limit of now.
+            let held = gate.asked.hold.then(|| gate.held_on_file()).flatten();
+            gate.gate(held)
+        }
         Task::Status => gate.status(),
         Task::Wait => gate.wait(),
         Task::Safecap => gate.safecap(),
@@ -232,13 +237,11 @@ fn state_file(asked: Option<PathBuf>, env: &Env) -> StateFile {
 }
 
 impl Gate<'_> {
-    fn gate(&mut self) -> Result<Exit, Exit> {
+    /// `held` is the pause to hold to, if any (T2).
+    fn gate(&mut self, held: Option<Anchor>) -> Result<Exit, Exit> {
         if self.file.of_session {
             self.file.prune_sessions(self.io.now());
         }
-        // Asked by whoever waits a pause out with no wait of its own: the pause is judged as
-        // the wait would hold it (T2), not by the limit of now.
-        let held = self.asked.hold.then(|| self.held_on_file()).flatten();
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
@@ -262,6 +265,11 @@ impl Gate<'_> {
             }
         };
         if let Some(held) = held {
+            // Nobody asks again in a moment, as whoever waits does.
+            let sight = match self.asked.hold {
+                true => sight,
+                false => self.catch_up_with_login(sight),
+            };
             return self.hold(held, &sight);
         }
         self.check_window(&sight, true)?;

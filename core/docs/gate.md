@@ -253,7 +253,7 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 |---|---|---|
 | S1 | In `~/.claude/pace/`: `state-<PACE_RUN>.json`, else `state-session-<first 8 of the session id>.json`, else `state.json`. `--state`, then `PACE_STATE`, name one outright. One session's pause is not another's. | now |
 | S2 | It holds the latest verdict, and the latest per model (and `--account`) under `verdicts`. `status` answers from the named model's; with no model, from the latest. | now |
-| S3 | `status` gates again, by the verdict's own settings, when there is none, it has no readable time or one more than 60 s ahead of the clock, it is older than `--max-age` (an `unknown`, left by a failed gate: older than 60 s), a GO has reached `goUntil`, or a pause its reset. | now |
+| S3 | `status` gates again, by the verdict's own settings, when there is none, it has no readable time or one more than 60 s ahead of the clock, it is older than `--max-age` (an `unknown`, left by a failed gate: older than 60 s), a GO has reached `goUntil`, or a pause its reset. A pause from before the login moved (A4), however old it is, is judged on the new login as `gate --hold` judges it (A2), and is unknown (3), and stays on file, while nothing of that login is read (A3). | now |
 | S4 | `status` refuses (3) a verdict for another model, `--margin`, `--cap` or `--account`. Models match as in W3: `status --model X` takes the verdict under the exact name, else the most recent not-stale one under any name that matches (whichever was gated last) and was gated with the same `--margin`, `--cap` and `--account`; with none, the one under the exact name is gated again (S3) or refused. `--model all` takes only a verdict gated for all models, and a verdict that judged all models answers for no named model. | now |
 | S5 | One reader gates again, under an exclusive `flock` on `<file>.lock`. The others look every 0.1 s for 3 s, then answer 3. A `gate` waits 1 s for the lock, then writes anyway. A dead process frees it. | now |
 | S6 | `--no-refresh` only reads the file. | now |
@@ -265,7 +265,7 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 |---|---|---|
 | T1 | A bare `wait` judges by the settings of the gate before it. Its own arguments win. | now |
 | T2 | It holds the gate's pause at the gate's limit. A limit that rises because everyone stopped is not room. | now |
-| T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds. Room at the first look is exit 0, nothing printed. | now |
+| T3 | The pause ends when the reset is due, when the readings move to another cycle (B4), or when usage falls under that limit. A window missing from the readings holds until its reset. One that never had a reset is over when it is missing beside others of its login: it was a refusal and no more. Room at the first look is exit 0, nothing printed. | now |
 | T4 | If another window is full by then, it waits for that one in turn. | now |
 | T5 | A reset further off than `--max-wait` is exit 20. At once, unless another full window (of those judged) resets within `--max-wait`: until that one has, the wait holds and judges every look as usual, because the login may be switched, or a session in doubt (W2) turn out to be on the other one. Of several such windows, the one that resets last; never past `--max-wait` from the first such look. Nor for a login that the computer left and that only may still count (W2): while it refused a request that was on its way, and for two minutes in which nobody has said which login it is now, or whether the sessions went along. A pause with no known reset ends with 20 too, after `--max-wait` of it. | now |
 | T6 | Pacer unreadable at the first look is 2 or 4. Later, a wait holds for `--max-age`, then exits with that code; a refused token ends it at once. Only silence (E1's no answer) is held through for longer: in a pause whose known reset was at most `--max-wait` away when the silence began, until that reset, which then resumes (0). If another window was full at the last answer and has not reset by then, that one is held for in turn (T4), the same way; with no known reset it has `--max-age`. It asks all the while, and the first answer decides, an empty or refused one too: that has `--max-age` of its own. | now |
@@ -384,6 +384,13 @@ vector by hand, with the reason below.
   the gate pauses, and the next wait there ends with 20, as nothing but another switch makes room
   (`after_a_switch_a_wait_and_a_gate_agree` in `gate/tests/plain.rs`). O2's `near` stays: a login
   with less than the points is no room to move to.
+- **All that was full before a switch** (no vector) A2 judges the window that resets soonest of
+  those that were full, and the pause on file names one, the one that resets last. A wait that
+  held through the switch knows the others. Whoever begins after it, a new `wait`, `gate --hold`
+  or `status`, reads them at its first look: the windows of the login that was left are still
+  among the limits, and count by the limit of now. So all of them say the same at one moment, and
+  the file needs no list of its own, which another version would not have written (#900). A bare
+  `gate` asks for no points, and writes its own answer.
 - **No API to ask** (no vector) `PACER_API`, `PACE_TOKEN` and `PACE_SESSION_API` said where the Mac's
   app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
   `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
@@ -443,19 +450,34 @@ vector by hand, with the reason below.
   nowhere. With a second name or number, also one that does not say when it ends, they are two
   again. (`only_name` in `engine/src/limits/windows.rs`.)
 - **A model's limit that two sources tell of** (no vector) has the level that was said last. A
-  refusal stands when a list comes after it, as a list has no word on refusals.
+  refusal stands when a list comes after it, as a list has no word on refusals; of two answers, one
+  with the name and one with the number, the later says whether requests go through.
   After a reset a session tells of the next window by its number within seconds, and the name
   comes with the next list, minutes later. So the one is the next window of the other, under the
   name, where it is open and began after the other was last read, whichever of them that is. It is
   so too where a limit was given back before its reset: nobody may ask the model meanwhile, so its
   number would stop it until the old one. A list gives no time of reset for a window that nobody
   has used, which has not begun when it is read. Nothing that was said of the window before
-  holds of the next, no refusal either. One that had begun by then is another limit, and so is
+  holds of the next, a refusal neither (below). One that had begun by then is another limit, and so is
   one of which nobody knows when it began. (`is_next` in `engine/src/limits/windows.rs`.)
   A number is one with a name only where every model that it was seen with is of that name. A
   limit can count a few together, and under the name of one it would not stop the others.
   (`are_all_of`.) One whose model nobody has seen (the exclusion above) is one with a name only
   where both end together.
+- **A refusal and its window** (no vector) The server can refuse with no word on how much of a
+  window is used, or on when it resets. That is of the window that was open when the answer came:
+  the one that the levels are of, or the next, where that one had ended by then or the refusal
+  says a later reset. Of the next one nothing else is known, so the refusal stands by itself, as
+  a window at 100%; the level of the window that ended used to hide it, and the gate said go
+  while the server refused (#899). It is one rule for the windows of an account and of a model.
+  A refusal stands until the reset that it names, and with none for 15 minutes: nobody but a
+  request can find out. Before that it is lifted by a request that goes through, or by a level of
+  a window that began after it: after a reset, or where the limit was given back early. No list
+  lifts it while the window is the same, also one that says that nobody has used it. The times
+  alone decide, to the moment. So where the clock here is a second behind, a refusal in the first
+  second of a window is over at once, and where it is ahead, one of the last second stands for
+  15 minutes more. (`refused` and `settled` in `engine/src/limits/windows.rs`.) The alerts tell of
+  levels: they pass over a refusal that stands by itself after a reset.
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.
@@ -544,8 +566,9 @@ vector by hand, with the reason below.
   resets, or a reading of another cycle says it did; one that nobody tells of any more holds until
   its reset. `percent` is how much of it is used, cut to a tenth, so that a pause that began at a
   higher limit than `limit` sees its own room. `rev` goes up by one with each change. With the time
-  alone it changes only at a held window's reset and, where a live estimate holds one, as that
-  estimate stops counting, 15 minutes after its reading (L5): it is looked at then. At rest it is
+  alone it changes only at a held window's reset; where a live estimate holds one, as that
+  estimate stops counting, 15 minutes after its reading (L5); and as a refusal that named no
+  reset is over, 15 minutes after it. It is looked at then. At rest it is
   not written, but touched every 5 minutes while it holds a window, so that a session can tell a
   file that is kept from one that nobody keeps. It stays when the daemon stops, and the next one
   goes on from it, so that an update wakes nobody. A look or a write that fails is made again after 5 s, then every minute, and said

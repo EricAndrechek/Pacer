@@ -45,6 +45,7 @@ fn judged(windows: Vec<Window>) -> Judged {
     Judged {
         windows,
         active: Some("acme".to_owned()),
+        refusal_ends: None,
     }
 }
 
@@ -576,6 +577,45 @@ fn the_file_is_written_when_a_line_changes_and_only_then() {
     assert_eq!(all.len(), 2, "{:?}", all.last());
     assert!(line(&all[1], "acme").room);
     assert_eq!(all[1].rev, all[0].rev + 1);
+    world.hub.stop();
+}
+
+/// A refusal that did not say how long it stands is over a quarter of an hour later, and nothing
+/// that is stored tells of that: who waits on it would be held until the next news, or an hour.
+#[test]
+fn a_window_that_was_refused_is_looked_at_as_the_refusal_is_over() {
+    let world = World::new();
+    let Fact::Limit(read) = reading("acme", NOW - 3 * MINUTE, 40, NOW + 2 * HOUR) else {
+        unreachable!()
+    };
+    let refused = pacer_domain::LimitReading {
+        at: UtcMs(NOW - MINUTE),
+        refusing: Some(true),
+        amount: pacer_domain::Amount::default(),
+        resets: None,
+        ..read.clone()
+    };
+    world.store(vec![read.into(), refused.into()]);
+    let written = Written::default();
+    world.keep(&written, look(|_| None).0);
+    let first = written.until(1);
+    let held = &line(&first[0], "acme").full;
+    assert_eq!((held.len(), held[0].refusing), (1, true), "{first:?}");
+    // A request, which changes nothing here and wakes the thread up.
+    let at = |seconds: i64| {
+        let now = NOW + seconds * 1000;
+        world.clock.set(UtcMs(now));
+        let id = format!("r{seconds}");
+        let request = testing::request(&WriterId::new("w1"), &id, now, None);
+        world.store(vec![request.into()]);
+    };
+    at(14 * 60 - 1);
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(written.all().len(), 1);
+    at(14 * 60 + 2);
+    let all = written.until(2);
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(line(&all[1], "acme").room);
     world.hub.stop();
 }
 

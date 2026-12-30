@@ -326,6 +326,49 @@ fn a_switch_to_the_last_login_with_room_is_none_for_work_that_waits() {
     is_as_told("beside", &beside, &filled, &changes, &went_on);
 }
 
+/// Both windows of the login before were full, and the 5-hour one of the new login is too near its
+/// limit to go on (A2). Once there is spare that is judged as it is without a folder that waits,
+/// by whoever waited from before the switch, began while it was held, or asks only then (#900).
+#[test]
+fn after_a_switch_and_a_hold_all_that_was_full_is_judged() {
+    let read = |glob: i64| {
+        json!([
+            reading(ACME, &short_limit(), 99, 6000, json!({})),
+            reading(ACME, &long_limit(), 99, 320_000, json!({})),
+            reading(GLOBEX, &short_limit(), glob, 6000, json!({})),
+            reading(GLOBEX, &long_limit(), 30, 320_000, json!({})),
+        ])
+    };
+    let world = and(
+        named(on(ACME, 0), beat(ACME, json!(true))),
+        json!({"readings": read(93)}),
+    );
+    let changes = json!([
+        {"at": 60, "world": {"logins": logins_on(GLOBEX), "readings": read(93),
+            "default_login": {"account": GLOBEX, "changed_ago": 0},
+            "switcher": beat(GLOBEX, json!(false))}},
+        {"at": 600, "world": {"switcher": beat(GLOBEX, json!(true))}},
+        {"at": 1200, "world": {"switcher": beat(GLOBEX, json!(true)), "readings": read(20)}},
+    ]);
+    let gate = json!({"args": GATE, "expect": {"exit": 10}});
+    let hold =
+        |at: i64, exit: i64| json!({"at": at, "args": hold_of(GATE), "expect": {"exit": exit}});
+    let wait =
+        |at: i64| json!({"at": at, "args": ["wait"], "expect": {"exit": 0, "took": 1200 - at}});
+    for (name, steps) in [
+        ("from-before", json!([gate, wait(0)])),
+        ("while-held", json!([gate, wait(90)])),
+        ("only-then", json!([gate, wait(690)])),
+        ("held-then", json!([gate, hold(90, 10), wait(690)])),
+        (
+            "looks",
+            json!([gate, hold(90, 10), hold(690, 10), hold(1200, 0)]),
+        ),
+    ] {
+        is_as_told(name, &inside(), &world, &changes, &steps);
+    }
+}
+
 fn hold_of(gate: [&str; 5]) -> Value {
     let mut words = gate.to_vec();
     words.push("--hold");

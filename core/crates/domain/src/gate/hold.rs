@@ -31,8 +31,9 @@ impl Anchor {
         self.resets.map(|resets| ceil_seconds(left(resets)))
     }
 
-    /// Why it no longer holds. A window that is missing from `windows` holds: that
-    /// nobody speaks of it does not make it empty.
+    /// Why it no longer holds. A window that is missing from `windows` holds until its reset:
+    /// that nobody speaks of it does not make it empty. One that never said when that is has
+    /// nothing left to hold for: it was a refusal and no more, which is over after a while.
     pub fn release(&self, windows: &[Window], now: UtcMs) -> Option<Release> {
         if self.resets.is_some_and(|resets| now >= resets) {
             return Some(Release::Reset);
@@ -40,7 +41,11 @@ impl Anchor {
         let stop = &self.stop;
         let window = windows
             .iter()
-            .find(|window| window.is(&stop.account, &stop.id))?;
+            .find(|window| window.is(&stop.account, &stop.id));
+        let Some(window) = window else {
+            let is_told_of = windows.iter().any(|it| it.account == stop.account);
+            return (self.resets.is_none() && is_told_of).then_some(Release::Reset);
+        };
         if window.is_due() || self.is_another_cycle(window, now) {
             return Some(Release::Reset);
         }

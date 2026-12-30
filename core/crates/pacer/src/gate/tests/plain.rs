@@ -520,6 +520,159 @@ fn a_held_pause_judges_a_switch_on_the_window_that_resets_soonest() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// #900: both windows of the login were full, and the machine went to one whose 5h window is at
+/// 95% and resets in 1h 38m, and whose week resets days later. A wait that began after the switch
+/// knew only the week, which the pause is named after, and ended at once, where a wait that began
+/// before it and `gate --hold` held for the 5h window (A2). Whoever asks first after the switch,
+/// each has the same answer, and leaves the next one the same.
+#[test]
+fn with_two_windows_full_before_a_switch_all_say_the_same_after_it() {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str, changed_ago: i64| {
+        let login = |account: &str| json!({"account": account, "active": account == active, "plan": "max", "sessions": 1});
+        json!({"logins": [login(acme), login(glob)],
+            "default_login": {"account": active, "changed_ago": changed_ago}})
+    };
+    let read = |five: i64| {
+        let burn = |points: i64| json!({"half_hour_burn": points});
+        json!({"readings": [
+            reading(acme, &short_limit(), 99, 6000, burn(60)),
+            reading(acme, &long_limit(), 99, 320_000, json!({})),
+            reading(glob, &short_limit(), five, 6000, burn(0)),
+            reading(glob, &long_limit(), 97, 320_000, json!({})),
+        ]})
+    };
+    let both = |a: Value, b: Value| {
+        let mut both = a.as_object().unwrap().clone();
+        both.extend(b.as_object().unwrap().clone());
+        Value::Object(both)
+    };
+    // How far the 5h window of the new login is, and whether that is room: it takes 20 points, as
+    // fast as the old one filled. The week, a point under its limit, is room with none.
+    // So it is where the pause is older than a verdict may be (`--max-age`) when the login moves.
+    let cases = [
+        (95, false, 60),
+        (85, false, 60),
+        (79, true, 60),
+        (95, false, 1020),
+        (79, true, 1020),
+    ];
+    for (five, is_room, moved) in cases {
+        let exit = if is_room { 0 } else { 10 };
+        let waited = if is_room { 0 } else { 180 };
+        let held = json!({"args": ["gate", "--hold"], "expect": {"exit": exit}});
+        let status = json!({"args": ["status"], "expect": {"exit": exit}});
+        let wait = json!({"args": ["wait"], "expect": {"exit": 0, "took": waited}});
+        let through = json!({"args": ["wait", "--through-next-pause"],
+            "expect": {"exit": 0, "took": waited}});
+        let after: [&[&Value]; 6] = [
+            &[&held, &status, &held, &wait],
+            &[&status, &held, &status, &wait],
+            &[&status, &through],
+            &[&held, &through],
+            &[&wait],
+            &[&through],
+        ];
+        for (nth, asked) in after.into_iter().enumerate() {
+            // Armed after somebody was told that there is room, it waits for the next pause.
+            if is_room && asked.len() > 1 && asked.ends_with(&[&through]) {
+                continue;
+            }
+            let mut steps = vec![json!({"args": ["gate"], "expect": {"exit": 10}})];
+            for step in asked {
+                let mut step = (*step).clone();
+                step["at"] = json!(moved + 60);
+                if waited == 0 {
+                    step["expect"].as_object_mut().unwrap().remove("took");
+                }
+                steps.push(step);
+            }
+            let case = json!({
+                "name": format!("{five}-{moved}-{nth}"),
+                "world": both(on(acme, 9000), read(five)),
+                "changes": [
+                    {"at": moved, "world": on(glob, 0)},
+                    {"at": moved + 240, "world": read(70)},
+                ],
+                "steps": steps,
+            });
+            let wrong = exact_differences(&case);
+            // That a status gated again is told elsewhere.
+            let wrong: Vec<_> = wrong.iter().filter(|it| !it.contains("re-gated")).collect();
+            assert!(wrong.is_empty(), "{wrong:#?}");
+        }
+        // One that waited before the switch.
+        let took = if is_room { moved } else { moved + 240 };
+        let case = json!({
+            "name": format!("{five}-{moved}-before"),
+            "world": both(on(acme, 9000), read(five)),
+            "changes": [
+                {"at": moved, "world": on(glob, 0)},
+                {"at": moved + 240, "world": read(70)},
+            ],
+            "steps": [{"args": ["gate"], "expect": {"exit": 10}},
+                {"args": ["wait"], "expect": {"exit": 0, "took": took}}],
+        });
+        let wrong = exact_differences(&case);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+/// The same while nothing of the new login is read yet (A3), 30 seconds long: nobody has an answer,
+/// a status no more than `gate --hold`, and it leaves the pause on file for whoever asks after that.
+/// A wait that begins then knows both windows all the same.
+#[test]
+fn before_the_new_login_is_read_a_pause_stands_for_whoever_asks_next() {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str| {
+        let login = |account: &str| json!({"account": account, "active": account == active, "plan": "max", "sessions": 1});
+        json!([login(acme), login(glob)])
+    };
+    let of = |account: &str, five: i64, week: i64| {
+        let short = reading(account, &short_limit(), five, 6000, json!({}));
+        [
+            short,
+            reading(account, &long_limit(), week, 320_000, json!({})),
+        ]
+    };
+    let both = [of(acme, 99, 99), of(glob, 95, 97)].concat();
+    let paused = json!({"status": "paused", "account": acme, "window": long_limit(), "used": "99",
+        "limit": "98", "resets_in": "320000", "switch": "none"});
+    let status = json!({"at": 65, "args": ["status"], "expect": {"exit": 3, "out": [
+        "stale: the login moved to glob0002 since this verdict was gated (it was gated for \
+         acme0001); re-gate.",
+    ], "took": 5, "verdict": paused}});
+    let hold = json!({"at": 72, "args": ["gate", "--hold"], "expect": {"exit": 2,
+        "verdict": paused}});
+    // Until its first look after the 5h window resets: one every 15 s, from when it has looked
+    // again for 5 s for the new login, if it had to.
+    let wait = |at: i64, took: i64| json!({"at": at, "args": ["wait"], "expect": {"exit": 0, "took": took}});
+    let then = json!({"at": 100, "args": ["status"], "expect": {"exit": 10}});
+    for asked in [
+        vec![&status, &hold, &then, &wait(110, 5985)],
+        vec![&hold, &wait(75, 6020)],
+        vec![&status, &wait(75, 6020)],
+    ] {
+        let mut steps = vec![json!({"args": ["gate"], "expect": {"exit": 10}})];
+        steps.extend(asked.into_iter().cloned());
+        let case = json!({
+            "name": format!("behind-{}", steps.len()),
+            "world": {"logins": on(acme), "readings": both,
+                "default_login": {"account": acme, "changed_ago": 9000}},
+            "changes": [
+                {"at": 60, "world": {"default_login": {"account": glob, "changed_ago": 0}}},
+                {"at": 90, "world": {"logins": on(glob), "readings": both}},
+            ],
+            "steps": steps,
+        });
+        let wrong = exact_differences(&case);
+        let wrong: Vec<_> = wrong.iter().filter(|it| !it.contains("re-gated")).collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
 /// Two logins, first on Acme's, whose week is at 98% and resets in 1h 40m. The machine goes to
 /// Globex's after a minute, whose week is at `used` and resets `resets_in` seconds after that, and
 /// after ten minutes is as `later` has it.

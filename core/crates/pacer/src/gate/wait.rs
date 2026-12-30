@@ -93,7 +93,8 @@ impl Gate<'_> {
         }
     }
 
-    /// The pause on file that `gate --hold` judges, where its wait would hold it (T2).
+    /// The pause on file that `gate --hold` judges, where its wait would hold it (T2). So does
+    /// `status` after a switch (S3).
     pub(super) fn held_on_file(&mut self) -> Option<Anchor> {
         let entry = self.accepted_on_file()?;
         self.pause_on_file(&entry)
@@ -166,20 +167,29 @@ impl Gate<'_> {
             armed: false,
             ..self.wait_rules()
         };
-        // What the look before this one had full, as the wait that holds the pause looked before:
-        // after a switch, room is judged on the one of them that resets soonest (A2), not on the
-        // one that the pause is named after.
+        let mut wait = Wait::new(rules, Some(held));
+        self.look_back(&mut wait, sight);
+        wait
+    }
+
+    /// Before the first look of a wait that took its pause from the file: what the look before
+    /// it had full, as the wait that held the pause until then looked. After a switch, room is
+    /// judged on the one of them that resets soonest (A2), not on the one that the pause is named
+    /// after, and the file names no other. The login that was left is still among the limits, so
+    /// it need not.
+    fn look_back(&self, wait: &mut Wait, sight: &Sight) {
+        let Some(held) = wait.taken_on() else {
+            return;
+        };
         let before = sight.all.windows.iter();
         let before = before.filter(|window| window.account == held.stop.account);
         let before: Vec<Window> = before
             .filter(|window| self.binds(window))
             .cloned()
             .collect();
-        let mut wait = Wait::new(rules, Some(held));
         // How fast each login filled, the one that was left too (A2).
         wait.saw(&sight.all.windows);
         wait.seed_full(&before);
-        wait
     }
 
     fn held_no_more(&mut self, sight: &Sight, note: Option<String>) -> Exit {
@@ -276,6 +286,9 @@ impl Gate<'_> {
                         continue;
                     }
                     is_held = false;
+                    if ahead.is_none() {
+                        self.look_back(&mut wait, &sight);
+                    }
                     let mut step = wait.look(&sight.look(ahead.as_deref()));
                     if let Some(End::TooFar(far)) = &step.end
                         && is_in_doubt(&sight, &far.paused.stop)
