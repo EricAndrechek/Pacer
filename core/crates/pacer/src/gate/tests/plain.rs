@@ -550,7 +550,15 @@ fn with_two_windows_full_before_a_switch_all_say_the_same_after_it() {
     };
     // How far the 5h window of the new login is, and whether that is room: it takes 20 points, as
     // fast as the old one filled. The week, a point under its limit, is room with none.
-    for (five, is_room) in [(95, false), (85, false), (79, true)] {
+    // So it is where the pause is older than a verdict may be (`--max-age`) when the login moves.
+    let cases = [
+        (95, false, 60),
+        (85, false, 60),
+        (79, true, 60),
+        (95, false, 1020),
+        (79, true, 1020),
+    ];
+    for (five, is_room, moved) in cases {
         let exit = if is_room { 0 } else { 10 };
         let waited = if is_room { 0 } else { 180 };
         let held = json!({"args": ["gate", "--hold"], "expect": {"exit": exit}});
@@ -574,18 +582,18 @@ fn with_two_windows_full_before_a_switch_all_say_the_same_after_it() {
             let mut steps = vec![json!({"args": ["gate"], "expect": {"exit": 10}})];
             for step in asked {
                 let mut step = (*step).clone();
-                step["at"] = json!(120);
+                step["at"] = json!(moved + 60);
                 if waited == 0 {
                     step["expect"].as_object_mut().unwrap().remove("took");
                 }
                 steps.push(step);
             }
             let case = json!({
-                "name": format!("{five}-{nth}"),
+                "name": format!("{five}-{moved}-{nth}"),
                 "world": both(on(acme, 9000), read(five)),
                 "changes": [
-                    {"at": 60, "world": on(glob, 0)},
-                    {"at": 300, "world": read(70)},
+                    {"at": moved, "world": on(glob, 0)},
+                    {"at": moved + 240, "world": read(70)},
                 ],
                 "steps": steps,
             });
@@ -595,13 +603,13 @@ fn with_two_windows_full_before_a_switch_all_say_the_same_after_it() {
             assert!(wrong.is_empty(), "{wrong:#?}");
         }
         // One that waited before the switch.
-        let took = if is_room { 60 } else { 300 };
+        let took = if is_room { moved } else { moved + 240 };
         let case = json!({
-            "name": format!("{five}-before"),
+            "name": format!("{five}-{moved}-before"),
             "world": both(on(acme, 9000), read(five)),
             "changes": [
-                {"at": 60, "world": on(glob, 0)},
-                {"at": 300, "world": read(70)},
+                {"at": moved, "world": on(glob, 0)},
+                {"at": moved + 240, "world": read(70)},
             ],
             "steps": [{"args": ["gate"], "expect": {"exit": 10}},
                 {"args": ["wait"], "expect": {"exit": 0, "took": took}}],
@@ -612,8 +620,8 @@ fn with_two_windows_full_before_a_switch_all_say_the_same_after_it() {
 }
 
 /// The same while nothing of the new login is read yet (A3), 30 seconds long: nobody has an answer,
-/// and a status leaves the pause on file for whoever asks after that. It used to write a go over it
-/// that ended the pause for all of them. A wait that begins then knows both windows all the same.
+/// a status no more than `gate --hold`, and it leaves the pause on file for whoever asks after that.
+/// A wait that begins then knows both windows all the same.
 #[test]
 fn before_the_new_login_is_read_a_pause_stands_for_whoever_asks_next() {
     let acme = "acme0001-main";
