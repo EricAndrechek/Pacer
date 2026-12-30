@@ -22,6 +22,10 @@ use crate::UtcMs;
 use far::{Far, Switching};
 pub use say::{End, Note, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar, Unread};
 
+/// How far off, in seconds, the reset of a login that work moved to may be for the work to be
+/// held for more room than none (A2). Not `--max-wait`: a longer one would hold for longer.
+const RESETS_SOON: i64 = 6 * 3600;
+
 /// How to wait. Times are in seconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WaitRules {
@@ -379,7 +383,8 @@ impl Wait {
     }
 
     /// The window of the login `to` that has less room than the work needs (A2). It is
-    /// the one that paused; of several that were full, the one that resets soonest.
+    /// the one that paused; of several that were full, the one that resets soonest. None of
+    /// that login's is full here, so work that needs no more than that has room.
     fn short_of_room(
         &self,
         to: &str,
@@ -394,7 +399,16 @@ impl Wait {
             .min_by_key(|stop| seconds(stop))
             .unwrap_or(&held.stop);
 
-        let window = look.binding.iter().find(|window| window.is(to, &left.id))?;
+        // What was read of a window that has ended says nothing of the one that is open (W7).
+        let mut open = look.binding.iter().filter(|window| !window.is_due());
+        let window = open.find(|window| window.is(to, &left.id))?;
+        // Work that can go on soon anyway is not woken for a point or two. Held for a reset that
+        // is far off, those points are left unused until then, and the wait ends with 20 where
+        // the gate says go. One that nobody knows is no nearer: it ends the same way (T5).
+        let resets_soon = window.resets_in.is_some_and(|left| left <= RESETS_SOON);
+        if self.rules.headroom.is_none() && !resets_soon {
+            return None;
+        }
         let old_burn = self.burns.get(&(left.account.clone(), left.id.clone()));
         let needed = headroom(window, self.rules.headroom, old_burn.copied());
         let limit = window.limit(self.rules.bar);

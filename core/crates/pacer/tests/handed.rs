@@ -19,8 +19,10 @@ use std::process::Command;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use common::limits::{HOUR, World, sign_in};
 use common::ports::{ask, free, parts, request};
 use common::{Daemon, Home, OPUS, line, small_program};
+use pacer_domain::Evidence;
 use pacer_platform_native::files::user;
 use serde_json::{Value, json};
 
@@ -40,6 +42,9 @@ fn home_at(used: &str) -> Home {
     let home = Home::new();
     let inbox = home.data().join("inbox");
     fs::create_dir_all(&inbox).unwrap();
+    // Half a minute from where another minute would be told: one run after the other must say
+    // the same.
+    let resets = |hours: i64| (now() + hours * 3_600 + 30).to_string();
     let message = json!({
         "v": 1,
         "at": now() * 1000,
@@ -51,9 +56,9 @@ fn home_at(used: &str) -> Home {
         "limits": {
             "unified-status": "allowed",
             "unified-5h-utilization": used,
-            "unified-5h-reset": (now() + 7_200).to_string(),
+            "unified-5h-reset": resets(2),
             "unified-7d-utilization": "0.2",
-            "unified-7d-reset": (now() + 3 * 86_400).to_string(),
+            "unified-7d-reset": resets(72),
         },
     });
     fs::write(inbox.join("plugin-1-acme.json"), message.to_string()).unwrap();
@@ -575,6 +580,46 @@ fn a_connection_that_ends_after_the_daemon_began_is_run_again_whole() {
         let (said, out) = both(&home, line, &set);
         assert_eq!(said, "whole: an answer cut short", "{line}");
         assert!(out.starts_with(says), "{line}: {out}");
+    }
+}
+
+/// A pause on file is judged after a switch as the whole program judges it (A2): a login with a
+/// point of room is a go where its week resets in days, and a pause where that is in an hour.
+#[test]
+fn a_held_pause_is_judged_after_a_switch_as_the_program_judges_it() {
+    if user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    for (hours, says) in [(48, "pace: GO"), (1, "pace: PAUSE")] {
+        let mut world = World::at((now() - 120) * 1000);
+        let week = |used: &str, hours: i64| {
+            // Half a minute from where another minute would be told.
+            let resets = now() + hours * 3_600 + 30;
+            json!({"unified-7d-utilization": used, "unified-7d-reset": resets.to_string()})
+        };
+        let short = world.now + 4 * HOUR;
+        world.answer("s9", "globex", 5, short, &week("0.97", hours));
+        world.answer("s1", "acme", 5, short, &week("0.99", 2));
+        sign_in(&world, "acme", Evidence::Switcher);
+        let daemon = Daemon::start(&world.home);
+        let file = world.home.path(".claude/pace/state.json");
+        let gate = |mut command: Command| {
+            let output = command.output().unwrap();
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let paused = gate(small(&world.home, "gate --model opus"));
+        assert!(paused.starts_with("pace: PAUSE"), "{paused}");
+        let on_file = fs::read(&file).unwrap();
+        world.now = now() * 1000;
+        sign_in(&world, "globex", Evidence::Switcher);
+        told(&world.home);
+        let hold = "gate --model opus --hold";
+        let through = gate(small(&world.home, hold));
+        assert_eq!(told(&world.home), ["ran"]);
+        assert!(through.starts_with(says), "{hours} h: {through}");
+        fs::write(&file, on_file).unwrap();
+        assert_eq!(through, gate(world.home.command(hold)));
+        drop(daemon);
     }
 }
 

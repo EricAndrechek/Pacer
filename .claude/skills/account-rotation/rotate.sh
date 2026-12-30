@@ -599,8 +599,9 @@ spare_state() {  # active slot
     elif [ "$a10" -lt $(( end10 - 50 )) ]; then spare_full=""; fi
     if [ -n "$spare_full" ]; then
       # The first reserve becomes the active account, so spare capacity needs
-      # the one after it.
-      times=$(sed 1d <<<"$times")
+      # the one after it; unless the active one's own week resets before that.
+      l=$(left7 "$sid"); t=$(head -1 <<<"$times")
+      if [ "$l" = - ] || [ -z "$t" ] || [ $(( now + l )) -gt "$t" ]; then times=$(sed 1d <<<"$times"); fi
     elif [ -n "$times" ] && [ "$(head -1 <<<"$times")" -le "$now" ]; then
       SPARE=true; SPARE_LEFT=$(( (end10 - a10) / 10 ))
       if [ -n "${burn7:-}" ]; then

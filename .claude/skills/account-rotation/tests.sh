@@ -727,6 +727,7 @@ sp "a sliver elsewhere is no reserve" "false 4000" 1 "$SPA 2:null:-:60:ok:9000 4
 sp "the active is about full, one reserve" "false 4000" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
 sp "the active is about full, two reserves" "false 0" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:0:ok:10000"
 sp "close under the limit, one reserve" "true 0" 1 "1:null:-:95:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
+sp "about full, but its own week resets first" "false 4000" 1 "1:null:-:98:ok:2000 2:null:-:99:ok:4000 4:null:-:99:ok:6000"
 sp "a NEVER slot is no reserve" "false 4000" 1 "$SPA 5:0:-:0:ok:9000 4:null:-:99:ok:4000" $'SPARE_ROOM=50\nNEVER="5"'
 sp "a login that ends first is no reserve" "false 6000" 1 "$SPA 4:null:-:99:ok:4000:3000 6:null:-:99:ok:6000"
 sp "no reset is known" "false null" 1 "$SPA 2:null:-:97:ok:-"

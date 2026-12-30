@@ -277,7 +277,7 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 | | Rule | |
 |---|---|---|
 | A1 | A wait looks up the session's login every time. It judges the new one: room ends the pause, a full window becomes the pause. With `--account` it stays. | now |
-| A2 | Room after a switch is more than being under the limit: the window that paused (of several that were full, the one that resets soonest) must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. | now |
+| A2 | Room after a switch is more than being under the limit: the window that paused (of several that were full, the one that resets soonest) must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. The points are asked only where that window of the new login resets within 6 hours (whatever `--max-wait`): work that can go on soon anyway is not woken for one or two. With a later reset, or none known, being under the limit is room, as a bare `gate` has it. So with a `--max-wait` under 6 hours a wait can still end with 20 on a login where a bare `gate` says go: whoever asks for a short wait gets one. Points that were given are asked for whatever the reset, and none of a window that has ended (W7). | now |
 | A3 | Pacer's windows can lag a login that changed in the last 60 s. `gate` looks again every 0.5 s for 5 s, then gives a GO of one minute and says so. `wait` judges nothing until they agree, for at most `--switch-grace`. | now |
 | A4 | A verdict from before the default login moved is stale, unless it was for `--account`. | now |
 | A5 | A pause records what a switch would do. With no switcher running: `possible` when another login has room, else `none`. | now |
@@ -375,6 +375,15 @@ vector by hand, with the reason below.
   slow pace would stop it earlier than needed on Linux.
 - **A rounded reading** (no vector) Some sources round down or lag. What a reading can be too low
   by comes off L1's and L3's limit, so that it is often a point lower than the Mac's.
+- **Room after a switch** (no vector) The Mac asks for A2's points whatever the reset. On
+  2026-12-29 a switcher moved to a login at 97% whose week reset a day later: every wait ended
+  with 20 for want of them, and the gate after it said go (#897). Held for a reset that far off
+  the points are used by nobody for a day, and the session is over. So the core asks for them only
+  up to 6 hours before the reset. A wait for a reset that nobody knows ends the same way, after
+  `--max-wait` (T5), so that counts as far off. What is left is used once: when the login is full
+  the gate pauses, and the next wait there ends with 20, as nothing but another switch makes room
+  (`after_a_switch_a_wait_and_a_gate_agree` in `gate/tests/plain.rs`). O2's `near` stays: a login
+  with less than the points is no room to move to.
 - **No API to ask** (no vector) `PACER_API`, `PACE_TOKEN` and `PACE_SESSION_API` said where the Mac's
   app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
   `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
@@ -435,6 +444,18 @@ vector by hand, with the reason below.
   again. (`only_name` in `engine/src/limits/windows.rs`.)
 - **A model's limit that two sources tell of** (no vector) has the level that was said last. A
   refusal stands when a list comes after it, as a list has no word on refusals.
+  After a reset a session tells of the next window by its number within seconds, and the name
+  comes with the next list, minutes later. So the one is the next window of the other, under the
+  name, where it is open and began after the other was last read, whichever of them that is. It is
+  so too where a limit was given back before its reset: nobody may ask the model meanwhile, so its
+  number would stop it until the old one. A list gives no time of reset for a window that nobody
+  has used, which has not begun when it is read. Nothing that was said of the window before
+  holds of the next, no refusal either. One that had begun by then is another limit, and so is
+  one of which nobody knows when it began. (`is_next` in `engine/src/limits/windows.rs`.)
+  A number is one with a name only where every model that it was seen with is of that name. A
+  limit can count a few together, and under the name of one it would not stop the others.
+  (`are_all_of`.) One whose model nobody has seen (the exclusion above) is one with a name only
+  where both end together.
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.

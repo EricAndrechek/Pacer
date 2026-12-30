@@ -8,7 +8,7 @@ use pacer_domain::{
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Teller, Whose, is_same_moment, length, limit, teller};
+use super::logins::{Limit, SAME_MOMENT_MS, Teller, Whose, is_same_moment, length, limit, teller};
 use super::name_of;
 use super::owners::Owners;
 
@@ -42,7 +42,7 @@ impl LimitNow {
         let is_letter = |byte: &u8| byte.is_ascii_alphabetic();
         let is_name = || of.as_bytes().windows(3).any(|it| it.iter().all(is_letter));
         let is_named_so = || match &self.window.counts {
-            Counts::Models(models) => is_name() && models.iter().any(|it| names_match(it, of)),
+            Counts::Models(models) => is_name() && are_all_of(models, of),
             Counts::Everything | Counts::SomeModel => false,
         };
         let reading = &self.reading;
@@ -116,26 +116,61 @@ fn models(views: &dyn Views, agent: &ProviderId, owners: &Owners) -> StoreResult
 }
 
 /// Whether two are one limit of one model, which one source names and another only
-/// numbers: they end together, and somebody has seen which model the number is of.
+/// numbers: somebody has seen which model the number is of, and they end together, or one is
+/// the next window of the other.
 fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
-    let names = |limit: &LimitNow| match &limit.window.counts {
-        Counts::Models(names) => names.clone(),
-        Counts::Everything | Counts::SomeModel => vec![],
+    let (name, number) = match a.reading.scope_is_number {
+        true => (b, a),
+        false => (a, b),
     };
-    let mut pairs = names(a).into_iter().flat_map(|a| {
-        let b = names(b).into_iter();
-        b.map(move |b| (a.clone(), b))
-    });
-    can_be_one(a, b) && pairs.any(|(a, b)| names_match(&a, &b))
+    let is_its = match (&name.window.counts, &number.window.counts) {
+        (Counts::Models(names), Counts::Models(models)) => {
+            names.iter().any(|name| are_all_of(models, name))
+        }
+        _ => false,
+    };
+    let ends = end_together(a, b) || is_next(a, b) || is_next(b, a);
+    is_name_and_number(a, b) && is_its && ends
 }
 
-fn can_be_one(a: &LimitNow, b: &LimitNow) -> bool {
+/// Whether every model that a number was seen with is of that name. A limit can count a few
+/// together. Under the name of one of them it would stop only that one, and the windows of an
+/// account often end at the same moment, so that the end does not tell them apart.
+fn are_all_of(models: &[String], name: &str) -> bool {
+    !models.is_empty() && models.iter().all(|model| names_match(model, name))
+}
+
+/// Whether one of the two is named and the other numbered, of the same window of an account.
+fn is_name_and_number(a: &LimitNow, b: &LimitNow) -> bool {
     let (one, two) = (&a.reading, &b.reading);
     let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
         && (&a.window.account, &one.window) == (&b.window.account, &two.window);
-    let ends = one.resets.zip(two.resets);
-    let together = ends.is_some_and(|(a, b)| is_same_moment(a, b));
-    both && together && one.scope_is_number != two.scope_is_number
+    both && one.scope_is_number != two.scope_is_number
+}
+
+fn end_together(a: &LimitNow, b: &LimitNow) -> bool {
+    let ends = a.reading.resets.zip(b.reading.resets);
+    ends.is_some_and(|(a, b)| is_same_moment(a, b))
+}
+
+/// Whether `limit` is the next window of `before`: it is open, and began after that one was
+/// last read. So it is after a reset, of which a session tells within seconds, and whoever lists
+/// all limits only when it is asked again; and where the provider gave a limit back early. One
+/// that had begun by then was open beside the other, and is another limit. So is one of which
+/// nobody knows when it began: two are better than a full one that is hidden.
+fn is_next(limit: &LimitNow, before: &LimitNow) -> bool {
+    let (next, old) = (&limit.reading, &before.reading);
+    // What somebody says of a window after its end was read before that.
+    let last_read = old.resets.map_or(old.at, |ended| ended.min(old.at));
+    // The provider's clock said when it began, and this computer's when the other was read.
+    let begun = next
+        .begun()
+        .map(|begun| UtcMs(begun.0.saturating_add(SAME_MOMENT_MS as i64)));
+    // Whoever is asked for all limits says no time of reset of a window that nobody has used:
+    // it begins with the first request.
+    let is_unused = next.is_asked() && next.resets.is_none() && limit.window.percent == 0.0;
+    let begun = begun.or(is_unused.then_some(next.at));
+    !limit.window.is_due() && begun.is_some_and(|begun| begun > last_read)
 }
 
 /// The place in `found` of the limit that the one at `nth` is too, because it can be no
@@ -165,7 +200,9 @@ fn only_name(
         return None;
     }
     let is_named = |it: &LimitNow| names.contains(&limit(&it.reading));
-    let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be_one(it, numbered);
+    // Not the next window of another: that would be a guess on a guess.
+    let can_be = |it: &LimitNow| is_name_and_number(it, numbered) && end_together(it, numbered);
+    let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be(it);
     let named = found.iter().position(named)?;
     // What has another number, perhaps heard on another account, is another limit.
     let name = found[named].window.counts.names();
@@ -196,44 +233,47 @@ fn is_alike(a: &LimitReading, b: &LimitReading) -> bool {
     (a.window == b.window || is_as_long) && ends.is_none_or(|(a, b)| is_same_moment(a, b))
 }
 
-/// The name that stays, with what was said last.
+/// The name that stays, with what was said last. Of a window and the next one that is the next,
+/// whoever spoke last: somebody can say again what stood before the reset.
 fn together(a: LimitNow, b: LimitNow) -> LimitNow {
     let numbers = a.numbers.union(&b.numbers).cloned().collect();
+    let is_one_window = end_together(&a, &b);
     let (named, other) = if a.reading.scope_is_number {
         (b, a)
     } else {
         (a, b)
     };
-    if named.reading.at >= other.reading.at {
-        // A list says nothing of refusals, so what an answer said of them still stands.
-        let refusing = named.window.refusing || other.window.refusing;
-        return LimitNow {
-            reading: LimitReading {
-                binding: named.reading.binding.or(other.reading.binding),
-                severity: named.reading.severity.or(other.reading.severity),
-                ..named.reading
-            },
-            window: Window {
-                refusing,
-                ..named.window
-            },
-            numbers,
-        };
-    }
+    let is_named_last = match (is_next(&named, &other), is_next(&other, &named)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => named.reading.at >= other.reading.at,
+    };
+    let (last, before) = match is_named_last {
+        true => (&named, &other),
+        false => (&other, &named),
+    };
+    // Nothing that was said of a window holds of the next one.
+    let before = is_one_window.then_some(before);
+    let (binding, severity) = before
+        .map(|it| (it.reading.binding, it.reading.severity.clone()))
+        .unwrap_or_default();
+    // A list says nothing of refusals, so what an answer said of them still stands.
+    let refusing = is_named_last && before.is_some_and(|it| it.window.refusing);
     LimitNow {
         reading: LimitReading {
-            scope_of: named.reading.scope_of,
+            scope_of: named.reading.scope_of.clone(),
             scope_is_number: named.reading.scope_is_number,
-            label: named.reading.label,
-            binding: other.reading.binding.or(named.reading.binding),
-            severity: other.reading.severity.or(named.reading.severity),
-            ..other.reading
+            label: named.reading.label.clone(),
+            binding: last.reading.binding.or(binding),
+            severity: last.reading.severity.clone().or(severity),
+            ..last.reading.clone()
         },
         window: Window {
-            id: named.window.id,
-            label: named.window.label,
-            counts: named.window.counts,
-            ..other.window
+            id: named.window.id.clone(),
+            label: named.window.label.clone(),
+            counts: named.window.counts.clone(),
+            refusing: last.window.refusing || refusing,
+            ..last.window.clone()
         },
         numbers,
     }
