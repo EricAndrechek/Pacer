@@ -446,6 +446,13 @@ suite fails on any difference.
   again. (`only_name` in `engine/src/limits/windows.rs`.)
 - **A model's limit that two sources tell of** (no vector) has the level that was said last. A
   refusal stands when a list comes after it, as a list has no word on refusals.
+  After a reset a session tells of the next window by its number within seconds, and the name
+  comes with the next list, minutes later. Where it was seen which model the number is of, and it
+  was read after the window with the name had ended, that is the next window of the same limit,
+  with the name; the same the other way round. Nothing that was said of the window before holds of
+  it, no refusal either. Two that are both open and end at two times are two. A number whose
+  model nobody has seen (the exclusion above) is one with a name only where both end together.
+  (`is_next` in `engine/src/limits/windows.rs`.)
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.

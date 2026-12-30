@@ -47,6 +47,26 @@ fn ends(hours: i64, reading: LimitReading) -> LimitReading {
     }
 }
 
+/// Which model the number is of was seen in this answer, and holds from then on.
+fn seen(reading: LimitReading) -> LimitReading {
+    LimitReading {
+        label: Some("model-saga-6".into()),
+        ..reading
+    }
+}
+
+/// Of a week that ended `ago` minutes ago, or of the one after it.
+fn ended(ago: i64, reading: LimitReading) -> LimitReading {
+    LimitReading {
+        resets: Some(UtcMs(NOON - ago * MINUTE)),
+        ..reading
+    }
+}
+
+fn after(ago: i64, reading: LimitReading) -> LimitReading {
+    ends(7 * 24, ended(ago, reading))
+}
+
 fn world(readings: &[LimitReading]) -> World {
     World::new(readings.iter().cloned().map(Fact::from))
 }
@@ -203,6 +223,104 @@ fn of_a_window_that_ended_only_the_same_one_is_meant() {
     let windows = told.limits().windows;
     let windows: Vec<_> = windows.iter().map(|it| (&*it.label, it.is_due())).collect();
     assert_eq!(windows, [("Saga", true), ("weekly, one model", false)]);
+}
+
+/// Seen on a Mac: 6 s after a reset a session told of the next week by its number, and until all
+/// limits were asked for two minutes later there were two, "Saga 72%" and "model-saga-6 0%".
+#[test]
+fn the_next_window_takes_the_place_of_the_one_that_ended() {
+    let one = |told: &World| {
+        let windows = told.limits().windows;
+        assert_eq!(windows.len(), 1, "{windows:?}");
+        assert!(!windows[0].is_due());
+        assert_eq!(windows[0].id, "week_of_model|Saga|");
+        assert_eq!(windows[0].counts, Counts::of("Saga"));
+        told.levels()
+    };
+    // Before the reset the two were one. After it, whoever tells first tells for both.
+    let old = [
+        ended(2, named(60, 72.0, "Saga")),
+        ended(2, seen(numbered(50, 72.0, NUMBER))),
+    ];
+    let by_number = after(2, numbered(1, 0.0, NUMBER));
+    let by_name = after(2, named(1, 1.0, "Saga"));
+    let told = |more: &[&LimitReading]| {
+        let more: Vec<_> = more.iter().map(|it| (*it).clone()).collect();
+        world(&[&old[..], &more].concat())
+    };
+    assert_eq!(one(&told(&[&by_number])), ["acme Saga 0"]);
+    assert_eq!(one(&told(&[&by_name])), ["acme Saga 1"]);
+    assert_eq!(one(&told(&[&by_name, &by_number])), ["acme Saga 1"]);
+    // Nobody has used it yet, so nothing says when it ends.
+    let unused = LimitReading {
+        resets: None,
+        ..by_number.clone()
+    };
+    assert_eq!(one(&told(&[&unused])), ["acme Saga 0"]);
+    // Of two that list them, one says again what stood before the reset.
+    let of_another = LimitReading {
+        source: SourceId::new("switcher"),
+        ..ended(2, named(40, 72.0, "Saga"))
+    };
+    let late = ended(2, named(0, 72.0, "Saga"));
+    let told_late = told(&[&of_another, &by_number, &late]);
+    assert_eq!(one(&told_late), ["acme Saga 0"]);
+
+    // Where nobody has seen whose the number is, there are two.
+    let guessed = world(&[old[0].clone(), by_number]);
+    assert_eq!(guessed.levels(), ["acme Saga 72", NAMELESS_0]);
+}
+
+const NAMELESS_0: &str = "acme weekly, one model 0";
+
+/// Other resets alone make no two limits one: each is open, or was read while the other was.
+#[test]
+fn two_that_end_at_two_times_stay_two() {
+    let number = seen(numbered(10, 5.0, NUMBER));
+    let two = |other: LimitReading| world(&[number.clone(), other]).levels();
+    let apart = ["acme Saga 6", "acme model-saga-6 5"];
+    assert_eq!(two(ends(30, named(1, 6.0, "Saga"))), apart);
+    assert_eq!(two(ended(2, named(60, 6.0, "Saga"))), apart);
+    // Both ended, and another day.
+    let old = ends(-30, seen(numbered(60 * 40, 5.0, NUMBER)));
+    let both = world(&[old, ends(-1, named(80, 6.0, "Saga"))]);
+    assert_eq!(both.levels(), apart);
+}
+
+/// What was said of the window that ended stops nobody in the next one, and is no word on it.
+#[test]
+fn nothing_of_the_window_before_holds_of_the_next() {
+    let saga = model("model-saga-6");
+    let full = ended(2, seen(numbered(50, 99.0, NUMBER)));
+    // It says neither how much is used nor until when, so it stands for a while.
+    let refused = LimitReading {
+        amount: Amount::default(),
+        resets: None,
+        refusing: Some(true),
+        ..numbered(5, 0.0, NUMBER)
+    };
+    let next = after(2, named(1, 0.0, "Saga"));
+    let told = world(&[full.clone(), refused, next.clone()]);
+    assert_eq!(told.levels(), ["acme Saga 0"]);
+    assert_eq!(stops(&told, &saga), Vec::<String>::new());
+
+    let listed = LimitReading {
+        binding: Some(true),
+        severity: Some("critical".into()),
+        ..ended(2, named(50, 99.0, "Saga"))
+    };
+    let next = after(2, numbered(1, 0.0, NUMBER));
+    let told = world(&[full, listed, next]);
+    let all = limits_now(&told.0.store, UtcMs(NOON)).unwrap();
+    let words: Vec<_> = all
+        .iter()
+        .map(|it| (it.reading.binding, it.reading.severity.clone()))
+        .collect();
+    assert_eq!(words, [(None, None)]);
+    assert_eq!(stops(&told, &saga), Vec::<String>::new());
+    // One that fills at once stops whom it counts, under its name.
+    told.learn([after(2, numbered(0, 99.0, NUMBER)).into()]);
+    assert_eq!(stops(&told, &saga), ["Saga"]);
 }
 
 /// Whom a full one stops, before anybody can name it and after.
