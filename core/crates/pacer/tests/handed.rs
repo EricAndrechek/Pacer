@@ -42,6 +42,9 @@ fn home_at(used: &str) -> Home {
     let home = Home::new();
     let inbox = home.data().join("inbox");
     fs::create_dir_all(&inbox).unwrap();
+    // Half a minute from where another minute would be told: one run after the other must say
+    // the same.
+    let resets = |hours: i64| (now() + hours * 3_600 + 30).to_string();
     let message = json!({
         "v": 1,
         "at": now() * 1000,
@@ -53,9 +56,9 @@ fn home_at(used: &str) -> Home {
         "limits": {
             "unified-status": "allowed",
             "unified-5h-utilization": used,
-            "unified-5h-reset": (now() + 7_200).to_string(),
+            "unified-5h-reset": resets(2),
             "unified-7d-utilization": "0.2",
-            "unified-7d-reset": (now() + 3 * 86_400).to_string(),
+            "unified-7d-reset": resets(72),
         },
     });
     fs::write(inbox.join("plugin-1-acme.json"), message.to_string()).unwrap();
