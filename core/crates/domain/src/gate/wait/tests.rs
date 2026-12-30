@@ -383,3 +383,58 @@ fn silence_at_the_reset_resumes_only_a_wait_that_knows_what_else_was_full() {
     assert_eq!(end, End::Unconfirmed(five.clone()));
     assert_eq!(at, 3600);
 }
+
+/// More room than none is asked of the login that work moved to only where that resets within six
+/// hours (A2): whatever `--max-wait`, and not where nobody says when. Points that were given are
+/// asked for always, and no login that is full has room.
+#[test]
+fn a_switch_asks_for_points_only_where_the_reset_is_near() {
+    let cases = [
+        (97.0, Some(1), None, false),
+        (97.0, Some(21_600), None, false),
+        (97.0, Some(21_601), None, true),
+        (97.0, Some(500_000), None, true),
+        (97.0, None, None, true),
+        (93.0, Some(21_600), None, true),
+        (98.0, Some(21_601), None, false),
+        (98.0, None, None, false),
+        (97.0, Some(500_000), Some(2), false),
+        (97.0, None, Some(2), false),
+        (97.0, Some(500_000), Some(1), true),
+        (97.0, Some(1), Some(0), true),
+        (98.0, Some(500_000), Some(0), false),
+    ];
+    for (percent, resets_in, headroom, goes) in cases {
+        for max_wait in [3_600, 21_600, 700_000] {
+            let rules = WaitRules {
+                headroom,
+                max_wait,
+                ..RULES
+            };
+            let on = |account: &str, percent, resets_in| Window {
+                account: account.to_owned(),
+                ..window("w0", percent, resets_in)
+            };
+            let mut wait = Wait::new(rules, None);
+            let mut look = |at, windows: &[Window]| {
+                wait.look(&Look {
+                    now: after(at),
+                    windows,
+                    binding: windows,
+                    others: &[],
+                    follows_login: true,
+                    heartbeat: None,
+                    login_ahead: None,
+                })
+            };
+            assert_eq!(look(0, &[on("acme", 99.0, Some(3_000))]).end, None);
+            let end = look(60, &[on("globex", percent, resets_in)]).end;
+            let switched = Resumed::Switched {
+                from: "acme".to_owned(),
+                to: "globex".to_owned(),
+            };
+            let case = format!("{percent} {resets_in:?} {headroom:?} {max_wait}");
+            assert_eq!(end == Some(End::Resumed(switched)), goes, "{case}: {end:?}");
+        }
+    }
+}

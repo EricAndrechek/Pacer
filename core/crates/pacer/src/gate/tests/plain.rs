@@ -520,6 +520,166 @@ fn a_held_pause_judges_a_switch_on_the_window_that_resets_soonest() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Two logins, first on Acme's, whose week is at 98% and resets in 1h 40m. The machine goes to
+/// Globex's after a minute, whose week is at `used` and resets `resets_in` seconds after that, and
+/// after ten minutes is as `later` has it.
+fn moved_to(used: i64, resets_in: Option<i64>, later: Option<i64>) -> Value {
+    let acme = "acme0001-main";
+    let glob = "glob0002-side";
+    let on = |active: &str| {
+        let other = if active == acme { glob } else { acme };
+        json!([{"account": active, "active": true, "plan": "max", "sessions": 2},
+            {"account": other, "active": false, "plan": "max", "sessions": 0}])
+    };
+    let read = |used: i64| {
+        let mut to = reading(glob, &long_limit(), used, 0, json!({}));
+        to["resets_in"] = json!(resets_in);
+        json!([reading(acme, &long_limit(), 98, 6000, json!({})), to])
+    };
+    let mut changes =
+        vec![json!({"at": 60, "world": {"logins": on(glob), "readings": read(used)}})];
+    if let Some(later) = later {
+        changes.push(json!({"at": 600, "world": {"readings": read(later)}}));
+    }
+    json!({"world": {"logins": on(acme), "readings": read(used)}, "changes": changes})
+}
+
+/// #897: a switcher moved to a login at 97%, whose week resets a day later. Each wait ended with
+/// 20, for want of the 5 points of A2, and the gate after it said go. The reset is too far off to
+/// hold out for: a point under the limit is room, for all of them. It is used once. Then the login
+/// is full, and all of them say so.
+#[test]
+fn after_a_switch_a_wait_and_a_gate_agree() {
+    let day = Some(86_400);
+    let go = json!({"exit": 0, "out": [format!("pace: GO — 7d 97% (safe limit 7d 98%). {WHOSE}")]});
+    let resumed = |more: &str| {
+        format!(
+            "pace: account switched (acme0001 → glob0002) — headroom on the new login (7d 97%). \
+             Resume.{more}"
+        )
+    };
+    let over = json!({"exit": 20, "out": [
+        "pace: account switched (acme0001 → glob0002), but 7d at 98% >= safe limit 98%.",
+        "pace: 7d at 98% >= safe limit 98% and resets in 1d 0h — beyond max-wait. Checkpoint and \
+         stop; resume after Thu 9:01 AM.",
+        "other logins: 1 full until 10:41 AM",
+    ]});
+    for kind in ["wait", "through", "hold"] {
+        let mut case = moved_to(97, day, Some(98));
+        case["name"] = json!(kind);
+        let first = match kind {
+            "wait" => json!({"args": ["wait"], "expect": {"exit": 0, "took": 60, "out": [
+                "pace: 7d at 98% >= safe limit 98% — waiting ~1h 40m for reset (Wed 10:40 AM)…",
+                resumed(""),
+            ]}}),
+            "through" => json!({"args": ["wait", "--through-next-pause"], "expect": {"exit": 0,
+            "took": 60, "out": [
+                resumed(" Re-arm `pacer wait --through-next-pause` in the background."),
+            ]}}),
+            _ => json!({"at": 60, "args": ["gate", "--hold"], "expect": go}),
+        };
+        case["steps"] = json!([
+            {"args": ["gate"], "expect": {"exit": 10}},
+            first,
+            {"at": 70, "args": ["gate"], "expect": go},
+            {"at": 71, "args": ["gate", "--hold"], "expect": go},
+            {"at": 72, "args": ["wait"], "expect": {"exit": 0, "out": []}},
+            // Ten minutes on it is full. Nothing wakes it there again: no switch, no room.
+            {"at": 600, "args": ["gate"], "expect": {"exit": 10}},
+            {"at": 601, "args": ["wait"], "expect": {"exit": 20}},
+            {"at": 602, "args": ["gate", "--hold"], "expect": {"exit": 10}},
+            {"at": 603, "args": ["wait", "--through-next-pause"], "expect": {"exit": 20}},
+            {"at": 604, "args": ["wait", "--until-pause"], "expect": {"exit": 10}},
+        ]);
+        let wrong = exact_differences(&case);
+        assert!(wrong.is_empty(), "{kind}: {}", wrong.join("\n"));
+    }
+    // At its limit there is no room to agree on.
+    let mut case = moved_to(98, day, None);
+    case["name"] = json!("full-there-too");
+    case["steps"] = json!([
+        {"args": ["gate"], "expect": {"exit": 10}},
+        {"args": ["gate", "--state", "~/.claude/pace/held.json"], "expect": {"exit": 10}},
+        {"at": 60, "args": ["wait"], "expect": over},
+        {"at": 60, "args": ["gate"], "expect": {"exit": 10}},
+        {"at": 60, "args": ["gate", "--hold", "--state", "~/.claude/pace/held.json"],
+            "expect": {"exit": 10}},
+    ]);
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The points of A2 are asked only where the reset is at most six hours off: work that can go on
+/// soon anyway is not woken for one or two.
+#[test]
+fn a_switch_asks_for_points_only_where_the_reset_is_near() {
+    let short =
+        "7d at 97% on glob0002 is 1 points below its 98% limit, short of the 5 a resume needs";
+    let near = 6 * 3600 - 60;
+    let mut case = moved_to(97, Some(near), None);
+    case["name"] = json!("near");
+    case["steps"] = json!([
+        {"args": ["gate"], "expect": {"exit": 10}},
+        {"args": ["gate", "--state", "~/.claude/pace/held.json"], "expect": {"exit": 10}},
+        {"at": 60, "args": ["gate", "--hold", "--state", "~/.claude/pace/held.json"],
+            "expect": {"exit": 10, "out": [
+                format!("pace: PAUSE — {short}, resets in 5h 59m (Wed 3:00 PM). {WHOSE}"),
+                format!("pace: account switched (acme0001 → glob0002), but {short} — holding for \
+                    more room or its reset in ~5h 59m (Wed 3:00 PM)."),
+            ]}},
+        {"at": 60, "args": ["wait"], "expect": {"exit": 0, "took": near}},
+    ]);
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+
+    // A minute past the six hours, and where nobody says when.
+    for resets_in in [Some(6 * 3600 + 60), None] {
+        let mut case = moved_to(97, resets_in, None);
+        case["name"] = json!("far");
+        case["steps"] = json!([
+            {"args": ["gate"], "expect": {"exit": 10}},
+            {"args": ["gate", "--state", "~/.claude/pace/held.json"], "expect": {"exit": 10}},
+            {"at": 60, "args": ["gate", "--hold", "--state", "~/.claude/pace/held.json"],
+                "expect": {"exit": 0}},
+            // However long it may wait.
+            {"at": 60, "args": ["wait", "--max-wait", "700000"], "expect": {"exit": 0}},
+        ]);
+        let wrong = exact_differences(&case);
+        assert!(wrong.is_empty(), "{resets_in:?}: {}", wrong.join("\n"));
+    }
+}
+
+/// Points that somebody asked for are asked for, whatever the reset.
+#[test]
+fn points_that_were_asked_for_are_needed_however_far_the_reset() {
+    let given = [
+        (json!(["--resume-headroom", "2"]), json!({}), false),
+        (json!([]), json!({"PACE_RESUME_HEADROOM": "2"}), false),
+        (json!(["--resume-headroom", "1"]), json!({}), true),
+        // By itself is not asked for.
+        (json!(["--resume-headroom", "auto"]), json!({}), true),
+    ];
+    for (more, env, goes) in given {
+        let args = |line: &[&str]| {
+            let mut args: Vec<Value> = line.iter().map(|word| json!(word)).collect();
+            args.extend(more.as_array().unwrap().clone());
+            json!(args)
+        };
+        let mut case = moved_to(97, Some(86_400), None);
+        case["name"] = json!("given");
+        let (hold, wait) = if goes { (0, 0) } else { (10, 20) };
+        case["steps"] = json!([
+            {"args": ["gate"], "expect": {"exit": 10}},
+            {"args": ["gate", "--state", "~/.claude/pace/held.json"], "expect": {"exit": 10}},
+            {"at": 60, "args": args(&["gate", "--hold", "--state", "~/.claude/pace/held.json"]),
+                "env": env, "expect": {"exit": hold}},
+            {"at": 60, "args": args(&["wait"]), "env": env, "expect": {"exit": wait}},
+        ]);
+        let wrong = exact_differences(&case);
+        assert!(wrong.is_empty(), "{more} {env}: {}", wrong.join("\n"));
+    }
+}
+
 /// When the pause began, as the agents' plugin tells a wait that it hands a pause on to.
 const ANSWERED: &str = "1768381200000";
 

@@ -278,7 +278,7 @@ not the login's own gets the point more: on the account used elsewhere, all `you
 | | Rule | |
 |---|---|---|
 | A1 | A wait looks up the session's login every time. It judges the new one: room ends the pause, a full window becomes the pause. With `--account` it stays. | now |
-| A2 | Room after a switch is more than being under the limit: the window that paused (of several that were full, the one that resets soonest) must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. | now |
+| A2 | Room after a switch is more than being under the limit: the window that paused (of several that were full, the one that resets soonest) must be below it by 20 minutes of the higher of both logins' burns, at least 5 points (`--resume-headroom`); exactly that is room, at the switch and while holding. A login without that window has room. The points are asked only where that window of the new login resets within 6 hours (whatever `--max-wait`): work that can go on soon anyway is not woken for one or two. With a later reset, or none known, being under the limit is room, as a bare `gate` has it. Points that were given are asked for whatever the reset. | now |
 | A3 | Pacer's windows can lag a login that changed in the last 60 s. `gate` looks again every 0.5 s for 5 s, then gives a GO of one minute and says so. `wait` judges nothing until they agree, for at most `--switch-grace`. | now |
 | A4 | A verdict from before the default login moved is stale, unless it was for `--account`. | now |
 | A5 | A pause records what a switch would do. With no switcher running: `possible` when another login has room, else `none`. | now |
@@ -377,6 +377,15 @@ suite fails on any difference.
   slow pace would stop it earlier than needed on Linux.
 - **A rounded reading** (no vector) Some sources round down or lag. What a reading can be too low
   by comes off L1's and L3's limit, so that it is often a point lower than the Mac's.
+- **Room after a switch** (no vector) The Mac asks for A2's points whatever the reset. On
+  2026-12-29 a switcher moved to a login at 97% whose week reset a day later: every wait ended
+  with 20 for want of them, and the gate after it said go (#897). Held for a reset that far off
+  the points are used by nobody for a day, and the session is over. So the core asks for them only
+  up to 6 hours before the reset. A wait for a reset that nobody knows ends the same way, after
+  `--max-wait` (T5), so that counts as far off. What is left is used once: when the login is full
+  the gate pauses, and the next wait there ends with 20, as nothing but another switch makes room
+  (`after_a_switch_a_wait_and_a_gate_agree` in `gate/tests/plain.rs`). O2's `near` stays: a login
+  with less than the points is no room to move to.
 - **No API to ask** (no vector) `PACER_API`, `PACE_TOKEN` and `PACE_SESSION_API` said where the Mac's
   app answers. The core reads its own store, so they do nothing, and neither do `--retries` and
   `PACE_RETRIES`, which are still taken. With 0 of them the Mac never asked, and said exit 2.
