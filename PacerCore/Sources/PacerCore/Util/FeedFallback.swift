@@ -61,12 +61,20 @@ public enum FeedFallback {
             || (error.domain == sparkleDomain
                 && (error.code == sparkleDownloadError || error.code == sparkleAppcastParseError))
         guard isFeedError else { return nil }
-        var innermost = error
-        while let next = innermost.userInfo[NSUnderlyingErrorKey] as? NSError, next !== innermost { innermost = next }
+        let innermost = cause(of: error) ?? error
         if isURLLoading(innermost.domain), innermost.code == NSURLErrorCancelled { return nil }
         let status = isURLLoading(innermost.domain) && innermost.code == NSURLErrorBadServerResponse
             ? (innermost.userInfo["statusCode"] as? Int) : nil
         return Failure(domain: innermost.domain, code: innermost.code, httpStatus: status)
+    }
+
+    /// The innermost error beneath `error`, or nil when it wraps none. Sparkle's
+    /// own errors come wrapped in one another, so the first one beneath a 2001 is
+    /// another 2001 (#905); only the last says what the network did.
+    public static func cause(of error: NSError) -> NSError? {
+        var cause: NSError?
+        while let next = (cause ?? error).userInfo[NSUnderlyingErrorKey] as? NSError, next !== cause { cause = next }
+        return cause
     }
 
     /// Offline is the Mac's state, not the feed's: counted, never an issue.

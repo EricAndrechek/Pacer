@@ -293,9 +293,9 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
 
     func updater(_ updater: SPUUpdater, failedToDownloadUpdate item: SUAppcastItem, error: any Error) {
         note(.downloadFailed)
-        // Domain and code only (and the underlying error's): never the description.
+        // Domain and code only (and the innermost error's): never the description.
         let ns = error as NSError
-        let underlying = ns.userInfo[NSUnderlyingErrorKey] as? NSError
+        let underlying = FeedFallback.cause(of: ns)
         UpdateOutcomeLog.record(.downloadFailed, version: item.displayVersionString,
                                 error: UpdateOutcomeLog.errorDetail(domain: ns.domain, code: ns.code,
                                                                     underlyingDomain: underlying?.domain,
@@ -394,7 +394,7 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
                                                       feedLoaded: feedLoaded) {
             MainActor.assumeIsolated { UpdateInstallScheduler.shared.cycleEnded(end) }
         }
-        let underlying = ns?.userInfo[NSUnderlyingErrorKey] as? NSError
+        let underlying = ns.flatMap(FeedFallback.cause)
         // "Up to date" arrives as an error too; only a feed that could not be
         // reached counts (see `FeedFallback.appcastFailure`).
         let failure = ns.flatMap { FeedFallback.appcastFailure($0, feedLoaded: feedLoaded) }
@@ -410,7 +410,7 @@ private class PacerUpdaterDelegate: NSObject, SPUUpdaterDelegate {
         note(.cycleFinished(failed: failed))
         // Recorded as `available` when it was deferred, never as an error.
         guard let ns, !deferred else { return }
-        // Domain and code only (and the underlying error's): never the description.
+        // Domain and code only (and the innermost error's): never the description.
         UpdateOutcomeLog.recordEndOfCycle(domain: ns.domain, code: ns.code,
                                           underlyingDomain: underlying?.domain,
                                           underlyingCode: underlying?.code)

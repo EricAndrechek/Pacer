@@ -457,7 +457,9 @@ there) and reports it:
 
 Also "update download failed" (`feed=update_archive`, `error.domain`, `error.code`,
 `error.underlying_domain`/`error.underlying_code` when present), from Sparkle's
-`failedToDownloadUpdate`, under the same once-a-day limit; `lifecycle.update_error` is unchanged.
+`failedToDownloadUpdate`, under the same once-a-day limit. The underlying error, here and after the
+`:` in `lifecycle.update_error`, is the innermost one (#905): up to 0.9.23 it was the first, which
+for a failed check is Sparkle's own 2001 again.
 
 ## The website (pacer.andrechek.com, `site/`)
 

@@ -41,6 +41,16 @@ struct FeedFallbackTests {
         #expect(FeedFallback.appcastFailure(e, feedLoaded: false) == .init(domain: NSURLErrorDomain, code: code))
     }
 
+    /// #905: the check-in said `2001:2001`, the second one being Sparkle's own again.
+    @Test func theCauseOfAFailedCheckIsTheNetworkErrorAtTheBottom() throws {
+        let error = Self.nested2001(NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut))
+        let cause = try #require(FeedFallback.cause(of: error))
+        let detail = UpdateOutcomeLog.errorDetail(domain: error.domain, code: error.code,
+                                                  underlyingDomain: cause.domain, underlyingCode: cause.code)
+        #expect(detail == "error_sparkle_2001:error_nsurlerrordomain_-1001")
+        #expect(FeedFallback.cause(of: NSError(domain: "SUSparkleErrorDomain", code: 1000)) == nil)
+    }
+
     /// Sentry PACER-2S: a Mac waking offline reported -1009 whose innermost
     /// error was CFNetwork's domain, not Foundation's. Offline in either domain
     /// is the Mac's state: counted, never a problem; the domain is allow-listed.

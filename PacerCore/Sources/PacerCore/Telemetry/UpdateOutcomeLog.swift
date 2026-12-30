@@ -97,8 +97,8 @@ public enum UpdateOutcomeLog {
     }
 
     /// The reason for a failed download or a failed cycle: the error's domain
-    /// tail and code, then its `NSUnderlyingErrorKey` error's, joined by `:`.
-    /// No description.
+    /// tail and code, then those of the innermost error beneath it
+    /// (`FeedFallback.cause`), joined by `:`. No description.
     ///
     /// Not `/`: every string that leaves goes through `TelemetryScrubber`,
     /// which redacts any 40+ run of `[A-Za-z0-9+/_-]` as a likely token, and
@@ -114,10 +114,10 @@ public enum UpdateOutcomeLog {
 
     /// What Sparkle's "cycle finished" callback reports. `SUNoUpdateError` is
     /// the "you're up to date" answer, not a failure. Any other error keeps its
-    /// underlying error's domain and code as the detail: Sparkle wraps a failed
+    /// innermost error's domain and code as the detail: Sparkle wraps a failed
     /// appcast fetch and a failed download in the same `SUDownloadError`
-    /// (2001), and only the underlying `NSURLErrorDomain` code says whether the
-    /// Mac was offline, timed out, or got an HTTP error.
+    /// (2001), up to three deep, and only the network error at the bottom says
+    /// whether the Mac was offline, timed out, or got an HTTP error.
     ///
     /// A deferred download (`UpdateDeferral`) also ends its cycle through the
     /// error channel. It is recorded as `available` where it is decided, and
