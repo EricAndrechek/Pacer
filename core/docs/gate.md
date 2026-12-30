@@ -447,12 +447,17 @@ suite fails on any difference.
 - **A model's limit that two sources tell of** (no vector) has the level that was said last. A
   refusal stands when a list comes after it, as a list has no word on refusals.
   After a reset a session tells of the next window by its number within seconds, and the name
-  comes with the next list, minutes later. Where it was seen which model the number is of, and it
-  was read after the window with the name had ended, that is the next window of the same limit,
-  with the name; the same the other way round. Nothing that was said of the window before holds of
-  it, no refusal either. Two that are both open and end at two times are two. A number whose
-  model nobody has seen (the exclusion above) is one with a name only where both end together.
-  (`is_next` in `engine/src/limits/windows.rs`.)
+  comes with the next list, minutes later. So the one is the next window of the other, under the
+  name, where it is open and began after the other was last read, whichever of them that is. It is
+  so too where a limit was given back before its reset: nobody may ask the model meanwhile, so its
+  number would stop it until the old one. A list gives no time of reset for a window that nobody
+  has used, which has not begun when it is read. Nothing that was said of the window before
+  holds of the next, no refusal either. One that had begun by then is another limit, and so is
+  one of which nobody knows when it began. (`is_next` in `engine/src/limits/windows.rs`.)
+  A number is one with a name only where every model that it was seen with is of that name. A
+  limit can count a few together, and under the name of one it would not stop the others.
+  (`are_all_of`.) One whose model nobody has seen (the exclusion above) is one with a name only
+  where both end together.
 - **A wrong clock** (no vector) What came in before something else and has a later date is from a
   clock that was ahead. Once the clock is right it counts from where it came in. A clock that
   was set back and is put right later is not seen: what was said meanwhile keeps its early date.

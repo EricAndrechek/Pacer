@@ -64,7 +64,19 @@ fn ended(ago: i64, reading: LimitReading) -> LimitReading {
 }
 
 fn after(ago: i64, reading: LimitReading) -> LimitReading {
-    ends(7 * 24, ended(ago, reading))
+    LimitReading {
+        resets: Some(UtcMs(NOON - ago * MINUTE + 7 * 24 * HOUR)),
+        ..reading
+    }
+}
+
+/// As whoever was asked for all limits lists one that nobody has used yet: it has not begun.
+fn unused(ago: i64, name: &str) -> LimitReading {
+    LimitReading {
+        source: SourceId::new("usage-endpoint"),
+        resets: None,
+        ..named(ago, 0.0, name)
+    }
 }
 
 fn world(readings: &[LimitReading]) -> World {
@@ -251,18 +263,23 @@ fn the_next_window_takes_the_place_of_the_one_that_ended() {
     assert_eq!(one(&told(&[&by_number])), ["acme Saga 0"]);
     assert_eq!(one(&told(&[&by_name])), ["acme Saga 1"]);
     assert_eq!(one(&told(&[&by_name, &by_number])), ["acme Saga 1"]);
-    // Nobody has used it yet, so nothing says when it ends.
-    let unused = LimitReading {
-        resets: None,
+    assert_eq!(one(&told(&[&unused(1, "Saga")])), ["acme Saga 0"]);
+    // The clock here is a second behind, so that the first word of it is from before the reset.
+    let early = LimitReading {
+        at: UtcMs(NOON - 2 * MINUTE - 1_000),
         ..by_number.clone()
     };
-    assert_eq!(one(&told(&[&unused])), ["acme Saga 0"]);
+    assert_eq!(one(&told(&[&early])), ["acme Saga 0"]);
     // Of two that list them, one says again what stood before the reset.
     let of_another = LimitReading {
         source: SourceId::new("switcher"),
         ..ended(2, named(40, 72.0, "Saga"))
     };
-    let late = ended(2, named(0, 72.0, "Saga"));
+    // The reset that it says is half a second later, as each answer says it a little otherwise.
+    let late = LimitReading {
+        resets: Some(UtcMs(NOON - 2 * MINUTE + 500)),
+        ..named(0, 72.0, "Saga")
+    };
     let told_late = told(&[&of_another, &by_number, &late]);
     assert_eq!(one(&told_late), ["acme Saga 0"]);
 
@@ -273,6 +290,78 @@ fn the_next_window_takes_the_place_of_the_one_that_ended() {
 
 const NAMELESS_0: &str = "acme weekly, one model 0";
 
+/// Nobody may ask a model whose week is full, so nobody hears by its number that the provider
+/// gave it back, and the old one would stop the model until the old reset.
+#[test]
+fn a_week_given_back_early_takes_the_place_of_the_old_one() {
+    let saga = model("model-saga-6");
+    let full = ends(48, seen(numbered(30, 99.0, NUMBER)));
+    assert_eq!(
+        stops(&world(std::slice::from_ref(&full)), &saga),
+        ["model-saga-6"]
+    );
+    for given_back in [ends(7 * 24, named(1, 0.0, "Saga")), unused(1, "Saga")] {
+        let told = world(&[full.clone(), given_back]);
+        assert_eq!(told.levels(), ["acme Saga 0"]);
+        assert_eq!(stops(&told, &saga), Vec::<String>::new());
+    }
+    let listed = ends(48, named(30, 99.0, "Saga"));
+    let given_back = ends(7 * 24, seen(numbered(1, 2.0, NUMBER)));
+    assert_eq!(world(&[listed, given_back]).levels(), ["acme Saga 2"]);
+
+    // Read before the answer that says that it is full, or with no word on when it began.
+    let two = ["acme Saga 0", "acme model-saga-6 99"];
+    let before = |other: LimitReading| world(&[full.clone(), other]).levels();
+    assert_eq!(before(unused(31, "Saga")), two);
+    let of_a_session = LimitReading {
+        source: SourceId::new("plugin"),
+        ..unused(1, "Saga")
+    };
+    assert_eq!(before(of_a_session), two);
+    let used = LimitReading {
+        amount: Amount::share(0.4),
+        ..unused(1, "Saga")
+    };
+    assert_eq!(before(used), ["acme Saga 40", two[1]]);
+}
+
+/// It begins with the first request, and then an answer says when it ends.
+#[test]
+fn a_week_that_nobody_had_used_is_the_one_that_began() {
+    let began = ends(7 * 24, seen(numbered(1, 1.0, NUMBER)));
+    let told = world(&[unused(60, "Saga"), began]);
+    assert_eq!(told.levels(), ["acme Saga 1"]);
+}
+
+/// The week of a few models together, which has no name that anybody knows. The windows of an
+/// account end at one moment, so its number would pass for the limit of any one of them.
+#[test]
+fn a_number_of_a_few_models_is_not_the_limit_of_one() {
+    let other = |ago, percent, name: &str| LimitReading {
+        label: Some(name.into()),
+        ..numbered(ago, percent, NUMBER)
+    };
+    let group = [
+        other(9, 98.0, "model-ode-5"),
+        seen(numbered(1, 99.0, NUMBER)),
+    ];
+    let told = world(&[&group[..], &[named(2, 6.0, "Saga")]].concat());
+    assert_eq!(told.levels(), ["acme Saga 6", "acme model-saga-6 99"]);
+    for name in ["model-ode-5", "model-saga-6"] {
+        assert_eq!(stops(&told, &model(name)), ["model-saga-6"], "{name}");
+    }
+    let all = limits_now(&told.0.store, UtcMs(NOON)).unwrap();
+    let group = all.iter().find(|it| it.reading.scope_is_number).unwrap();
+    assert!(!group.is_also("week_of_model|Saga|"));
+    // Two of one name are the limit of that name.
+    let told = world(&[
+        other(9, 5.0, "model-saga-5"),
+        seen(numbered(1, 7.0, NUMBER)),
+        named(2, 6.0, "Saga"),
+    ]);
+    assert_eq!(told.levels(), ["acme Saga 7"]);
+}
+
 /// Other resets alone make no two limits one: each is open, or was read while the other was.
 #[test]
 fn two_that_end_at_two_times_stay_two() {
@@ -281,6 +370,15 @@ fn two_that_end_at_two_times_stay_two() {
     let apart = ["acme Saga 6", "acme model-saga-6 5"];
     assert_eq!(two(ends(30, named(1, 6.0, "Saga"))), apart);
     assert_eq!(two(ended(2, named(60, 6.0, "Saga"))), apart);
+    // Read after the reset of the other, and full: its window began four days ago.
+    let full = ends(3 * 24, seen(numbered(1, 99.0, "9a31f0aa")));
+    let told = world(&[ended(2, named(60, 72.0, "Saga")), full]);
+    assert_eq!(told.levels(), ["acme Saga 72", "acme model-saga-6 99"]);
+    assert_eq!(stops(&told, &model("model-saga-6")), ["model-saga-6"]);
+    // One began after the other was read, given back early, and by now both have ended.
+    let given_back = ends(-1, seen(numbered(60 * 24, 5.0, NUMBER)));
+    let old = ends(-24, named(60 * 24 * 8, 6.0, "Saga"));
+    assert_eq!(world(&[old, given_back]).levels(), apart);
     // Both ended, and another day.
     let old = ends(-30, seen(numbered(60 * 40, 5.0, NUMBER)));
     let both = world(&[old, ends(-1, named(80, 6.0, "Saga"))]);

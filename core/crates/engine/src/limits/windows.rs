@@ -8,7 +8,7 @@ use pacer_domain::{
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Teller, Whose, is_same_moment, length, limit, teller};
+use super::logins::{Limit, SAME_MOMENT_MS, Teller, Whose, is_same_moment, length, limit, teller};
 use super::name_of;
 use super::owners::Owners;
 
@@ -42,7 +42,7 @@ impl LimitNow {
         let is_letter = |byte: &u8| byte.is_ascii_alphabetic();
         let is_name = || of.as_bytes().windows(3).any(|it| it.iter().all(is_letter));
         let is_named_so = || match &self.window.counts {
-            Counts::Models(models) => is_name() && models.iter().any(|it| names_match(it, of)),
+            Counts::Models(models) => is_name() && are_all_of(models, of),
             Counts::Everything | Counts::SomeModel => false,
         };
         let reading = &self.reading;
@@ -85,7 +85,7 @@ pub fn read(
     ranked.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut found: Vec<LimitNow> = vec![];
     for (_, limit) in ranked {
-        match found.iter_mut().find(|known| is_one(known, &limit, now)) {
+        match found.iter_mut().find(|known| is_one(known, &limit)) {
             Some(known) => *known = together(known.clone(), limit),
             None => found.push(limit),
         }
@@ -118,17 +118,26 @@ fn models(views: &dyn Views, agent: &ProviderId, owners: &Owners) -> StoreResult
 /// Whether two are one limit of one model, which one source names and another only
 /// numbers: somebody has seen which model the number is of, and they end together, or one is
 /// the next window of the other.
-fn is_one(a: &LimitNow, b: &LimitNow, now: UtcMs) -> bool {
-    let names = |limit: &LimitNow| match &limit.window.counts {
-        Counts::Models(names) => names.clone(),
-        Counts::Everything | Counts::SomeModel => vec![],
+fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
+    let (name, number) = match a.reading.scope_is_number {
+        true => (b, a),
+        false => (a, b),
     };
-    let mut pairs = names(a).into_iter().flat_map(|a| {
-        let b = names(b).into_iter();
-        b.map(move |b| (a.clone(), b))
-    });
-    let ends = end_together(a, b) || is_next(a, b, now) || is_next(b, a, now);
-    ends && is_name_and_number(a, b) && pairs.any(|(a, b)| names_match(&a, &b))
+    let is_its = match (&name.window.counts, &number.window.counts) {
+        (Counts::Models(names), Counts::Models(models)) => {
+            names.iter().any(|name| are_all_of(models, name))
+        }
+        _ => false,
+    };
+    let ends = end_together(a, b) || is_next(a, b) || is_next(b, a);
+    is_name_and_number(a, b) && is_its && ends
+}
+
+/// Whether every model that a number was seen with is of that name. A limit can count a few
+/// together. Under the name of one of them it would stop only that one, and the windows of an
+/// account often end at the same moment, so that the end does not tell them apart.
+fn are_all_of(models: &[String], name: &str) -> bool {
+    !models.is_empty() && models.iter().all(|model| names_match(model, name))
 }
 
 /// Whether one of the two is named and the other numbered, of the same window of an account.
@@ -144,14 +153,24 @@ fn end_together(a: &LimitNow, b: &LimitNow) -> bool {
     ends.is_some_and(|(a, b)| is_same_moment(a, b))
 }
 
-/// Whether `limit` is of the window that came after that of `before`: this one has ended, and
-/// `limit` was read after that and has not. After a reset a session tells of the next window
-/// within seconds, and whoever lists all limits only when it is asked again, minutes later. Two
-/// that are both open and end at two times are two.
-fn is_next(limit: &LimitNow, before: &LimitNow, now: UtcMs) -> bool {
-    let ended = before.reading.resets.filter(|ended| *ended <= now);
-    let is_open = limit.reading.resets.is_none_or(|resets| resets > now);
-    is_open && ended.is_some_and(|ended| limit.reading.at > ended)
+/// Whether `limit` is the next window of `before`: it is open, and began after that one was
+/// last read. So it is after a reset, of which a session tells within seconds, and whoever lists
+/// all limits only when it is asked again; and where the provider gave a limit back early. One
+/// that had begun by then was open beside the other, and is another limit. So is one of which
+/// nobody knows when it began: two are better than a full one that is hidden.
+fn is_next(limit: &LimitNow, before: &LimitNow) -> bool {
+    let (next, old) = (&limit.reading, &before.reading);
+    // What somebody says of a window after its end was read before that.
+    let last_read = old.resets.map_or(old.at, |ended| ended.min(old.at));
+    // The provider's clock said when it began, and this computer's when the other was read.
+    let begun = next
+        .begun()
+        .map(|begun| UtcMs(begun.0.saturating_add(SAME_MOMENT_MS as i64)));
+    // Whoever is asked for all limits says no time of reset of a window that nobody has used:
+    // it begins with the first request.
+    let is_unused = next.is_asked() && next.resets.is_none() && limit.window.percent == 0.0;
+    let begun = begun.or(is_unused.then_some(next.at));
+    !limit.window.is_due() && begun.is_some_and(|begun| begun > last_read)
 }
 
 /// The place in `found` of the limit that the one at `nth` is too, because it can be no
@@ -181,7 +200,7 @@ fn only_name(
         return None;
     }
     let is_named = |it: &LimitNow| names.contains(&limit(&it.reading));
-    // Not the next window of one that has ended: that would be a guess on a guess.
+    // Not the next window of another: that would be a guess on a guess.
     let can_be = |it: &LimitNow| is_name_and_number(it, numbered) && end_together(it, numbered);
     let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be(it);
     let named = found.iter().position(named)?;
@@ -214,8 +233,8 @@ fn is_alike(a: &LimitReading, b: &LimitReading) -> bool {
     (a.window == b.window || is_as_long) && ends.is_none_or(|(a, b)| is_same_moment(a, b))
 }
 
-/// The name that stays, with what was said last. Of a window that has ended and the next one
-/// that is the next, whoever spoke last: somebody can say again what stood before the reset.
+/// The name that stays, with what was said last. Of a window and the next one that is the next,
+/// whoever spoke last: somebody can say again what stood before the reset.
 fn together(a: LimitNow, b: LimitNow) -> LimitNow {
     let numbers = a.numbers.union(&b.numbers).cloned().collect();
     let is_one_window = end_together(&a, &b);
@@ -224,15 +243,16 @@ fn together(a: LimitNow, b: LimitNow) -> LimitNow {
     } else {
         (a, b)
     };
-    let is_named_last = match is_one_window {
-        true => named.reading.at >= other.reading.at,
-        false => !named.window.is_due(),
+    let is_named_last = match (is_next(&named, &other), is_next(&other, &named)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => named.reading.at >= other.reading.at,
     };
     let (last, before) = match is_named_last {
         true => (&named, &other),
         false => (&other, &named),
     };
-    // Nothing that was said of a window that has ended holds of the next one.
+    // Nothing that was said of a window holds of the next one.
     let before = is_one_window.then_some(before);
     let (binding, severity) = before
         .map(|it| (it.reading.binding, it.reading.severity.clone()))

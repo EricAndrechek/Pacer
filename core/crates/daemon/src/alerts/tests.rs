@@ -497,6 +497,50 @@ fn a_reset_that_only_the_number_tells_of_is_told_of_once() {
     }
 }
 
+/// A limit that counts Saga and another model together has a number and a share of its own. A
+/// rule for Saga says nothing of it: not where both end together, and not where the week of Saga
+/// has just been reset.
+#[test]
+fn the_limit_of_a_few_models_is_not_told_of_as_that_of_one() {
+    let world = World::new();
+    world.set(alert("week|Saga|"), json!({ "on": true, "at": [50, 80] }));
+    world.set(SettingName::AlertReset, json!({ "on": true }));
+    let read = |what: &str, percent: u32, resets: i64, more: Value| {
+        world.wait(MINUTE);
+        let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+            "window": "week", "scope": "model", "scope_of": what,
+            "fraction": f64::from(percent) / 100.0, "resets": resets });
+        let more = more.as_object().unwrap().clone();
+        reading.as_object_mut().unwrap().extend(more);
+        world.store([limit(reading)]);
+    };
+    let of = |model: &str| json!({ "scope_is_number": true, "label": model });
+    let is_name = || json!({ "source": "poll", "label": "Saga" });
+    let mut telling = world.begin();
+    let mut bodies = || -> Vec<String> {
+        let posted = world.look(&mut telling);
+        posted.into_iter().map(|it| it.body).collect()
+    };
+    let nothing: [&str; 0] = [];
+    let ends = NOW + 10 * MINUTE;
+    read("9a31f0aa", 85, ends, of("model-ode-5"));
+    read("9a31f0aa", 85, ends, of("model-saga-6"));
+    read("Saga", 40, ends, is_name());
+    assert_eq!(bodies(), nothing);
+    read("9a31f0aa", 86, ends, of("model-saga-6"));
+    assert_eq!(bodies(), nothing);
+    read("Saga", 72, ends, is_name());
+    assert_eq!(bodies(), ["Saga usage hit 72% (threshold 50%)."]);
+    // Another, which nobody has seen with a second model yet. Its week began days before.
+    world.wait(ends - world.clock.now().0);
+    read("0c77d1e2", 89, NOW + 3 * 24 * HOUR_MS, of("model-saga-6"));
+    assert_eq!(bodies(), nothing);
+    read("Saga", 0, ends + WEEK, is_name());
+    let told = bodies();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("You're back to 0%."), "{told:?}");
+}
+
 #[test]
 fn where_nothing_can_be_shown_the_log_says_so_once() {
     let world = World::new();
