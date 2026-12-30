@@ -120,8 +120,9 @@ inside Claude Code where Pacer's daemon keeps the file that it waits on, and wit
 - `--until-pause`: silent until a pause begins, then exit 10 with the line of the gate.
   The two cannot be one command: run two.
 - `--resume-headroom N` (`PACE_RESUME_HEADROOM`): how many points under the limit
-  another login must be before work moves to it. By itself 20 minutes of the faster of
-  both logins' use, and at least 5. 0 takes any room.
+  another login must be before work goes on there. By itself 20 minutes of the faster of
+  both logins' use, and at least 5, but any room will do where that limit resets in more
+  than six hours or nobody knows when. 0 takes any room.
 - `--switch-grace` (600 seconds): how long it waits for a switcher that has a login
   with room, when the reset is too far off.
 - `--end-with-parent`: ends with the program that started it (exit 30).

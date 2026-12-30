@@ -729,6 +729,28 @@ test('a look that fails ends no pause: only Pacer saying there is room does', as
   assert.deepEqual([first.isSent, second.isSent], [true, true])
 })
 
+// Each switch to a login with a point of room can end the wait, and be full a minute later.
+test('room that is gone again three times is a fault, and none where the login changed', async () => {
+  const on = tripAccount => ({ ...FULL, tripAccount })
+  const it = await session({ gate: on('acme') })
+  assert.match(await it.tool(), /Stop here/)
+  for (const account of ['globex', 'acme', 'globex', 'acme', 'globex']) {
+    it.gate = on(account)
+    await it.room()
+    assert.deepEqual(it.said, [], account)
+    assert.ok(it.child('wait'), account)
+  }
+  // On one login it counts, as it does where Pacer does not say which login it is.
+  for (const same of [on('globex'), FULL]) {
+    const other = await session({ gate: same })
+    assert.match(await other.tool(), /Stop here/)
+    for (const said of [[], [], [words.wake.lost({ since: '10:00 AM' })]]) {
+      await other.room()
+      assert.deepEqual(other.said, said)
+    }
+  }
+})
+
 // Review of 2026-12-24: the wait's own look, slow, answered full after another look had ended the
 // pause as room, and started a wait for a pause that was over.
 test('a pause that ended while the wait looked is not armed again', async () => {

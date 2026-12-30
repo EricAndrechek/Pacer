@@ -380,6 +380,28 @@ fn a_wait_still_ends_for_a_reset_that_is_too_far_off() {
     }
 }
 
+/// The login that the switcher moved to is a point under its limit, and its week resets in days:
+/// too far off to hold out for more room (A2). The wait says what both gates say (#897).
+#[test]
+fn a_point_of_room_is_room_where_the_reset_is_days_away() {
+    let (mut world, mut wait) = full_for_days();
+    let week = json!({"unified-7d-utilization": "0.97"});
+    world.answer("s9", "globex", 5, NINE + 5 * HOUR, &week);
+    beat(&world, "globex", false);
+    sign_in(&world, "globex", Evidence::Switcher);
+    world.pass(15 * SECOND);
+    while world.asleep(&mut wait) {
+        assert!(world.now < NINE + 5 * MINUTE);
+        world.pass(15 * SECOND);
+    }
+    let (exit, out) = said(wait);
+    assert!(
+        exit == Some(0) && out.ends_with("Resume.\n"),
+        "{exit:?} {out}"
+    );
+    assert_eq!(asked(&world), [Some(0); 2]);
+}
+
 /// One that stays on the login before, and works on: room until an answer comes more than a
 /// quarter of an hour after the change, and from then on the pause of that login, to its reset.
 #[test]

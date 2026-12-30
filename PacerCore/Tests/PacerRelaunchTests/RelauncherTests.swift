@@ -161,7 +161,19 @@ struct RelaunchSpawnTests {
         let started = try RelaunchProcess.start(executable: "/usr/bin/true", arguments: [],
                                                 initial: .relaunch(afterSeconds: 10)).get()
         #expect(waitForExit(started.pid))
-        #expect(!RelaunchProcess.send(.quit, to: started.input))
+        // Asked again until it fails: a child that another test starts at the
+        // same moment can hold a copy of the read end for a while, and a write
+        // goes through as long as anybody does. macOS has no `pipe2`, so the
+        // ends are close-on-exec only a moment after the pipe is made, and a
+        // child being started has copies of those too until it is its own
+        // program. The longest child here would live for 5 s.
+        let deadline = Date().addingTimeInterval(10)
+        var wentThrough = RelaunchProcess.send(.quit, to: started.input)
+        while wentThrough, Date() < deadline {
+            usleep(20_000)
+            wentThrough = RelaunchProcess.send(.quit, to: started.input)
+        }
+        #expect(!wentThrough, "a write still goes through with the relauncher gone")
         close(started.input)
     }
 
