@@ -632,8 +632,9 @@ fn a_switch_asks_for_points_only_where_the_reset_is_near() {
     let wrong = exact_differences(&case);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 
-    // A minute past the six hours, and where nobody says when.
-    for resets_in in [Some(6 * 3600 + 60), None] {
+    // A minute past the six hours, where nobody says when, and where that week ended two hours
+    // ago and nobody has read the next one yet.
+    for resets_in in [Some(6 * 3600 + 60), None, Some(-2 * 3600)] {
         let mut case = moved_to(97, resets_in, None);
         case["name"] = json!("far");
         case["steps"] = json!([

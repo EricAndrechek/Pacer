@@ -399,7 +399,9 @@ impl Wait {
             .min_by_key(|stop| seconds(stop))
             .unwrap_or(&held.stop);
 
-        let window = look.binding.iter().find(|window| window.is(to, &left.id))?;
+        // What was read of a window that has ended says nothing of the one that is open (W7).
+        let mut open = look.binding.iter().filter(|window| !window.is_due());
+        let window = open.find(|window| window.is(to, &left.id))?;
         // Work that can go on soon anyway is not woken for a point or two. Held for a reset that
         // is far off, those points are left unused until then, and the wait ends with 20 where
         // the gate says go. One that nobody knows is no nearer: it ends the same way (T5).

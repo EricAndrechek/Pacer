@@ -386,7 +386,7 @@ fn silence_at_the_reset_resumes_only_a_wait_that_knows_what_else_was_full() {
 
 /// More room than none is asked of the login that work moved to only where that resets within six
 /// hours (A2): whatever `--max-wait`, and not where nobody says when. Points that were given are
-/// asked for always, and no login that is full has room.
+/// asked for always, and no login that is full has room. A window that has ended asks for none.
 #[test]
 fn a_switch_asks_for_points_only_where_the_reset_is_near() {
     let cases = [
@@ -403,6 +403,9 @@ fn a_switch_asks_for_points_only_where_the_reset_is_near() {
         (97.0, Some(500_000), Some(1), true),
         (97.0, Some(1), Some(0), true),
         (98.0, Some(500_000), Some(0), false),
+        (97.0, Some(0), None, true),
+        (97.0, Some(-7_200), None, true),
+        (97.0, Some(-7_200), Some(5), true),
     ];
     for (percent, resets_in, headroom, goes) in cases {
         for max_wait in [3_600, 21_600, 700_000] {
