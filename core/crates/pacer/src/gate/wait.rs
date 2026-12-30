@@ -349,9 +349,6 @@ impl Gate<'_> {
         let beneath = match &read {
             Some(sight) => {
                 let ahead = ahead.or_else(|| self.login_ahead_of_wait(sight));
-                if ahead.is_none() {
-                    self.look_back(wait, sight);
-                }
                 wait.aside(&sight.look(ahead.as_deref()))
             }
             None => wait.held().cloned(),
