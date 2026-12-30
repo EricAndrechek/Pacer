@@ -2,6 +2,7 @@
 //! (`crate::room`; `core/docs/gate.md`, "A wait with no process").
 
 use pacer_api::{public_id, seconds_between};
+use pacer_domain::UtcMs;
 use pacer_domain::gate::{Live, Window};
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
@@ -14,6 +15,9 @@ pub(crate) struct Judged {
     pub windows: Vec<Window>,
     /// The login of this computer, as the windows name it. `None` when nobody knows.
     pub active: Option<String>,
+    /// When the first refusal that did not say how long it stands is over
+    /// ([`LimitNow::refusal_ends`]).
+    pub refusal_ends: Option<UtcMs>,
 }
 
 impl Answers<'_> {
@@ -59,6 +63,10 @@ impl Answers<'_> {
                 .map(|limit| limit.window.account.clone());
             named.unwrap_or_else(|| public_id(&current.account).to_owned())
         });
-        Ok(Judged { windows, active })
+        Ok(Judged {
+            windows,
+            active,
+            refusal_ends: all.iter().filter_map(|limit| limit.refusal_ends).min(),
+        })
     }
 }

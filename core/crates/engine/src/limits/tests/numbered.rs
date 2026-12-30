@@ -391,14 +391,8 @@ fn nothing_of_the_window_before_holds_of_the_next() {
     let saga = model("model-saga-6");
     let full = ended(2, seen(numbered(50, 99.0, NUMBER)));
     // It says neither how much is used nor until when, so it stands for a while.
-    let refused = LimitReading {
-        amount: Amount::default(),
-        resets: None,
-        refusing: Some(true),
-        ..numbered(5, 0.0, NUMBER)
-    };
     let next = after(2, named(1, 0.0, "Saga"));
-    let told = world(&[full.clone(), refused, next.clone()]);
+    let told = world(&[full.clone(), refused(5), next]);
     assert_eq!(told.levels(), ["acme Saga 0"]);
     assert_eq!(stops(&told, &saga), Vec::<String>::new());
 
@@ -419,6 +413,106 @@ fn nothing_of_the_window_before_holds_of_the_next() {
     // One that fills at once stops whom it counts, under its name.
     told.learn([after(2, numbered(0, 99.0, NUMBER)).into()]);
     assert_eq!(stops(&told, &saga), ["Saga"]);
+}
+
+/// An answer that says that the server refused, and neither how much is used nor until when.
+fn refused(ago: i64) -> LimitReading {
+    LimitReading {
+        amount: Amount::default(),
+        resets: None,
+        refusing: Some(true),
+        ..numbered(ago, 0.0, NUMBER)
+    }
+}
+
+/// #899: the last level of the window that ended hid the refusal, and the gate said go while the
+/// server refused.
+#[test]
+fn a_refusal_after_the_reset_is_of_the_next_window() {
+    let saga = model("model-saga-6");
+    let number = ended(20, seen(numbered(50, 72.0, NUMBER)));
+    let name = ended(20, named(60, 72.0, "Saga"));
+    let nobody = Vec::<String>::new();
+    let after_it = |old: &[&LimitReading], ago: i64| {
+        let old = old.iter().map(|it| (*it).clone());
+        world(&old.chain([refused(ago)]).collect::<Vec<_>>())
+    };
+    let one = |told: &World| {
+        let windows = told.limits().windows;
+        assert_eq!(windows.len(), 1, "{windows:?}");
+        (
+            windows[0].percent,
+            windows[0].resets_in,
+            windows[0].is_due(),
+        )
+    };
+    // By its number alone, and under its name, where that is seen or can be no other.
+    let unseen = ended(20, numbered(50, 72.0, NUMBER));
+    let ways: [(&[&LimitReading], &str); 3] = [
+        (&[&number], "model-saga-6"),
+        (&[&name, &number], "Saga"),
+        (&[&name, &unseen], "Saga"),
+    ];
+    for (old, label) in ways {
+        let told = after_it(old, 14);
+        assert_eq!(one(&told), (100.0, None, false));
+        assert_eq!(stops(&told, &saga), [label]);
+        // For a quarter of an hour, or until a request goes through.
+        assert_eq!(stops(&after_it(old, 16), &saga), nobody);
+        let went_through = LimitReading {
+            refusing: Some(false),
+            ..refused(13)
+        };
+        told.learn([went_through.into()]);
+        assert_eq!(stops(&told, &saga), nobody);
+    }
+    // Listed as nobody has used it yet, which is no word on refusals.
+    let told = after_it(&[&name, &number], 14);
+    told.learn([unused(1, "Saga").into()]);
+    assert_eq!(told.levels(), ["acme Saga 0"]);
+    assert_eq!(stops(&told, &saga), ["Saga"]);
+}
+
+/// The newer window of the name takes the place of the old one of the number, on which the
+/// refusal comes.
+#[test]
+fn a_refusal_after_a_week_was_given_back_is_of_the_new_one() {
+    let saga = model("model-saga-6");
+    let full = ends(48, seen(numbered(30, 99.0, NUMBER)));
+    let new = 7 * 24;
+    for given_back in [after(2, named(2, 0.0, "Saga")), unused(2, "Saga")] {
+        let told = |refusal: LimitReading| world(&[full.clone(), given_back.clone(), refusal]);
+        let after_it = told(refused(1));
+        assert_eq!(after_it.levels(), ["acme Saga 0"]);
+        assert_eq!(stops(&after_it, &saga), ["Saga"]);
+        let dated = told(after(2, refused(1)));
+        assert_eq!(stops(&dated, &saga), ["Saga"]);
+        let left = dated.limits().windows[0].resets_in;
+        assert_eq!(left, Some(new * 3600 - 120));
+        // Of the week that was given back, it is over with that.
+        for before in [refused(5), ends(48, refused(5))] {
+            assert_eq!(stops(&told(before), &saga), Vec::<String>::new());
+        }
+    }
+}
+
+/// An answer can have a limit under its name or by its number, and the later of the two says
+/// whether requests go through.
+#[test]
+fn the_last_word_on_refusals_counts_by_whichever_name() {
+    let saga = model("model-saga-6");
+    let said = |refusing: bool, reading: LimitReading| LimitReading {
+        refusing: Some(refusing),
+        ..reading
+    };
+    let by_number = |ago, refusing| said(refusing, seen(numbered(ago, 72.0, NUMBER)));
+    let by_name = |ago, refusing| said(refusing, named(ago, 72.0, "Saga"));
+    let stopped = |both: [LimitReading; 2]| stops(&world(&both), &saga);
+    let nobody = Vec::<String>::new();
+    assert_eq!(stopped([by_number(5, true), by_name(3, false)]), nobody);
+    assert_eq!(stopped([by_name(5, true), by_number(3, false)]), nobody);
+    assert_eq!(stopped([by_number(5, false), by_name(3, true)]), ["Saga"]);
+    assert_eq!(stopped([by_name(5, false), by_number(3, true)]), ["Saga"]);
 }
 
 /// Whom a full one stops, before anybody can name it and after.

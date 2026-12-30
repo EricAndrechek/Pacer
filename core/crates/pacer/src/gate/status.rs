@@ -297,7 +297,7 @@ impl Gate<'_> {
                 return;
             }
             if mine {
-                self.gate_again(before.as_ref());
+                self.gate_again(before.as_ref(), &stale);
                 if self.is_fresh() {
                     self.err(&format!("pace: {why} — re-gated."));
                 }
@@ -311,7 +311,7 @@ impl Gate<'_> {
         self.stale(entry.as_ref()).is_none()
     }
 
-    fn gate_again(&mut self, before: Option<&Entry>) {
+    fn gate_again(&mut self, before: Option<&Entry>, stale: &Stale) {
         match before {
             Some(entry) => {
                 self.settings.inherit(entry, None);
@@ -320,8 +320,12 @@ impl Gate<'_> {
         }
         self.find_model();
         (self.has_lock, self.muted) = (true, true);
+        // After a switch a pause is over when whoever waits it out calls it room (A2). A bare gate
+        // would write its own go over the pause that they hold, and end that too.
+        let is_moved = matches!(stale, Stale::LoginMoved(_));
+        let held = is_moved.then(|| self.held_on_file()).flatten();
         // What it comes to is on file now, or there is none.
-        let _ = self.gate();
+        let _ = self.gate(held);
         (self.has_lock, self.muted) = (false, false);
     }
 }

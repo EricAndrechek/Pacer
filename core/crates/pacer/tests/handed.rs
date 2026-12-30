@@ -623,6 +623,59 @@ fn a_held_pause_is_judged_after_a_switch_as_the_program_judges_it() {
     }
 }
 
+/// With two windows full before the switch the 5-hour one of the new login decides (A2), for
+/// `status` as for `gate --hold`, through the daemon as by the whole program, whichever is asked
+/// first (#900).
+#[test]
+fn a_status_after_a_switch_says_what_a_held_gate_says() {
+    if user() == 0 {
+        return println!("skipped: the daemon runs nothing for root");
+    }
+    let (hold, status) = ("gate --model opus --hold", "status --model opus");
+    for (used, code) in [(95, 10), (60, 0)] {
+        let mut world = World::at((now() - 120) * 1000);
+        // Half a minute from where another minute would be told.
+        let resets = |hours: i64| (now() + hours * 3_600 + 30) * 1000;
+        let week = |used: &str| {
+            let resets = resets(72) / 1000;
+            json!({"unified-7d-utilization": used, "unified-7d-reset": resets.to_string()})
+        };
+        world.answer("s9", "globex", used, resets(1), &week("0.97"));
+        world.answer("s1", "acme", 99, resets(2), &week("0.99"));
+        sign_in(&world, "acme", Evidence::Switcher);
+        let daemon = Daemon::start(&world.home);
+        let file = world.home.path(".claude/pace/state.json");
+        let paused = small(&world.home, "gate --model opus").output().unwrap();
+        assert_eq!(paused.status.code(), Some(10));
+        let on_file = fs::read(&file).unwrap();
+        world.now = now() * 1000;
+        sign_in(&world, "globex", Evidence::Switcher);
+        told(&world.home);
+        for order in [[hold, status], [status, hold]] {
+            let ways: [&dyn Fn(&str) -> Command; 2] = [&|line| small(&world.home, line), &|line| {
+                world.home.command(line)
+            }];
+            let said = ways.map(|way| {
+                fs::write(&file, &on_file).unwrap();
+                order.map(|line| {
+                    let output = way(line).output().unwrap();
+                    assert_eq!(
+                        output.status.code(),
+                        Some(code),
+                        "{used} {line}: {output:?}"
+                    );
+                    let out = String::from_utf8(output.stdout).unwrap();
+                    // Until when a go holds can be another minute at the next run.
+                    out.split(" (until ").next().unwrap().to_owned()
+                })
+            });
+            assert_eq!(told(&world.home), ["ran", "ran"]);
+            assert_eq!(said[0], said[1]);
+        }
+        drop(daemon);
+    }
+}
+
 /// A daemon that is slow to end a command is not waited for past the small program's time, and
 /// what it would write then it does not: the whole program ran it again meanwhile, and its
 /// verdict stays.
