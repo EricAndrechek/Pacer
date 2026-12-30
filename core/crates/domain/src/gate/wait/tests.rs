@@ -311,6 +311,44 @@ fn a_refusal_is_waited_out_and_its_end_is_told() {
     assert_eq!(end, Some(End::Resumed(accepted)));
 }
 
+/// A refusal that says neither a level nor until when is all that is known of its window, and is
+/// over after a while (#899): then nobody tells of the window any more. The gate says go, and a
+/// wait held on for as long as it may.
+#[test]
+fn a_refusal_that_nobody_tells_of_any_more_is_over() {
+    let refused = Window {
+        refusing: true,
+        ..window("w0", 100.0, None)
+    };
+    let other = window("w1", 10.0, Some(9000));
+    // What the wait finds after a quarter of an hour in which it was refused.
+    let then = |pause: &Window, windows: &[Window]| {
+        let mut wait = Wait::new(RULES, None);
+        let mut look = |at, windows: &[Window]| {
+            let look = Look {
+                now: after(at),
+                windows,
+                binding: windows,
+                others: &[],
+                follows_login: true,
+                heartbeat: None,
+                login_ahead: None,
+            };
+            wait.look(&look).end
+        };
+        assert_eq!(look(0, &[pause.clone(), other.clone()]), None);
+        look(900, windows)
+    };
+    let label = "w0".to_owned();
+    let over = Some(End::Resumed(Resumed::Reset { label }));
+    assert_eq!(then(&refused, std::slice::from_ref(&other)), over);
+    // One that said when it resets is held until then, and so is one of a login that nobody says
+    // anything of.
+    let dated = window("w0", 100.0, Some(3000));
+    assert_eq!(then(&dated, std::slice::from_ref(&other)), None);
+    assert_eq!(then(&refused, &[]), None);
+}
+
 #[test]
 fn a_limit_that_never_says_when_it_resets_is_given_up_on() {
     let mut never = level(100.0, 0);

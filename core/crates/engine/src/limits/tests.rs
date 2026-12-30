@@ -12,6 +12,7 @@ mod at_work;
 mod late;
 mod logins;
 mod numbered;
+mod refused;
 mod resumed;
 
 const MINUTE: i64 = 60_000;

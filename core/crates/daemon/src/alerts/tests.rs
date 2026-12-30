@@ -497,6 +497,46 @@ fn a_reset_that_only_the_number_tells_of_is_told_of_once() {
     }
 }
 
+/// The server refuses in the first minutes of a window, and says no level (#899): nobody read
+/// that it is full, and it is not told of as if. The next level is the reset of what was told of.
+#[test]
+fn a_refusal_right_after_a_reset_is_no_level() {
+    for (percent, is_dated) in [(72, false), (99, false), (72, true), (99, true)] {
+        let world = World::new();
+        world.set(alert("week"), json!({ "on": true, "at": [50, 100] }));
+        world.set(SettingName::AlertReset, json!({ "on": true }));
+        world.set(SettingName::AlertEarlyReset, json!({ "on": true }));
+        let mut telling = world.begin();
+        let mut hears = |more: Value| -> Vec<String> {
+            let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+                "window": "week", "scope": "account" });
+            let more = more.as_object().unwrap().clone();
+            reading.as_object_mut().unwrap().extend(more);
+            world.store([limit(reading)]);
+            let posted = world.look(&mut telling);
+            world.wait(5 * MINUTE);
+            posted.into_iter().map(|it| it.body).collect()
+        };
+        let ends = NOW + 11 * MINUTE;
+        assert!(hears(json!({ "fraction": 0.4, "resets": ends })).is_empty());
+        let level = f64::from(percent) / 100.0;
+        let told = hears(json!({ "fraction": level, "resets": ends }));
+        assert_eq!(told.len(), 1, "{told:?}");
+        world.wait(5 * MINUTE);
+        let mut refused = json!({ "refusing": true });
+        if is_dated {
+            refused["resets"] = json!(ends + WEEK);
+        }
+        assert_eq!(hears(refused), [""; 0], "{percent} {is_dated}");
+        let went_through = json!({ "refusing": false, "fraction": 0.01, "resets": ends + WEEK });
+        let told = hears(went_through.clone());
+        assert_eq!(told, ["You're back to 1%. Next reset in 7 days."]);
+        for _ in 0..3 {
+            assert_eq!(hears(went_through.clone()), [""; 0], "{percent} {is_dated}");
+        }
+    }
+}
+
 /// A limit that counts Saga and another model together has a number and a share of its own. A
 /// rule for Saga says nothing of it: not where both end together, and not where the week of Saga
 /// has just been reset.

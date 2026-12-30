@@ -35,7 +35,9 @@ impl Answers<'_> {
         let every = self.keep.limits(self.store, self.now)?;
         // Of several logins that nobody named, it is the one that was heard last.
         let mut limits: BTreeMap<_, &LimitNow> = BTreeMap::new();
-        for limit in every.iter() {
+        // A level that somebody read is told of, and that it was reset is. A refusal with none, right
+        // after a reset, would take the place of both.
+        for limit in every.iter().filter(|limit| !limit.is_only_refused) {
             let reading = &limit.reading;
             let (agent, account) = (reading.provider.clone(), reading.account.clone());
             let key = (agent, account, reading.identity());

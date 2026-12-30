@@ -402,6 +402,41 @@ fn a_point_of_room_is_room_where_the_reset_is_days_away() {
     assert_eq!(asked(&world), [Some(0); 2]);
 }
 
+/// Both windows of Acme's login are full, and the 5-hour one of Globex's is at 95% for an hour and
+/// a half more: under its limit, and short of the points that are asked for so near a reset (A2).
+/// Whoever asks first after the switch, with nothing but the pause on file to go on, has the
+/// answer of all the others (#900).
+#[test]
+fn whoever_asks_first_after_a_switch_judges_all_that_was_full_before_it() {
+    const STATUS: &str = "status --model opus";
+    for first in ["wait", HOLD, STATUS] {
+        let mut world = World::new();
+        let week = json!({"unified-7d-utilization": "0.97"});
+        world.answer("s9", "globex", 95, NINE + 90 * MINUTE, &week);
+        world.answer("s1", "acme", 99, RESET, &full_week(json!({})));
+        sign_in(&world, "acme", Evidence::Switcher);
+        world.pass(MINUTE);
+        assert_eq!(world.run(GATE, "s1").0, Some(10));
+        sign_in(&world, "globex", Evidence::Switcher);
+        world.pass(15 * SECOND);
+        if first != "wait" {
+            let (exit, out) = world.run(first, "s1");
+            assert_eq!(exit, Some(10), "{first}: {out}");
+        }
+        let mut wait = world.start("wait", "s1");
+        assert!(world.asleep(&mut wait), "{first}: {:?}", said(wait));
+        for line in [STATUS, HOLD, STATUS] {
+            let (exit, out) = world.run(line, "s1");
+            assert_eq!(exit, Some(10), "{first}, {line}: {out}");
+        }
+        // They end together too, at the reset of that window.
+        world.pass(90 * MINUTE);
+        let (exit, out) = said(wait);
+        assert_eq!(exit, Some(0), "{first}: {out}");
+        assert_eq!(world.run(HOLD, "s1").0, Some(0), "{first}");
+    }
+}
+
 /// One that stays on the login before, and works on: room until an answer comes more than a
 /// quarter of an hour after the change, and from then on the pause of that login, to its reset.
 #[test]

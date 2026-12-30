@@ -168,9 +168,10 @@ pub(crate) struct Rooms {
     lines: Option<Vec<Line>>,
     /// Some window that is not held was near its limit at the last look.
     is_near: bool,
-    /// When the first live estimate that holds a window stops counting (L5), as of the last
-    /// look: then its reading is judged, which can be under the limit.
-    estimates_end: Option<UtcMs>,
+    /// When the first of what holds a window stops counting with the time alone, as of the last
+    /// look: a live estimate (L5), as its reading is judged then, which can be under the limit, or
+    /// a refusal that did not say how long it stands.
+    counts_until: Option<UtcMs>,
 }
 
 #[derive(Debug, Clone)]
@@ -279,7 +280,9 @@ impl Rooms {
             let left = (LIVE_MOST_READ_AGO + 1 - ago).max(0);
             Some(UtcMs(now.0 + left * 1000 + PAST_RESET_MS))
         });
-        self.estimates_end = ends.min();
+        let refusal_ends = judged.refusal_ends;
+        let refusal_ends = refusal_ends.map(|ends| UtcMs(ends.0 + PAST_RESET_MS));
+        self.counts_until = ends.chain(refusal_ends).min();
         let lines = self.lines_now(judged);
         if self.lines.as_ref() == Some(&lines) {
             return false;
@@ -483,7 +486,7 @@ fn keep(room: &Room, hub: &Hub, retry: Retry, look: &Look, faults: &mut Streak) 
         let reset = rooms
             .next_reset()
             .map(|resets| UtcMs(resets.0 + PAST_RESET_MS));
-        let next = [reset, rooms.estimates_end, touch].into_iter().flatten();
+        let next = [reset, rooms.counts_until, touch].into_iter().flatten();
         let next = next.min().map(|at| millis((at.0 - now.0).max(0)));
         // A wait of the system does not count while the computer sleeps: a reset is looked
         // at within a minute of waking.
@@ -542,8 +545,8 @@ enum Due {
 }
 
 /// Whether to look again: what came since the last look is of the limits or of who is signed
-/// in, a held window is due to reset, the estimate that holds one stops counting, or it was not
-/// looked at for an hour. Requests, nearly all that is ever stored, change nothing here, but
+/// in, a held window is due to reset, the estimate or the refusal that holds one stops counting,
+/// or it was not looked at for an hour. Requests, nearly all that is ever stored, change nothing here, but
 /// where a window is near its limit and not held: an estimate of it moves with them, and with
 /// what forecasts go by.
 fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed]) -> Due {
@@ -553,7 +556,7 @@ fn due(rooms: &Rooms, last: Judging, times: Times, now: UtcMs, topics: &[Changed
     let is_reset = rooms
         .next_reset()
         .is_some_and(|resets| now.0 >= resets.0 + PAST_RESET_MS);
-    let has_ended = rooms.estimates_end.is_some_and(|ends| now >= ends);
+    let has_ended = rooms.counts_until.is_some_and(|ends| now >= ends);
     let since = now.0 - last.at.0;
     if is_told || is_reset || has_ended || !is_within_the_hour(last, now) {
         return Due::Now;

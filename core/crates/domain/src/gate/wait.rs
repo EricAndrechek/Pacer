@@ -160,9 +160,15 @@ impl Wait {
         self.patience.answer();
     }
 
+    /// The pause that it took on, while it has found out nothing itself of what is full: then
+    /// whoever has its first look says what the look before that found ([`Self::seed_full`]).
+    pub fn taken_on(&self) -> Option<&Anchor> {
+        self.held.as_ref().filter(|_| !self.knows_full)
+    }
+
     /// What a look before the first one would have found full: of `binding`, the windows of the
-    /// held login that stop this work, by the limit of now. For a wait that is one look of a
-    /// longer one (`gate --hold`): after a switch, room is judged on the full window that resets
+    /// held login that stop this work, by the limit of now. For a wait that goes on from another
+    /// one, or from a gate: after a switch, room is judged on the full window that resets
     /// soonest (A2), and without this the first look would know only the one the pause is named
     /// after, which resets last. A look puts its own in place before anything else reads it.
     pub fn seed_full(&mut self, binding: &[Window]) {
