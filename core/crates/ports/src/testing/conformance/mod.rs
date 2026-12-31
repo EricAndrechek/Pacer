@@ -62,6 +62,7 @@ pub fn check(open: Open) {
         screens::one_question_has_many_shapes,
         screens::projects_that_are_one_are_one_before_they_are_counted,
         screens::a_session_has_the_version_it_ended_with,
+        screens::what_a_session_asked_itself_is_told_from_its_helpers,
         screens::a_long_stretch_of_readings_comes_in_pages,
         usage::folders_nobody_has_looked_at_are_listed,
         limits::one_window_can_hold_several,

@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use pacer_domain::UtcMs;
-use pacer_domain::gate::{self, Heartbeat, Look, Unread, Window, judge_logins, watches};
+use pacer_domain::gate::{
+    self, Counts, Heartbeat, Look, Unread, Window, judge_logins, pause, watches,
+};
 
 use super::known::{Limits, Login, Session, Trouble};
 use super::settings::EVERY_LOGIN;
@@ -93,6 +95,10 @@ pub fn burns<'a>(windows: impl Iterator<Item = &'a Window>) -> BTreeMap<String, 
 /// at before they are judged as they are.
 const CATCH_UP: i64 = 60;
 const CATCH_UP_LOOKS: usize = 10;
+/// The same for the request that asks: a daemon stores it five seconds late at the most.
+const REQUEST_LOOKS: usize = 12;
+/// Between two of those looks, in seconds.
+const MOMENT: f64 = 0.5;
 
 impl Gate<'_> {
     /// Who asks, as far as that is known.
@@ -133,7 +139,11 @@ impl Gate<'_> {
 
     /// Reads the limits, and asks again when nobody answers.
     pub fn read(&mut self) -> Result<Sight, Trouble> {
-        let (tries, hurried) = (self.asked.retries, self.hurried);
+        self.read_in(self.asked.retries)
+    }
+
+    fn read_in(&mut self, tries: i64) -> Result<Sight, Trouble> {
+        let hurried = self.hurried;
         let again =
             |trouble: &Trouble| trouble.kind == Unread::Silent && (trouble.passes || !hurried);
         let mut attempt = 1;
@@ -164,8 +174,7 @@ impl Gate<'_> {
             });
         }
         let settings = &self.settings;
-        let binding = windows.iter().filter(|window| self.binds(window));
-        let binding = binding.cloned().collect();
+        let binding = self.binding(&windows);
 
         let judged = accounts(&windows);
         let others: Vec<_> = limits
@@ -196,6 +205,11 @@ impl Gate<'_> {
         let settings = &self.settings;
         watches(&settings.window, &window.label, &window.id)
             && settings.model().is_bound_by(&window.counts)
+    }
+
+    fn binding(&self, windows: &[Window]) -> Vec<Window> {
+        let binding = windows.iter().filter(|window| self.binds(window));
+        binding.cloned().collect()
     }
 
     pub fn follows_login(&self, session: &Session) -> bool {
@@ -277,11 +291,11 @@ impl Gate<'_> {
     /// Seconds after a switch the limits are still those of the login before (A3). Looks
     /// again for a few of them, and says so when that was not enough.
     pub fn catch_up_with_login(&mut self, mut sight: Sight) -> Sight {
-        let Some(login) = self.login_ahead(&sight, CATCH_UP) else {
+        let Some(login) = self.login_ahead(&sight, self.ago(CATCH_UP)) else {
             return sight;
         };
         for _ in 0..CATCH_UP_LOOKS {
-            self.io.sleep(0.5);
+            self.io.sleep(MOMENT);
             if let Ok(new) = self.read() {
                 sight = new;
             }
@@ -293,18 +307,86 @@ impl Gate<'_> {
         sight
     }
 
-    /// The login the machine moved to within these seconds, when `sight` is not of it.
-    pub fn login_ahead(&mut self, sight: &Sight, within: i64) -> Option<String> {
+    /// Whether this gate goes by the model that the session was last seen on (W4), as no request
+    /// of now told it. Not for a window that somebody named: that can be of another model, and
+    /// nothing would be left to judge. Nor for `--hold`, which judges as a wait does.
+    pub fn can_go_by_the_last(&self, sight: &Sight) -> bool {
+        let Session {
+            models, last_model, ..
+        } = &sight.session;
+        // Its own request can have been stored since the model was looked up.
+        let is_told = self.settings.is_unknown() && !models.is_empty();
+        let is_any_window = matches!(self.settings.window.as_str(), "" | "all");
+        self.settings.auto && (last_model.is_some() || is_told) && is_any_window && !self.asked.hold
+    }
+
+    /// Goes by that model. It can be another one by now, and the request that asks tells: where
+    /// the answer hangs on it, this looks for that for a few seconds, and in the same time for the
+    /// limits of a login that just changed (A3). When Pacer answers no more, by what is known.
+    pub fn go_by_the_last(&mut self, mut sight: Sight) -> Sight {
+        let since = self.ago(CATCH_UP);
+        for look in 0.. {
+            self.find_model_in(&mut sight);
+            sight.ahead = self.login_ahead(&sight, since);
+            let is_behind = look < CATCH_UP_LOOKS && sight.ahead.is_some();
+            let is_untold = look < REQUEST_LOOKS && self.awaits_request(&sight);
+            if !is_behind && !is_untold {
+                break;
+            }
+            self.io.sleep(MOMENT);
+            match self.read_in(1) {
+                Ok(new) => sight = new,
+                Err(_) => break,
+            }
+        }
+        sight
+    }
+
+    /// What its own thread was last seen on goes before what its helpers run now. Where nobody can
+    /// say either any more, as without a daemon, the model stays as it was.
+    fn find_model_in(&mut self, sight: &mut Sight) {
+        match &sight.session {
+            Session {
+                last_model: Some(model),
+                ..
+            } => self.settings.go_by_the_last(model),
+            Session { models, .. } if !models.is_empty() => self.settings.go_by(models),
+            _ => {}
+        }
+        sight.binding = self.binding(&sight.windows);
+    }
+
+    /// Whether the request that asks can still turn the answer: a model's own limit is full, and
+    /// none that stops every model. Whoever else reads what a `status` finds out waits for three
+    /// seconds (S5), so that looks for none. Without a daemon nobody would store it.
+    fn awaits_request(&self, sight: &Sight) -> bool {
+        sight.session.last_model.is_some()
+            && !self.has_lock
+            && self.is_full(sight, |counts| matches!(counts, Counts::Models(_)))
+            && !self.is_full(sight, |counts| *counts == Counts::Everything)
+    }
+
+    fn is_full(&self, sight: &Sight, of: impl Fn(&Counts) -> bool) -> bool {
+        let windows = sight.windows.iter().filter(|window| of(&window.counts));
+        let windows: Vec<_> = windows.cloned().collect();
+        pause(&windows, self.settings.bar()).is_some()
+    }
+
+    /// The login the machine moved to after `since`, when `sight` is not of it.
+    fn login_ahead(&mut self, sight: &Sight, since: UtcMs) -> Option<String> {
         if !sight.follows_login {
             return None;
         }
-        let now = self.io.now();
-        let login = self.known.default_login(now)?;
-        let ahead = now.0 - login.changed.0 < within * 1000 && !sight.is_of(&login.account);
-        ahead.then_some(login.account)
+        let login = self.known.default_login(self.io.now())?;
+        (login.changed > since && !sight.is_of(&login.account)).then_some(login.account)
     }
 
     pub fn login_ahead_of_wait(&mut self, sight: &Sight) -> Option<String> {
-        self.login_ahead(sight, CATCH_UP.max(self.asked.switch_grace))
+        self.login_ahead(sight, self.ago(CATCH_UP.max(self.asked.switch_grace)))
+    }
+
+    /// So many seconds ago.
+    fn ago(&self, seconds: i64) -> UtcMs {
+        UtcMs(self.io.now().0 - seconds * 1000)
     }
 }

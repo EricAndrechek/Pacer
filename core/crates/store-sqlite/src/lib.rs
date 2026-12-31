@@ -17,12 +17,13 @@ use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
     AccountId, AccountLink, Extras, LimitId, LimitModel, LimitReading, MachineObservation,
-    ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
+    ProviderError, ProviderId, Record, SessionId, SettingChange, SettingScope, StoreFile, UtcMs,
+    WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, CountedPage, Cursor, EndedLimit, FolderLooks, Ledger, Missed, Readings, Revision,
-    SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views,
-    WriterRole,
+    Answer, CountedPage, Cursor, EndedLimit, FolderLooks, Ledger, Mark, Missed, OwnRequest,
+    Readings, Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery,
+    UsageRow, Views, WriterRole,
 };
 use rusqlite::{Connection, OptionalExtension};
 
@@ -37,6 +38,7 @@ mod ledger;
 mod limits;
 mod lock;
 mod number;
+mod own;
 mod owners;
 mod pack;
 mod places;
@@ -395,6 +397,18 @@ impl Views for SqliteStore {
 
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>> {
         self.answer("reading sessions", |db| answers::sessions(db, query))
+    }
+
+    fn last_own_request(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+        until: UtcMs,
+        marks: &[Mark],
+    ) -> StoreResult<Answer<OwnRequest>> {
+        self.answer("reading what a session asked", |db| {
+            own::last(db, agent, session, until, marks)
+        })
     }
 
     fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>> {

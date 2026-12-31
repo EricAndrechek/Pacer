@@ -399,13 +399,19 @@ impl World {
             return;
         };
         let mut facts = vec![];
+        // The Mac app cannot tell which of several its own thread runs. Here only a transcript
+        // does, and not a store that was filled from another one.
+        let source = match self.models.len() {
+            0 | 1 => TRANSCRIPT,
+            _ => "old-store",
+        };
         for model in self.models.clone() {
             self.requests += 1;
             let request = Request {
                 provider: pacer_source_claude::provider(),
                 writer: self.store.id().clone(),
                 other_writers: vec![],
-                source: SourceId::new(TRANSCRIPT),
+                source: SourceId::new(source),
                 reader: 1,
                 at: at(self.now),
                 id: RequestId::new(format!("r{}", self.requests), None),

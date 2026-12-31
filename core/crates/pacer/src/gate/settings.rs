@@ -21,6 +21,9 @@ pub struct Settings {
     pub model: String,
     /// The model was looked up.
     pub auto: bool,
+    /// No request of now told it: it is the one that the session was last seen on (W4), and
+    /// somebody can have chosen another since.
+    pub is_last: bool,
     /// How that went, for the user.
     pub model_note: String,
 }
@@ -40,6 +43,7 @@ impl Settings {
             account: asked.account.clone(),
             model: asked.model.clone().unwrap_or_default(),
             auto: false,
+            is_last: false,
             model_note: String::new(),
         }
     }
@@ -72,6 +76,23 @@ impl Settings {
             return;
         }
         self.auto = true;
+        self.go_by(runs);
+    }
+
+    /// Whether the model was looked up, and nobody could say.
+    pub fn is_unknown(&self) -> bool {
+        self.auto && self.model.is_empty()
+    }
+
+    /// Goes by the model that the session was last seen on.
+    pub fn go_by_the_last(&mut self, model: &str) {
+        self.is_last = true;
+        self.model = model.to_owned();
+        self.model_note = format!("model {model}, the last one this session was seen on");
+    }
+
+    pub fn go_by(&mut self, runs: &[String]) {
+        self.is_last = false;
         (self.model, self.model_note) = match runs {
             [] => (
                 String::new(),
@@ -162,7 +183,7 @@ impl Settings {
 
     fn ask_for_model(&mut self, model: &str) {
         self.model = model.to_owned();
-        self.auto = false;
+        (self.auto, self.is_last) = (false, false);
         self.model_note.clear();
     }
 }

@@ -3,12 +3,15 @@
 use std::collections::BTreeMap;
 
 use pacer_domain::{
-    Fact, LimitReading, ProjectId, Request, SessionId, SlotSpan, UtcMs, WindowId, Zone,
+    Fact, LimitReading, ModelId, ProjectId, Request, RequestId, SessionId, SlotSpan, SourceId,
+    UtcMs, WindowId, Zone,
 };
 
 use super::super::generate::{self, START};
 use super::{Open, apply, batch, id, ok};
-use crate::{Bucket, Dim, Filter, Grain, SessionQuery, UsageQuery, UsageRow, Views};
+use crate::{
+    Bucket, Dim, Filter, Grain, Mark, OwnRequest, SessionQuery, UsageQuery, UsageRow, Views,
+};
 
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
@@ -164,6 +167,80 @@ pub fn a_session_has_the_version_it_ended_with(open: Open) {
     let versions: BTreeMap<SessionId, _> = sessions.map(|it| (it.session, it.client)).collect();
     assert_eq!(versions[&generate::session(1)].as_deref(), Some("2.2.0"));
     assert_eq!(versions[&generate::session(2)], None);
+}
+
+pub fn what_a_session_asked_itself_is_told_from_its_helpers(open: Open) {
+    let store = open();
+    let marks: [Mark; 2] = [("aside", true.into()), ("kind", "helper".into())];
+    let asked = |n: i64, minutes: i64, model: &str| {
+        let at = START + minutes * MINUTE;
+        let id = RequestId::new(format!("asked{n}"), None);
+        Request {
+            model: Some(ModelId::new(model)),
+            folder: Some("/w/acme".into()),
+            session: Some(generate::session(1)),
+            ..generate::request(at, id, 1)
+        }
+    };
+    let of_helper = |mut request: Request, nth: usize| {
+        let (name, value) = marks[nth].clone();
+        request.extras.set(&request.provider, name, value);
+        Fact::from(request)
+    };
+    let own = |minutes: i64| {
+        let (agent, id) = (generate::provider(), generate::session(1));
+        let until = UtcMs(START + minutes * MINUTE);
+        ok(store.last_own_request(&agent, &id, until, &marks)).value
+    };
+    let last = |model: &str, minutes: i64| OwnRequest::Last {
+        model: ModelId::new(model),
+        at: UtcMs(START + minutes * MINUTE),
+    };
+    const LATER: i64 = 3 * 24 * 60;
+    assert_eq!(own(LATER), OwnRequest::Unknown);
+
+    // Of its own nothing is stored yet.
+    apply(&*store, batch([of_helper(asked(0, 0, "small"), 0)]));
+    assert_eq!(own(LATER), OwnRequest::Unknown);
+
+    let mut call = asked(3, 61, "adviser");
+    call.id = call.id.part(0);
+    let nowhere = Request {
+        folder: None,
+        ..asked(4, 62, "titles")
+    };
+    let facts = [
+        asked(1, 20, "medium").into(),
+        asked(2, 60, "large").into(),
+        // Asked for the answer that the one after it is of, and nobody knows where.
+        call.into(),
+        nowhere.into(),
+        of_helper(asked(5, 61, "large"), 1),
+        of_helper(asked(6, 80, "small"), 0),
+    ];
+    apply(&*store, batch(facts));
+    assert_eq!(own(LATER), last("large", 60));
+    assert_eq!(own(59), last("medium", 20)); // by the quarter hour
+    assert_eq!(own(0), OwnRequest::Unknown);
+
+    // Helpers went on for two days, and then for more than anybody goes through.
+    let wave = |from: i64, minutes: i64| {
+        let each = (0..minutes).map(move |n| asked(from + n, 90 + (from + n) / 4, "small"));
+        batch(each.map(|request| of_helper(request, 0)))
+    };
+    apply(&*store, wave(100, 4 * 2 * 24 * 60));
+    assert_eq!(own(LATER), OwnRequest::Further);
+    assert_eq!(own(100 + 24 * 60), last("large", 60));
+
+    // Nobody can say whose this is: where it comes from says nothing of that.
+    let unsaid = Request {
+        source: SourceId::new("old-store"),
+        ..asked(7, LATER, "medium")
+    };
+    apply(&*store, batch([unsaid.into()]));
+    assert_eq!(own(LATER), OwnRequest::Unknown);
+    apply(&*store, batch([asked(8, LATER + 1, "large").into()]));
+    assert_eq!(own(LATER + 1), last("large", LATER + 1));
 }
 
 pub fn a_long_stretch_of_readings_comes_in_pages(open: Open) {

@@ -145,6 +145,11 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
             query.after = Some(last.place());
         }
     }
+    for _ in 0..4 {
+        let (agent, session, until) = dice.whose();
+        let marks = dice::marks();
+        same!(|store: &dyn Views| store.last_own_request(&agent, &session, until, &marks));
+    }
     for _ in 0..3 {
         let (account, until) = dice.limits();
         let latest = same!(|store: &dyn Views| store.latest_limits(account.as_ref(), until));
