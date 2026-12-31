@@ -76,8 +76,13 @@ pub struct SettingChange {
 impl SettingChange {
     /// The setting that was changed, the same for every change of it.
     pub fn slot(&self) -> FactKey {
-        let ScopeFields { scope, scope_of } = self.scope.clone().into();
-        FactKey::join(&["setting", &self.key, &scope, &scope_of.unwrap_or_default()])
+        Self::slot_of(&self.key, &self.scope)
+    }
+
+    /// The same, for who looks for what was said of one.
+    pub fn slot_of(key: &str, scope: &SettingScope) -> FactKey {
+        let ScopeFields { scope, scope_of } = scope.clone().into();
+        FactKey::join(&["setting", key, &scope, &scope_of.unwrap_or_default()])
     }
 
     pub fn check(&self) -> Result<(), Invalid> {

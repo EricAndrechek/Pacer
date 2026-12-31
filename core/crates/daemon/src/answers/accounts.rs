@@ -8,7 +8,7 @@ use pacer_api::{
 };
 use pacer_domain::{AccountId, LimitReading, LoginEnd, ProviderId, Renew, Switcher, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_engine::{Heard, KnownAccounts, SessionNow};
+use pacer_engine::{Heard, KnownAccounts, SessionUsed};
 use pacer_ports::StoreResult;
 use serde_json::Value;
 
@@ -17,7 +17,6 @@ use super::{Answers, Whose};
 /// Any fewer letters name too many.
 const SHORTEST: usize = 4;
 const HOUR_MS: i64 = 60 * 60 * 1000;
-pub(super) const MOST_SESSIONS: usize = 10_000;
 /// A program counts as on an account for so long after it used it, as the app before this
 /// core had it.
 const IN_USE_MS: i64 = 30 * 60 * 1000;
@@ -74,7 +73,7 @@ impl Answers<'_> {
         // switches takes the running sessions along.
         let mut used_now = BTreeSet::new();
         let since = UtcMs(self.now.0 - HOUR_MS);
-        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_used(self.store, since)? {
             let is_active = self.activity(session.last) == Activity::Active;
             if let Some(account) = self.current_of(&session, &known) {
                 if is_active {
@@ -166,7 +165,7 @@ impl Answers<'_> {
     fn clients(&self, known: &KnownAccounts) -> StoreResult<Clients> {
         let since = UtcMs(self.now.0 - IN_USE_MS);
         let mut clients = Clients::new();
-        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_used(self.store, since)? {
             if let Some(account) = self.current_of(&session, known) {
                 let last = clients.entry(account).or_default();
                 let last = last.entry(app(&session, known)).or_insert(session.last);
@@ -206,7 +205,7 @@ impl Answers<'_> {
 /// The program that a session is of. A session that has a login of its own is Claude
 /// Desktop's: nothing else that Pacer reads keeps one. Profiles of an account switcher have
 /// their own too, but their transcripts are not read.
-fn app(session: &SessionNow, known: &KnownAccounts) -> &'static str {
+fn app(session: &SessionUsed, known: &KnownAccounts) -> &'static str {
     match known.is_apart(&session.session) {
         true => "claude-desktop",
         false => "claude-code",

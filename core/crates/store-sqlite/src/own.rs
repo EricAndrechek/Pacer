@@ -1,4 +1,4 @@
-//! What the own thread of a session asked last, and not its helpers.
+//! What the own thread of a session asked last, and not its helpers, and where it began.
 
 use std::collections::HashMap;
 
@@ -16,6 +16,50 @@ const DAY: i64 = 96;
 /// The rows of `work` whose model and place are known.
 const WORKS: &str = "work JOIN place ON place.id = work.place JOIN model ON model.id = work.model";
 const IS_ITS: &str = "work.session = ?1 AND work.provider = ?2";
+
+/// See [`pacer_ports::Views::began_in`].
+///
+/// Every command that waits asks after each news of a limit, and a session goes on for weeks: so
+/// it reads when each of its works began, by an index, and of the first quarter hour the rest.
+pub fn began_in(
+    db: &Connection,
+    agent: &ProviderId,
+    session: &SessionId,
+) -> Result<Option<String>> {
+    are_counted(db)?;
+    let of = (
+        texts::find(db, session.as_str())?,
+        texts::find(db, agent.as_str())?,
+    );
+    let (Some(session), Some(provider)) = of else {
+        return Ok(None);
+    };
+    let works = "work JOIN place ON place.id = work.place";
+    let first = format!(
+        "SELECT min((SELECT min(slot) FROM usage WHERE usage.work = work.id)) \
+         FROM {works} WHERE {IS_ITS}"
+    );
+    let mut first = db.prepare_cached(&first)?;
+    let slot = first.query_row([session, provider], |row| row.get::<_, Option<i64>>(0))?;
+    let Some(slot) = slot else {
+        return Ok(None);
+    };
+    let began = format!(
+        "SELECT first, folder FROM {works} CROSS JOIN usage ON usage.work = work.id \
+         WHERE {IS_ITS} AND slot = ?3"
+    );
+    let mut began = db.prepare_cached(&began)?;
+    let began = began.query_map([session, provider, slot], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut folders = Vec::new();
+    for began in began {
+        let (at, folder) = began?;
+        folders.push((at, texts::read(db, folder)?));
+    }
+    // Of two at once the one whose name comes first, as anywhere.
+    Ok(folders.into_iter().min().map(|(_, folder)| folder))
+}
 
 /// A row of `usage`.
 struct Sum {

@@ -10,7 +10,7 @@ use pacer_ports::{StoreResult, Views};
 
 use super::logins::{Limit, SAME_MOMENT_MS, Teller, Whose, is_same_moment, length, limit, teller};
 use super::name_of;
-use super::owners::Owners;
+use super::owners::{Owners, recent};
 
 const HOUR_MS: i64 = 3_600_000;
 /// A refusal with no word on when it ends is tried again after this long: nobody but a
@@ -89,23 +89,24 @@ pub fn read(
     now: UtcMs,
     owners: &Owners,
 ) -> StoreResult<Vec<LimitNow>> {
-    let mut newest: BTreeMap<(&Whose, Limit, &SourceId), &LimitReading> = BTreeMap::new();
-    for (reading, whose) in owners.readings() {
-        newest.insert((whose, limit(reading), &reading.source), reading);
-    }
-    let there = newest.into_iter().filter(|((whose, _, _), reading)| {
-        // A pool is not this login's alone, and no reset gives it back.
-        let is_its = reading.scope != LimitScope::Pool;
-        is_its && !is_forgotten(reading, now) && !is_gone(reading, whose, owners, now)
+    let mut limits = owners.by_limit();
+    limits.retain(|(whose, _), its| {
+        let newest: BTreeMap<&SourceId, &LimitReading> = its
+            .iter()
+            .map(|reading| (&reading.source, *reading))
+            .collect();
+        newest.into_values().any(|reading| {
+            // A pool is not this login's alone, and no reset gives it back.
+            let is_its = reading.scope != LimitScope::Pool;
+            is_its && !is_forgotten(reading, now) && !is_gone(reading, whose, owners, now)
+        })
     });
-    let limits: BTreeSet<_> = there.map(|((whose, limit, _), _)| (whose, limit)).collect();
 
     let models = models(views, agent, owners)?;
     let mut ranked = vec![];
-    for (whose, limit) in limits {
-        let history = owners.history(whose, &limit, now);
-        let rank = limit.1 != LimitScope::Account;
-        if let Some(limit) = standing(&history, whose, &models, now) {
+    for ((whose, (_, scope, _)), its) in limits {
+        let rank = *scope != LimitScope::Account;
+        if let Some(limit) = standing(recent(&its, now), whose, &models, now) {
             let window = &limit.window;
             ranked.push(((window.length_ms, rank, window.label.clone()), limit));
         }

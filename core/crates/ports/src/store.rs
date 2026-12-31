@@ -470,6 +470,14 @@ pub trait Views: Send + Sync {
         marks: &[Mark],
     ) -> StoreResult<Answer<OwnRequest>>;
 
+    /// The folder of the first counted request of a session that says one: where it began,
+    /// whatever folder a command of its went to later.
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>>;
+
     /// Every model that a reading ever told a numbered limit's number with, sorted. Also of
     /// readings that a better copy has replaced.
     fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>>;

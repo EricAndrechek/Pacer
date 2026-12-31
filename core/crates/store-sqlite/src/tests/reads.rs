@@ -31,18 +31,18 @@ const MINUTE: i64 = 60_000;
 
 /// What each statement did, while it was asked to listen.
 #[derive(Default)]
-struct Heard {
+pub struct Heard {
     /// Every statement the writer ran, as it was written.
     all: BTreeSet<String>,
     /// Where SQLite's count of steps was when each began, by statement.
     begun: HashMap<String, Vec<i64>>,
-    listening: bool,
-    ran: Ran,
+    pub listening: bool,
+    pub ran: Ran,
 }
 
 /// For each statement: how often it ran, and the steps of SQLite's machine it took. Each row it
 /// looks at takes a few.
-type Ran = BTreeMap<String, (u32, i64)>;
+pub type Ran = BTreeMap<String, (u32, i64)>;
 
 impl Heard {
     fn hear(&mut self, event: &TraceEvent<'_>) {
@@ -73,7 +73,7 @@ impl Heard {
 }
 
 /// Has a connection tell what it runs.
-fn listen(db: &mut Connection) -> Arc<Mutex<Heard>> {
+pub fn listen(db: &mut Connection) -> Arc<Mutex<Heard>> {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let into = Arc::clone(&heard);
     let events = TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE;
@@ -127,7 +127,7 @@ impl Writer {
     }
 }
 
-fn link(session: &str, account: &str, at: i64) -> Fact {
+pub fn link(session: &str, account: &str, at: i64) -> Fact {
     AccountLink {
         provider: ProviderId::new("claude-code"),
         writer: WriterId::new("w1"),
@@ -143,7 +143,7 @@ fn link(session: &str, account: &str, at: i64) -> Fact {
     .into()
 }
 
-fn request(session: &str, at: i64) -> Fact {
+pub fn request(session: &str, at: i64) -> Fact {
     let request = dice::request_named(UtcMs(at), format!("req-{session}-{at}"));
     Request {
         session: Some(SessionId::new(session)),
@@ -162,7 +162,7 @@ fn limit_reading(session: &str, at: i64, account: Option<&str>) -> LimitReading 
 }
 
 /// As a plugin tells it, with the account; as a statusline does, without.
-fn reading(session: &str, at: i64, account: Option<&str>) -> Fact {
+pub fn reading(session: &str, at: i64, account: Option<&str>) -> Fact {
     limit_reading(session, at, account).into()
 }
 
