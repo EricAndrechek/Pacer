@@ -1,5 +1,6 @@
 //! Tests of the whole store. Those of one part are beside it.
 
+mod again;
 mod agreement;
 mod dice;
 mod files;

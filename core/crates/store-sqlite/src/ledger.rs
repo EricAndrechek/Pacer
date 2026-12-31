@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pacer_domain::{AccountLink, Fact, Record, SettingChange, SourceId, Usage, UtcMs};
 use pacer_ports::{
@@ -12,6 +13,7 @@ use pacer_ports::{
 use rusqlite::types::Value;
 use rusqlite::{Connection, params};
 
+use crate::again::Again;
 use crate::counting::{COUNTING, Memory, Writing};
 use crate::error::Result;
 use crate::lock::WriterLock;
@@ -29,6 +31,8 @@ pub struct SqliteLedger {
     much: bool,
     /// Whether each transaction waits until it is on the disk.
     to_disk: bool,
+    /// What the store that this writes for remembers of its limits.
+    again: Option<Arc<Again>>,
     /// Let go of last, when the connection is closed.
     _lock: WriterLock,
 }
@@ -40,8 +44,15 @@ impl SqliteLedger {
             memory: Memory::default(),
             much: false,
             to_disk: false,
+            again: None,
             _lock: lock,
         }
+    }
+
+    /// Writes for a store that remembers this.
+    pub fn with(mut self, again: Option<Arc<Again>>) -> Self {
+        self.again = again;
+        self
     }
 
     /// To see what it did.
@@ -126,7 +137,7 @@ impl Ledger for SqliteLedger {
     }
 
     fn clock_says(&mut self, now: UtcMs, derive: &dyn Deriver) -> StoreResult<ChangeSet> {
-        self.transaction("comparing dates with the clock", derive, |writing| {
+        let told = self.transaction("comparing dates with the clock", derive, |writing| {
             if !writing.follows()? {
                 return Err(StoreError::RulesChanged.into());
             }
@@ -134,7 +145,13 @@ impl Ledger for SqliteLedger {
                 return writing.written(BTreeSet::new());
             }
             writing.clock_says(now)
-        })
+        })?;
+        // Dates are put right where they are, and the tables can end where they did: another
+        // computer's reading, of a clock that is further ahead, can be the latest still.
+        if let Some(again) = self.again.as_ref().filter(|_| !told.topics.is_empty()) {
+            again.forget();
+        }
+        Ok(told)
     }
 
     fn rederive(&mut self, derive: &dyn Deriver, requests: usize) -> StoreResult<Rederive> {

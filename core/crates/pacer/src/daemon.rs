@@ -106,6 +106,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     only.begins(clock.now());
     // Not before that: the log is the other one's too, and what it said would be gone.
     keep_log_short(&pacer.data);
+    // Everything here asks for the limits after each news, and every command that waits now
+    // and then.
+    pacer.store.remember_limits();
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
     let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
     about.build = build();

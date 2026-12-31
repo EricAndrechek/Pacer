@@ -484,6 +484,15 @@ pub fn open(db: &Connection, readings: &mut Readings, now: UtcMs) -> Result<Vec<
     Ok(open)
 }
 
+/// When the first window ends of those that are open at `now`, of whatever series.
+pub fn next_end(db: &Connection, now: UtcMs) -> Result<Option<UtcMs>> {
+    let sql = "SELECT min(resets) FROM reading WHERE resets > ?1";
+    let next: Option<i64> = db
+        .prepare_cached(sql)?
+        .query_row([now.0], |row| row.get(0))?;
+    Ok(next.map(UtcMs))
+}
+
 /// See [`pacer_ports::Views::ended_limits`].
 pub fn ended(
     db: &Connection,
@@ -571,6 +580,16 @@ pub fn history(
     limit: &LimitId,
     since: UtcMs,
 ) -> Result<Vec<LimitReading>> {
+    within(db, readings, limit, &(since..UtcMs(i64::MAX)))
+}
+
+/// The same of a stretch of time, up to its end.
+pub fn within(
+    db: &Connection,
+    readings: &mut Readings,
+    limit: &LimitId,
+    time: &Range<UtcMs>,
+) -> Result<Vec<LimitReading>> {
     let Some(limit) = texts::find(db, &limit_text(limit))? else {
         return Ok(vec![]);
     };
@@ -579,8 +598,9 @@ pub fn history(
     let (mut account, mut history) = (0, Vec::new());
     while let Some(row) = rows.next()? {
         account = row.get(1)?; // the same for all of one limit
-        let sql = select!("series = ?1 AND at >= ?2 ORDER BY at");
-        history.extend(readings.all(db, sql, &[&row.get::<_, i64>(0)?, &since.0])?);
+        let sql = select!("series = ?1 AND at >= ?2 AND at < ?3 ORDER BY at");
+        let of: i64 = row.get(0)?;
+        history.extend(readings.all(db, sql, &[&of, &time.start.0, &time.end.0])?);
     }
     of_account(db, account, history)
 }
