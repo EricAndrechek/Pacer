@@ -142,17 +142,7 @@ pub fn began_in(
     agent: &ProviderId,
     session: &SessionId,
 ) -> StoreResult<Option<String>> {
-    let query = UsageQuery {
-        filter: Filter {
-            providers: Some([agent.clone()].into()),
-            ..only(session)
-        },
-        by: vec![Dim::Folder],
-        ..UsageQuery::default()
-    };
-    let rows = views.usage(&query)?.value.into_iter();
-    let folders = rows.filter_map(|row| Some((row.first, row.by.into_iter().next()??)));
-    Ok(folders.min().map(|(_, folder)| folder))
+    Ok(views.began_in(agent, session)?.value)
 }
 
 /// Every session that used something `filter` lets through in `span`, the last one first.

@@ -808,6 +808,23 @@ impl Views for MemoryStore {
         })
     }
 
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>> {
+        self.answer(|state| {
+            let filter = Filter {
+                providers: Some([agent.clone()].into()),
+                sessions: Some([session.clone()].into()),
+                ..Filter::default()
+            };
+            let of_session = state.matching(&filter, None);
+            let folders = of_session.filter_map(|one| Some((one.at, one.folder.clone()?)));
+            folders.min().map(|(_, folder)| folder)
+        })
+    }
+
     fn last_own_request(
         &self,
         agent: &ProviderId,

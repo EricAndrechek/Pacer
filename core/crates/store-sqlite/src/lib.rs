@@ -4,6 +4,8 @@
 //! - `pack`, `texts`, `said`: what makes it small. Every text once, ids as bytes, and
 //!   what a fact says that others say too as one number.
 //! - `requests`, `limits`, `records`: facts as rows, and back, field for field.
+//! - `own`: what the own thread of a session asked last, and where it began.
+//! - `again`: what was read of the limits, for who asks for it again.
 //! - `counting`, `totals`, `sums`, `works`, `places`, `owners`: what facts add up to, changed by
 //!   the difference with every fact. `rederive`: the same by new prices.
 //! - `gaps`: what was written and is in no total.
@@ -408,6 +410,16 @@ impl Views for SqliteStore {
     ) -> StoreResult<Answer<OwnRequest>> {
         self.answer("reading what a session asked", |db| {
             own::last(db, agent, session, until, marks)
+        })
+    }
+
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>> {
+        self.answer("reading where a session began", |db| {
+            own::began_in(db, agent, session)
         })
     }
 
