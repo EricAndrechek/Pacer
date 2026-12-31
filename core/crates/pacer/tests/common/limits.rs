@@ -97,12 +97,17 @@ impl World {
             "account": account, "model": "claude-haiku-5-5", "status": 200, "limits": limits,
         });
         self.told += 1;
-        let file = format!("inbox/plugin-{}-{session}.json", self.told);
-        let mut file = fs::File::create(self.home.data().join(file)).unwrap();
+        let inbox = self.home.data().join("inbox");
+        // Put there whole, under a name that a daemon leaves until then: one that sees it half
+        // written keeps it only while it is new, and by this clock it is months from now.
+        let unfinished = inbox.join(".unfinished");
+        let mut file = fs::File::create(&unfinished).unwrap();
         file.write_all(message.to_string().as_bytes()).unwrap();
         // It comes when it says, and not later than the clock of this computer has it.
         let at = Duration::from_millis(self.now.unsigned_abs());
         file.set_modified(UNIX_EPOCH + at).unwrap();
+        let name = format!("plugin-{}-{session}.json", self.told);
+        fs::rename(unfinished, inbox.join(name)).unwrap();
     }
 
     /// Starts the daemon that the suite is run beside, if it is and none answers here yet.
