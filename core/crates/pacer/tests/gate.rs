@@ -83,11 +83,14 @@ fn statusline(home: &Home, name: &str, ago: u64, percent: i64) {
         limit["used_percentage"] = json!(if nth == 0 { percent } else { 20 });
         limit["resets_at"] = json!(now() + [7_200, 3 * DAY][nth]);
     }
-    let file = home.data().join(format!("inbox/statusline-{name}.json"));
-    fs::write(&file, input.to_string()).unwrap();
-    let file = fs::File::options().append(true).open(file).unwrap();
+    let inbox = home.data().join("inbox");
+    let unfinished = inbox.join(".unfinished");
+    fs::write(&unfinished, input.to_string()).unwrap();
+    let file = fs::File::options().append(true).open(&unfinished).unwrap();
     let time = SystemTime::now() - Duration::from_secs(ago);
     file.set_modified(time).unwrap();
+    // Put there whole, as the statusline step does.
+    fs::rename(unfinished, inbox.join(format!("statusline-{name}.json"))).unwrap();
 }
 
 fn said(output: &Output) -> (Option<i32>, String, String) {
