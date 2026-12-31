@@ -14,7 +14,7 @@ use pacer_domain::{
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Whose, length, limit, teller, whose};
+use super::logins::{LimitOf, Whose, length, limit, limit_of, teller, whose};
 use super::{DefaultLogin, account_name, name_of};
 use crate::accounts::{is_apart, is_of_machine};
 
@@ -139,17 +139,15 @@ impl Owners {
         told.filter_map(|(reading, whose)| Some((reading, whose.as_ref()?)))
     }
 
-    /// What was read of one limit of one login, as far back as anything asks for, oldest
-    /// first.
-    pub(super) fn history(&self, of: &Whose, one: &Limit, now: UtcMs) -> Vec<&LimitReading> {
-        let its = self
-            .readings()
-            .filter(|(reading, whose)| *whose == of && limit(reading) == *one);
-        let its: Vec<_> = its.map(|(reading, _)| reading).collect();
-        let since = since(&its, now);
-        its.into_iter()
-            .filter(|reading| reading.at >= since)
-            .collect()
+    /// What was read of each limit of each login, oldest first: gone through once for all of
+    /// them, as there are thousands.
+    pub(super) fn by_limit(&self) -> BTreeMap<(&Whose, LimitOf<'_>), Vec<&LimitReading>> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (reading, whose) in self.readings() {
+            let its = all.entry((whose, limit_of(reading))).or_default();
+            its.push(reading);
+        }
+        all
     }
 
     /// What each source told last of each limit: whose it is as everywhere else here, the
@@ -386,6 +384,12 @@ fn links_of(
 
 fn link_name(link: &AccountLink) -> Option<String> {
     link.account.as_ref().map(account_name)
+}
+
+/// Those of one limit of one login, the oldest first, as far back as anything asks for.
+pub(super) fn recent<'a, 'r>(its: &'a [&'r LimitReading], now: UtcMs) -> &'a [&'r LimitReading] {
+    let since = since(its, now);
+    &its[its.partition_point(|reading| reading.at < since)..]
 }
 
 /// From when on `newest` and what came before it is needed, which are of one limit. The

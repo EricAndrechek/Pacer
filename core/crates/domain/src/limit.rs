@@ -231,9 +231,10 @@ impl LimitReading {
     /// What the reading tells of a number: the request it came with was one of that model.
     pub fn model_of_number(&self) -> Option<LimitModel> {
         let is_one = self.scope == LimitScope::Model && self.scope_is_number;
+        let number = self.scope_of.as_ref().filter(|_| is_one)?;
         Some(LimitModel {
             provider: self.provider.clone(),
-            number: self.scope_of.clone().filter(|_| is_one)?,
+            number: number.clone(),
             model: self.label.clone()?,
         })
     }
