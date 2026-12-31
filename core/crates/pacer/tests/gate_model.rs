@@ -1,13 +1,14 @@
 //! What a session runs, asked by a gate beside a daemon in the first seconds of a turn: the request
 //! that asks is not stored yet, and the one before it is an hour old (#902). The daemon reads the
 //! transcripts, so what a session was last seen on is in its store from before, also when it has
-//! just begun.
+//! just begun. And asked by a wait at each of its looks, for as long as it lasts (#909).
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 mod common;
 
 use std::fs;
+use std::process::Child;
 
 use common::limits::{HOUR, NINE, World, said};
 use common::{Daemon, line, wait_for};
@@ -158,4 +159,146 @@ fn what_subagents_run_does_not_count_as_what_the_session_runs() {
             assert_eq!(took, 0);
         }
     }
+}
+
+/// Lets `wait` look, every quarter of a minute, for so many of them. It goes on after that.
+fn looks(world: &mut World, wait: &mut Child, times: usize) {
+    for _ in 0..times {
+        assert!(world.asleep(wait), "it ended: {:?}", wait.wait());
+        world.pass(15_000);
+    }
+    assert!(world.asleep(wait), "it ended: {:?}", wait.wait());
+    // It asks for that moment once, and the next look is for whoever goes on with it.
+    fs::write(world.home.path("clock").with_extension("asked"), "0").unwrap();
+}
+
+/// Lets it look until it ends: with what, and how long that took.
+fn ends(world: &mut World, mut wait: Child) -> (Option<i32>, String, i64) {
+    let began = world.now;
+    while world.asleep(&mut wait) {
+        world.pass(15_000);
+    }
+    let (exit, out) = said(wait);
+    (exit, out, world.now - began)
+}
+
+const RUNS_ANOTHER: &str = "pace: room is back — the session runs another model now. Resume.";
+
+fn has_paused(world: &World) -> bool {
+    let file = world.home.path(".claude/pace/state-session-s1.json");
+    file.exists() && world.verdict("state-session-s1")["status"] == "paused"
+}
+
+#[test]
+fn an_armed_wait_goes_by_a_model_that_is_chosen_under_it() {
+    let mut world = full();
+    asks(&world, "08:59:50", HAIKU);
+    let _daemon = daemon(&world);
+    is_stored(&world, 1);
+    let mut through = world.start("wait --through-next-pause", "s1");
+    looks(&mut world, &mut through, 2);
+    assert!(!has_paused(&world));
+    asks(&world, "09:00:30", OPUS);
+    is_stored(&world, 2);
+    looks(&mut world, &mut through, 1);
+    assert!(has_paused(&world));
+    asks(&world, "09:00:45", HAIKU);
+    is_stored(&world, 3);
+    let (exit, out, took) = ends(&mut world, through);
+    assert!(exit == Some(0) && out.starts_with(RUNS_ANOTHER), "{out}");
+    assert_eq!(took, 15_000);
+
+    let mut until = world.start("wait --until-pause", "s1");
+    looks(&mut world, &mut until, 1);
+    asks(&world, "09:01:10", OPUS);
+    is_stored(&world, 4);
+    let (exit, out, took) = ends(&mut world, until);
+    let why = format!("(model {OPUS}, found from the session)\n");
+    assert!(exit == Some(10) && out.ends_with(&why), "{out}");
+    assert_eq!(took, 15_000);
+}
+
+#[test]
+fn a_wait_ends_with_the_model_that_its_pause_was_of() {
+    let mut world = full();
+    asks(&world, "08:59:50", OPUS);
+    let _daemon = daemon(&world);
+    is_stored(&world, 1);
+    let mut wait = world.start("wait", "s1");
+    looks(&mut world, &mut wait, 3);
+    asks(&world, "09:00:45", HAIKU);
+    is_stored(&world, 2);
+    let (exit, out, took) = ends(&mut world, wait);
+    assert!(exit == Some(0) && out.contains(RUNS_ANOTHER), "{out}");
+    assert_eq!(took, 15_000);
+}
+
+/// The turn that begins it is the first of the session, and its request is stored seconds later.
+#[test]
+fn a_wait_that_begins_before_the_first_request_is_stored_writes_no_pause_of_another_model() {
+    let mut world = full();
+    let _daemon = daemon(&world);
+    let mut until = world.start("wait --until-pause", "s1");
+    assert!(world.asleep(&mut until), "{:?}", said(until));
+    asks(&world, "09:00:00", HAIKU);
+    is_stored(&world, 1);
+    world.pass(6_000);
+    looks(&mut world, &mut until, 3);
+    assert!(!has_paused(&world));
+    asks(&world, "09:01:00", OPUS);
+    is_stored(&world, 2);
+    assert_eq!(ends(&mut world, until).0, Some(10));
+}
+
+#[test]
+fn a_wait_does_not_go_by_what_only_a_subagent_asks() {
+    let aside = "acme/s1/subagents/agent-a1.jsonl";
+    let mut world = full();
+    asks(&world, "07:00:00", HAIKU);
+    asks_in(&world, aside, "08:59:50", OPUS);
+    let running = daemon(&world);
+    is_stored(&world, 2);
+    let mut until = world.start("wait --until-pause", "s1");
+    looks(&mut world, &mut until, 4);
+    until.kill().unwrap();
+    until.wait().unwrap();
+    drop(running);
+
+    // Its own is stopped, and the others work on for as long as that lasts.
+    let mut world = full();
+    asks(&world, "07:00:00", OPUS);
+    let _daemon = daemon(&world);
+    is_stored(&world, 1);
+    let mut wait = world.start("wait --through-next-pause --interval 600", "s1");
+    let mut hour = 9;
+    while world.asleep(&mut wait) {
+        world.pass(600_000);
+        if world.now >= NINE + (hour - 9) * HOUR && hour < 14 {
+            asks_in(&world, aside, &format!("{hour:02}:00:00"), HAIKU);
+            hour += 1;
+        }
+    }
+    let (exit, out) = said(wait);
+    assert!(exit == Some(0) && out.contains("the limit reset"), "{out}");
+    assert!(world.now >= NINE + 5 * HOUR, "{}", world.now - NINE);
+}
+
+#[test]
+fn a_daemon_that_is_restarted_under_a_wait_changes_nothing() {
+    let mut world = full();
+    asks(&world, "08:00:00", OPUS);
+    let before = daemon(&world);
+    is_stored(&world, 1);
+    let mut wait = world.start("wait --through-next-pause", "s1");
+    looks(&mut world, &mut wait, 2);
+    assert!(has_paused(&world));
+    drop(before);
+    looks(&mut world, &mut wait, 3);
+    let _daemon = daemon(&world);
+    looks(&mut world, &mut wait, 3);
+    assert!(has_paused(&world));
+    asks(&world, "09:02:30", HAIKU);
+    is_stored(&world, 2);
+    let (exit, out, _) = ends(&mut world, wait);
+    assert!(exit == Some(0) && out.starts_with(RUNS_ANOTHER), "{out}");
 }

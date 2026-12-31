@@ -54,6 +54,7 @@ impl Gate<'_> {
                 self.progress(&format!("pace: waiting by the gate's settings ({taken})."));
             }
         }
+        self.go_by_own_model();
         let rules = self.wait_rules();
         if self.asked.until_pause {
             return self.until_pause(&rules);
@@ -66,6 +67,7 @@ impl Gate<'_> {
         let found = held.as_ref();
         let found = found.is_some_and(|held| watches(window, &held.stop.label, &held.stop.id));
         let mut wait = Wait::new(rules, held);
+        wait.judges_by(&self.settings.model, |_| true);
         if self.answered_before() {
             wait.answered_before();
         }
@@ -192,6 +194,15 @@ impl Gate<'_> {
         wait.seed_full(&before);
     }
 
+    /// The next look of `wait`, by the model of now.
+    pub fn look_with(&self, wait: &mut Wait, sight: &Sight, ahead: Option<&str>) -> Step {
+        if ahead.is_none() {
+            self.look_back(wait, sight);
+        }
+        self.judge_by_model(wait, sight);
+        wait.look(&sight.look(ahead))
+    }
+
     fn held_no_more(&mut self, sight: &Sight, note: Option<String>) -> Exit {
         let until = self.record_go(sight, note);
         let line = self.told(sight).go(until);
@@ -219,11 +230,13 @@ impl Gate<'_> {
         // For spare capacity (H4): at the last look, and at any.
         let (mut is_held, mut was_held) = (false, false);
         let mut is_checked = found;
+        let mut is_first = true;
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
             }
-            let read = self.read();
+            let first = std::mem::take(&mut is_first);
+            let read = self.read_for(|gate, sight| gate.would_tell(&wait, sight, first));
             if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
                 if !std::mem::replace(&mut is_held, true) {
                     self.say_waits(&waits);
@@ -286,10 +299,7 @@ impl Gate<'_> {
                         continue;
                     }
                     is_held = false;
-                    if ahead.is_none() {
-                        self.look_back(&mut wait, &sight);
-                    }
-                    let mut step = wait.look(&sight.look(ahead.as_deref()));
+                    let mut step = self.look_with(&mut wait, &sight, ahead.as_deref());
                     if let Some(End::TooFar(far)) = &step.end
                         && is_in_doubt(&sight, &far.paused.stop)
                     {
@@ -349,6 +359,7 @@ impl Gate<'_> {
         let beneath = match &read {
             Some(sight) => {
                 let ahead = ahead.or_else(|| self.login_ahead_of_wait(sight));
+                self.judge_by_model(wait, sight);
                 wait.aside(&sight.look(ahead.as_deref()))
             }
             None => wait.held().cloned(),
@@ -369,7 +380,7 @@ impl Gate<'_> {
             if self.is_orphaned() {
                 return Err(self.orphaned());
             }
-            let read = self.read();
+            let read = self.read_for(Self::is_stopped);
             if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
                 let sight = read.ok();
                 let stop = sight.as_ref().and_then(|it| {
@@ -418,7 +429,7 @@ impl Gate<'_> {
         }
     }
 
-    fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
+    pub fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>) {
         let seconds = match self.listed {
             Some(true) => seconds.min(LOOK_FOR_SPARE),
             _ => seconds,
@@ -635,6 +646,16 @@ impl Gate<'_> {
                     format!("reset — the {label} window rolled over; headroom restored ({summary})")
                 },
             ),
+            Resumed::OtherModel { label } => (
+                format!("another model runs — {label} does not stop it ({summary})"),
+                if gate_only {
+                    "room is back — the session runs another model now".to_owned()
+                } else {
+                    format!(
+                        "the session runs another model now, which {label} does not stop ({summary})"
+                    )
+                },
+            ),
             Resumed::RoomOnNew {
                 account,
                 label,
@@ -801,6 +822,6 @@ impl Gate<'_> {
 }
 
 /// The model a window counts, from its id on file: `kind|model|`.
-fn model_of(id: &str) -> &str {
+pub fn model_of(id: &str) -> &str {
     id.split('|').nth(1).unwrap_or_default()
 }

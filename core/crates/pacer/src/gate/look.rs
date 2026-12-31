@@ -173,6 +173,8 @@ struct SessionSaid {
     models: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own_model: Option<String>,
     may_still_bill: Vec<String>,
     may_still_bill_since: Option<i64>,
     before: Option<String>,
@@ -285,6 +287,7 @@ impl From<Session> for SessionSaid {
             since: session.since.map(|UtcMs(since)| since),
             models: session.models,
             last_model: session.last_model,
+            own_model: session.own_model,
             may_still_bill: session.may_still_bill,
             may_still_bill_since: session.may_still_bill_since.map(|UtcMs(since)| since),
             before: session.before,
@@ -300,6 +303,7 @@ impl From<SessionSaid> for Session {
             since: said.since.map(UtcMs),
             models: said.models,
             last_model: said.last_model,
+            own_model: said.own_model,
             may_still_bill: said.may_still_bill,
             may_still_bill_since: said.may_still_bill_since.map(UtcMs),
             before: said.before,

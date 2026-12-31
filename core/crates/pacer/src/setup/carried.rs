@@ -3,8 +3,8 @@
 //!
 //! Sessions use the copies while they are replaced. So each version of a plugin has a
 //! folder of its own, which is there whole or not at all; one small file says which is the
-//! one to use, and changes in one step. The version before stays for who has just read that
-//! file.
+//! one to use, and changes in one step. A version that was replaced stays for a month
+//! ([`IS_USED`]), for the sessions that began with it.
 //!
 //! And `pacer-gate`, which is not a copy of Pacer's folder but goes beside the program
 //! ([`Gate`]).
@@ -14,9 +14,10 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs, process};
 
-use pacer_platform_native::files::{make_folder, put};
+use pacer_platform_native::files::{is_written_within, make_folder, put, touch};
 use pacer_source_claude::settings::{MARKETPLACE, Plugin};
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,13 @@ pub struct CarriedPlugin {
 
 /// In the folder that Claude Code's settings name.
 const INDEX: &str = ".claude-plugin/marketplace.json";
+
+/// A file of each plugin. Its time says when the plugin was written, or replaced by another.
+const MANIFEST: &str = ".claude-plugin/plugin.json";
+
+/// How long a session is thought to use the plugin that it began with, after another came in
+/// its place: the skill's commands are run from there.
+const IS_USED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 const STEP_FILE: &str = "bin/pacer-statusline";
 
@@ -139,6 +147,10 @@ pub fn write(data: &Path) -> io::Result<()> {
             put(&path, program, 0o700)?;
         }
     }
+    for replaced in before.difference(&now) {
+        // Without it, its time is when it was written.
+        let _ = touch(&folder.join(replaced).join(MANIFEST));
+    }
     let text = index();
     if !is_same(&at, &text) {
         make_folder(&folder.join(".claude-plugin"))?;
@@ -146,8 +158,9 @@ pub fn write(data: &Path) -> io::Result<()> {
     }
     for found in fs::read_dir(&folder)?.flatten() {
         let name = found.file_name().to_string_lossy().into_owned();
-        let is_plugin = name.starts_with("pacer-") || name.starts_with(".new-");
-        if is_plugin && !now.contains(&name) && !before.contains(&name) {
+        let is_used = || is_written_within(&found.path().join(MANIFEST), IS_USED);
+        let is_left = name.starts_with(".new-") || name.starts_with("pacer-") && !is_used();
+        if is_left && !now.contains(&name) && !before.contains(&name) {
             // It is looked at again the next time.
             let _ = fs::remove_dir_all(found.path());
         }

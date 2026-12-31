@@ -79,6 +79,11 @@ pub fn accounts(windows: &[Window]) -> Vec<&str> {
     accounts
 }
 
+/// Whether nobody named a window.
+pub fn is_any_window(wanted: &str) -> bool {
+    matches!(wanted, "" | "all")
+}
+
 /// How fast each window of a login fills that work may leave.
 pub fn burns<'a>(windows: impl Iterator<Item = &'a Window>) -> BTreeMap<String, f64> {
     let mut burns = BTreeMap::new();
@@ -103,12 +108,16 @@ const MOMENT: f64 = 0.5;
 impl Gate<'_> {
     /// Who asks, as far as that is known.
     pub fn find_session(&mut self) -> Session {
+        let id = self.session_id().map(str::to_owned);
+        id.and_then(|id| self.known.session(&id, self.io.now()))
+            .unwrap_or_default()
+    }
+
+    /// The session that asks, unless its login was named.
+    pub fn session_id(&self) -> Option<&str> {
         let account = &self.settings.account;
         let id = self.env.get("CLAUDE_CODE_SESSION_ID");
-        let wanted = account.is_empty() || account == EVERY_LOGIN;
-        let id = id.filter(|_| wanted);
-        id.and_then(|id| self.known.session(id, self.io.now()))
-            .unwrap_or_default()
+        id.filter(|_| account.is_empty() || account == EVERY_LOGIN)
     }
 
     /// Whether it is a session that asks of which nothing is known yet, not even a request.
@@ -142,7 +151,7 @@ impl Gate<'_> {
         self.read_in(self.asked.retries)
     }
 
-    fn read_in(&mut self, tries: i64) -> Result<Sight, Trouble> {
+    pub fn read_in(&mut self, tries: i64) -> Result<Sight, Trouble> {
         let hurried = self.hurried;
         let again =
             |trouble: &Trouble| trouble.kind == Unread::Silent && (trouble.passes || !hurried);
@@ -164,6 +173,7 @@ impl Gate<'_> {
             self.err(&format!("pace: {complaint}"));
         }
         let session = self.find_session();
+        self.find_own_model(&session);
         let whose = self.whose(&session);
         let windows = self.narrow(&limits, &whose)?;
         if windows.is_empty() {
@@ -316,8 +326,10 @@ impl Gate<'_> {
         } = &sight.session;
         // Its own request can have been stored since the model was looked up.
         let is_told = self.settings.is_unknown() && !models.is_empty();
-        let is_any_window = matches!(self.settings.window.as_str(), "" | "all");
-        self.settings.auto && (last_model.is_some() || is_told) && is_any_window && !self.asked.hold
+        self.settings.auto
+            && (last_model.is_some() || is_told)
+            && is_any_window(&self.settings.window)
+            && !self.asked.hold
     }
 
     /// Goes by that model. It can be another one by now, and the request that asks tells: where
@@ -366,7 +378,7 @@ impl Gate<'_> {
             && !self.is_full(sight, |counts| *counts == Counts::Everything)
     }
 
-    fn is_full(&self, sight: &Sight, of: impl Fn(&Counts) -> bool) -> bool {
+    pub fn is_full(&self, sight: &Sight, of: impl Fn(&Counts) -> bool) -> bool {
         let windows = sight.windows.iter().filter(|window| of(&window.counts));
         let windows: Vec<_> = windows.cloned().collect();
         pause(&windows, self.settings.bar()).is_some()

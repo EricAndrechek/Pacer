@@ -803,7 +803,7 @@ as before.
 | `at` | The moment it is about, in milliseconds. |
 | `mark` | Moves with every change to what limits and logins are read from: for `since`. A word, and nothing to read anything from. |
 | `limits` with `windows[]`, `logins[]` | Every limit that stands and every login, as the gate judges them: how full, when it resets, how fast it fills, when it was read last and what is estimated since. |
-| `session` | Of the session asked about, where anything is known: its login, since when, its models (`lastModel` where its own thread asked none of now: the one that asked last), and what may still be counted for another login. |
+| `session` | Of the session asked about, where anything is known: its login, since when, its models (`lastModel` where its own thread asked none of now: the one that asked last; `ownModel`, the one that this thread asked last, whenever that was, where the transcripts tell), and what may still be counted for another login. |
 | `defaultLogin` with `account`, `changed` | The login that the machine is on, and since when. |
 | `profile` | The login of `folder`. |
 | `spare` with `folders[]`, `beganIn` | The folders whose work waits for spare capacity ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity)), and the one that the session's first request was made in. Absent where none is named. |

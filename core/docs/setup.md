@@ -137,7 +137,8 @@ How a settings file is changed:
 ([below](#the-small-program-beside-it)). `install/build.sh` builds both first; a plain `cargo build`
 has neither, and setup says so of the step. Each version of a plugin gets a folder
 with its own name, and the marketplace's file names the one to use and is written last. Sessions that
-run go on with the folder they began with; the one before the last is deleted.
+run go on with the folder they began with: it is deleted by the first change of version that comes
+more than 30 days after another took its place.
 
 **After an update** `setup::refresh(data)` brings the copies to the version of the program, from
 `update::after_an_update`: when the daemon starts, after `pacer update` and the install script, and

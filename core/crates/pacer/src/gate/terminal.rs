@@ -628,7 +628,7 @@ impl Known for FromStore {
         // With no daemon nobody stores what a session asks, so what it was last seen on can be of
         // any time, and no request would tell otherwise in a moment (W4).
         if !self.daemon_takes {
-            session.last_model = None;
+            (session.last_model, session.own_model) = (None, None);
         }
         Some(session)
     }
@@ -669,6 +669,10 @@ impl Known for FromStore {
         let pacer = self.pacer.as_ref();
         let now = pacer.map(|pacer| marks(pacer, self.daemon_takes, self.clock.now()));
         now.is_some() && now != self.seen
+    }
+
+    fn stores_requests(&self) -> bool {
+        self.daemon_takes
     }
 
     fn let_go(&mut self) {
@@ -803,6 +807,10 @@ impl Known for Either<'_> {
 
     fn news_within(&mut self, most: i64) -> Option<bool> {
         self.daemon()?.news_within(most)
+    }
+
+    fn stores_requests(&self) -> bool {
+        (self.daemon.is_some() && !self.by_store) || self.store.stores_requests()
     }
 
     fn let_go(&mut self) {

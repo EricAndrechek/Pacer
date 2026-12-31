@@ -126,7 +126,10 @@ pub fn pause_ended(end: &End) {
         End::Resumed(Resumed::Reset { .. }) => "reset",
         End::Resumed(Resumed::Fell { .. }) => "fell",
         End::Resumed(Resumed::Accepted { .. }) => "accepted",
-        End::Resumed(Resumed::Switched { .. } | Resumed::RoomOnNew { .. }) => "switched",
+        // To another login, or to another model.
+        End::Resumed(
+            Resumed::Switched { .. } | Resumed::RoomOnNew { .. } | Resumed::OtherModel { .. },
+        ) => "switched",
         End::TooFar(_) => "too-far",
         End::Unconfirmed(_) => "unconfirmed",
         End::Unread(_) => "unread",

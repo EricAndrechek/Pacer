@@ -198,7 +198,7 @@ A command that is handed on renews nothing of setup: an update's refresh of the 
 | W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. When all are judged, a pause names the login that is full, and says `this login` only for the session's own. With none of these and several logins, none active: all are judged. A profile (`CLAUDE_CONFIG_DIR`) whose login Pacer does not know also judges every login. A GO that had to guess says so, and says whose numbers they were: the active login's only when they are. | now |
 | W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. So is one whose last answer was of the old login and came at most 15 minutes after the computer left that: its request can have been on its way, and one that is paused makes no other that could tell. After a switch by an account switcher, which takes its sessions along, it is judged on the new login alone, unless that answer was a refusal: then on both until twice as long after the switch as the refusal was, and at least a minute after it. A later answer of the old login says that the session stayed there. At each switch after that it is judged on the new login again until its next answer. Of several switches the last login counts, if the one of the answer was left in those 15 minutes before it. A switcher says where it went and not from where, so before the first switch that Pacer hears of, or after more than 15 minutes in which nobody knew who was signed in, the login was any that a session was heard on. A shorter time without a name is the switch itself, seen in the login file before anybody could say whose it is. A login of its own (`CLAUDE_CONFIG_DIR`, a token that the plugin tells of, a program that signs in by itself) goes with no switch. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
-| W4 | In a session the default is `auto`: the model that its own thread asked last. What its subagents and workflows run does not count, whoever asks: they name theirs with `--model`. Where nothing tells which requests are the thread's own (no transcript says it, or more than 8,192 of its helpers came since), it is what anybody asked in it lately. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. Where that request is not of now for a `gate` (the session was quiet or waits for its helpers, or the daemon has just begun), it goes by that model as the one the session was last seen on, and the line says that. Where the answer hangs on it (a model's own window is full, and no account-wide one), it looks every 0.5 s for 6 s for the request that asks, in one time with A3's five seconds, and goes by what that tells; when Pacer answers no more, by what is known. A go by the model last seen is for one minute. A `status` that gates again (S3) does the same without that look, as others wait for it (S5). A wait, `gate --hold`, a gate with `--window` and one without a daemon go by what the session runs now, or else everything binds. | now |
+| W4 | In a session the default is `auto`: the model that its own thread asked last. What its subagents and workflows run does not count, whoever asks: they name theirs with `--model`. Where nothing tells which requests are the thread's own (no transcript says it, or more than 8,192 of its helpers came since), it is what anybody asked in it lately. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. Where that request is not of now for a `gate` (the session was quiet or waits for its helpers, or the daemon has just begun), it goes by that model as the one the session was last seen on, and the line says that. Where the answer hangs on it (a model's own window is full, and no account-wide one), it looks every 0.5 s for 6 s for the request that asks, in one time with A3's five seconds, and goes by what that tells; when Pacer answers no more, by what is known. A go by the model last seen is for one minute. A `status` that gates again (S3) does the same without that look, as others wait for it (S5). `gate --hold`, a gate with `--window` and one without a daemon go by what the session runs now, or else everything binds. So does a wait, once, as it begins, where nothing tells what the thread itself asked last. Where that is known, a wait goes by that model, however long ago it was asked, and finds it anew at each look ("Which model a wait goes by"). | now |
 | W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. So is a window that the `--model` leaves unbound, so nothing is judged. | now |
 | W6 | Windows are data, not a fixed set: no short window, an unknown kind and no reset time are all judged alike. A window with no reading is not judged. | now |
 | W7 | A window whose reset is due is skipped. | now |
@@ -421,11 +421,24 @@ vector by hand, with the reason below.
   it is not found, as while the daemon reads a long history, a go is judged again after a minute.
   The title of a session and a request of an unknown place say nothing of what it runs. Without a
   daemon the last model seen can be of any time, and nothing would tell in a moment.
-  A wait does not go by the last model: one that began before the request was stored counts every
-  limit to its end and writes that into the session's file, so a `status` can say paused after a
-  gate said go. Such a wait did that before, too, once the request was stored. One that begins
-  while only subagents asked in the last 90 s goes by their model, as before, and can end at once
-  after a pause that the gate gave by the session's own.
+- **Which model a wait goes by** (no vector) The Mac asks once, as a wait begins, and keeps that to
+  its end. So a wait did not notice `/model`, counted every limit when it began before the request
+  of its turn was stored, wrote the pause of another model into the session's file, and went by a
+  subagent's model where only that had asked (#909). Here a wait that nobody named a model, or a
+  window, goes by the one that the session's own thread asked last (`ownModel` of a look), and asks
+  for it at each of its looks. One that the gate before it was given counts as named (T1), to the
+  end of the wait. Only a later request of that thread changes it: not one of a
+  subagent, and not silence, since a thread that is stopped asks nothing. Then a pause for a limit
+  that does not stop the new model is over (`the session runs another model now. Resume.`), and a
+  full one of the new model is a pause. A limit of the whole login binds whatever the model is.
+  Before it tells of a pause that hangs on a model's own limit alone, or writes it down, a wait
+  that knows of no request of now looks up to 6 s for one, as a gate does, and so does one that
+  would end at its first look. It does not for a limit that stops every model, while the login has
+  just changed, or without a daemon. Where a model's own limit is full as well, a pause for spare
+  capacity (H4) is told after that look. What nobody can
+  know stays: a request is no news to a wait, so a model chosen under it counts from its next
+  `--interval` on, and one that was chosen and has asked nothing yet does not count
+  (`a_wait_is_never_worse_than_by_the_model_of_its_start` plays both ways against each other).
 - **Whose request it is** (no vector) To the Mac a session runs whatever anybody asked in it in the
   last quarter of an hour. So with a subagent of another model at work, and for a quarter of an hour
   after `/model`, no model's own limit counted, and a gate said go at the one of the asker's own
@@ -524,8 +537,8 @@ vector by hand, with the reason below.
   that the store has since the last look, and without a daemon whatever came to the
   [inbox](inbox.md). Not a request: nearly all that is ever stored is requests, several a second
   while agents work, and a wait in every session that read all limits again for each was most of
-  what Pacer cost (30 of them took 17% of a core). So what only a transcript tells (the model for
-  `--model auto`) reaches a wait at its next `--interval`. Nor anything else that is stored and
+  what Pacer cost (30 of them took 17% of a core). So what only a transcript tells (the model that
+  the session runs) reaches a wait at its next `--interval`. Nor anything else that is stored and
   is no reading and no link to an account, as what a daemon finds in a folder that a session
   works in: it looks there of its own accord, and each such record had every wait look at once,
   with all its later looks as much sooner (`only_readings_and_links_are_news_of_the_limits` in

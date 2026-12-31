@@ -6,14 +6,14 @@ use serde_json::{Value, json};
 use super::plain::{long_limit, reading, short_limit};
 use super::world::{came_of, exact_differences};
 
-const ACME: &str = "acme0001-main";
-const GLOBEX: &str = "glob0002-side";
-const OPUS: &str = "claude-opus-5-5";
-const FABLE: &str = "claude-fable-5-1";
-const HAIKU: &str = "claude-haiku-5-5";
+pub(super) const ACME: &str = "acme0001-main";
+pub(super) const GLOBEX: &str = "glob0002-side";
+pub(super) const OPUS: &str = "claude-opus-5-5";
+pub(super) const FABLE: &str = "claude-fable-5-1";
+pub(super) const HAIKU: &str = "claude-haiku-5-5";
 
 /// The limits of `account`: how full its short one and Fable's own are.
-fn limits(account: &str, short: i64, fable: i64) -> Value {
+pub(super) fn limits(account: &str, short: i64, fable: i64) -> Value {
     json!([
         reading(account, &short_limit(), short, 6000, json!({})),
         reading(account, &long_limit(), 32, 320_000, json!({})),
@@ -22,7 +22,7 @@ fn limits(account: &str, short: i64, fable: i64) -> Value {
 }
 
 /// The session, with what is known of its models.
-fn session(models: Value) -> Value {
+pub(super) fn session(models: Value) -> Value {
     let mut it = json!({"account": ACME, "account_since_ago": 9000});
     let about = models.as_object().unwrap().clone();
     it.as_object_mut().unwrap().extend(about);
@@ -30,7 +30,7 @@ fn session(models: Value) -> Value {
 }
 
 /// It was quiet, and its own thread was on this when it was last seen.
-fn quiet(model: &str) -> Value {
+pub(super) fn quiet(model: &str) -> Value {
     session(json!({"last_model": model}))
 }
 
@@ -43,7 +43,7 @@ fn runs(models: &[&str]) -> Value {
     session(json!({"models": models}))
 }
 
-fn change(at: i64, world: Value) -> Value {
+pub(super) fn change(at: i64, world: Value) -> Value {
     json!({"at": at, "world": world})
 }
 
@@ -53,7 +53,7 @@ fn stored(at: i64, model: &str) -> Value {
 }
 
 /// Fable's own limit is full, and the others have room, unless `world` says otherwise.
-fn case(name: &str, world: Value, changes: Value, steps: Value) -> Value {
+pub(super) fn case(name: &str, world: Value, changes: Value, steps: Value) -> Value {
     let mut all = json!({"readings": limits(ACME, 40, 99)});
     let more = world.as_object().unwrap().clone();
     all.as_object_mut().unwrap().extend(more);
@@ -64,7 +64,7 @@ fn case(name: &str, world: Value, changes: Value, steps: Value) -> Value {
     })
 }
 
-fn is_as_told(name: &str, world: Value, changes: Value, steps: Value) {
+pub(super) fn is_as_told(name: &str, world: Value, changes: Value, steps: Value) {
     let wrong = exact_differences(&case(name, world, changes, steps));
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -81,13 +81,13 @@ fn go(model: &str) -> String {
 
 const PAUSED: &str = "pace: PAUSE — this login is at its limit until Wed 12:53 PM. Checkpoint, then \
                       run `pacer wait` in the background: it resumes then.";
-const LAST_OPUS: &str = "model claude-opus-5-5, the last one this session was seen on";
-const LAST_FABLE: &str = "model claude-fable-5-1, the last one this session was seen on";
-const NOW_OPUS: &str = "model claude-opus-5-5, found from the session";
-const NOW_FABLE: &str = "model claude-fable-5-1, found from the session";
-const UNKNOWN: &str = "model not known, so every limit counts";
+pub(super) const LAST_OPUS: &str = "model claude-opus-5-5, the last one this session was seen on";
+pub(super) const LAST_FABLE: &str = "model claude-fable-5-1, the last one this session was seen on";
+pub(super) const NOW_OPUS: &str = "model claude-opus-5-5, found from the session";
+pub(super) const NOW_FABLE: &str = "model claude-fable-5-1, found from the session";
+pub(super) const UNKNOWN: &str = "model not known, so every limit counts";
 
-fn paused(model: &str) -> String {
+pub(super) fn paused(model: &str) -> String {
     format!("{PAUSED} ({model})")
 }
 
@@ -388,9 +388,11 @@ fn each_course_is_as_without_it(what: &str, steps: &Value) {
     }
 }
 
-/// Every wait judges as before, whichever way it is asked, and with a pause on file or without.
+/// Of a session whose requests do not say whether they are its own, every wait judges by what runs
+/// now, whichever way it is asked, and with a pause on file or without. By its own thread's last
+/// one, where that is known: `own.rs`.
 #[test]
-fn no_wait_goes_by_the_last_model() {
+fn no_wait_goes_by_a_last_model_that_can_be_a_subagents() {
     for how in [
         &[][..],
         &["--max-wait", "600"],

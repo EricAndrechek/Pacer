@@ -425,7 +425,7 @@ fn ended_anywhere_every_file_is_whole_and_a_second_try_finishes() {
 }
 
 /// Every command brings the files of the version before up to its own, and a running
-/// session still finds the ones it began with.
+/// session still finds the ones it began with, for a month after they were replaced.
 #[test]
 fn after_an_update_the_files_follow() {
     let home = Home::new();
@@ -438,23 +438,52 @@ fn after_an_update_the_files_follow() {
         .map(|entry| entry.path())
         .filter(|path| path.file_name().unwrap() != ".claude-plugin")
         .collect();
+    let left_days_ago = |name: &str, days: u64| {
+        let folder = plugins.join(name);
+        let manifest = folder.join(".claude-plugin/plugin.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        let mut file = fs::OpenOptions::new();
+        let file = file.append(true).create(true).open(manifest).unwrap();
+        let ago = std::time::Duration::from_secs(days * 24 * 60 * 60);
+        let at = std::time::SystemTime::now() - ago;
+        file.set_modified(at).unwrap();
+        folder
+    };
     // As an older version would have left it.
     fs::rename(&now[0], &old).unwrap();
+    left_days_ago("pacer-readings-old", 40);
+    let replaced_lately = left_days_ago("pacer-readings-older", 29);
+    let replaced_long_ago = left_days_ago("pacer-readings-oldest", 31);
+    let half_written = left_days_ago(".new-1-pacer-readings-older", 1);
     let market = plugins.join(".claude-plugin/marketplace.json");
     let name = now[0].file_name().unwrap().to_str().unwrap();
     fs::write(&market, read(&market).replace(name, "pacer-readings-old")).unwrap();
     let record = home.path("data/setup.json");
-    let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
-    let program = json["copies"]["program"].clone();
-    json["copies"] = serde_json::json!({ "version": "0.0.1", "mark": "old", "program": program });
-    fs::write(&record, json.to_string()).unwrap();
+    let of_an_older_version = || {
+        let mut json: Value = serde_json::from_str(&read(&record)).unwrap();
+        json["copies"]["version"] = "0.0.1".into();
+        json["copies"]["mark"] = "old".into();
+        json["copies"].as_object_mut().unwrap().remove("files");
+        fs::write(&record, json.to_string()).unwrap();
+    };
+    of_an_older_version();
 
     text(&home, "usage");
     assert!(read(&market).contains(name));
     assert!(now[0].join("hooks/hooks.json").is_file());
     assert!(old.is_dir(), "a session that runs may still use it");
+    assert!(
+        replaced_lately.is_dir(),
+        "a session that runs for weeks, too"
+    );
+    assert!(!replaced_long_ago.exists() && !half_written.exists());
     let shown = text(&home, YES);
     assert!(shown.contains("nothing had to be changed"), "{shown}");
+
+    // It was written long ago, but the update after the one that replaced it comes at once.
+    of_an_older_version();
+    text(&home, "usage");
+    assert!(old.is_dir(), "its month began when it was replaced");
 }
 
 /// Another program file that runs with the same data folder: a build for development, a
