@@ -11,7 +11,7 @@ use pacer_engine::KnownAccounts;
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
-use super::accounts::{MOST_SESSIONS, in_order};
+use super::accounts::in_order;
 use super::live::Asking;
 use super::{Answers, Whose};
 
@@ -49,7 +49,7 @@ impl Answers<'_> {
             .unknown_since()
             .map_or(hour, |since| since.max(hour));
         let mut used: BTreeMap<AccountId, usize> = BTreeMap::new();
-        for session in self.keep.sessions_now(self.store, hour, MOST_SESSIONS)? {
+        for session in self.keep.sessions_used(self.store, hour)? {
             // One with a login of its own says nothing of the computer's.
             if session.last < since || accounts.is_apart(&session.session) {
                 continue;

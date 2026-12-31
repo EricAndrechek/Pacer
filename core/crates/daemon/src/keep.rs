@@ -9,7 +9,9 @@ use pacer_domain::{
     AccountLink, Day, LimitId, LimitReading, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone,
 };
 use pacer_engine::limits::{LimitNow, limits_now_of};
-use pacer_engine::{KnownAccounts, KnownProjects, News, SessionNow, sessions_now};
+use pacer_engine::{
+    KnownAccounts, KnownProjects, News, SessionNow, SessionUsed, sessions_now, sessions_used,
+};
 use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
@@ -107,8 +109,7 @@ impl Midnights {
 /// nothing wrong and is not counted ([`Kept::forget_watched`]).
 const FORGOT_MOST: usize = 16;
 
-/// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
-/// a few `most`.
+/// Answers of [`sessions_now`] kept at once: those of a few stretches of time, for a few `most`.
 const MOST_SESSIONS_KEPT: usize = 8;
 
 #[derive(Default)]
@@ -176,6 +177,8 @@ struct Kept {
     links: Option<(Revision, Arc<Vec<AccountLink>>)>,
     /// What [`sessions_now`] said: several answers ask after each write. Of this revision only.
     sessions: Vec<SessionsSince>,
+    /// What [`sessions_used`] said, and since when. Of this revision only.
+    used: Option<(UtcMs, Arc<Vec<SessionUsed>>)>,
 }
 
 struct SessionsSince {
@@ -230,6 +233,7 @@ impl Kept {
             accounts: None,
             limits: None,
             sessions: Vec::new(),
+            used: None,
             ..self
         }
     }
@@ -325,6 +329,7 @@ impl Keep {
         // revision: what was read at it holds.
         if others || news.from != news.to {
             kept.sessions.clear();
+            kept.used = None;
         }
         // Every link that is stored, or moved by a clock that was ahead, is news of the
         // accounts. So the links read since the last news hold where this one ends, unless it
@@ -543,6 +548,22 @@ impl Keep {
         };
         let found = found.iter().filter(|session| session.last >= since);
         Ok(found.take(most).cloned().collect())
+    }
+
+    /// What [`sessions_used`] says, from what it said at this revision of the same time or more.
+    pub fn sessions_used(&self, store: &dyn Store, since: UtcMs) -> StoreResult<Vec<SessionUsed>> {
+        let mut kept = self.current(store)?;
+        let known = kept.used.as_ref().filter(|(from, _)| *from <= since);
+        let found = match known {
+            Some((_, found)) => Arc::clone(found),
+            None => {
+                let found = Arc::new(sessions_used(store, since)?);
+                kept.used = Some((since, Arc::clone(&found)));
+                found
+            }
+        };
+        let found = found.iter().filter(|session| session.last >= since);
+        Ok(found.cloned().collect())
     }
 
     /// The projects, with `id` among them if the store has it.

@@ -14,6 +14,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use ureq::tls::{Certificate, RootCerts};
 
 use crate::Https;
+use crate::trusted::Trusted;
 
 /// What the server does when it is asked.
 pub enum Reply {
@@ -107,10 +108,15 @@ impl Server {
     pub fn client(&self, name: &str) -> Https {
         Https {
             name: name.to_owned(),
-            trusted: Some(self.roots.clone()),
+            trusted: Arc::new(self.trusted()),
             connecting: Duration::from_secs(5),
             silence: Duration::from_millis(500),
         }
+    }
+
+    pub(crate) fn trusted(&self) -> Trusted {
+        let roots = self.roots.clone();
+        Trusted::by(move || roots.clone())
     }
 
     /// The last request's head, or nothing.

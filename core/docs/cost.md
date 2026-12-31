@@ -65,7 +65,7 @@ a workstream is a test that is ignored, with the number of today in its reason.
 | A request of a session the store knows | statements; steps; pages written | 51; 301,497; 9–12 | 102; 603,000; 24 |
 | A first request of a session | statements; steps; pages written | 52; 664; 16 | 104; 1,400; 32 |
 | A message of the plugin (a link and 3 readings) | statements; steps; pages written | 59; 807–1,377; 18 | 118; 2,800; 36 |
-| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 1,576; 42,024 | 3,200; 90,000 |
+| A round of 30 agents' answers taken in (a tool result, two unfinished copies and the finished answer each) | statements; steps | 827; 22,187 | 1,700; 45,000 |
 | Every statement of the fill and of those | reads a table that grows with the history from one end | 86 statements, one does | none but the one known |
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
@@ -89,6 +89,15 @@ Asked of a daemon on that store, by the threads that answer (`GUEST`), first and
 | `/v1/snapshot` | 1,449; 4 | 98,265–99,001; 19 | 2,900; 8 / 200,000; 40 |
 
 Files opened or looked at (`stat`) for any of them, first or again: none today, budget 0 (Linux).
+
+**The limits are read once while none is stored** (`the_limits_are_read_once_while_none_is_stored`,
+2026-12-31). A daemon is asked for them some hundred times a minute, by each look of every command
+that waits and by its own alerts, estimates and widgets after every news, and for each it read the
+last hours of every limit: on a Mac with thirty sessions a quarter of all it did. A reading is
+stored there every seven seconds or so. Now the store remembers what it read of them for as long as
+its two tables of readings and links end where they did (`crates/store-sqlite/src/again.rs`; only a
+daemon's store does): `/v1/limits` worked out again with nothing stored is 181 statements and 862
+steps, where it was 456 and 15,951. A command's own store remembers nothing, as it asks once.
 
 **Waits for workstream 5** (answers kept by what they depend on): asked again while nothing
 changed, an answer runs no statement. Today `/v1/accounts` runs 184 again, `/v1/usage` 1,016,
@@ -353,7 +362,13 @@ once. During 100 asks at once there are 41–54 threads; workstream 9 (`core/ans
 that to a fixed crew, and adds that line.
 
 **No workstream yet**: at rest, no statement. Today the errands' glance reads the settings each
-time, 5 statements every 5 s.
+time, 5 statements every 5 s, each by the index of its one setting (all settings were read for each
+until 2026-12-31, and after each take-in once more).
+
+Not counted here, as it is no statement: the certificates that a Mac trusts are read once in ten
+minutes, and not for each question to a server (`crates/online/src/trusted.rs`). It took 130 ms of
+the thread that asks for the limits of logins, and 70 ms of the system's own threads in the daemon,
+in each 80 s of a Mac with thirty sessions.
 
 ### The live estimates
 

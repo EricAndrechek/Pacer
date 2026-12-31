@@ -60,6 +60,14 @@ pub fn limit(reading: &LimitReading) -> Limit {
     (window.clone(), scope.clone(), scope_of.clone())
 }
 
+/// The same without a copy, for who compares many: in the order that [`Limit`] has.
+pub type LimitOf<'a> = (&'a WindowId, &'a LimitScope, Option<&'a str>);
+
+pub fn limit_of(reading: &LimitReading) -> LimitOf<'_> {
+    let scope_of = reading.scope_of.as_deref();
+    (&reading.window, &reading.scope, scope_of)
+}
+
 pub fn length(reading: &LimitReading) -> i64 {
     reading.length_ms.unwrap_or(UNKNOWN_LENGTH_MS)
 }

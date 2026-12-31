@@ -1135,10 +1135,9 @@ enum Reuse {
 }
 
 impl LimitsReuse {
-    /// What only working the limits out asks, once for each window of each of them (the
-    /// cycles that each reading belongs to). A kept answer, and the newest reading of each
-    /// limit that `/v1/snapshot` reads again, do not.
-    const WORKED_OUT_BY: &'static str = "max(at) FROM reading WHERE resets";
+    /// What only working the limits out asks, each time: which models the numbers that the
+    /// provider's limits go by are. Their readings are remembered while none is stored.
+    const WORKED_OUT_BY: &'static str = "FROM limit_model";
     /// The daemon reads its clock a little after the test did, and a long ask reads it later
     /// still: only an ask that begins within a quarter of a second of the limits being worked
     /// out is told to have found them kept.
@@ -1237,6 +1236,38 @@ fn what_an_answer_costs() {
             why,
         );
     }
+}
+
+/// What it may cost to work the limits out again a second later, when nothing was stored
+/// meanwhile, as is done for every command that waits and for the daemon's own parts: the
+/// readings that they are worked out from are not read again, which are thousands for somebody at
+/// work. What is left is to ask, for each limit, whether anything was stored: 181 statements and
+/// 862 steps on 2026-12-31, and 456 and 15,951 before.
+const LIMITS_AGAIN: Budget = Budget {
+    statements: 370,
+    steps: 1_800,
+};
+
+#[test]
+fn the_limits_are_read_once_while_none_is_stored() {
+    let mut engine = Engine::start(HEAVY);
+    engine.ask("/v1/limits");
+    // Until then the answer itself is kept.
+    thread::sleep(LimitsReuse::REUSED_FOR + Duration::from_millis(200));
+    let counts = engine.ask("/v1/limits");
+    let mut each = counts.each.keys();
+    let is_worked_out = each.any(|sql| sql.contains(LimitsReuse::WORKED_OUT_BY));
+    assert!(is_worked_out, "it was still kept");
+    let (statements, steps) = (counts.statements, counts.all.steps);
+    let what = "/v1/limits, worked out again with nothing stored";
+    let why = || counts.dearest(6);
+    within(
+        &format!("{what}: statements"),
+        statements,
+        LIMITS_AGAIN.statements,
+        why,
+    );
+    within(&format!("{what}: steps"), steps, LIMITS_AGAIN.steps, why);
 }
 
 /// Workstream 5 keeps each answer by what it depends on: asked again while nothing changed,
@@ -2154,8 +2185,8 @@ fn agents_at_work() -> Counts {
 
 /// What a round of answers may cost the thread that takes them in.
 const AT_WORK: Budget = Budget {
-    statements: 3_200,
-    steps: 90_000,
+    statements: 1_700,
+    steps: 45_000,
 };
 
 #[test]
@@ -2411,13 +2442,37 @@ fn dashboard(made: &Made, now: i64) -> Vec<String> {
     filled.collect()
 }
 
+/// Of every account, what a session was told of its limits in each of the last 300 minutes:
+/// as many readings as somebody has who works with several agents, where the made history has a
+/// message each half hour.
+fn told_each_minute(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    let told = every_message(made, writer).into_iter();
+    let told = told.filter_map(|fact| match fact {
+        Fact::Limit(reading) => Some(reading),
+        _ => None,
+    });
+    let told = told.flat_map(|reading| {
+        (1..300).map(move |minutes| {
+            let mut reading = reading.clone();
+            reading.at.0 -= minutes * MINUTE;
+            Fact::Limit(reading)
+        })
+    });
+    told.collect()
+}
+
+/// How many sessions are told of their limits in turn in a look by hand.
+const TOLD: usize = 4;
+
 /// For a look by hand at where a daemon's time goes while agents work (`perf stat -p`, `perf
 /// record -p`, `sample`): a daemon on the heavy store, and [`AGENTS`] agents that each get an
 /// answer every `PACER_COST_WORK_EVERY_MS` (6,000 unless said), for `PACER_COST_WORK_SECONDS`, of
 /// the program that `PACER_COST_WORK_PROGRAM` names if it does. With `PACER_COST_WORK_APP` it is
-/// asked what the app's first tab asks, a second after each time, and with
-/// `PACER_COST_WORK_WIDGETS` it keeps the widgets' file. Its statements are not counted, as
-/// counting them is most of what it would then do.
+/// asked what the app's first tab asks, a second after each time, with
+/// `PACER_COST_WORK_WIDGETS` it keeps the widgets' file, and with `PACER_COST_WORK_WAITS` so many
+/// of the sessions wait at it (`pacer wait`), after 300 minutes with a reading of each limit, and one
+/// session is told of its limits each time. Its statements are not counted, as counting them is
+/// most of what it would then do. It says how long the daemon had the processor.
 #[test]
 #[ignore = "by hand, with a profiler"]
 fn agents_at_work_to_profile_by_hand() {
@@ -2428,7 +2483,21 @@ fn agents_at_work_to_profile_by_hand() {
     let seconds = number("PACER_COST_WORK_SECONDS", 60);
     let every = Duration::from_millis(number("PACER_COST_WORK_EVERY_MS", 6_000));
     let is_asked = std::env::var_os("PACER_COST_WORK_APP").is_some();
+    let waits = usize::try_from(number("PACER_COST_WORK_WAITS", 0)).unwrap();
     let (home, made) = home_of(HEAVY);
+    let inbox = home.data().join("inbox");
+    if waits > 0 {
+        fs::create_dir_all(&inbox).unwrap();
+        let store = SqliteStore::open(&home.data()).unwrap();
+        let mut ledger = store.writer(WriterRole::Command).unwrap();
+        for facts in told_each_minute(made, store.id()).chunks(BATCH) {
+            let batch = Batch {
+                facts: facts.to_vec(),
+                ..Batch::default()
+            };
+            ledger.apply(batch, &rules()).unwrap();
+        }
+    }
     // A program built as people get it, if one is named.
     let program =
         std::env::var("PACER_COST_WORK_PROGRAM").unwrap_or_else(|_| common::PACER.to_owned());
@@ -2443,16 +2512,43 @@ fn agents_at_work_to_profile_by_hand() {
     scratch(&mut command, &home);
     let daemon = Daemon::started(command, &home);
     daemon.wait_until_up_to_date();
-    println!(
-        "daemon {} in {}",
-        daemon.process.id(),
-        home.path("").display()
-    );
+    let _waits: Vec<_> = (0..waits)
+        .map(|nth| {
+            let line = "wait --through-next-pause --model opus";
+            let mut command = home.command_of(Path::new(&program), line);
+            scratch(&mut command, &home);
+            command.env("CLAUDE_CODE_SESSION_ID", &made.sessions[nth].id);
+            let quiet = command.stdout(Stdio::null()).stderr(Stdio::null());
+            Ended(quiet.spawn().unwrap())
+        })
+        .collect();
+    let pid = daemon.process.id();
+    println!("daemon {pid} in {}", home.path("").display());
+    let spent = || {
+        let mut ps = Command::new("ps");
+        let told = ps.args(["-o", "time=,rss=", "-p", &pid.to_string()]);
+        String::from_utf8(told.output().unwrap().stdout).unwrap()
+    };
     let mut dice = Dice(11);
-    let until = Instant::now() + Duration::from_secs(seconds);
-    while Instant::now() < until {
+    let mut until = Instant::now();
+    let mut round = 0;
+    while round <= TOLD * 2 || Instant::now() < until {
+        // What it does once after a start is not the work of agents, nor is what it does when it
+        // first hears whose the sessions are that it is told of.
+        if round == TOLD * 2 {
+            println!("processor time and resident kB before: {}", spent().trim());
+            until = Instant::now() + Duration::from_secs(seconds);
+        }
         let began = Instant::now();
         answers_written(made, &home, &mut dice, AGENTS, now_ms());
+        if waits > 0 {
+            let told = &made.sessions[round % TOLD];
+            let account = account(told.account);
+            let model = MODELS[told.model].0;
+            let message = plugin_message(&account, now_ms(), &told.id, model);
+            fs::write(inbox.join(format!("plugin-1-{round}.json")), message).unwrap();
+        }
+        round += 1;
         thread::sleep(Duration::from_secs(1));
         if is_asked {
             for route in dashboard(made, now_ms()) {
@@ -2461,6 +2557,7 @@ fn agents_at_work_to_profile_by_hand() {
         }
         thread::sleep(every.saturating_sub(began.elapsed()));
     }
+    println!("and after {} times: {}", round - TOLD * 2, spent().trim());
 }
 
 /// Threads that a daemon has at rest.

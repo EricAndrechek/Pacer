@@ -77,7 +77,7 @@ impl Dice {
     }
 
     /// Few enough to meet, in three days; some are in one minute, some in one slot.
-    fn at(&mut self) -> UtcMs {
+    pub fn at(&mut self) -> UtcMs {
         let near = self.pick(&[0, 20_000, 61_000, 899_999]);
         UtcMs(START + i64::from(self.throw(16)) * 13_500_000 + near)
     }
