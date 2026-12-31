@@ -168,7 +168,8 @@ jobs:
     if: needs.core.outputs.mac == 'true'
     # As release.yml and the app's own build.
     runs-on: macos-26
-    timeout-minutes: 30
+    # 26 to 28 minutes on most runners, 32 on a slow one (2026-12-31).
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: core
