@@ -15,6 +15,7 @@ mod look;
 mod mode;
 mod options;
 mod others;
+mod own;
 mod pacing;
 mod report;
 mod rotation;
@@ -135,6 +136,8 @@ struct Gate<'a> {
     /// Whether this work is in a folder whose work waits for spare capacity (H1), as of the
     /// last look.
     listed: Option<bool>,
+    /// A wait goes by the model that its session's own thread asked last (`own.rs`).
+    by_own_model: bool,
     /// When this run began, and its file as it was then: where a daemon runs it for the small
     /// program, which can run it again meanwhile ([`Gate::write`]).
     began: Option<(UtcMs, Contents)>,
@@ -188,6 +191,7 @@ fn answer(
         muted: false,
         parent,
         listed: None,
+        by_own_model: false,
         began,
     };
     // Those that read the limits know whose they are first. `status` reads a file.

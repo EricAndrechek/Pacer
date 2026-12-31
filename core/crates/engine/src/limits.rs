@@ -92,6 +92,9 @@ pub struct Session {
     pub models: Vec<String>,
     /// Where no request of now tells that model: the one its own thread was last seen on.
     pub last_model: Option<String>,
+    /// The model that its own thread asked last, however long ago, where a transcript tells whose
+    /// request it was: then it is one of the two above. For who goes by nothing else.
+    pub own_model: Option<String>,
     /// Logins it may still use, having begun before the last one changed.
     pub may_still_bill: Vec<String>,
     /// When that one changed. Without any of them it is `account` that the machine has left, and
@@ -220,12 +223,7 @@ impl Asked<'_> {
         let id = SessionId::new(id);
         let owners = self.owners;
         let told = owners.told_by(&id);
-        let (models, last_model) = self.models_of(&id, owners.last_heard_of(&id))?;
-        let mut session = Session {
-            models,
-            last_model,
-            ..Session::default()
-        };
+        let mut session = self.models_of(&id, owners.last_heard_of(&id))?;
         let Some((mut account, mut at)) = told else {
             let was_seen = !session.models.is_empty() || session.last_model.is_some();
             return Ok(was_seen.then_some(session));
@@ -286,14 +284,10 @@ impl Asked<'_> {
         Ok(windows.any(|window| window.account == account && !window.is_due()))
     }
 
-    /// [`Session::models`] and [`Session::last_model`]. The model of now is known only if the store
+    /// A session with its models, and nothing else. The model of now is known only if the store
     /// has the session's requests up to now, as far as anyone can tell: they are in the
     /// transcripts, which nobody reads for a question about limits.
-    fn models_of(
-        &self,
-        id: &SessionId,
-        heard: Option<UtcMs>,
-    ) -> StoreResult<(Vec<String>, Option<String>)> {
+    fn models_of(&self, id: &SessionId, heard: Option<UtcMs>) -> StoreResult<Session> {
         /// A limit that does not move is told of a minute late, and a request is stored
         /// when it is done.
         const APART_MS: i64 = 90_000;
@@ -308,23 +302,28 @@ impl Asked<'_> {
                 own?.value
             }
         };
-        if let OwnRequest::Last { model, at } = &own
-            && is_now(*at)
-        {
-            return Ok((vec![model.to_string()], None));
+        let own_model = match &own {
+            OwnRequest::Last { model, .. } => Some(model.to_string()),
+            OwnRequest::Unknown | OwnRequest::Further => None,
+        };
+        let mut session = Session {
+            own_model,
+            ..Session::default()
+        };
+        if matches!(&own, OwnRequest::Last { at, .. } if is_now(*at)) {
+            session.models.extend(session.own_model.clone());
+            return Ok(session);
         }
         let names = |used: Vec<(String, UtcMs)>| used.into_iter().map(|(model, _)| model).collect();
         let used = self.asked_in(id, lately)?;
-        let models = match used.first() {
-            Some((_, last)) if is_now(*last) => names(used),
-            _ => vec![],
+        if used.first().is_some_and(|(_, last)| is_now(*last)) {
+            session.models = names(used);
+        }
+        session.last_model = match own {
+            OwnRequest::Unknown if session.models.is_empty() => self.only_one_seen(id)?,
+            _ => session.own_model.clone(),
         };
-        let last_model = match own {
-            OwnRequest::Last { model, .. } => Some(model.to_string()),
-            OwnRequest::Unknown if models.is_empty() => self.only_one_seen(id)?,
-            OwnRequest::Unknown | OwnRequest::Further => None,
-        };
-        Ok((models, last_model))
+        Ok(session)
     }
 
     /// The model that a session was last seen on, whoever asked: in the quarter of an hour of its

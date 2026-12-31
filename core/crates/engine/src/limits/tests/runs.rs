@@ -129,6 +129,28 @@ fn a_session_of_which_nobody_knows_its_own_thread_ran_what_anybody_asked() {
     assert_eq!(runs(resumed), now(&["large"]));
 }
 
+/// For who goes by that alone: however long ago it was, and never by a request of which nobody
+/// knows whose it is.
+#[test]
+fn only_its_own_thread_says_what_that_asked_last() {
+    let own_model = |facts: &[Fact]| World::new(facts.to_vec()).session("s1").own_model;
+    let helper = of_helper("h", 0, "small", 0);
+    for ago in [0, 60, 10 * 24 * 60] {
+        let facts = [
+            own("0", ago + 1, "small"),
+            own("1", ago, "large"),
+            helper.clone(),
+        ];
+        assert_eq!(own_model(&facts).as_deref(), Some("large"), "{ago}");
+    }
+    assert_eq!(own_model(&[told(0), helper]), None);
+    let old = Request {
+        source: SourceId::new("old-store"),
+        ..asked("1", 90, "large")
+    };
+    assert_eq!(own_model(&[old.into()]), None);
+}
+
 /// Its own request is behind more of its helpers' than anybody goes through. That one of these was
 /// the last says nothing, so every limit has to count.
 #[test]
@@ -139,7 +161,8 @@ fn a_session_with_too_many_helpers_since_was_last_seen_on_nothing() {
     assert_eq!(runs(facts.clone()), now(&[]));
     // As before they could be told apart, while they work.
     facts.extend([told(0), of_helper("h", 0, "small", 0)]);
-    assert_eq!(runs(facts), now(&["small"]));
+    assert_eq!(runs(facts.clone()), now(&["small"]));
+    assert_eq!(World::new(facts).session("s1").own_model, None);
 }
 
 #[test]

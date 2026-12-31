@@ -91,8 +91,12 @@ to go by it is 98%, and it is never under 50%. `pacer safecap` prints it for eac
   of the whole login count, and the line says so. After a quiet spell a gate goes by
   the model that the session was last seen on, and says so. Where a limit of one model
   is full, it first looks up to 6 s for your latest request, and such a go is for one
-  minute. A wait and `gate --hold` do neither: they go by a request of the last minutes,
-  a subagent's if there is no other, and without any they count every limit.
+  minute. A `wait` takes over the model that the gate before it was given, and keeps it. If
+  that named none, it goes by the one that your main thread asked last, however long ago,
+  and asks again at each `--interval`: after `/model` and your next request, a pause for
+  the old model's own limit ends (`the session runs another model now. Resume.`), and one
+  for the new model's begins. `gate --hold` goes by a request of the last minutes, a
+  subagent's if there is no other, and without any it counts every limit.
   `all` is every limit.
 - `--window TEXT`: only the limits with this in their name, such as `5h`. One that
   matches nothing is a wrong option (exit 1), as it would say go forever.

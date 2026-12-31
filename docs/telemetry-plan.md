@@ -125,7 +125,7 @@ Once a day, for the last whole day by the computer's clock.
 | `models`, `store_mb` | how many models; the store's size as a power of two |
 | `unpriced_models` | how many models of that day had requests with no price, each once whatever its spellings, any model and not only a versioned Claude's, and not `<synthetic>`: Pacer 0.9's `data.unpriced_model` (which counts each model that turns up unpriced), as a day's number. Exact; no name is sent |
 | `commands` | how often each ran, by exit code. A `gate` or `status` that the daemon ran for `pacer-gate` counts once, when the daemon has told all of its answer; where it could not, the whole program counts the run |
-| `pauses` | how often `pacer gate` said to pause, and how those that were waited for ended (`reset`, `fell`, `accepted`, `switched`, `too-far`, `unconfirmed`, `unread`) |
+| `pauses` | how often `pacer gate` said to pause, and how those that were waited for ended (`reset`, `fell`, `accepted`, `switched` to another login or model, `too-far`, `unconfirmed`, `unread`) |
 | `daemon_starts` | |
 | `times_ms`, `memory_mb`, `memory_most_mb`, `crashes` | only while the first toggle is on too: how often, the middle and the 95th of a hundred of `catch-up`, `first-look`, `gate`, `status` and `usage`, as powers of two. A `gate` or `status` that the daemon ran for `pacer-gate` is timed in the daemon, from the request to its answer, without a program's start, and its switches are read from the variables `pacer-gate` was started with, as the program's own would be |
 

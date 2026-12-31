@@ -57,6 +57,11 @@ pub trait Known {
         None
     }
 
+    /// Whether somebody stores what a session asks within seconds: a daemon that answers.
+    fn stores_requests(&self) -> bool {
+        false
+    }
+
     /// The file that paused sessions wait on, where the daemon that answered the last look
     /// keeps it (`core/docs/gate.md`, "A wait with no process"). A pause hands it on.
     fn room_file(&self) -> Option<String> {
