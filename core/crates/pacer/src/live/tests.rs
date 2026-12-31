@@ -454,10 +454,11 @@ fn all_of_it_is_not_read_again_while_the_rest_after_it_lasts() {
     let before = until(|| world.ask());
     assert_eq!(world.alls(), 1);
 
-    // Something stored of long ago.
-    world.live.late(UtcMs(i64::MIN));
+    // Something stored of long ago. The thread hears of it once all is there: it may look at once,
+    // and nothing would tell it of what is stored after that.
     world.clock.set(UtcMs(NOW + 30_000));
     world.spend(NOW + 20_000, 6.0);
+    world.live.late(UtcMs(i64::MIN));
     let live = until(|| world.ask().filter(|it| it.fed.0 > NOW));
     assert!(live.percent > before.percent, "{live:?} after {before:?}");
     assert_eq!(world.alls(), 1);
