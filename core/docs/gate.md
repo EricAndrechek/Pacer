@@ -428,13 +428,16 @@ suite fails on any difference.
   of its turn was stored, wrote the pause of another model into the session's file, and went by a
   subagent's model where only that had asked (#909). Here a wait that nobody named a model, or a
   window, goes by the one that the session's own thread asked last (`ownModel` of a look), and asks
-  for it at each of its looks. Only a later request of that thread changes it: not one of a
+  for it at each of its looks. One that the gate before it was given counts as named (T1), to the
+  end of the wait. Only a later request of that thread changes it: not one of a
   subagent, and not silence, since a thread that is stopped asks nothing. Then a pause for a limit
   that does not stop the new model is over (`the session runs another model now. Resume.`), and a
   full one of the new model is a pause. A limit of the whole login binds whatever the model is.
   Before it tells of a pause that hangs on a model's own limit alone, or writes it down, a wait
-  that knows of no request of now looks up to 6 s for one, as a gate does. It does not for a limit
-  that stops every model, while the login has just changed, or without a daemon. What nobody can
+  that knows of no request of now looks up to 6 s for one, as a gate does, and so does one that
+  would end at its first look. It does not for a limit that stops every model, while the login has
+  just changed, or without a daemon. Where a model's own limit is full as well, a pause for spare
+  capacity (H4) is told after that look. What nobody can
   know stays: a request is no news to a wait, so a model chosen under it counts from its next
   `--interval` on, and one that was chosen and has asked nothing yet does not count
   (`a_wait_is_never_worse_than_by_the_model_of_its_start` plays both ways against each other).
