@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use super::super::file::{Entry, Lock, StateFile, session_tag};
 use super::super::known::{DefaultLogin, Io, Known, Limits, Login, Session, SpareFolders, Trouble};
 use super::super::words::{moment, stamp};
-use super::super::{Env, Task, answer};
+use super::super::{Env, Exit, Task, answer};
 
 /// When every case starts: a Wednesday.
 const START: &str = "2026-01-14T09:00:00Z";
@@ -31,6 +31,10 @@ struct World {
     lock: Option<Lock>,
     reads: u64,
     sleeps: usize,
+    /// Pacer is updated before each look of a wait but its first.
+    is_updated: bool,
+    /// What each of the builds before left for the next one.
+    left: Vec<String>,
     /// When the program that started the command ends, in seconds.
     parent_ends_at: f64,
     out: String,
@@ -92,7 +96,29 @@ fn differences_of(case: &Value, in_our_words: bool) -> Vec<String> {
 type Each<'a> = dyn FnMut(usize, &Value, Map<String, Value>) + 'a;
 
 /// Runs the steps of `case`, and tells `each` what came of it.
+///
+/// A case with a wait runs twice: once more with an update of Pacer before each of its looks, so
+/// that all that it knows goes from one build to the next and nothing else does. To the letter
+/// the same has to come of it.
 fn play(case: &Value, each: &mut Each<'_>) {
+    let steps = list(&case["steps"]);
+    let (all, _) = play_in(case, false);
+    if steps.iter().any(|step| step["args"][0] == "wait") {
+        let (updated, _) = play_in(case, true);
+        assert_eq!(all, updated, "{}, updated at each look", case["name"]);
+    }
+    for (nth, (step, came)) in steps.iter().zip(all).enumerate() {
+        each(nth, step, came);
+    }
+}
+
+/// What the waits of `case` leave for the next build, each time that they go on as one.
+pub fn left_by(case: &Value) -> Vec<String> {
+    play_in(case, true).1
+}
+
+/// What came of each step, and what was left for a next build on the way.
+fn play_in(case: &Value, is_updated: bool) -> (Vec<Map<String, Value>>, Vec<String>) {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let nth = NEXT.fetch_add(1, Ordering::Relaxed);
     let home = std::env::temp_dir().join(format!("pacer-gate-{}-{nth}", std::process::id()));
@@ -106,6 +132,8 @@ fn play(case: &Value, each: &mut Each<'_>) {
         lock: None,
         reads: 0,
         sleeps: 0,
+        is_updated,
+        left: vec![],
         parent_ends_at: case["parent_ends_at"].as_f64().unwrap_or(f64::INFINITY),
         out: String::new(),
         err: String::new(),
@@ -118,15 +146,18 @@ fn play(case: &Value, each: &mut Each<'_>) {
     change(&world, 0.0);
 
     let steps = list(&case["steps"]);
+    let mut all = vec![];
     for (nth, step) in steps.iter().enumerate() {
         if let Some(at) = step["at"].as_f64() {
             advance(&world, at);
         }
         let last = nth + 1 == steps.len();
-        each(nth, step, take(&world, case, step, last));
+        all.push(take(&world, case, step, last));
     }
     world.borrow_mut().lock = None;
     let _ = fs::remove_dir_all(home);
+    let left = std::mem::take(&mut world.borrow_mut().left);
+    (all, left)
 }
 
 fn take(world: &Shared, case: &Value, step: &Value, last: bool) -> Map<String, Value> {
@@ -198,13 +229,27 @@ fn run(world: &Shared, args: &[String], frozen: bool) -> u8 {
         Some(inside) => home.join(inside).into_os_string(),
         None => word.into(),
     });
-    let mut io = Screen {
-        world: world.clone(),
-        frozen,
-    };
-    let mut words = lexopt::Parser::from_args(words);
-    let mut known = Mac(world.clone());
-    answer(task, &mut words, &env, &mut io, &mut known, &Zone::utc()).0
+    let mut left = None;
+    loop {
+        // The program that began, or the one that goes on from it with what it left.
+        let mut env = env.clone();
+        env.0.extend(left.take());
+        let mut io = Screen {
+            world: world.clone(),
+            frozen,
+            left: None,
+        };
+        let mut words = lexopt::Parser::from_args(words.clone());
+        let mut known = Mac {
+            world: world.clone(),
+            is_replaced: false,
+        };
+        let exit = answer(task, &mut words, &env, &mut io, &mut known, &Zone::utc());
+        left = io.left;
+        if left.is_none() {
+            return exit.0;
+        }
+    }
 }
 
 /// What programs read of a verdict on file.
@@ -507,6 +552,8 @@ struct Screen {
     world: Shared,
     /// For someone else, whose moment it is.
     frozen: bool,
+    /// What it leaves for the program that goes on from it.
+    left: Option<(String, String)>,
 }
 
 impl Io for Screen {
@@ -547,6 +594,12 @@ impl Io for Screen {
         world.part("links")[path].as_str().map(str::to_owned)
     }
 
+    fn go_on_as(&mut self, _: &Path, (name, value): (&str, &str)) -> Option<Exit> {
+        self.world.borrow_mut().left.push(value.to_owned());
+        self.left = Some((name.to_owned(), value.to_owned()));
+        Some(Exit(0))
+    }
+
     fn sleep(&mut self, seconds: f64) {
         if self.frozen {
             return;
@@ -562,11 +615,16 @@ impl Io for Screen {
 }
 
 /// The Mac app, as its API answers.
-struct Mac(Shared);
+struct Mac {
+    world: Shared,
+    /// Another build lies where this one was started from.
+    is_replaced: bool,
+}
 
 impl Known for Mac {
     fn limits(&mut self, _now: UtcMs) -> Result<Limits, Trouble> {
-        let mut world = self.0.borrow_mut();
+        let mut world = self.world.borrow_mut();
+        self.is_replaced = world.is_updated;
         if let Some(trouble) = world.trouble() {
             return Err(trouble);
         }
@@ -593,7 +651,7 @@ impl Known for Mac {
     }
 
     fn session(&mut self, _id: &str, _now: UtcMs) -> Option<Session> {
-        let world = self.0.borrow();
+        let world = self.world.borrow();
         let session = world.part("session");
         if world.trouble().is_some() || session.is_null() {
             return None;
@@ -621,7 +679,7 @@ impl Known for Mac {
     }
 
     fn default_login(&mut self, _now: UtcMs) -> Option<DefaultLogin> {
-        let world = self.0.borrow();
+        let world = self.world.borrow();
         let login = world.part("default_login");
         Some(DefaultLogin {
             account: login["account"].as_str()?.to_owned(),
@@ -629,13 +687,17 @@ impl Known for Mac {
         })
     }
 
+    fn newer(&mut self) -> Option<PathBuf> {
+        self.is_replaced.then(|| "/acme/pacer".into())
+    }
+
     fn stores_requests(&self) -> bool {
-        *self.0.borrow().part("stores_requests") == json!(true)
+        *self.world.borrow().part("stores_requests") == json!(true)
     }
 
     /// `"spare": {"folders": […], "began_in": …, "by_file": …}`, and `null` once nobody can say.
     fn spare_folders(&mut self, id: Option<&str>, _now: UtcMs) -> Option<SpareFolders> {
-        let world = self.0.borrow();
+        let world = self.world.borrow();
         let Some((_, spare)) = world.parts.get("spare") else {
             return Some(SpareFolders::default());
         };
@@ -649,7 +711,7 @@ impl Known for Mac {
     }
 
     fn profile(&mut self, folder: &str) -> Option<String> {
-        let world = self.0.borrow();
+        let world = self.world.borrow();
         Some(world.part("profiles")[folder].as_str()?.to_owned())
     }
 

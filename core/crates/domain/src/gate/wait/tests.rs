@@ -98,11 +98,22 @@ struct Ended {
     answered: i64,
 }
 
-/// Runs a wait to its end.
+/// The same wait in the next build of this program, from what the one before wrote down.
+fn goes_on(wait: &Wait, rules: WaitRules) -> Wait {
+    let written = serde_json::to_string(wait).unwrap();
+    let read: Wait = serde_json::from_str(&written).unwrap();
+    read.going_by(rules)
+}
+
+/// Runs a wait to its end. Before each look it goes on as another build, which knows all that it
+/// knew.
 fn wait(world: &World, rules: WaitRules) -> Ended {
     let mut wait = Wait::new(rules, None);
     let (mut at, mut says, mut windows, mut answered) = (0, vec![], vec![], 0);
     loop {
+        let next = goes_on(&wait, rules);
+        assert_eq!(next, wait);
+        wait = next;
         let silent = world
             .silence
             .filter(|(from, to, _)| (*from..*to).contains(&at));

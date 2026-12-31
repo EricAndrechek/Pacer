@@ -20,7 +20,8 @@ use pacer_source_claude::Inbox;
 use pacer_store_sqlite::LimitsMark;
 
 use super::known::{Io, Known, SpareFolders, Trouble};
-use super::look::{Asks, FromDaemon, spare_folders};
+use super::look::{Asks, FromDaemon, may_ask, program_in, spare_folders};
+use super::newer::Newer;
 use super::{Env, Exit, Task, answer, rotation, state_file};
 use crate::clock::clock;
 use crate::online::login_at;
@@ -84,11 +85,15 @@ pub(super) fn judge(
     let mut words = lexopt::Parser::from_args(words);
     // The daemon is asked first, where one may answer: it has the store open, and this then
     // opens none.
+    let is_long = task == Task::Wait && matches!(asks, Asks::AtTheSocket) && may_ask();
+    let newer = is_long.then(Newer::at_the_start).flatten();
+    let newer = newer.zip(places.as_ref().map(|places| places.data.clone()));
     let daemon = places.and_then(|places| {
         FromDaemon::new(clock.clone(), env.clone(), places.data, &places.home, asks)
     });
     let mut known = Either {
         daemon,
+        newer,
         store: FromStore::new(clock, env.clone(), None),
         by_store: false,
         stood_in: false,
@@ -177,6 +182,13 @@ impl Io for Screen {
 
     fn without_links(&self, path: &str) -> Option<String> {
         text(fs::canonicalize(path).ok()?)
+    }
+
+    #[cfg(unix)]
+    fn go_on_as(&mut self, program: &Path, variable: (&str, &str)) -> Option<Exit> {
+        // Whatever stood in the way, this one goes on.
+        let _ = pacer_platform_native::go_on_as(program, variable);
+        None
     }
 
     #[cfg(unix)]
@@ -717,6 +729,9 @@ fn nothing_read_in(inbox: Option<&Path>) -> String {
 /// it was before a daemon could be asked.
 struct Either<'a> {
     daemon: Option<FromDaemon<'a>>,
+    /// For a wait: how it finds the build that took the place of this one, and the folder of the
+    /// daemon to ask, also where that daemon is asked for no look.
+    newer: Option<(Newer, PathBuf)>,
     store: FromStore,
     /// The store told of the limits at the last look, as no daemon did.
     by_store: bool,
@@ -807,6 +822,14 @@ impl Known for Either<'_> {
 
     fn news_within(&mut self, most: i64) -> Option<bool> {
         self.daemon()?.news_within(most)
+    }
+
+    fn newer(&mut self) -> Option<PathBuf> {
+        let (newer, data) = self.newer.as_mut()?;
+        let found = newer.found(|| program_in(data))?;
+        // Nothing of this program may stay open.
+        self.store.close();
+        Some(found)
     }
 
     fn stores_requests(&self) -> bool {

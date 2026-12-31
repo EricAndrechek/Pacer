@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_domain::gate::Cap;
+use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::words::number;
@@ -64,7 +65,8 @@ pub struct Options {
 }
 
 /// `--resume-headroom`
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Option<i64>", into = "Option<i64>")]
 pub enum Points {
     #[default]
     Auto,
@@ -80,12 +82,39 @@ impl Points {
     }
 }
 
+impl From<Points> for Option<i64> {
+    fn from(points: Points) -> Self {
+        points.fixed()
+    }
+}
+
+impl From<Option<i64>> for Points {
+    fn from(points: Option<i64>) -> Self {
+        points.map_or(Self::Auto, Self::Fixed)
+    }
+}
+
 /// `--cap`, as it was written: it is told and stored the same way.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum CapText {
     #[default]
     Safe,
     At(String, f64),
+}
+
+impl From<CapText> for String {
+    fn from(cap: CapText) -> Self {
+        cap.text().unwrap_or("safe").to_owned()
+    }
+}
+
+impl TryFrom<String> for CapText {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::read(&text).ok_or("no such cap")
+    }
 }
 
 impl CapText {
