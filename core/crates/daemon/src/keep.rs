@@ -1,7 +1,7 @@
 //! What answers have in common and is slow to work out, kept until it changes. The
 //! whole history is behind some of it, and a stream is told after every few lines.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
@@ -9,7 +9,9 @@ use pacer_domain::{
     AccountLink, Day, LimitId, LimitReading, NanoUsd, ProjectId, Slot, Usage, UtcMs, Zone,
 };
 use pacer_engine::limits::{LimitNow, limits_now_of};
-use pacer_engine::{KnownAccounts, KnownProjects, News, SessionNow, sessions_now};
+use pacer_engine::{
+    KnownAccounts, KnownProjects, News, SessionNow, SessionUsed, sessions_now, sessions_used,
+};
 use pacer_ports::{DaysFrom, Forecasts, Revision, SpendForecasts, Store, StoreResult, Topic};
 
 use crate::answers::{Filled, Past, Watched, forget_since};
@@ -100,8 +102,14 @@ impl Midnights {
     }
 }
 
-/// Answers of [`sessions_now`] kept at once: those of the last hour and the last half hour, for
-/// a few `most`.
+/// Of this many times that something made part of [`Kept::watched`] wrong it is known what. An
+/// answer is made in milliseconds, and these come only with a reading of before what an answer
+/// heard for good, of an hour or more ago (from another computer, or one that a session said
+/// late), and with readings that became another account's: a reading of the last hour makes
+/// nothing wrong and is not counted ([`Kept::forget_watched`]).
+const FORGOT_MOST: usize = 16;
+
+/// Answers of [`sessions_now`] kept at once: those of a few stretches of time, for a few `most`.
 const MOST_SESSIONS_KEPT: usize = 8;
 
 #[derive(Default)]
@@ -154,11 +162,23 @@ struct Kept {
     filled: Filled,
     /// What the readings of each window said so far of a fall in it.
     watched: Watched,
-    /// These two are of this revision only. Every limit is worked out with all the links,
-    /// once a second while somebody asks.
-    links: Option<Arc<Vec<AccountLink>>>,
-    /// What [`sessions_now`] said: several answers ask after each write.
+    /// How often something made part of that wrong, counted on across everything else here
+    /// being dropped: what an answer that goes on from it took it at.
+    forgot_times: u64,
+    /// The last of those times, the oldest first: every reading since when, or all of it.
+    /// What an answer took before the first of these is all wrong too.
+    forgot: VecDeque<(u64, Option<UtcMs>)>,
+    /// Up to when the answers that took `watched` heard readings for good, at the latest: an
+    /// hour before the time of each ([`Keep::take_watched`]).
+    settled_to: Option<UtcMs>,
+    /// Every link to an account, which every limit is worked out with, once a second while
+    /// somebody asks; and the revision they were read at. They hold until news of a link
+    /// ([`Keep::hear`]), and nearly nothing that is stored is one.
+    links: Option<(Revision, Arc<Vec<AccountLink>>)>,
+    /// What [`sessions_now`] said: several answers ask after each write. Of this revision only.
     sessions: Vec<SessionsSince>,
+    /// What [`sessions_used`] said, and since when. Of this revision only.
+    used: Option<(UtcMs, Arc<Vec<SessionUsed>>)>,
 }
 
 struct SessionsSince {
@@ -168,6 +188,56 @@ struct SessionsSince {
 }
 
 impl Kept {
+    /// With nothing kept. What an answer took of [`Self::watched`] before is not left either.
+    fn anew(&self) -> Self {
+        let mut new = Self {
+            forgot_times: self.forgot_times,
+            ..Self::default()
+        };
+        new.forget_watched(None);
+        new
+    }
+
+    /// What was heard of each window whose readings were heard up to after `since` is wrong:
+    /// of every window where there is none. Also for the answers that took it before this and
+    /// leave it after ([`Keep::leave_watched`]).
+    fn forget_watched(&mut self, since: Option<UtcMs>) {
+        // A reading of `settled_to` or after makes nothing wrong: every window was heard for
+        // good up to then at the latest, or up to its start, where it began after that, and
+        // then nothing of it was. Counted, the readings that sessions store every minute
+        // turned the last times over within minutes, and an answer that took longer than a
+        // few of them left nothing it heard.
+        if let Some(since) = since
+            && self.settled_to.is_none_or(|to| since >= to)
+        {
+            return;
+        }
+        match since {
+            Some(since) => forget_since(&mut self.watched, since),
+            None => self.watched.clear(),
+        }
+        self.forgot_times += 1;
+        self.forgot.push_back((self.forgot_times, since));
+        if self.forgot.len() > FORGOT_MOST {
+            self.forgot.pop_front();
+            if let Some((_, since)) = self.forgot.front_mut() {
+                *since = None;
+            }
+        }
+    }
+
+    /// What of this the history says, and no write changes but as its news tells: all but what
+    /// is of one revision only. The links say which one they are of.
+    fn of_history(self) -> Self {
+        Self {
+            accounts: None,
+            limits: None,
+            sessions: Vec::new(),
+            used: None,
+            ..self
+        }
+    }
+
     /// Of the day that began at `midnights.today`. Nothing was heard of what was used since
     /// the last midnight but that it changed: before today it is all new. What was before
     /// today is before yesterday now.
@@ -221,6 +291,12 @@ impl Keep {
         Writing(&self.writing)
     }
 
+    /// Up to where an answer has everything for sure. Between a commit of the daemon's and its
+    /// news the store is further on, and answers still are of the days before as they were.
+    pub fn told(&self, store: &dyn Store) -> StoreResult<Revision> {
+        Ok(self.current(store)?.heard)
+    }
+
     /// The revisions at which what was used before today, and before yesterday, or whose it
     /// was, last changed, as far as anyone can tell: what a forecast of today's spend has to
     /// have read.
@@ -242,18 +318,29 @@ impl Keep {
         let mut kept = self.lock();
         let others = kept.heard != news.from;
         if others {
-            *kept = Kept::default();
+            *kept = kept.anew();
         }
         kept.revision = news.to;
         kept.heard = news.to;
         kept.roll(midnights);
         let midnight = midnights.today;
         // A pass that took things in may have stored nothing (a statusline that only repeats a
-        // level, transcript lines with no new fact), and every change to links or sessions moves
-        // the revision: what was read at it holds.
+        // level, transcript lines with no new fact), and every change to sessions moves the
+        // revision: what was read at it holds.
         if others || news.from != news.to {
-            kept.links = None;
             kept.sessions.clear();
+            kept.used = None;
+        }
+        // Every link that is stored, or moved by a clock that was ahead, is news of the
+        // accounts. So the links read since the last news hold where this one ends, unless it
+        // tells of a link; and those read where it ends, whatever it tells. Read again after
+        // every write, all 33,336 links of a heavy store were read for the next widgets' file,
+        // or whatever asked for the limits first: 233,000 steps, after each request.
+        let linked = news.topics.contains(&Topic::Accounts);
+        let hold = |of: Revision| of == news.to || (!linked && of < news.to);
+        kept.links = kept.links.take().filter(|(of, _)| hold(*of));
+        if let Some((of, _)) = &mut kept.links {
+            *of = news.to;
         }
         // Or somebody gave one a name.
         let accounts = [Topic::Accounts, Topic::Limits, Topic::Settings];
@@ -270,18 +357,19 @@ impl Keep {
         if news.looked > 0 || names.iter().any(|topic| news.topics.contains(topic)) {
             kept.projects = None;
         }
+        // A link tells whose something was, and the store says the earliest use and the
+        // earliest reading that are another account's with it. Nearly every link moves none: a
+        // session says its account when it starts, and it is its login's.
+        let used = news.oldest.into_iter().chain(news.moved).min();
         // What came in the first hour of a day can still be a copy of a request of the day
         // before, which is then counted in the one it came in.
-        if news.oldest.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
+        if used.is_some_and(|at| at.0 < midnight.0 + LATE_MS) {
             kept.days_from.before_today = news.to;
             kept.before = None;
             kept.hours = None;
             kept.past = None;
         }
-        if news
-            .oldest
-            .is_some_and(|at| at.0 < midnights.yesterday.0 + LATE_MS)
-        {
+        if used.is_some_and(|at| at.0 < midnights.yesterday.0 + LATE_MS) {
             kept.days_from.before_yesterday = news.to;
         }
         // A session says now and then what it last heard of a window that is long over.
@@ -290,38 +378,35 @@ impl Keep {
         }
         // And another computer what it read hours ago.
         if let Some(read) = news.read {
-            forget_since(&mut kept.watched, read);
+            kept.forget_watched(Some(read));
         }
-        if others || news.topics.contains(&Topic::Accounts) {
+        if others {
             kept.days_from = DaysFrom::all(news.to);
         }
-        if news.topics.contains(&Topic::Accounts) {
-            kept.before = None;
-            kept.hours = None;
+        // Readings that are another account's now are of other limits, in any window.
+        if news.reread.is_some() {
             kept.cycles = Arc::default();
-            kept.watched.clear();
+            kept.forget_watched(None);
+            kept.filled.clear();
         }
-        // Before today another account did it, or it was in another project.
-        if kept.projects.is_none() || news.topics.contains(&Topic::Accounts) {
+        // It was in another project.
+        if kept.projects.is_none() {
             kept.past = None;
             kept.filled.clear();
         }
         drop(kept);
-        // Readings can find another account at any time of their history, and what another
-        // program wrote can be anything.
-        let anything = others || news.topics.contains(&Topic::Accounts);
-        let read = news.read.filter(|_| !anything);
-        if let Some(forecasts) = self.forecasts()
-            && (anything || read.is_some())
-        {
-            forecasts.heard(read.unwrap_or(UtcMs(i64::MIN)));
-        }
-        // What was spent can be anyone's after a link, and anything another program wrote.
-        let used = news.oldest.filter(|_| !anything);
-        if let Some(forecasts) = self.forecasts()
-            && (anything || used.is_some())
-        {
-            forecasts.used(used.unwrap_or(UtcMs(i64::MIN)));
+        // What another program wrote can be anything.
+        let from = |one: Option<UtcMs>, other: Option<UtcMs>| match others {
+            true => Some(UtcMs(i64::MIN)),
+            false => one.into_iter().chain(other).min(),
+        };
+        if let Some(forecasts) = self.forecasts() {
+            if let Some(read) = from(news.read, news.reread) {
+                forecasts.heard(read);
+            }
+            if let Some(used) = from(news.oldest, news.moved) {
+                forecasts.used(used);
+            }
         }
         others
     }
@@ -335,9 +420,18 @@ impl Keep {
             // what was heard and says what changed: until then what was known of the days
             // before stays, and a forecast of the same day answers from what it has. Taken for
             // another process's write, both revisions would move now, and again with the news.
-            let (heard, days_from, days_of) = match self.writing.load(Ordering::Acquire) {
+            let own = self.writing.load(Ordering::Acquire);
+            let (heard, days_from, days_of) = match own {
                 true => (kept.heard, kept.days_from, kept.days_of),
                 false => (revision, DaysFrom::all(revision), None),
+            };
+            // And so does all that was worked out from the days before, from the windows that
+            // are over and of the projects: the same news says how far back it makes that wrong
+            // (`hear`). Dropped here, the month of every answer and the widgets' 90 days were
+            // read again for each answer that fell between a commit and its news.
+            let worked_out = match own {
+                true => std::mem::take(&mut *kept).of_history(),
+                false => kept.anew(),
             };
             *kept = Kept {
                 revision,
@@ -345,11 +439,14 @@ impl Keep {
                 limits_from: revision,
                 days_from,
                 days_of,
-                ..Kept::default()
+                ..worked_out
             };
             // Another process wrote, and nobody heard what: the next news follows on from this
-            // revision, and would not say so. It only notes how far back to read.
-            if let Some(forecasts) = self.forecasts() {
+            // revision, and would not say so. It only notes how far back to read. Of what the
+            // daemon wrote itself its news says how far back that is: told here that it could
+            // be anything, a live estimate read all it has ever read again, for every answer
+            // that fell between a commit and its news, and a command in every session asks.
+            if let Some(forecasts) = self.forecasts().filter(|_| !own) {
                 forecasts.heard(UtcMs(i64::MIN));
                 forecasts.used(UtcMs(i64::MIN));
             }
@@ -368,7 +465,8 @@ impl Keep {
         Ok(accounts)
     }
 
-    /// All limits of everybody as they are now. Whoever acts on them looks for itself.
+    /// All limits of everybody as they are now, or were within the second with nothing stored
+    /// since. The alerts judge these too; the gate looks for itself.
     pub fn limits(&self, store: &dyn Store, now: UtcMs) -> StoreResult<Arc<Vec<LimitNow>>> {
         Ok(self.limits_and_newest(store, now)?.0)
     }
@@ -400,17 +498,22 @@ impl Keep {
         Ok((limits, newest))
     }
 
-    /// What [`pacer_ports::Views::account_links`] says, which only a write changes.
+    /// What [`pacer_ports::Views::account_links`] says, which only a link changes.
     pub fn links(&self, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
         Self::links_in(&mut *self.current(store)?, store)
     }
 
     fn links_in(kept: &mut Kept, store: &dyn Store) -> StoreResult<Arc<Vec<AccountLink>>> {
-        if let Some(links) = &kept.links {
+        // Not those of before a commit of the daemon's that it has not told of yet: that may
+        // have stored a link.
+        if let Some((of, links)) = &kept.links
+            && *of == kept.revision
+        {
             return Ok(Arc::clone(links));
         }
-        let links = Arc::new(store.account_links()?.value);
-        kept.links = Some(Arc::clone(&links));
+        let read = store.account_links()?;
+        let links = Arc::new(read.value);
+        kept.links = Some((read.as_of, Arc::clone(&links)));
         Ok(links)
     }
 
@@ -445,6 +548,22 @@ impl Keep {
         };
         let found = found.iter().filter(|session| session.last >= since);
         Ok(found.take(most).cloned().collect())
+    }
+
+    /// What [`sessions_used`] says, from what it said at this revision of the same time or more.
+    pub fn sessions_used(&self, store: &dyn Store, since: UtcMs) -> StoreResult<Vec<SessionUsed>> {
+        let mut kept = self.current(store)?;
+        let known = kept.used.as_ref().filter(|(from, _)| *from <= since);
+        let found = match known {
+            Some((_, found)) => Arc::clone(found),
+            None => {
+                let found = Arc::new(sessions_used(store, since)?);
+                kept.used = Some((since, Arc::clone(&found)));
+                found
+            }
+        };
+        let found = found.iter().filter(|session| session.last >= since);
+        Ok(found.cloned().collect())
     }
 
     /// The projects, with `id` among them if the store has it.
@@ -542,17 +661,32 @@ impl Keep {
         }
     }
 
-    /// What was heard of falls in each window, to go on from, as with [`Self::take_filled`].
-    pub fn take_watched(&self, store: &dyn Store) -> StoreResult<(Revision, Watched)> {
+    /// What was heard of falls in each window, to go on from, and what to leave it with
+    /// ([`Self::leave_watched`]), for an answer of `now`, which hears readings for good up to an
+    /// hour before it. A copy: an answer that is made meanwhile goes on from it too, where it
+    /// found nothing and heard every window from its beginning.
+    pub fn take_watched(&self, store: &dyn Store, now: UtcMs) -> StoreResult<(u64, Watched)> {
         let mut kept = self.current(store)?;
-        Ok((kept.revision, std::mem::take(&mut kept.watched)))
+        let settled = UtcMs(now.0 - LATE_MS);
+        kept.settled_to = kept.settled_to.max(Some(settled));
+        Ok((kept.forgot_times, kept.watched.clone()))
     }
 
-    pub fn leave_watched(&self, of: Revision, watched: Watched) {
+    /// What an answer heard, going on from what it took at `taken`: without what was made
+    /// wrong since, as the news said (a reading of before what it had heard, or readings that
+    /// became another account's). Not only where nothing was stored meanwhile: under use
+    /// something nearly always is, and then the next answer heard every window of every limit
+    /// from its beginning again.
+    pub fn leave_watched(&self, taken: u64, mut watched: Watched) {
         let mut kept = self.lock();
-        if kept.revision == of {
-            kept.watched = watched;
+        for (time, since) in &kept.forgot {
+            match since {
+                _ if *time <= taken => {}
+                Some(since) => forget_since(&mut watched, *since),
+                None => return,
+            }
         }
+        kept.watched = watched;
     }
 }
 

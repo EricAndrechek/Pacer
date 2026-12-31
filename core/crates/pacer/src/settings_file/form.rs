@@ -65,15 +65,18 @@ pub fn is_in_file(name: &SettingName) -> bool {
         | SettingName::AlertReset
         | SettingName::AlertEarlyReset
         | SettingName::AlertDaySummary
+        | SettingName::AlertLogin
         | SettingName::AlertEstimates
         | SettingName::AlertsOn
         | SettingName::AccountName(_)
         | SettingName::OnlineLimits
         | SettingName::OnlinePrices
         | SettingName::OnlineKeychain
+        | SettingName::OnlineDesktop
         | SettingName::UpdateAutomatic
         | SettingName::ApiPort
         | SettingName::DesktopFolders
+        | SettingName::SpareFolders
         | SettingName::MenuBar
         | SettingName::TelemetryCrashes
         | SettingName::TelemetryUsage => true,

@@ -538,7 +538,10 @@ pub fn the_counted_requests_come_by_when_they_were_made(open: Open) {
     );
     assert_eq!(
         all(UtcMs(START + quarter)..everything.end, 1),
-        (vec![(quarter + 5, Some(4), acme)], Some(2 * quarter))
+        (
+            vec![(quarter + 5, Some(4), acme.clone())],
+            Some(2 * quarter)
+        )
     );
     // Only what was made in the stretch asked for.
     assert_eq!(
@@ -546,4 +549,24 @@ pub fn the_counted_requests_come_by_when_they_were_made(open: Open) {
         (vec![], None)
     );
     assert_eq!(all(UtcMs(START)..UtcMs(START), 10), (vec![], None));
+    // One that telemetry told of first, and of another moment than the transcript says once it
+    // is read: it is counted once, at the transcript's moment, and is of no stretch but that
+    // one's.
+    let (told_at, written_at) = (3 * quarter + 9_000, 3 * quarter + 2_000);
+    apply(&*store, batch([pushed(START + told_at, "r4", 7).into()]));
+    let told = UtcMs(START + 3 * quarter + 5_000)..UtcMs(START + 4 * quarter);
+    assert_eq!(
+        all(told.clone(), 10),
+        (vec![(told_at, Some(7), None)], None)
+    );
+    let written = generate::request(START + written_at, id("r4"), 7);
+    apply(&*store, batch([written.into()]));
+    assert_eq!(all(told, 10), (vec![], None));
+    assert_eq!(
+        all(
+            UtcMs(START + 3 * quarter)..UtcMs(START + 3 * quarter + 5_000),
+            10
+        ),
+        (vec![(written_at, Some(7), acme)], None)
+    );
 }

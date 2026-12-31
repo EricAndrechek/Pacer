@@ -98,8 +98,10 @@ struct GateVectorTests {
             return Set(regex.matches(in: spec, range: NSRange(spec.startIndex..., in: spec))
                 .compactMap { Range($0.range(at: 1), in: spec).map { String(spec[$0]) } })
         }
-        // `| L1 |` opens a rule's row and `- **Q1` a question.
-        let rules = try ids(#"^\| ([A-Z]\d+) \|"#), questions = try ids(#"^- \*\*(Q\d+)"#)
+        // `| L1 |` opens a rule's row and `- **Q1` a question. The H rules, of work that waits for
+        // spare capacity, are the core's alone: this program never reads `spare`, so it has no
+        // answer to write down, and the core tests each of them itself (`gate/tests/spare.rs`).
+        let rules = try ids(#"^\| ([A-GI-Z]\d+) \|"#), questions = try ids(#"^- \*\*(Q\d+)"#)
         #expect(rules == Set(vectors.map(\.rule) + burns.map(\.rule)))
         #expect(Set(vectors.compactMap(\.doubt)).isSubset(of: questions))
     }

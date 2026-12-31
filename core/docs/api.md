@@ -38,8 +38,9 @@ FILTER=APIVectorTests`.
 
 ## How
 
-- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token)
-  and nothing else, and `PUT` for [the app's switches](#v1reportscarried). One request for each connection, HTTP/1.1. Answers are JSON (but for
+- `GET`, and `PUT` and `DELETE` for [a setting](#what-people-set-up), [the token](#v1api-token),
+  `POST` and `DELETE` for [the tokens of logins](#v1tokens), `PUT` for [the app's switches](#v1reportscarried),
+  `POST` for [a command of the gate](#post-v1run), and nothing else. One request for each connection, HTTP/1.1. Answers are JSON (but for
   `/healthz` and `/metrics`), fields in alphabetical order, moments in ISO 8601, UTC and whole
   seconds. [What screens are drawn from](#what-screens-are-drawn-from) is written while it is
   read: in one line, fields in the order of the tables, and without a length.
@@ -53,7 +54,7 @@ FILTER=APIVectorTests`.
 | --- | --- |
 | 200 | Answered, also when nothing was used. |
 | 400 | No such account (the text lists those there are), a session without an id, a setting's value that makes no sense (the text says why), or no HTTP. |
-| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store`, and the port asks for no token; or it is about the token itself. |
+| 401, 403 | Only at a port: the token is missing or wrong; the request is about what people set up, or is for `/v1/store` or `/v1/tokens`, and the port asks for no token; or it is about the token itself, adds or takes away a login's token, or is [a command's look](#v1looknowsessionbeganswitchedfolderonlysincefor) or [a command](#post-v1run). |
 | 404 | No such path, no such session, or no setting has that name. |
 | 405, 408, 431 | Not a method of that path; not sent within 5 s at the socket and 2 s at the port; headers over 64 kB. |
 | 411, 413 | The value of a setting has no length, or is over 1 MB, and a token over 8 kB. |
@@ -79,13 +80,15 @@ says how to tell. "The app's" is about the Mac app, and nothing here will fill i
 | `port` | New: how it stands with the setting `api.port`. `at`, as `http://127.0.0.1:7223`, where it answers now; `trouble`, why it does not though it is on, or lets nobody in, in a sentence without the address; `asksForToken`, whether there is a token. Only the last where nobody turned it on. |
 | `reportsOffBy` | New: the variable that the daemon was started with, as `DO_NOT_TRACK`, and tells Pacer's makers nothing for, whatever `pacer telemetry` has on ([reports](reports.md)). Absent without one. |
 | `notices` | New: where [alerts](settings.md#alerts) are on, whether the system shows them, as the daemon last found it: `shown`, `refused`, `not_asked` (only `pacer setup --alerts` and the app ask) or `nowhere`. |
+| `roomFile` | New: the path of the file that paused sessions wait on ([gate](gate.md), "A wait with no process"), while the daemon keeps it as it should be: written since it began, and neither its last look at the limits nor its last write failed. A gate that pauses hands it on. At the socket only. |
 | `foldersLeft` | New: how many folders were not looked at yet, so that projects in them go by their paths. |
 | `requests` | New: how many requests were read whole since the daemon started, by door (`socket`, `port`, `telemetry`) and then by route: a path of `endpoints`, `/`, `/v1/settings/` for every setting, `/v1/logs` at the door for telemetry, and `other` for any other path, whatever its question. A connection that said no whole request, or was turned away as every place was taken, is not one. Doors and routes that nobody came to are left out. At a port with a token, only for whoever has it. |
 
 ### `/v1/snapshot?account=`
 
 How things are now. Without an account, use is of all of them and limits are those of the one
-that is logged in.
+that is logged in. While nobody knows who that is, they are those of the account that most sessions of
+the last hour are of, by what they said since.
 
 | Field | |
 | --- | --- |
@@ -141,7 +144,8 @@ They are the windows that `pacer report` judges, from one function (`windows::re
 endpoint. Here several sessions tell, at different times, so:
 
 - The level is the one to believe (`gate::believe`): an answer that came late, or a session that
-  says again what it was told an hour ago, does not lower it. A refusal without a number is 100.
+  says again what it was told an hour ago, does not lower it; a poll that says it is lower does,
+  at once ([the gate](gate.md), "A limit given back"). A refusal without a number is 100.
 - A session that does not say whose its limits are counts for the account whose windows reset
   at the same moments.
 - A window is left out once it ended and what reported it names others since, or when it ended
@@ -168,6 +172,9 @@ endpoint. Here several sessions tell, at different times, so:
 | `accounts[].configRoots` | Empty: which account a folder has now is known, and not whether another used it before. |
 | `accounts[].clients` with `app`, `lastAt` | New here: the programs that used the account in the last 30 minutes, and when each did last, the last first. `app` is `claude-code`, or `claude-desktop` for a session of Claude Desktop, which signs in by itself. The app also had a CLI that is signed in as one, which is `isActive`, and the profiles of an account switcher, whose sessions are not read here. `accounts` at `/v1/changes` says when these change, the clock included. |
 | `accounts[].organizationName`, `subscriptionType`, `rateLimitTier`, `plan` | Served where a login or an account switcher on this computer says it, and absent for an account that only a session told of. |
+| `accounts[].loginEndsAt` | New: when the account's freshest login ends, of Claude Code's and claude-swap's, which only signing in again renews ([online](online.md#when-a-login-ends)). Of an account that claude-swap parked in a Mac's keychain it is what `cswap list --json` says, asked while one of its accounts is near its end and after its commands, so a `cswap login 2` shows here before that account is in use. After it the account's sessions go on until the last token of that login ends. Absent where no such login of it was read, for one that only Claude Desktop or an added token has, and while limits are off. |
+| `accounts[].renewWith` | New, with `loginEndsAt`: where that login is signed in again. `{"kind": "claude-swap", "slot": 2}` for claude-swap's account 2 (`cswap login 2`), or `{"kind": "claude-code"}` (`/login` in Claude Code). `kind` is a word of a closed list. |
+| `accounts[].signedOut` | New, with `loginEndsAt`: `true` where every login of it was refused, or its end passed and no token of it is still good. Claude Desktop answering for it does not count. `accounts` at `/v1/changes` says when one of the three changes, by the clock too. |
 
 ### `/v1/sessions?within=<seconds>&account=` and `/v1/session?id=`
 
@@ -463,7 +470,7 @@ midnight; elsewhere `why` says why not, and there is nothing to show. Nothing sh
 | `rule` | Which way of saying it was chosen, by how well each did near this hour on earlier days, as `past-same-kind-of-day` or `shaped-by-the-hour`. There can be new ones. |
 | `typicalMissPercent` | Its record: how far what was chosen said near this hour on earlier days was from where those days ended, as a share of what they cost, on average, each day counting half as much for every 30 days of spend after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMidnightUSD`, and absent until one of them was scored. For a detail view, beside the range. |
 | `days` | How many earlier days it goes by. With `atMidnightUSD`. |
-| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 1.8 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
+| `why` | There instead of `atMidnightUSD`. `building`: earlier days are being read: the first time about 2 s for two years of an account, at midnight 90 ms; a change of `usage` comes once it is done. `unpriced`: a request of today has no known price, so today costs more than anyone can say, and a forecast would take it as free. `early`: less than a twentieth of a usual day is spent yet, too little to tell today from another day. `firstDays`: there are too few earlier days to go by, or to have a record near this hour. `noBetterThanPace`: near this hour, the rule with the best record on earlier days is the pace so far carried on to midnight, or its forecasts did not miss a fifth less than that pace would have. `failed`: working it out went wrong, which the daemon's log says. A store that could not be read is read again a minute later, and a change of `usage` comes once that works; anything else is tried again when the days before change. There can be new ones. |
 
 It goes by the days on which anything was spent, of whose it is: an earlier day of which a request
 has no known price is not one of them. It depends only on those, what today cost so far and the
@@ -473,7 +480,7 @@ midnight. Earlier days are worked out once, where nobody waits. After that, on n
 (in the first hour of a day a copy of one of its requests can still come), only yesterday is read
 again, and added again if it changed. At midnight the days before yesterday are read again too,
 about 85 ms for two years, and held against what they were; where they are as they were, only yesterday is
-added. All of them are worked out again, about 1.8 s for two years, where something before
+added. All of them are worked out again, about 2 s for two years, where something before
 yesterday was stored late, became somebody else's, or is counted at other prices; where another
 process wrote to the store; where the days read at midnight were not what they were, which is how
 a change nobody heard of is found (a copy of a request that wins over one of another day more
@@ -486,11 +493,61 @@ today is only what came so far, so where much of a day comes late, the record is
 kinder than what is seen live. `pacer forecast-replay --spend` shows how it did on one's own days: how far each rule's
 forecast at each hour was from where those days ended, as a share of what they cost.
 
+### `/v1/usage/forecast/month?account=`
+
+Where this month's spend will likely stand at its end, in dollars, from one's own earlier days.
+Without `account` it is of all of them. It is said only where, near this share of a month, it
+missed at least a fifth less than the simple rule did, this month's spend so far carried on at the
+same pace to its end, and missed less than that at two in three of those moments; elsewhere `why`
+says why not, and there is no forecast to show. Nothing shows it yet.
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-04T15:04:05Z", "revision": 48213,
+  "month": "2026-12", "endsAt": "2027-01-01T00:00:00Z", "costUSD": 1489.1, "paceUSD": 10947.35,
+  "atMonthEndUSD": 7020.4, "lowUSD": 5100, "highUSD": 10450.25, "rule": "last-four-weeks",
+  "typicalMissPercent": 24.6 }
+```
+
+| Field | |
+| --- | --- |
+| `account` | Whose, as in `/v1/usage`, when one was asked for. |
+| `month`, `endsAt` | This month in the zone the daemon is in, and the midnight that ends it. |
+| `costUSD` | What this month has cost so far, today with it, as `/v1/usage` has it. |
+| `unpriced` | How many of this month's requests have no known price. Absent when none. |
+| `paceUSD` | `costUSD` carried on at the same pace to `endsAt`, by the clock from midnight on the first, to the cent. Arithmetic, not a forecast, and always there: what the forecast is held against. |
+| `atMonthEndUSD` | Where this month will likely stand at `endsAt`, to the cent: never under `costUSD`, rounded as well. |
+| `lowUSD`, `highUSD` | Of all accounts together only, without `account`. Four in five of the rule's earlier forecasts near this share of a month ended within theirs, of those that were said: as wide as its own misses were, never the spread between rules. Absent until there are enough of them. Neither is under `costUSD`, and `atMonthEndUSD` is between them. Of one account there are none: its month ends where its use is taken, which its own days cannot say, and on one person's history its ranges held 70% where said; a range that is shown is a calibrated one. |
+| `rule` | Which way of saying it was chosen, by how well each did near this share of a month: `last-four-weeks`, `last-two-weeks` or `by-kind-of-day`, what is left of the month at what such days cost lately. There can be new ones. |
+| `typicalMissPercent` | Its record: how far what was chosen said near this share of a month was from where those thirty days ended, as a share of what they cost, on average, each counting half as much for every 60 thirty days after it. In percent, to a tenth. The same moments that decide whether it is said at all. With `atMonthEndUSD`. |
+| `why` | There instead of `atMonthEndUSD`. `building`, `unpriced` and `failed` as for the day, of this month: `building` is worked out with the day's, from the same days. `firstMonths`: there are too few earlier days to go by, or to have a record near this share of a month, which takes about three months of them. `noBetterThanPace`: near this share of a month, the rule with the best record is the pace so far, or its forecasts did not miss a fifth less than `paceUSD` would have, or not less than it at two in three of those moments. There can be new ones. |
+
+**For a card** (Pacer 0.9's Month outlook): at a glance `atMonthEndUSD`, as "≈$7,020" by the
+month's end, and nothing more. One step in, on hover or in a detail view: the cents, `lowUSD` to
+`highUSD` where there are, how it stands to `paceUSD` ("↑ 18% above pace", "↓ 12% below pace", "on pace" within
+5%), and its record, "typically off by 25%". Where `why` is there, there is no forecast of the month's end: the month so far,
+`costUSD`, and a word of why (`firstMonths`: "Not enough months yet to project"; `noBetterThanPace`:
+"No better than the pace so far" with `paceUSD` one step in, as what it costs "if the rate holds").
+Where it is said it is early in a month, when a forecast misses most: say "likely", never a
+point that sounds exact.
+
+A person has had few calendar months, so it learns from every thirty days in a row that are over,
+from any day on: at noon of each of their days, what each rule would have said with only the days
+before, against what the thirty days cost. On one person's history (eight calendar months,
+`pacer forecast-replay --month`) it was said in the first week of a month alone, where the pace
+so far knows least: of all accounts together at 6% of the moments, missing 29% of what the month
+cost where the pace missed 44%; of each account on its own at 6%, 34% against 86%. From then on
+the pace was as good as any rule, and nothing is said. Those months were also what its constants
+were chosen on, so only months from 2027 on prove anything, and nothing is to show it until one
+has. Its range held 87% of the months of all accounts together where said; of each account's it
+would have held 70%, and is not given. A day of which a request has no known
+price is in no rate and no record, and of a month with one nothing is said. It depends only on the
+days, what today cost so far and the time asked, and is worked out and kept as the day's is.
+
 ### `/v1/limits/readings?from=&to=&account=&window=&stretch=`
 
 Every reading there is, as it came and not one for each bucket. Of the last 24 hours without
-`from`, up to now without `to`; both as above, to the second. `account` is the one that is logged in
-without it. `window` takes the `identity` of one, and several add up.
+`from`, up to now without `to`; both as above, to the second. Without `account` they are of the
+one whose limits `/v1/snapshot` shows. `window` takes the `identity` of one, and several add up.
 
 **For a line, ask with `stretch`**, so many seconds: of each such stretch of time what is between two
 other readings of the same window, in height too, can be left out. The line has every jump, fall and
@@ -537,7 +594,7 @@ data: {"revision":48217,"topics":["usage","sessions"]}
 
 | Topic | Ask again |
 | --- | --- |
-| `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend that was `building` is there, which is in no store |
+| `usage` | `/v1/usage`, `/v1/usage/compared`, `/v1/usage/forecast`, `/v1/usage/forecast/month`, `/v1/usage/daily`, `/v1/usage/models`, `/v1/accounts`, `/v1/snapshot`. Also when a forecast of today's spend or this month's that was `building` is there, which is in no store |
 | `sessions` | `/v1/sessions`, `/v1/session`, `/v1/usage?by=session` (names), `/v1/snapshot` |
 | `limits` | `/v1/limits`, `/v1/limits/cycles`, `/v1/limits/forecast`, `/v1/limits/forecast/compare`, `/v1/limits/readings`, `/v1/limits/history`, `/v1/accounts`, `/v1/snapshot`. Also when something else is in the way of them, or nothing is now, and when a forecast that was `building` is there, which are in no store: the first event of a daemon that asks for limits always has it. And of the live estimate: at once when one starts, stops or reaches a new whole point, else at most every 15 seconds while its tenths move |
 | `accounts` | `/v1/accounts`, `/v1/limits`, `/v1/sessions`, `/v1/session`, `/v1/snapshot`, and what has `account` in it. Also when a program begins to use an account or has not used it for 30 minutes (`clients`), which is in no store: whoever comes back with `since` hears it once |
@@ -633,6 +690,73 @@ takes it away. Each answers with how it is then:
 Spaces around it are left out. One that is empty, has more than one line or is longer than 4096
 bytes gets 400, with a sentence that does not repeat it.
 
+### `/v1/tokens`
+
+The tokens of Claude logins that the daemon asks for limits with ([online](online.md#the-tokens-pacer-keeps)),
+for a screen like the Mac app's Tokens card. **No answer ever has a token**: each is named by its
+fingerprint. `GET` lists them, at the socket and at a port that asks for a token. **`POST` adds one
+and `DELETE` takes one away at the socket alone** (403 at a port, also with the token): a login's
+token is somebody's credential, the port can be reached by every program on this computer, and its
+token is optional and can be in another program's settings. The Mac app talks to the daemon at the
+socket.
+
+`GET /v1/tokens`:
+
+```json
+{ "schemaVersion": 1, "generatedAt": "2026-12-24T09:30:05Z", "canAdd": true,
+  "tokens": [
+    { "fingerprint": "3f2a9c1b04de", "account": "8c1e…", "plan": "Ultra", "source": "keychain",
+      "isKept": true, "isRemovable": false, "endsAt": "2026-12-24T17:00:00Z",
+      "lastAnswer": "answered", "lastAskedAt": "2026-12-24T09:28:41Z",
+      "nextAskAt": "2026-12-24T09:31:11Z" },
+    { "fingerprint": "77aa00bb11cc", "source": "desktop", "isKept": true, "isRemovable": true,
+      "lastAnswer": "too-often", "lastAskedAt": "2026-12-24T09:26:11Z" } ] }
+```
+
+| Field | |
+| --- | --- |
+| `generatedAt` | When the daemon last looked at them: every five seconds while limits are asked for. |
+| `canAdd` | Whether `POST` can add one now: limits are asked for, and this daemon has the code that asks. |
+| `tokens` | Those of one account together, in the order they are asked with. |
+| `fingerprint` | Twelve hex digits of the token's SHA-256. What `DELETE` takes, or the beginning of it. |
+| `account` | The public id of the account it answered for, as in `/v1/accounts`. Absent until it answered. |
+| `plan` | As Claude Code or Desktop say it, as `Ultra` or `Max 5x`. Absent where nothing says. |
+| `source` | `claude-code` (a file), `keychain` (Claude Code's item in a Mac's keychain), `claude-swap`, `desktop` (Claude Desktop), `added` (by somebody), `imported` (kept by the Mac app before 0.10, which did not say from where: asked with only while `online.keychain` is on), `unknown` (kept by a later version of Pacer, from a place that this one does not know: never asked with). A word of a closed list, as below. |
+| `isKept` | Pacer keeps a copy, so it is asked with while it works, wherever else it is gone from. Every token that Pacer keeps is listed, also while limits are off and while its place may not be read (`online.desktop`, `online.keychain`), so that it can be taken away. |
+| `isRemovable` | Whether `DELETE` takes it. Not Claude Code's or claude-swap's while they have it: it goes when they have it no more. |
+| `endsAt` | When it ends, where that is known. |
+| `lastAnswer` | What came of the last question with it: `answered`, `refused`, `too-often`, `signed-out`, `no-network` or `not-understood`. With `lastAskedAt`. Absent before the first. |
+| `nextAskAt` | When it is asked with next, if nothing changes. Absent when it is not asked with again: it ended, the server does not accept it, or it is for requests only; and while it is not asked with now: limits are off, its place may not be read, or it is `unknown`. In the past where it is due. |
+| `switcherAnsweredAt` | When an account switcher (claude-swap) last got an answer with this same token, where it says so. Pacer leaves a token to it while it is being answered, so this can be later than `lastAskedAt`. Absent where there is none. |
+
+`POST /v1/tokens` with `{"token": "sk-ant-oat01-…"}` asks the server once with it, at once, and keeps
+it if that answered for an account. It takes up to about half a minute.
+
+```json
+{ "schemaVersion": 1, "isKept": true, "token": { "fingerprint": "5d0e…", "account": "…", … } }
+```
+
+| Status | When |
+| --- | --- |
+| 200 | Kept, and asked with from now on, every five minutes like every token. One that is there already gets 200 too, and nobody is asked. |
+| 202 | It answered, and the daemon keeps it at its next look at the tokens, within seconds. `isKept` is `false`. |
+| 400 | No token of a Claude login: empty, an API key (`sk-ant-api…`), a cookie of claude.ai, or not of the form. Or no JSON. The text says which, without any of it. |
+| 409 | Limits are not asked for, or this Pacer was built without the code that asks. |
+| 422 | The server refused it: for requests only (from `claude setup-token`, without the scope `user:profile`), so it cannot give readings; or not accepted (ended, signed out). Not kept. |
+| 429 | Asked with in the last five minutes (also here: one try in five minutes for each token), or the server says it was asked too often. Not kept. |
+| 502 | The server could not be reached, answered with another status, or with what is not understood. Not kept. |
+
+`DELETE /v1/tokens/<fingerprint>` takes away one that Pacer keeps, by up to twelve hex digits of the
+beginning of its fingerprint, also while limits are off: nobody is asked for it. It is not kept
+again from where it was found while it could still be good ([online](online.md#the-tokens-pacer-keeps)). 200 with `{"schemaVersion": 1, "fingerprint": "…", "isDone": true}`;
+202 with `"isDone": false` when the daemon does it at its next look. 400 for what is not a
+fingerprint, or one that more than one begins with; 404 where none does; 409 for one that is not
+removable. Other methods get 405 with `Allow`.
+
+What a card needs beyond this: an account's name is at `/v1/accounts`, by the same id, and whether
+limits are on at `/v1/settings/online.limits`. Whoever listens at `/v1/changes` is not told of
+tokens: ask again, every few seconds while the card is shown.
+
 ### `/v1/reports/carried`
 
 For the Mac app (`core/docs/reports.md`, "In the Mac app"): whether it has carried its own
@@ -646,6 +770,91 @@ app it is always so.
 ```json
 { "schemaVersion": 1, "carried": true }
 ```
+
+### `/v1/look?now=&session=&began=&switched=&folder=&only=&since=&for=`
+
+For Pacer's own commands, [`gate`, `status` and `wait`](gate.md): all that one look at the limits
+needs, in one answer, so that the command opens no store. There is such a command waiting in every
+session, and each of them read the store itself for every look. **At the socket alone** (403 at a
+port): it tells whose each session is. It is no API for others: its fields are the gate's own, they
+change with the program, and a command takes an answer only from a daemon that is the very file
+it was started from, and that keeps the store in its own data folder (`program`, `file`). Every
+build of one version says that version, and a branch's beside the one installed, or the one from
+before an update, may read the store otherwise. In Pacer.app `pacer` is a link to the daemon's
+`pacerd`, and on Linux the service starts the one program there is. From any other daemon, from
+one without this route (404), and from one that does not answer within 400 ms, it reads the store
+as before.
+
+A `wait` that has been running since before an update asks the new daemon one thing all the same:
+`only=mark`, of whose answer it reads `program` and `file` and nothing else, to go on as that
+program ([gate](gate.md#where-the-core-differs), "A wait and an update"). It is an older build that
+asks this of every later one, so the question and those two fields stay what they are.
+
+| Asked with | |
+| --- | --- |
+| `now` | The moment the command means, in milliseconds: its own clock's, taken where it is within 2 s of the daemon's. Everything in the answer is about that moment, as if the command had read the store then. |
+| `session`, `began` | The session to tell of (`CLAUDE_CODE_SESSION_ID`), and when the program that asks began (`PACE_BEGAN`), for one that has a login of its own. With `only=logins` it is asked for `spare` alone. |
+| `own` | `1` where that program says that it has a login of its own (`PACE_OWN_LOGIN`). A change of the computer's login then takes the session nowhere. |
+| `switched` | The login that an account switcher's heartbeat says the machine is going to. |
+| `folder` | Where this session's login is, unless that is `~/.claude`: `profile` is the login of that folder. |
+| `by` | Which command asks (its process, and when it began to ask). Whose the limits are is worked out for the moment it asks about, and kept for what that command asks within the second after, as it keeps it where it reads the store itself; another command is told of its own moment. |
+| `only=logins` | Only `defaultLogin` and `profile`: what `status` asks, to see whether the verdict on file is still about this login. Nothing of the limits is read. With `with=waiting`, by what waits in the inbox too. |
+| `only=mark` | Only `mark`. |
+| `since`, `for` | **Waits.** `since` is the `mark` of the answer before, and `for` a number of milliseconds. While the mark stays as it was, nothing is answered: the connection is held, by one thread for all of them, until something is stored that the limits or the logins are read from (a reading, a link to an account; not a request), or the time is up. Then the answer is a whole look about that moment, the same moment for all who are answered together: the limits and the logins are read once for them, and what is stored meanwhile is news past the `mark` they are told (`at` is that moment, and can be up to a quarter of a second before the answer for one that asked just after the others). At most five minutes, and at most 512 at once, fewer where the daemon may not have that many files open (it asks for 1,536 as it starts; a service that launchd starts has 256 unless it asks, and 256 of them are left for the rest): one more is answered at once, as is one whose mark is another, and one whose time is up by a clock that was set back past when it asked. One that closes its end while it waits is let go within 2 s, without an answer. When the daemon ends, the connection closes without an answer. |
+
+| Field | |
+| --- | --- |
+| `version`, `program`, `file` | The program that answers: its version, and its own file and that of its store as the system numbers them (device and inode). |
+| `at` | The moment it is about, in milliseconds. |
+| `mark` | Moves with every change to what limits and logins are read from: for `since`. A word, and nothing to read anything from. |
+| `limits` with `windows[]`, `logins[]` | Every limit that stands and every login, as the gate judges them: how full, when it resets, how fast it fills, when it was read last and what is estimated since. |
+| `session` | Of the session asked about, where anything is known: its login, since when, its models (`lastModel` where its own thread asked none of now: the one that asked last; `ownModel`, the one that this thread asked last, whenever that was, where the transcripts tell), and what may still be counted for another login. |
+| `defaultLogin` with `account`, `changed` | The login that the machine is on, and since when. |
+| `profile` | The login of `folder`. |
+| `spare` with `folders[]`, `beganIn` | The folders whose work waits for spare capacity ([`spare.folders`](settings.md#sparefolders-work-that-waits-for-spare-capacity)), and the one that the session's first request was made in. Absent where none is named. |
+| `complaint` | A sentence for whoever runs the command, as that the plugin is newer than Pacer. |
+| `roomFile` | With the limits: where the daemon keeps the file that paused sessions wait on, while it keeps it as it should be, as `/` says it ([`gate.md`](gate.md), "A wait with no process"). A gate that pauses writes it into its verdict. |
+
+### `POST /v1/run`
+
+For [`pacer-gate`](gate.md#the-small-program) alone: it runs a `gate` or a `status` in the daemon,
+as the program file it was started beside would have run it, and says what that wrote and how it
+ended. **At the socket alone**, also with a token (403 at a port), and **for the user the daemon
+runs as**, by what the system says of the other end (`getpeereid`, `SO_PEERCRED`; 403 for anybody
+else, and for root). It is no API for others: what is asked and answered changes with the program.
+
+**Who may use it is no more than who could run the command.** The same user can be in a sandbox
+that the daemon is not in. So the daemon runs a command only where every file it would read or
+write is one that the daemon picks itself, from its own variables: its places and its folder of
+Claude's, the verdict file `state.json` or `state-….json` in its own pace folder, its own heartbeat
+of a switcher.
+Anything else is 409, and the small program runs the whole one with the asker's own rights
+([gate](gate.md#the-small-program) has every case).
+
+What is asked is records, each ended by a NUL byte: first `pacer-run 1`, then `program DEV INO`
+(the whole program's file), `pid N`, `parent N` (where there is one), `folder PATH` (where it was
+started), `names A B …` (the variables that it looked for), a `word W` for each word after the
+program's name, a `set NAME=VALUE` for each of those that is set, and a `real NAME=PATH` for
+`PACE_FOLDER` and `CLAUDE_PROJECT_DIR` where the folder they name is elsewhere once its links are
+followed. The daemon compares those paths and opens none of them. At most 256 kB, with a
+`Content-Length`.
+
+| Status | |
+| --- | --- |
+| 200 | It runs. The head comes before it does, so that the small program knows that nothing else will; the rest comes when it has ended. |
+| 400 | Not such records, or the connection ended before it began. |
+| 403 | At a port, or from somebody else. |
+| 404 | This daemon runs no commands. |
+| 405 | Not `POST`. |
+| 409 | It would not come out the same here, or would read or write a file that the daemon would not pick: another program file, other places, folder of Claude's, zone (or one the computer left since the daemon read it) or test variables, a verdict file that is not `state.json` or a plain `state-….json` in the daemon's pace folder, another heartbeat, tries that could sleep for more than 20 s, or another command or option ([gate](gate.md#the-small-program)). The small program runs the whole one. |
+| 503 | 16 run at the moment, the daemon is ending, or the command went wrong in it. |
+
+After a 200 come frames: `out LEN` and a newline and that many bytes, written to stdout; `err LEN`
+the same for stderr; at the end `exit CODE` and a newline, and then the connection closes. Where
+it closes before that, the command ran and its answer is lost, and the small program runs the
+whole one. An answer longer than the small program reads (1 MiB with its head) is not sent. A
+command whose asker has closed its end writes no verdict, as the small program runs it again by
+itself.
 
 ### `/v1/store`
 

@@ -17,6 +17,15 @@ pub const SOCKET: &str = "pacer.sock";
 /// moment for more to come.
 pub const FRESH: &str = "fresh";
 
+/// Where a command of this computer asks all that one look at the limits needs, in one
+/// question (`core/docs/api.md`). At the socket only.
+pub const LOOK: &str = "/v1/look";
+
+/// Where the small program that a session starts for `pacer gate` and `pacer status`
+/// (`pacer-gate`) has the daemon run the command for it, in one request (`core/docs/api.md`).
+/// At the socket only, and only for its owner.
+pub const RUN: &str = "/v1/run";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct About {
@@ -56,6 +65,11 @@ pub struct About {
     /// How many requests were read whole since the daemon started, by door and route.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requests: Option<Requests>,
+    /// The file that paused sessions wait on (`core/docs/gate.md`, "A wait with no process"),
+    /// while this daemon keeps it as it should be: written since it began, and its last look
+    /// and its last write did not fail. A gate hands it on to whoever pauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_file: Option<String>,
 }
 
 /// By door (`socket`, `port`, `telemetry`), then by route: a path of [`About::endpoints`],
@@ -123,6 +137,7 @@ impl About {
             reports_off_by: None,
             notices: None,
             requests: None,
+            room_file: None,
         }
     }
 }

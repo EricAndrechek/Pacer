@@ -85,9 +85,19 @@ to go by it is 98%, and it is never under 50%. `pacer safecap` prints it for eac
   under the safe limit. With both, the lower one counts. **Only when the user, or
   the task, wants some of a limit kept.**
 - `--model NAME|auto|all` (`PACE_MODEL`): which limits count. A name may be short:
-  `opus` is `claude-opus-5-5`. `auto`, what holds in a session, is the model that the
-  session runs. With several at once only limits of the whole login count, and the
-  line says so. `all` is every limit.
+  `opus` is `claude-opus-5-5`. `auto`, what holds in a session, is the model that its
+  main thread asked last. What subagents run does not count, so a subagent names its
+  own. Where Pacer cannot tell them apart, and several models are at work, only limits
+  of the whole login count, and the line says so. After a quiet spell a gate goes by
+  the model that the session was last seen on, and says so. Where a limit of one model
+  is full, it first looks up to 6 s for your latest request, and such a go is for one
+  minute. A `wait` takes over the model that the gate before it was given, and keeps it. If
+  that named none, it goes by the one that your main thread asked last, however long ago,
+  and asks again at each `--interval`: after `/model` and your next request, a pause for
+  the old model's own limit ends (`the session runs another model now. Resume.`), and one
+  for the new model's begins. `gate --hold` goes by a request of the last minutes, a
+  subagent's if there is no other, and without any it counts every limit.
+  `all` is every limit.
 - `--window TEXT`: only the limits with this in their name, such as `5h`. One that
   matches nothing is a wrong option (exit 1), as it would say go forever.
 - `--account ID|all` (`PACE_ACCOUNT`): whose limits.
@@ -108,7 +118,9 @@ and `PACE_STATE` name another.
 ## `wait`
 
 It judges by the gate's options; its own win. It looks every `--interval` (15
-seconds).
+seconds). Where Pacer's plugin runs, you need none: the plugin waits for you,
+inside Claude Code where Pacer's daemon keeps the file that it waits on, and with a
+`wait` of its own where it does not.
 
 - `--max-wait` (21600 seconds, six hours): the furthest reset that it waits for. For
   one further off it ends with exit 20. If another limit is full too and resets within
@@ -118,8 +130,9 @@ seconds).
 - `--until-pause`: silent until a pause begins, then exit 10 with the line of the gate.
   The two cannot be one command: run two.
 - `--resume-headroom N` (`PACE_RESUME_HEADROOM`): how many points under the limit
-  another login must be before work moves to it. By itself 20 minutes of the faster of
-  both logins' use, and at least 5. 0 takes any room.
+  another login must be before work goes on there. By itself 20 minutes of the faster of
+  both logins' use, and at least 5, but any room will do where that limit resets in more
+  than six hours or nobody knows when. 0 takes any room.
 - `--switch-grace` (600 seconds): how long it waits for a switcher that has a login
   with room, when the reset is too far off.
 - `--end-with-parent`: ends with the program that started it (exit 30).
@@ -156,6 +169,13 @@ fresh it counts more than what Pacer thinks of the other logins.
 `wait` waits for a `nextRoomAt` until ten minutes after it, and follows it if it
 moves. It ends with exit 20 when that passes without a switch, when the switcher stops,
 or when it has said for three minutes that there will be no such room.
+
+With `"spare": true` it says that another login still has a real reserve. The user can name
+folders whose work runs only then (`pacer config set spare.folders 'folders=["~/work/acme"]'`).
+In those, anything else is a pause: `false`, no word of it, an old file, or one whose `active`
+is another login than Pacer has this computer on. `gate`, `status` and `wait` say `work in this
+folder waits until there is spare capacity on another login`, and no reset or switch ends that.
+`"nextSpareAt"` is when it expects some, and is only shown.
 
 ## Environment
 

@@ -91,7 +91,7 @@ pub fn run(asked: &UsageArgs) -> Result<String, Failure> {
         .retain(|it| !is_of_another(it.agent.as_str()));
     let mut notes = notes::notes(&fresh, &missing, &pacer, &question.zone, about_projects);
     let last = span.map_or(today, |(_, last)| last.min(today));
-    let checked = pacer.prices.checked();
+    let checked = pacer.prices().checked();
     let can_ask = online::CAN;
     notes.extend(notes::old_prices(checked, last, today, &report, can_ask));
     let answer = Answer {

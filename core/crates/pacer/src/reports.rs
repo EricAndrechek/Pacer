@@ -87,6 +87,37 @@ pub fn end(code: u8) {
     }));
 }
 
+/// A command that the daemon ran for the small program a session starts instead of the whole
+/// one (`pacer-gate`): told as [`end`] tells the run of a program, by what that one was started
+/// with (`variable`), and with the time the daemon took from being asked to the end.
+pub fn handed_on(word: &str, code: u8, ms: u64, variable: &dyn Fn(&str) -> Option<OsString>) {
+    // As [`begin`]: where nothing can be sent, nothing is noted either.
+    if addresses().is_nowhere() {
+        return;
+    }
+    let command = Command::of(word);
+    let is_asked_by_app = variable("PACER_ASKED_BY").is_some_and(|who| who == "app");
+    if command.is_other() || is_asked_by_app {
+        return;
+    }
+    let is_timed = !Timed::of(command.word()).is_other();
+    let note = Note::Ran(Ran {
+        command,
+        exit: code,
+        ms: is_timed.then_some(ms),
+    });
+    let Some(folder) = crate::open::locations().ok().map(|here| folder(&here)) else {
+        return;
+    };
+    let consent = match off_by(variable) {
+        Some(_) => Consent::NONE,
+        None => addresses().of(Consent::holding(&folder, is_in_app())),
+    };
+    if consent.usage {
+        let _ = write(&folder, &note);
+    }
+}
+
 /// Somebody who waited out a pause goes on, or not.
 pub fn pause_ended(end: &End) {
     let word = match end {
@@ -95,7 +126,10 @@ pub fn pause_ended(end: &End) {
         End::Resumed(Resumed::Reset { .. }) => "reset",
         End::Resumed(Resumed::Fell { .. }) => "fell",
         End::Resumed(Resumed::Accepted { .. }) => "accepted",
-        End::Resumed(Resumed::Switched { .. } | Resumed::RoomOnNew { .. }) => "switched",
+        // To another login, or to another model.
+        End::Resumed(
+            Resumed::Switched { .. } | Resumed::RoomOnNew { .. } | Resumed::OtherModel { .. },
+        ) => "switched",
         End::TooFar(_) => "too-far",
         End::Unconfirmed(_) => "unconfirmed",
         End::Unread(_) => "unread",

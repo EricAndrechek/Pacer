@@ -35,23 +35,16 @@ fn active(lanes: &[Lane], now: i64) -> Decision {
     decide(lanes, turns(lanes, now), now)
 }
 
-fn idle(lanes: &[Lane], now: i64) -> Decision {
-    decide(lanes, IDLE, UtcMs(NOW + now * S))
-}
-
 fn wait(seconds: i64) -> Decision {
     Decision::Wait(UtcMs(NOW + seconds * S))
 }
 
 #[test]
-fn one_token_is_asked_with_every_five_minutes_or_ten() {
+fn one_token_is_asked_with_every_five_minutes() {
     assert_eq!(active(&[Lane::default()], 0), Decision::Ask(0));
-    assert_eq!(idle(&[Lane::default()], 0), Decision::Ask(0));
     assert_eq!(active(&[asked(0)], 0), wait(300));
     assert_eq!(active(&[asked(0)], 299), wait(300));
     assert_eq!(active(&[asked(0)], 300), Decision::Ask(0));
-    assert_eq!(idle(&[asked(0)], 300), wait(600));
-    assert_eq!(idle(&[asked(0)], 600), Decision::Ask(0));
 }
 
 #[test]
@@ -245,6 +238,29 @@ fn days_of_one_token_and_of_several() {
         let gaps = day.gaps();
         assert!(gaps.iter().all(|gap| (turn..turn + 10).contains(gap)));
     }
+}
+
+#[test]
+fn tokens_that_came_due_together_are_spread_out_at_once() {
+    // As the Mac's did (#350): eight of one account, all asked within forty seconds.
+    let mut day = Day::new(8);
+    for (nth, lane) in (0..).zip(&mut day.lanes) {
+        lane.asked = at(-300 + 5 * nth);
+    }
+    day.run(2, |_| false, NOBODY);
+    assert!(day.shortest() >= 300, "{}", day.shortest());
+    let turn = 300 / 8;
+    let gaps = day.gaps();
+    assert!(
+        gaps.iter().all(|gap| (turn..turn + 10).contains(gap)),
+        "{gaps:?}"
+    );
+    // Each has its turn as often: with a look every five seconds, every forty.
+    let counts: Vec<_> = day.questions.iter().map(Vec::len).collect();
+    assert!(
+        counts.iter().all(|count| (22..=23).contains(count)),
+        "{counts:?}"
+    );
 }
 
 #[test]

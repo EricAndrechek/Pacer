@@ -164,6 +164,8 @@ struct Gathered<'a> {
     /// Files that were finished, of all that any reader has.
     portion: Portion,
     pass: Pass,
+    /// What the last file was read in, for the next ([`Lines::resume_in`]).
+    buffer: Vec<u8>,
 }
 
 impl<'a> Gathered<'a> {
@@ -176,13 +178,14 @@ impl<'a> Gathered<'a> {
             gaps: Vec::new(),
             portion: Portion { files: 0, of },
             pass: Pass::default(),
+            buffer: Vec::new(),
         }
     }
 
     /// Reads one file to its end. One that cannot be read is counted and left for the
     /// next time, and does not keep the others from being read.
     fn read(&mut self, news: &News, out: Out) -> Result<(), Stop> {
-        let (mut lines, mut so_far) = match open(news) {
+        let (mut lines, mut so_far) = match open(news, std::mem::take(&mut self.buffer)) {
             Ok(Some(opened)) => opened,
             Ok(None) => return Ok(()),
             Err(error) => {
@@ -256,6 +259,7 @@ impl<'a> Gathered<'a> {
             }
         }
         self.pass += reader.pass();
+        self.buffer = lines.into_buffer();
         Ok(())
     }
 
@@ -296,17 +300,20 @@ impl<'a> Gathered<'a> {
 
 /// The file at the place reading stopped, or at its start when it is no longer the
 /// file that was read: shorter, or with other bytes before that place.
-fn open(news: &News) -> io::Result<Option<(Lines<File>, SoFar)>> {
+/// Read in `buffer`, which the file before it was read in.
+fn open(news: &News, mut buffer: Vec<u8>) -> io::Result<Option<(Lines<File>, SoFar)>> {
     let mut file = File::open(&news.file.path)?;
     if let Some(saved) = &news.saved {
-        if let Some(lines) = Lines::resume(file, saved.offset)?
-            && lines.tail() == saved.tail
-        {
-            return Ok(Some((lines, saved.so_far.clone())));
+        match Lines::resume_in(file, saved.offset, buffer)? {
+            Some(lines) if lines.tail() == saved.tail => {
+                return Ok(Some((lines, saved.so_far.clone())));
+            }
+            Some(lines) => buffer = lines.into_buffer(),
+            None => buffer = Vec::new(),
         }
         file = File::open(&news.file.path)?;
     }
-    Ok(Lines::resume(file, 0)?.map(|lines| (lines, SoFar::default())))
+    Ok(Lines::resume_in(file, 0, buffer)?.map(|lines| (lines, SoFar::default())))
 }
 
 #[cfg(test)]

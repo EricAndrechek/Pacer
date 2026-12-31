@@ -77,6 +77,8 @@ pub struct Told {
 pub struct Switch {
     pub at: UtcMs,
     pub to: u64,
+    /// Whether the login that was there until then was the one of its account before.
+    pub is_from_its: bool,
     /// How its line begins: the time, as a clock on the wall showed it.
     pub line: String,
 }
@@ -93,6 +95,13 @@ pub fn folders(home: &Path, xdg_data_home: Option<&OsString>) -> [PathBuf; 2] {
 /// it is renewed, which changes the folder.
 pub fn files(folder: &Path) -> [PathBuf; 4] {
     [ROSTER, USAGE, LOG, PARKED].map(|name| folder.join(name))
+}
+
+/// What its commands write that change a login: `cswap login`, `add` and `switch` write the
+/// list of accounts again, and on Linux the folder of logins. Not what it writes as it asks for
+/// limits by itself.
+pub fn written_by_commands(folder: &Path) -> [PathBuf; 2] {
+    [ROSTER, PARKED].map(|name| folder.join(name))
 }
 
 #[derive(Default, Deserialize)]
@@ -297,13 +306,42 @@ impl Level<'_> {
     }
 }
 
+/// What `cswap list --json` says of when each of its logins ends, by its number, those that
+/// it parked included: on a Mac only it can read them, in its items in the keychain. Nothing
+/// else of what it prints is read, as its rows name people and their organizations too. A row
+/// that cannot be read is left out, and so is all of it where it is not JSON of this form.
+pub fn listed_ends(text: &str) -> Vec<(u64, UtcMs)> {
+    let listed: Listed = serde_json::from_str(text).unwrap_or_default();
+    let rows = listed.accounts.0.given().unwrap_or_default();
+    let rows = rows.into_iter().filter_map(|row| row.0.given());
+    let ends =
+        rows.filter_map(|row| Some((row.number.get()?, time::parse(row.login_expires_at.get()?)?)));
+    ends.collect()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, bound(deserialize = "'de: 'a"))]
+struct Listed<'a> {
+    accounts: List<Listing<'a>>,
+}
+
+/// Only these of a row: serde leaves the others where they are, in the text.
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", bound(deserialize = "'de: 'a"))]
+struct Listing<'a> {
+    number: Count,
+    login_expires_at: Text<'a>,
+}
+
 fn moment(seconds: Amount) -> Option<UtcMs> {
     let seconds = seconds.0.filter(|at| (1.0..1e12).contains(at))?;
     Some(UtcMs((seconds * 1000.0) as i64))
 }
 
-/// When it switched, from its log:
-/// `2026-11-24 09:15:02,123 - INFO - Switched from account 1 to 2`.
+/// When it put a login there, from its log:
+/// `2026-11-24 09:15:02,123 - INFO - Switched from account 1 to 2`, or `Activated account 2 (…)`
+/// where it did not keep the one before: nobody was signed in, it was told to do it all the same,
+/// or somebody signed in anew to the one in use.
 fn switches(log: &Path, zone: &Zone) -> Vec<Switch> {
     let Ok((text, _)) = file::content(log) else {
         return vec![];
@@ -315,8 +353,11 @@ fn switches(log: &Path, zone: &Zone) -> Vec<Switch> {
 }
 
 fn switch(line: &str, zone: &Zone) -> Option<Switch> {
-    let (_, numbers) = line.split_once("Switched from account ")?;
-    let (_, to) = numbers.split_once(" to ")?;
+    let from = line.split_once("Switched from account ");
+    let to = match from {
+        Some((_, numbers)) => numbers.split_once(" to ")?.1,
+        None => line.split_once(" - Activated account ")?.1,
+    };
     let digits = to.find(|c: char| !c.is_ascii_digit()).unwrap_or(to.len());
     let part = line
         .get(20..23)
@@ -326,6 +367,7 @@ fn switch(line: &str, zone: &Zone) -> Option<Switch> {
     Some(Switch {
         at: utc(time::parse(&local)?, zone),
         to: to[..digits].parse().ok()?,
+        is_from_its: from.is_some(),
         line: line.get(..23).unwrap_or(line).to_owned(),
     })
 }
@@ -345,7 +387,7 @@ fn utc(wall: UtcMs, zone: &Zone) -> UtcMs {
     UtcMs(fits.min().unwrap_or(candidates[1]))
 }
 
-fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
+pub(super) fn from_base64(text: &[u8]) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(text.len() / 4 * 3);
     let (mut bits, mut held) = (0_u32, 0);
     for byte in text.trim_ascii().iter().filter(|byte| **byte != b'\n') {

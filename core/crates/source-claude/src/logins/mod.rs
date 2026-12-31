@@ -16,8 +16,10 @@
 
 mod answer;
 mod asking;
+mod desktop;
 mod file;
 mod files;
+mod held;
 mod kept;
 mod keychain;
 pub mod mac;
@@ -32,9 +34,14 @@ use std::path::Path;
 use pacer_domain::{AccountId, UtcMs};
 use pacer_ports::Keychain;
 
-pub use asking::{Around, Asking, Hindrance, Round};
+pub use asking::{
+    Added, Around, Asking, Checked, DesktopKey, Hindrance, Removed, Round, TokenRow, check,
+    id_of_token,
+};
+pub use desktop::SERVICE as DESKTOP_KEY;
 pub use file::NoLogin;
 pub use files::Place;
+pub use held::Source as TokenSource;
 pub use kept::{Last, Outcome};
 pub use keychain::service as keychain_item;
 pub use switcher::now as switcher_now;

@@ -48,7 +48,8 @@ impl KeychainUse {
         if !is_here() {
             return None;
         }
-        let is_on = store.is_some_and(|store| Thing::Keychain.is_on(store));
+        // On, as nobody turned it off.
+        let is_on = store.is_none_or(|store| Thing::Keychain.is_on(store));
         Some(match is_on.then(|| of(&here.home)) {
             None => Self::Off,
             Some(Err(_)) => Self::OtherHome,
@@ -59,10 +60,7 @@ impl KeychainUse {
 
     pub fn sentence(self) -> &'static str {
         match self {
-            Self::Off => {
-                "off, because the Mac app asks with the login that is there, and Anthropic \
-                 refuses one that two programs ask with."
-            }
+            Self::Off => "off: the login that Claude Code keeps there is not read.",
             Self::OtherHome => {
                 "on, and not read: HOME is not the home folder of this account, whose keychain \
                  it is."
@@ -71,9 +69,7 @@ impl KeychainUse {
                 "on, and not read: with this CLAUDE_CONFIG_DIR nobody can say which item in it is \
                  Claude Code's."
             }
-            Self::On => {
-                "on. If the Mac app asks with the login that is there too, Anthropic refuses both."
-            }
+            Self::On => "on: the login that Claude Code keeps there is read.",
         }
     }
 }

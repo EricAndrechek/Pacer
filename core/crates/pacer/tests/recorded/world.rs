@@ -13,18 +13,41 @@ use pacer_domain::{
     WriterId,
 };
 use pacer_engine::{Rules, price_list};
-use pacer_ports::{Batch, Rederive, Store, WriterRole};
+use pacer_ports::{Batch, Rederive, Store, StoreError, WriterRole};
 use pacer_store_sqlite::SqliteStore;
 use serde_json::{Map, Value, json};
 
-use super::common::Home;
+use super::common::{Daemon, Home, small_program};
 use super::compare::differences;
 use super::{list, object, texts};
+
+/// Said of a step that names a folder of Claude's, as the daemon is started with none.
+pub const ANOTHER_FOLDER: &str = ", for another folder of Claude's";
+/// Said of a step that names a file for its verdict as no session names one.
+pub const ANOTHER_NAME: &str = ", for a file that is named otherwise";
+
+/// What is different from the record, all that came of each step, how often a daemon was
+/// asked for a look, and what the small program said of each step: the command, and whether
+/// the daemon ran it, or why not.
+pub type Told = (
+    Vec<String>,
+    Vec<Map<String, Value>>,
+    u64,
+    Vec<(String, String)>,
+);
 
 /// 2026-01-14T09:00:00Z, when every case starts.
 const START: i64 = 1_768_381_200_000;
 
 pub struct World {
+    /// Answers each look of the commands, where the case is run beside one. Before the home,
+    /// which it is ended before.
+    daemon: Option<Daemon>,
+    /// The small program that agents start for a gate and a status, where each step is run
+    /// through it (`pacer-gate`).
+    small: Option<PathBuf>,
+    /// What it said of each step: the command, and whether the daemon ran it, or why not.
+    told: Vec<(String, String)>,
     home: Home,
     store: SqliteStore,
     rules: Rules,
@@ -43,12 +66,48 @@ fn at(seconds: f64) -> UtcMs {
 
 impl World {
     pub fn new(case: &Value) -> Self {
+        Self::with(case, false)
+    }
+
+    /// The same beside a daemon that goes by the same clock, and answers what the commands
+    /// would read from the store.
+    pub fn beside_a_daemon(case: &Value) -> Self {
+        Self::with(case, true)
+    }
+
+    /// The same, with each step run through the small program that agents start for a gate and
+    /// a status, which hands those on to the daemon: they come out as the program has them.
+    pub fn through_the_small_program(case: &Value) -> Self {
+        let mut world = Self::with(case, true);
+        world.small = Some(small_program());
+        world
+    }
+
+    /// How often the daemon was asked for a look.
+    pub fn looks(&self) -> u64 {
+        let daemon = self.daemon.as_ref().unwrap();
+        daemon.json("/")["requests"]["socket"]["/v1/look"]
+            .as_u64()
+            .unwrap_or(0)
+    }
+
+    fn with(case: &Value, beside_a_daemon: bool) -> Self {
         let home = Home::new();
         fs::create_dir_all(home.path(".claude/pace")).unwrap();
         // A store that was used before. What is written into a new one, about the machine,
         // would be news to the first wait, which then looks again sooner.
         home.run("json");
+        let daemon = beside_a_daemon.then(|| {
+            let clock = home.path("clock");
+            fs::write(&clock, START.to_string()).unwrap();
+            let mut command = home.command("daemon");
+            command.env("PACER_TEST_DAEMON_CLOCK", &clock);
+            Daemon::started(command, &home)
+        });
         let mut world = Self {
+            daemon,
+            small: None,
+            told: vec![],
             store: SqliteStore::open(&home.data()).unwrap(),
             home,
             rules: Rules::new(&price_list(None).0),
@@ -67,8 +126,17 @@ impl World {
         world
     }
 
-    pub fn run(mut self, case: &Value) -> Vec<String> {
+    /// What is different from the record, and all that came of each step, and how often a
+    /// daemon was asked for a look.
+    pub fn run_and_tell(self, case: &Value) -> (Vec<String>, Vec<Map<String, Value>>, u64) {
+        let (wrong, all, looks, _) = self.run_and_tell_all(case);
+        (wrong, all, looks)
+    }
+
+    /// The same, and what the small program said of each step, where they ran through it.
+    pub fn run_and_tell_all(mut self, case: &Value) -> Told {
         let mut wrong = vec![];
+        let mut all = vec![];
         let steps = list(&case["steps"]);
         for (nth, step) in steps.iter().enumerate() {
             let mut env = object(&case["env"]);
@@ -82,8 +150,10 @@ impl World {
             let found = differences(step, &object(&step["expect"]), &came).into_iter();
             wrong
                 .extend(found.map(|found| format!("{name}, step {nth} {}, {found}", step["args"])));
+            all.push(came);
         }
-        wrong
+        let looks = self.daemon.as_ref().map_or(0, |_| self.looks());
+        (wrong, all, looks, std::mem::take(&mut self.told))
     }
 
     fn take(&mut self, step: &Value, env: &Value, is_last: bool) -> Map<String, Value> {
@@ -92,7 +162,10 @@ impl World {
         let began = self.now;
         let clock = self.home.path("clock");
         let asked = clock.with_extension("asked");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pacer"));
+        let program = self.small.clone();
+        let program = program.unwrap_or_else(|| env!("CARGO_BIN_EXE_pacer").into());
+        let told = self.home.path("told");
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("HOME", self.home.path(""))
@@ -107,6 +180,13 @@ impl World {
         for (name, value) in object(env) {
             command.env(name, self.at_home(value.as_str().unwrap()));
         }
+        if self.small.is_some() {
+            // As long as a busy machine may need: the small program's own patience is a
+            // test of its own (`handed.rs`).
+            command
+                .env("PACER_TEST_GATE_TOLD", &told)
+                .env("PACER_TEST_GATE_HEAD_MS", "10000");
+        }
         self.tick();
         let mut child = command.spawn().unwrap();
         while child.try_wait().unwrap().is_none() {
@@ -119,6 +199,23 @@ impl World {
             self.advance((until - START) as f64 / 1000.0, env);
         }
         let status = child.wait().unwrap();
+        if self.small.is_some() {
+            let said = fs::read_to_string(&told).unwrap_or_default();
+            let _ = fs::remove_file(&told);
+            let said = said.lines().next().unwrap_or("nothing").split('\t').next();
+            let mut word = args.first().cloned().unwrap_or_default();
+            // The daemon runs nothing for another folder of Claude's than its own.
+            if object(env).contains_key("CLAUDE_CONFIG_DIR") {
+                word.push_str(ANOTHER_FOLDER);
+            }
+            // Nor for a verdict file that could be any other of the pace folder's.
+            let state = self.state_path(env, &args);
+            let named = state.file_name().unwrap_or_default().to_string_lossy();
+            if named != "state.json" && !named.starts_with("state-") {
+                word.push_str(ANOTHER_NAME);
+            }
+            self.told.push((word, said.unwrap_or_default().to_owned()));
+        }
         let mut came = Map::new();
         came.insert("exit".into(), json!(status.code()));
         for what in ["out", "err"] {
@@ -141,7 +238,11 @@ impl World {
         if path.exists() {
             came.insert("verdict".into(), verdict(&path));
             if is_last {
-                came.insert("state_file".into(), json!(self.lines(&path)));
+                let mut lines = self.lines(&path);
+                if self.daemon.is_some() {
+                    lines = without_room_file(lines);
+                }
+                came.insert("state_file".into(), json!(lines));
             }
         }
         let folder = fs::read_dir(self.home.path(".claude/pace")).unwrap();
@@ -298,13 +399,19 @@ impl World {
             return;
         };
         let mut facts = vec![];
+        // The Mac app cannot tell which of several its own thread runs. Here only a transcript
+        // does, and not a store that was filled from another one.
+        let source = match self.models.len() {
+            0 | 1 => TRANSCRIPT,
+            _ => "old-store",
+        };
         for model in self.models.clone() {
             self.requests += 1;
             let request = Request {
                 provider: pacer_source_claude::provider(),
                 writer: self.store.id().clone(),
                 other_writers: vec![],
-                source: SourceId::new(TRANSCRIPT),
+                source: SourceId::new(source),
                 reader: 1,
                 at: at(self.now),
                 id: RequestId::new(format!("r{}", self.requests), None),
@@ -336,7 +443,13 @@ impl World {
             facts,
             ..Batch::default()
         };
-        let mut ledger = self.store.writer(WriterRole::Command).unwrap();
+        let mut ledger = loop {
+            match self.store.writer(WriterRole::Command) {
+                // A daemon is writing, for a moment.
+                Err(StoreError::Busy(_)) => std::thread::sleep(Duration::from_millis(2)),
+                ledger => break ledger.unwrap(),
+            }
+        };
         while ledger.rederive(&self.rules, 1000).unwrap() != Rederive::Done {}
         ledger.apply(batch, &self.rules).unwrap();
     }
@@ -465,6 +578,32 @@ fn stamp(seconds: f64) -> String {
 }
 
 /// What programs read of a verdict on file.
+/// A state file but for where its pauses can be waited out: a verdict names the file that
+/// paused sessions wait on only where a daemon keeps that (`core/docs/gate.md`, "A wait with
+/// no process"), and that is all that a pause beside one says on purpose that one read from
+/// the store alone does not. `a_pause_says_where_it_can_be_waited_out_where_a_daemon_keeps_that`
+/// is about that.
+fn without_room_file(lines: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = vec![];
+    for line in lines {
+        let member = line.trim_start().strip_prefix("\"roomFile\": ");
+        let is_room =
+            member.is_some_and(|path| path.trim_end_matches(',').ends_with("room.json\""));
+        if !is_room {
+            kept.push(line);
+            continue;
+        }
+        // The last of its object: the one before it was followed by it.
+        if !line.ends_with(',')
+            && let Some(before) = kept.last_mut()
+            && before.ends_with(',')
+        {
+            before.pop();
+        }
+    }
+    kept
+}
+
 fn verdict(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap();
     let file = serde_json::from_str(&text).unwrap_or_else(|_| {

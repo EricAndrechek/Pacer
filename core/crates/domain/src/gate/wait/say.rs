@@ -146,6 +146,10 @@ pub enum Resumed {
         from: String,
         to: String,
     },
+    /// The work runs another model now, which that window does not stop.
+    OtherModel {
+        label: String,
+    },
     /// After a switch, as much as was asked for.
     RoomOnNew {
         account: String,

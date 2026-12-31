@@ -6,7 +6,7 @@ use pacer_domain::{
     Extras, ModelId, ReportedCost, Request, RequestId, SessionId, Tokens, TurnId, Unit, UtcMs,
     WriterId,
 };
-use pacer_ports::Why;
+use pacer_ports::{Mark, Why};
 use serde_json::Value;
 
 use super::files::Part;
@@ -217,6 +217,17 @@ fn identify(line: &Line, message: &Message, raw: &[u8], part: Option<u32>) -> Re
         Some(part) => id.part(part),
         None => id,
     }
+}
+
+/// What tells the requests of a session's subagents and workflows from those of its own thread:
+/// any of these, as [`extras`] sets them.
+pub fn helper_marks() -> [Mark; 3] {
+    let kind = |kind: &str| ("file_kind", kind.into());
+    [
+        ("is_sidechain", true.into()),
+        kind("subagent"),
+        kind("workflow"),
+    ]
 }
 
 /// What else the line says about the request. No ids but those of the agent and

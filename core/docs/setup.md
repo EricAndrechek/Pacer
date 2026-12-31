@@ -14,7 +14,7 @@ says what is behind them.
 | the service [on a Mac](#the-service-on-a-mac) | `~/Library/LaunchAgents/com.ericandrechek.pacer.core.plist` | yes, with its log |
 | lingering, on a computer without a screen | systemd | if setup turned it on |
 | the plugins, the step, `inbox/`, `telemetry.json`, `pacer-headers.json`, `setup.json` | Pacer's own folder | yes |
-| `reports/`, `prices.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
+| `reports/`, `prices.json`, `room.json`, which the service makes | the same | yes; only a no in `pacer telemetry` stays (`reports/switches.json`), or the next setup would undo it |
 | the store, which has the history, and `limits-asked.json`, which says [whose the work after it is](online.md) and when the server may be asked again | the same | no |
 | (Claude Code's own note of the plugin) | `plugins/*.json` there | by `claude plugin marketplace remove pacer-local` |
 
@@ -132,18 +132,47 @@ How a settings file is changed:
 
 ## One file
 
-`build.rs` puts the plugins and the statusline step into the program. `install/build.sh` builds the
-step first; a plain `cargo build` has none, and setup says so. Each version of a plugin gets a folder
+`build.rs` puts the plugins and the statusline step into the program, and for Linux `pacer-gate`
+([below](#the-small-program-beside-it)). `install/build.sh` builds both first; a plain `cargo build`
+has neither, and setup says so of the step. Each version of a plugin gets a folder
 with its own name, and the marketplace's file names the one to use and is written last. Sessions that
-run go on with the folder they began with; the one before the last is deleted.
+run go on with the folder they began with: it is deleted by the first change of version that comes
+more than 30 days after another took its place.
 
 **After an update** `setup::refresh(data)` brings the copies to the version of the program, from
 `update::after_an_update`: when the daemon starts, after `pacer update` and the install script, and
-before `pacer usage` and the commands of the gate, as Homebrew tells nobody and a container has no
-daemon. It reads one small file when there is nothing to do. `setup.json` has a mark of each copy: if
-somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. Of two
-versions on one computer, the newer one's copies stay. The service's unit is not among them: what is
-in it comes from the shell setup runs in, so `pacer setup` renews it.
+before `pacer usage`, a bare `pacer` and the commands of the gate, as Homebrew tells nobody and a
+container has no daemon. It reads one small file when there is nothing to do. Only the program that
+brought the copies renews them: `setup.json` names it by the path of it that an update leaves in
+place (Homebrew's link, not a version's own folder, as the service has it), and a program that this
+path does not lead to leaves every byte as it was, whatever its version. That is a build for
+development, a worktree's, or a second Pacer beside the first (Homebrew's beside the app's): each can
+run with the same data folder, and they used to write their own copies in turn, at any command. A
+record from before the path was written down is renewed by `pacer setup` alone, which writes it;
+`pacer setup` from another program makes the copies that one's. `setup.json` has a mark of each copy:
+if somebody has changed one, all of them stay, nothing is said, and `pacer doctor` sees it. An older
+version at that path does not put back its copies. The service's unit is not among them: what is in
+it comes from the shell setup runs in, so `pacer setup` renews it.
+
+## The small program beside it
+
+`pacer-gate` is beside the program: in Pacer.app beside `pacerd` (and a link to it beside every
+link to that), from Homebrew beside `pacer`, and where `install/build-mac.sh` and `cargo build` put
+them. It is for agents alone: the skill's `pacer` script asks it for a gate and a status, and the
+plugin's hook for its gate, wherever it is beside the program they found, and it has the daemon
+run them ([gate](gate.md#the-small-program)). Where it is not there they ask the program, as
+before. It finds the program beside itself, as `pacerd` or `pacer`.
+
+The Linux release is one file, so the program carries it, as it carries the statusline step, and
+setup writes it beside the program's own file (through every link: `~/.local/bin/pacer-gate` from
+the install script), for anybody to run, as the program is. After an update `setup::refresh`
+writes the new one in its place; its bytes are part of the mark that tells it is due. As for the
+copies, only the program that `setup.json` names does either: another one with the same data folder
+writes none beside itself. Nor beside a program of another name than those it finds, which it
+would not find, nor into an app, whose signature covers its files. Where the program was moved,
+the one beside its old place goes; beside one that is still there it stays. Where it cannot be
+written (a folder of root's) nothing is said: agents ask the program. `pacer setup --remove` takes
+it away where it is one that a Pacer wrote, as the install script's `--uninstall` has it do.
 
 ## The service
 
@@ -302,6 +331,10 @@ says so, and to read it before pasting.
 Where Claude Desktop is too, one line says so, and how many sessions its agents had. Where it is
 not, nothing does. Each folder that `desktop.folders` names has a line of its own: that it is read,
 that nothing of Desktop's is in it, or that it is not there.
+
+Where `spare.folders` names folders, one line says how many there are and whether there is spare
+capacity now, and `!!` where no program says so, or none lately: that work never runs then (H3 of
+[the gate](gate.md#work-that-waits-for-spare-capacity)). Each folder that is not there has a line.
 
 It takes in what is new before it looks, as every command does, and tries the inbox and the step in
 a folder of its own. It repairs nothing.

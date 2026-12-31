@@ -81,3 +81,91 @@ fn the_next_reading_is_as_far_off_as_the_last_ones_were_apart() {
     assert_eq!(every(600), 300);
     assert_eq!(burn(&[], NOW, 5 * HOUR_MS).read_every, 300);
 }
+
+/// The owner's week on 2026-12-24: it rose about 36 points an hour to 98, half of it was given
+/// back with its moment of reset where it was, and it rose on. A reading a minute.
+#[test]
+fn a_limit_given_back_burns_on_as_fast() {
+    let week = 7 * 24 * HOUR_MS;
+    let resets = Some(5 * 24 * 3600);
+    // Minutes before the fall: 98 a minute before, 50 at it, whole points as the server says.
+    let burn_at = |minutes: i64| {
+        let rising = |at: i64, percent: f64| (at * 60, percent.floor(), resets);
+        let before = (1..=13).map(|ago| rising(ago + minutes, 98.0 - 0.6 * (ago - 1) as f64));
+        let after = (0..=minutes).map(|since| rising(minutes - since, 50.0 + 0.6 * since as f64));
+        burn(
+            &readings(&before.chain(after).collect::<Vec<_>>()),
+            NOW,
+            week,
+        )
+    };
+    for minutes in [0, 1, 5, 15] {
+        let burn = burn_at(minutes);
+        let half_hour = burn.half_hour.expect("a burn across the step");
+        assert!(
+            (30.0..=42.0).contains(&half_hour),
+            "{minutes} min after: {half_hour}"
+        );
+    }
+    // A fall with no moment of reset on one side, or with another one, is a reset.
+    let reset = readings(&[
+        (1500, 80.0, None),
+        (900, 5.0, Some(9000)),
+        (0, 15.0, Some(9000)),
+    ]);
+    assert_eq!(burn(&reset, NOW, 5 * HOUR_MS).half_hour, Some(40.0));
+    let other = readings(&[
+        (1500, 80.0, Some(600)),
+        (900, 5.0, Some(9000)),
+        (0, 15.0, Some(9000)),
+    ]);
+    assert_eq!(burn(&other, NOW, 5 * HOUR_MS).half_hour, Some(40.0));
+}
+
+/// The review's probe: a week rising 36 points an hour, a poll says 97.4 and then 50, a session's
+/// answer from before says 98 half a minute later, and sessions say 50.6 and on. The late
+/// answer is no climb: the burn stays near the real slope for the half hour after.
+#[test]
+fn a_late_answer_between_two_falls_is_no_climb() {
+    let week = 7 * 24 * HOUR_MS;
+    let resets = Some(UtcMs(NOW.0 + 5 * 24 * HOUR_MS));
+    let fell = NOW.0 - 30 * MINUTE_MS;
+    let at = |seconds: i64| UtcMs(fell + seconds * SECOND_MS);
+    let level = |seconds: i64, percent: f64| Reading {
+        at: at(seconds),
+        percent,
+        resets,
+    };
+    // Every minute for the half hour before, up to 97.4.
+    let mut told: Vec<Reading> = (1..=40)
+        .rev()
+        .map(|ago| level(-60 * ago, 97.4 - 0.6 * (ago - 1) as f64))
+        .collect();
+    told.push(level(0, 50.0));
+    told.push(level(30, 98.0));
+    told.extend((1..=30).map(|minute| level(60 * minute, 50.0 + 0.6 * minute as f64)));
+    for minute in 1..=30 {
+        let now = at(60 * minute);
+        let seen = &told[..told.partition_point(|it| it.at <= now)];
+        let burn = burn(seen, now, week).half_hour.expect("a burn");
+        assert!((30.0..=42.0).contains(&burn), "{minute} min after: {burn}");
+    }
+    // And with what the gate believes of what was said: the late answer is left out.
+    let said = told.iter().enumerate().map(|(nth, reading)| {
+        // Before the fall and the fall: polls; the rest: sessions.
+        let asked = reading.at <= at(0);
+        crate::gate::Told {
+            who: nth % 2,
+            reading: *reading,
+            undated: false,
+            asked,
+            by_at_most: if asked { 1.0 } else { 2.0 },
+        }
+    });
+    let believed = crate::gate::believe(said, week);
+    assert!(!believed.iter().any(|it| it.at == at(30)));
+    let now = at(60 * 15);
+    let seen = &believed[..believed.partition_point(|it| it.at <= now)];
+    let burn = burn(seen, now, week).half_hour.expect("a burn");
+    assert!((30.0..=42.0).contains(&burn), "{burn}");
+}

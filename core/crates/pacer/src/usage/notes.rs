@@ -148,7 +148,7 @@ pub fn notes(
             lacks: Lacks::Nothing,
         });
     };
-    if let Some(error) = pacer.prices.broken() {
+    if let Some(error) = pacer.prices().broken() {
         add(
             "prices",
             format!(

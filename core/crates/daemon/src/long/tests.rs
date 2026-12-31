@@ -352,10 +352,8 @@ fn what_changed_is_told_until_a_revision() {
             from: Revision(from),
             to: Revision(to),
             topics: topics.iter().copied().collect(),
-            oldest: None,
-            ends: None,
-            read: None,
             looked,
+            ..News::default()
         };
         let fresh = Freshness {
             state: State::CaughtUp,

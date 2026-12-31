@@ -8,11 +8,11 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/domain` | facts, ids, the [record format](docs/record-format.md), [what people set up](docs/settings.md), the pure rules: which copy wins, whose request it was, cycles, days |
 | `crates/ports` | the interfaces (store, sources, clock, credentials, notifications, watching, forecasts); with the `testing` feature, an in-memory version of each and the tests every store must pass |
 | `crates/source-claude` | Claude Code: its transcripts and what it says of the limits; the only crate that knows what its files look like |
-| `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one |
+| `crates/store-sqlite` | the store in one SQLite file, and the only SQL but for the next one; [what it writes to the disk](docs/store-writes.md), and what a power cut can take back |
 | `crates/import-mac` | taking in what the Mac app's old store knows, once, and the check that all of it arrived ([the rules](docs/import-mac.md)) |
 | `crates/platform-native` | what the operating system does for Pacer; so far, the clock, the time zone, where files are, what changes in them, replacing them whole, being asked to end, systemd, showing a notice, what git says about a folder, and the fastest products of matrices for the networks (Accelerate on a Mac, AVX2 on x86-64) |
 | `crates/engine` | what happens, without knowing where anything comes from: taking in what is new, the prices and projects it is counted by, looking at folders, and answering |
-| `crates/forecast` | where a limit will stand at its reset, and where today's spend will stand at midnight, from what this person did before: a pure function of facts and the clock. The daemon answers them at [`/v1/limits/forecast`](docs/api.md#v1limitsforecastaccount) and [`/v1/usage/forecast`](docs/api.md#v1usageforecastaccount), which nothing shows yet. Which of Pacer 0.9's models it has, and how they compare: [the roster](docs/forecast-roster.md). `pacer forecast-replay` (`--spend` for the day's spend), in no help, scores them on a store. How full a limit is between readings, [the live estimate](docs/live-estimate.md), is here too (`now`): the daemon says it in `/v1/limits`, `/metrics` and the widgets' file, alerts on it where `alert.estimates` is on, and the gate judges it (L5). `pacer forecast-replay --live` scores it on a store |
+| `crates/forecast` | where a limit will stand at its reset, and where today's and this month's spend will stand at midnight and at the month's end, from what this person did before: a pure function of facts and the clock. The daemon answers them at [`/v1/limits/forecast`](docs/api.md#v1limitsforecastaccount), [`/v1/usage/forecast`](docs/api.md#v1usageforecastaccount) and [`/v1/usage/forecast/month`](docs/api.md#v1usageforecastmonthaccount), which nothing shows yet. Which of Pacer 0.9's models it has, and how they compare: [the roster](docs/forecast-roster.md). `pacer forecast-replay` (`--spend` for the day's spend, `--month` for the month's), in no help, scores them on a store. How full a limit is between readings, [the live estimate](docs/live-estimate.md), is here too (`now`): the daemon says it in `/v1/limits`, `/metrics` and the widgets' file, alerts on it where `alert.estimates` is on, and the gate judges it (L5). `pacer forecast-replay --live` scores it on a store |
 | `crates/forecast-nets` | pretrained forecasting networks, ported by hand from 0.9 and held to PyTorch's numbers: so far Timestral 5M, and the meter it forecasts. From the bytes of the weights (pinned, with their licence, in `src/pins.rs`, never in the repository) and a limit's readings to where it stands at its reset. Its products of matrices are the kernels it is given, which `pacer` chooses for the machine (`src/nets.rs`). Nothing forecasts with it yet |
 | `crates/alerts` | what there is to tell somebody: facts and [settings](docs/settings.md#alerts) go in, notices come out, and what was said is said once |
 | `crates/api` | the fields of the [local API](docs/api.md), as the Mac app has them, and of the file that its [widgets](docs/widget-file.md) are drawn from |
@@ -20,6 +20,7 @@ The Rust engine that will sit under every Pacer UI: design and stages in
 | `crates/client` | asking the daemon, without ever being kept waiting by it |
 | `crates/pacer` | the program: its command line ([`usage`](docs/usage-json.md), [`gate`](docs/gate.md) with the commands around it, which stop work before a limit does, `sessions`, `mode` and `feedback`, [`setup` and `doctor`](docs/setup.md), [`projects` and `config`](docs/settings.md), [`import`](docs/import-mac.md), and `daemon`), and the one place where implementations are chosen |
 | `crates/statusline` | the statusline step: a program of its own that keeps a copy of what Claude Code tells a statusline |
+| `crates/gate` | `pacer-gate`, without the standard library, as the statusline step: it has the daemon run a gate or a status for agents, and starts the whole program in its own place wherever that would not come out the same ([the small program](docs/gate.md#the-small-program)) |
 | `crates/window` | `pacer-window`, the tray icon and window for Linux and Windows, in Slint ([its design](docs/window-design.md)). A workspace of its own: it shows what the daemon answers, and as built it is under the GPL-3.0, which none of the rest may link |
 | `plugins/claude-readings` | the Claude Code plugin that reports the limits after each answer ([the inbox](docs/inbox.md)) |
 | `plugins/claude-agents` | a second one, off unless chosen, that pauses Claude's work before a limit and starts it again. The skill in it is the one place of what agents are told of `pacer` |
@@ -97,10 +98,12 @@ install/test/reports.sh OTHER             # crash reports and usage data, with a
 ## Rules that are enforced
 
 - **A crate uses only what `xtask/src/edges.rs` allows.** A new one needs a line there.
-- **No `unsafe`**, except in `platform-native` and `statusline` (and in the code that Slint
-  generates for the window).
+- **No `unsafe`**, except in `platform-native`, `statusline` and `gate` (and in the code that Slint
+  generates for the window). The two small programs keep theirs in `sys.rs`, behind functions
+  that cannot be called wrongly, and each `unsafe` says why it is sound.
 - **The system clock, sleeping and starting processes** belong to `platform-native`
-  (`clippy.toml`). Everything else takes a `Clock`.
+  (`clippy.toml`), but for `pacer-gate`, which links none of ours, not even the standard library,
+  and starts the whole program in its own place. Everything else takes a `Clock`.
 - **No `unwrap`, `expect` or `panic`** outside tests.
 - **One provider's window names** appear only in `crates/source-claude`, and in
   `testdata/gate`, `testdata/api` and `testdata/mac-store`, which record what the Mac app says

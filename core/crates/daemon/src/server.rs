@@ -9,8 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use pacer_api::{
-    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, Moment, SETTING, STORE, TOKEN, frame,
-    public_id, short_frame,
+    AccountChange, CARRIED, Changed, FRESH, KEEPALIVE, LOOK, Moment, RUN, SETTING, STORE, TOKEN,
+    TOKENS, frame, public_id, short_frame,
 };
 use pacer_ports::Revision;
 
@@ -19,11 +19,12 @@ use crate::hall::Hall;
 use crate::http::{self, Line};
 use crate::hub::{Hub, Times};
 use crate::long;
+use crate::looks;
 use crate::reports;
 use crate::routes::{FROM_THE_STORE, Reply, is_private, pairs};
 use crate::settings::{self, METHODS};
-use crate::token;
 use crate::{counted, crew};
+use crate::{token, tokens};
 
 const STREAM: &str = "/v1/stream";
 const CHANGES: &str = "/v1/changes";
@@ -31,8 +32,17 @@ const CHANGES: &str = "/v1/changes";
 const ONLY_PRIVATE: &str = "What people set up and what Pacer keeps is told at the socket \
     pacer.sock, or at a port that asks for a token (pacer config token)\n";
 
+const ONLY_SOCKET: &str = "A look is for the commands of this computer, at the socket pacer.sock\n";
+/// A command runs as the user of the daemon, with what it reads and writes: whoever may reach
+/// a port is nobody it may run for.
+const ONLY_SOCKET_RUNS: &str = "Commands are run for the owner of the socket pacer.sock alone\n";
 const ONLY_OWNER: &str = "The token is set and taken away at the socket pacer.sock alone\n";
 const ONLY_THE_APP: &str = "That is for the app on this computer, at the socket pacer.sock\n";
+
+/// A login's token is somebody's credential, and the port can be reached by every program
+/// and every web page on this computer.
+const ONLY_OWNER_TOKENS: &str = "Tokens are added and taken away at the socket pacer.sock \
+    alone\n";
 
 /// For both ends to notice that the other is gone.
 const KEEPALIVE_EVERY: Duration = Duration::from_secs(20);
@@ -53,7 +63,7 @@ pub fn endpoints() -> Vec<&'static str> {
     let mut all = vec!["/healthz"];
     all.extend(FROM_THE_STORE);
     all.extend(long::PATHS);
-    all.extend([STREAM, CHANGES, STORE, TOKEN, CARRIED]);
+    all.extend([STREAM, CHANGES, STORE, TOKEN, TOKENS, CARRIED, LOOK, RUN]);
     all
 }
 
@@ -212,11 +222,20 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let can_change = path.starts_with(SETTING) || path == TOKEN || path == CARRIED;
     let is_change = can_change && matches!(request.method.as_str(), "PUT" | "DELETE");
-    let reply = if request.method != "GET" && !is_change {
+    // What is wrong with a method there is said below.
+    let is_tokens = path == TOKENS || path.starts_with(tokens::ONE);
+    // A command is handed on in a body, and asks nothing to be answered from the store.
+    let is_run = path == RUN;
+    let is_wrong_method = match is_run {
+        true => request.method != "POST",
+        false => request.method != "GET" && !is_change && !is_tokens,
+    };
+    let reply = if is_wrong_method {
         Reply {
-            headers: match can_change {
-                true => &[("Allow", METHODS)],
-                false => &[("Allow", "GET")],
+            headers: match (is_run, can_change) {
+                (true, _) => &[("Allow", "POST")],
+                (false, true) => &[("Allow", METHODS)],
+                (false, false) => &[("Allow", "GET")],
             },
             ..Reply::text(405, "Method Not Allowed\n")
         }
@@ -228,12 +247,20 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             false => hub.about(),
         };
         // Who asks what is for whoever may ask the rest: at a port with a token, who has it.
-        about.requests = rules.receive(&request).is_ok().then(counted::so_far);
+        let guest = rules.receive(&request).ok();
+        about.requests = guest.is_some().then(counted::so_far);
+        // A path of this computer's, for the commands of its owner at the socket.
+        if guest != Some(Guest::Owner) {
+            about.room_file = None;
+        }
         Reply::json(&about)
     } else {
         match rules.receive(&request) {
             Err(refused) => refused,
             Ok(guest) if path == TOKEN && guest != Guest::Owner => Reply::text(403, ONLY_OWNER),
+            Ok(guest) if is_tokens && request.method != "GET" && guest != Guest::Owner => {
+                Reply::text(403, ONLY_OWNER_TOKENS)
+            }
             Ok(guest) if path == CARRIED && guest != Guest::Owner => Reply::text(403, ONLY_THE_APP),
             Ok(Guest::Anybody) if is_private(path) => Reply::text(403, ONLY_PRIVATE),
             Ok(_) if path == TOKEN => token::answer(line, hub, &mut request),
@@ -243,6 +270,7 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
             },
             Ok(_) if path == CARRIED => reports::answer(hub, &request),
             Ok(_) if path == STORE => Reply::json(&hub.store_now()),
+            Ok(_) if is_tokens => tokens::answer(line, hub, &mut request, path),
             Ok(_) if path.starts_with(SETTING) => settings::answer(line, hub, &mut request, path),
             Ok(_) if path == STREAM || path == CHANGES => {
                 // For as long as somebody listens, on a thread that is no longer the crew's.
@@ -254,6 +282,13 @@ fn serve(line: &mut dyn Line, rules: &Rules, hub: &Hub) -> io::Result<()> {
                     false => changes(line, hub, query, &may_stay),
                 };
             }
+            // Of this computer's own commands: it tells whose each session is.
+            Ok(guest) if path == LOOK && guest != Guest::Owner => Reply::text(403, ONLY_SOCKET),
+            Ok(_) if path == LOOK => return looks::answer(line, hub, query),
+            // The port is never the socket, whatever token it was shown.
+            Ok(guest) if is_run && guest != Guest::Owner => Reply::text(403, ONLY_SOCKET_RUNS),
+            #[cfg(unix)]
+            Ok(_) if is_run => return crate::commands::answer(line, hub, &mut request),
             Ok(guest) if long::PATHS.contains(&path) => {
                 return long::answer(line, hub, guest, path, query);
             }
@@ -339,7 +374,8 @@ fn changes(
         if (times.online != told.online || foreseen) && !changes.topics.contains(&Changed::Limits) {
             changes.topics.push(Changed::Limits);
         }
-        if times.programs != told.programs && !changes.topics.contains(&Changed::Accounts) {
+        let is_other = times.programs != told.programs || times.logins != told.logins;
+        if is_other && !changes.topics.contains(&Changed::Accounts) {
             changes.topics.push(Changed::Accounts);
         }
         if times.spend != told.spend && !changes.topics.contains(&Changed::Usage) {

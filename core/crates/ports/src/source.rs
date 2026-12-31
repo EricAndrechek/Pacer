@@ -30,6 +30,13 @@ pub trait UsageSource: Send + Sync {
     /// When the daemon should call [`UsageSource::catch_up`] again.
     fn wake(&self) -> Wake;
 
+    /// What it hands over is gone once it is stored ([`Batch::only_copy`]), as files that
+    /// are deleted then. A daemon takes it in without waiting for a long history of another
+    /// source to be read first.
+    fn is_only_copy(&self) -> bool {
+        false
+    }
+
     /// Hands everything since `from` to `out`, in batches small enough to hold in
     /// memory, each with the checkpoints that make it unnecessary to read again.
     /// `out` returns once the batch is stored; on [`Stop`] return at once.

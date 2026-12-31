@@ -1,12 +1,14 @@
 //! What the operating system does for Pacer. Small separate interfaces, so that
 //! whoever needs the time is not handed the credentials too.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use pacer_domain::settings::SettingName;
 use pacer_domain::{LoginId, MachineObservation, ProviderId, UtcMs, WriterId};
+use zeroize::Zeroize;
 
 use crate::failed;
 
@@ -54,7 +56,8 @@ pub trait Host: Send + Sync {
 
 /// A token or password. It can be used and not much else: it has no text form,
 /// cannot be copied and cannot be written into a record, so it cannot reach a
-/// log, a fact or a message by accident.
+/// log, a fact or a message by accident. Its bytes are overwritten with zeros when
+/// it is dropped, so the memory it leaves does not hold it.
 ///
 /// ```
 /// assert_eq!(pacer_ports::Secret::new("x".into()).expose(), "x");
@@ -74,13 +77,26 @@ pub trait Host: Send + Sync {
 pub struct Secret(Box<str>);
 
 impl Secret {
-    pub fn new(secret: String) -> Self {
-        Self(secret.into_boxed_str())
+    pub fn new(mut secret: String) -> Self {
+        // A box is as long as what is in it: one made from a longer buffer would be moved
+        // there, and leave the bytes where they were. So they are copied, and wiped there.
+        if secret.len() == secret.capacity() {
+            return Self(secret.into_boxed_str());
+        }
+        let exact = Box::from(secret.as_str());
+        secret.zeroize();
+        Self(exact)
     }
 
     /// For the one call that sends it where it belongs.
     pub fn expose(&self) -> &str {
         &self.0
+    }
+}
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        self.0.zeroize();
     }
 }
 
@@ -127,6 +143,59 @@ pub trait Keychain: Send + Sync {
     /// is locked and nobody can be asked to open it, which can be another time. Only
     /// [`PlatformError::Denied`] is a no.
     fn read(&self, item: &KeychainItem) -> Result<Option<Secret>, PlatformError>;
+}
+
+/// Where Pacer keeps the tokens that it holds itself, all of them in one text: in a Mac's
+/// keychain, under an item of its own, else in a file that is for its owner alone. Never where
+/// settings are: a person may keep those in a repository.
+pub trait Vault: Send + Sync {
+    /// What it holds, or `None` where it holds nothing yet. Never asks anybody: where the
+    /// system would have to, this is [`PlatformError::Denied`].
+    fn open(&self) -> Result<Option<Secret>, PlatformError>;
+
+    /// Puts `text` in the place of what it holds.
+    fn keep(&self, text: &Secret) -> Result<(), PlatformError>;
+
+    /// Where that is, as a person reads it: `the keychain`, or a file.
+    fn place(&self) -> String;
+
+    /// Deletes what it holds, as Pacer is taken away. Nothing where it holds nothing. Never
+    /// asks anybody either.
+    fn forget(&self) -> Result<(), PlatformError>;
+
+    /// What an earlier Pacer kept, each in the form it wrote, where that can be read without
+    /// asking anybody. Only asked for while this holds nothing.
+    fn earlier(&self) -> Vec<Secret> {
+        vec![]
+    }
+
+    /// The key to Claude Desktop's logins that an earlier Pacer kept, where that can be read
+    /// without asking anybody. Only to open them with, at once: it is never kept.
+    fn earlier_desktop_key(&self) -> Option<Secret> {
+        None
+    }
+}
+
+/// Another program on this computer, asked a short question: one that a tool installed, that
+/// answers in a moment and asks nobody anything.
+pub trait Programs: Send + Sync {
+    /// Where the program `name` is: in a folder of `PATH`, else the first of `also` that is
+    /// one. `None` where it is in neither.
+    fn find(&self, name: &str, also: &[PathBuf]) -> Option<PathBuf>;
+
+    /// What `program` printed when it was run with `words`: with nothing to read, at a low
+    /// priority, and with no environment but `environment` and a `PATH` of its own folder and
+    /// the system's. What it says on its other output is not read. More than `longest` bytes is
+    /// [`PlatformError::Failed`], as is any ending but a good one; [`PlatformError::TooSlow`]
+    /// once it was ended after `limit`.
+    fn ask(
+        &self,
+        program: &Path,
+        words: &[&str],
+        environment: &[(&str, &OsStr)],
+        limit: Duration,
+        longest: usize,
+    ) -> Result<String, PlatformError>;
 }
 
 /// Whether the system shows what Pacer has to tell.

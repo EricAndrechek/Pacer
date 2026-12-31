@@ -19,7 +19,7 @@ impl Asking {
     /// account of. Nothing is in the way of one that can be asked about with any of its logins,
     /// nor of one that nobody has asked about yet.
     pub fn hindrances(&self, now: UtcMs) -> BTreeMap<Option<AccountId>, Option<Hindrance>> {
-        let found = self.files.found(&self.kept);
+        let found = self.found();
         let mut accounts: BTreeMap<_, Vec<Option<Hindrance>>> = BTreeMap::new();
         for it in &found {
             let its = accounts.entry(it.account.clone()).or_default();

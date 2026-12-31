@@ -12,10 +12,11 @@ use pacer_domain::{AccountId, UtcMs};
 
 use super::asking::Around;
 use super::file::{self, Login, NoLogin};
+use super::held::Source;
 use super::kept::Kept;
 use super::keychain::{self, Watched};
 use super::schedule::Lane;
-use super::seen::Switched;
+use super::seen::{Switched, is_right_before};
 use super::switcher;
 use crate::Places;
 
@@ -27,6 +28,8 @@ pub enum Name {
     Folder(PathBuf),
     /// Of claude-swap, by its number.
     Parked(u64),
+    /// A copy that Pacer keeps, of a token from there.
+    Held(Source),
 }
 
 /// One token, wherever it was found.
@@ -182,17 +185,39 @@ impl Files {
         its?.account.clone()
     }
 
-    /// What the switcher's log says of the ordinary login, if it is the one that was put
-    /// there last. It is when the switcher's own copy says the same: somebody can have
-    /// signed in to another a second later.
-    pub fn switched(&self, login: &Login, now: UtcMs) -> Option<Switched> {
+    /// What the switcher's log says of the ordinary login, which is there since `since`, if it
+    /// is the one that was put there last. It is when the switcher's own copy says the same:
+    /// somebody can have signed in to another a second later.
+    ///
+    /// On a Mac that copy can be in a keychain item of the switcher's, which is not ours to
+    /// read: there it puts every login that is short enough, as one is without those of MCP
+    /// servers. Then it is the one that was put there right before the log says so, where the
+    /// switcher still has that account for the one in use and nothing names another: the login
+    /// comes first, then the number of its account, and the line last. `known`, whose the token
+    /// is by what the server said.
+    pub fn switched(
+        &self,
+        login: &Login,
+        since: UtcMs,
+        known: Option<&AccountId>,
+        now: UtcMs,
+    ) -> Option<Switched> {
         let mut switches = self.switcher.switches.iter();
         let last = switches.rfind(|it| it.at <= now)?;
         let to = self.of_number(last.to)?;
-        let is_its = to.login.as_ref().is_ok_and(|its| its.mark.is(&login.mark));
+        let is_its = match &to.login {
+            Ok(its) => its.mark.is(&login.mark),
+            Err(_) => {
+                let known = known.cloned().or_else(|| self.account_of(login));
+                is_right_before(since, last.at)
+                    && self.switcher.active == Some(last.to)
+                    && known.is_none_or(|known| to.account == Some(known))
+            }
+        };
         is_its.then(|| Switched {
             account: to.account.clone(),
             at: last.at,
+            is_from_its: last.is_from_its,
         })
     }
 
@@ -202,6 +227,15 @@ impl Files {
         for shared in accounts.filter_map(|it| it.shared.as_mut()) {
             shared.other = shared.other.set_right(now);
         }
+    }
+
+    /// How what the switcher's commands write looks now (`switcher::written_by_commands`).
+    pub fn switcher_marks(&self) -> Vec<Looks> {
+        let files = self
+            .folders
+            .iter()
+            .flat_map(|it| switcher::written_by_commands(it));
+        files.map(|file| mark(&file)).collect()
     }
 
     pub fn of_number(&self, number: u64) -> Option<&switcher::Account> {
@@ -268,6 +302,7 @@ impl Files {
             },
             Name::Folder(folder) => format!("the login in {}", folder.display()),
             Name::Parked(number) => format!("claude-swap's account {number}"),
+            Name::Held(source) => format!("the {}", source.describe()),
         }
     }
 }

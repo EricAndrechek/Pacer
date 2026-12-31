@@ -1,6 +1,6 @@
 use pacer_domain::{
-    AccountId, Amount, Extras, LimitReading, LimitScope, ProviderId, SourceId, Unit, UtcMs,
-    WindowId, WindowKind, WriterId, Zone,
+    AccountId, Amount, Extras, LimitReading, LimitScope, ProviderId, SessionId, SourceId, Unit,
+    UtcMs, WindowId, WindowKind, WriterId, Zone,
 };
 
 use crate::{
@@ -33,7 +33,8 @@ pub(crate) fn reading(
         source: SourceId::new("statusline"),
         account: Some(AccountId::in_realm("anthropic", account)),
         linked: false,
-        session: None,
+        // What a session's answer carried: nobody asked for it ([`LimitReading::is_asked`]).
+        session: Some(SessionId::new("a session")),
         unheard: false,
         login: None,
         window: WindowId::new("a window"),
@@ -45,7 +46,8 @@ pub(crate) fn reading(
         scope_is_number: false,
         amount: Amount::share(percent / 100.0),
         step: Some(0.01),
-        low_by: None,
+        // A session's, in whole percents and a point low: a level two points over it is the same.
+        low_by: Some(0.01),
         starts: None,
         resets: resets.map(UtcMs),
         at_end: vec![],
@@ -53,6 +55,22 @@ pub(crate) fn reading(
         binding: None,
         severity: None,
         extras: Extras::default(),
+    }
+}
+
+/// As Pacer's own question to the server has it: the level of its moment, in whole percents.
+pub(crate) fn polled(
+    account: &str,
+    at: i64,
+    percent: f64,
+    resets: Option<i64>,
+    length: i64,
+) -> LimitReading {
+    LimitReading {
+        source: SourceId::new("usage-endpoint"),
+        session: None,
+        low_by: None,
+        ..reading(account, at, percent, resets, length)
     }
 }
 
@@ -107,7 +125,8 @@ fn history(
 
 /// As [`history`], with what a real one has as well: answers that came late and say no time,
 /// a limit given back early now and then, and windows that began before the one before them
-/// was due to end, and so begin later than the others.
+/// was due to end, and so begin later than the others. Some readings are polls: a fall that a
+/// poll tells, and a session's late answer from before it.
 fn eventful(account: &str, seed: u64, from: i64, length: i64, windows: usize) -> Vec<LimitReading> {
     let every = 10 * MINUTE;
     let mut dice = Dice(seed);
@@ -123,18 +142,29 @@ fn eventful(account: &str, seed: u64, from: i64, length: i64, windows: usize) ->
         } else {
             resets
         };
-        let mut level: f64 = 0.0;
+        let (mut level, mut given_back): (f64, bool) = (0.0, false);
         let mut at = start + (dice.next() * every as f64) as i64;
         while at < until {
             if dice.next() < busy {
                 level += dice.next() * 4.0;
             }
+            let before = level.min(100.0).round();
+            let fell = falls && at >= start + length * 6 / 10 && !given_back;
+            given_back |= fell;
             if falls && at >= start + length * 6 / 10 {
                 level = 1.0;
             }
             let jitter = (dice.next() * 1_000.0) as i64 - 500;
             let percent = level.min(100.0).round();
-            out.push(reading(account, at, percent, Some(resets + jitter), length));
+            let told = match fell || dice.next() < 0.25 {
+                true => polled,
+                false => reading,
+            };
+            out.push(told(account, at, percent, Some(resets + jitter), length));
+            if fell {
+                let late = reading(account, at + MINUTE, before, Some(resets), length);
+                out.push(late);
+            }
             if dice.next() < 0.1 {
                 let mut late = reading(account, at + MINUTE, percent + 3.0, None, length);
                 late.undated = true;
@@ -526,17 +556,174 @@ fn a_limit_given_back_early_is_believed_once_it_stays_low() {
             length,
         ));
     }
-    // A late answer, lower by less than 2, is noise; then it falls to 3 for good.
-    readings.push(reading("acme", T0 + 48 * HOUR, 46.0, Some(resets), length));
+    // A late answer, lower by less than 2, is noise; then it falls by 4 for good: no further
+    // than a late answer can be, so it is believed once it stays low.
+    let mut near = readings.clone();
+    near.push(reading("acme", T0 + 48 * HOUR, 46.0, Some(resets), length));
     for step in 49..60 {
-        readings.push(reading("acme", T0 + step * HOUR, 3.0, Some(resets), length));
+        near.push(reading(
+            "acme",
+            T0 + step * HOUR,
+            43.0,
+            Some(resets),
+            length,
+        ));
     }
-    let one = series(&readings);
+    let one = series(&near);
     let window = &one.windows()[0];
     assert_eq!(window.level(T0 + 48 * HOUR), Some(47.0));
     assert_eq!(window.level(T0 + 49 * HOUR + 1), Some(47.0));
     assert_eq!(window.fell, Some(T0 + 50 * HOUR));
-    assert_eq!(window.level(T0 + 50 * HOUR), Some(3.0));
+    assert_eq!(window.level(T0 + 50 * HOUR), Some(43.0));
+
+    // To 3: under every level of the twenty minutes before by more than any answer that came
+    // late, so it fell, at once.
+    let mut far = readings.clone();
+    far.push(reading("acme", T0 + 49 * HOUR, 3.0, Some(resets), length));
+    let one = series(&far);
+    assert_eq!(one.windows()[0].fell, Some(T0 + 49 * HOUR));
+    assert_eq!(one.windows()[0].level(T0 + 49 * HOUR), Some(3.0));
+    // Not where it fell within those twenty minutes to near what is said now.
+    let poll = polled(
+        "acme",
+        T0 + 49 * HOUR - 15 * MINUTE,
+        6.0,
+        Some(resets),
+        length,
+    );
+    far.insert(far.len() - 1, poll);
+    let one = series(&far);
+    assert_eq!(one.windows()[0].fell, Some(T0 + 49 * HOUR - 15 * MINUTE));
+    assert_eq!(one.windows()[0].level(T0 + 49 * HOUR), Some(6.0));
+
+    // Asked for, a reading is the level of its moment: lower by more than a point is a fall at
+    // once, by a point the same level. For ten minutes a session's answer as high as before it
+    // is from before it, and left out; what sessions say after the fall is kept.
+    let minutes = |minutes: i64| T0 + 48 * HOUR + minutes * MINUTE;
+    let asked = |at: i64, percent: f64| polled("acme", at, percent, Some(resets), length);
+    let mut told = readings.clone();
+    told.push(asked(minutes(0), 46.0));
+    told.push(asked(minutes(30), 40.0));
+    told.push(reading("acme", minutes(31), 47.0, Some(resets), length));
+    told.push(reading("acme", minutes(33), 41.0, Some(resets), length));
+    let one = series(&told);
+    let window = &one.windows()[0];
+    assert_eq!(window.level(minutes(0)), Some(47.0));
+    assert_eq!(window.level(minutes(30)), Some(40.0));
+    assert_eq!(window.level(minutes(31)), Some(40.0));
+    assert_eq!(window.level(minutes(33)), Some(41.0));
+    assert_eq!(window.fell, Some(minutes(30)));
+    // Two points under: a fall when the server is asked, the same level when a session says it.
+    let mut under = readings.clone();
+    under.push(asked(minutes(0), 45.0));
+    assert_eq!(series(&under).windows()[0].level(minutes(0)), Some(45.0));
+    let mut under = readings;
+    under.push(reading("acme", minutes(0), 45.0, Some(resets), length));
+    assert_eq!(series(&under).windows()[0].level(minutes(0)), Some(47.0));
+}
+
+/// After a fall, a session's level well above the one before it is a real climb, and a fall that
+/// sessions alone said also has its late answers left out.
+#[test]
+fn a_window_follows_a_climb_after_a_fall_and_waits_out_late_answers_of_one_sessions_said() {
+    let length = 5 * HOUR;
+    let resets = T0 + 6 * HOUR;
+    let at = |minute: i64| T0 + HOUR + minute * MINUTE;
+    let session = |minute, percent| reading("acme", at(minute), percent, Some(resets), length);
+    let poll = |minute, percent| polled("acme", at(minute), percent, Some(resets), length);
+    let mut told = vec![session(1, 64.0), poll(2, 61.0)];
+    for (minute, percent) in [(3, 62.0), (4, 63.0), (5, 64.0), (6, 66.0)] {
+        told.push(session(minute, percent));
+    }
+    for (minute, percent) in [(7, 68.0), (8, 70.0), (9, 72.0)] {
+        told.push(session(minute, percent));
+    }
+    let one = series(&told);
+    let window = &one.windows()[0];
+    assert_eq!(window.level(at(6)), Some(61.0));
+    assert_eq!(window.level(at(7)), Some(68.0));
+    assert_eq!(window.level(at(9)), Some(72.0));
+
+    let told = [
+        session(1, 98.0),
+        session(26, 98.0),
+        session(27, 30.0),
+        session(28, 98.0),
+        session(29, 30.5),
+        session(30, 31.0),
+    ];
+    let one = series(&told);
+    let window = &one.windows()[0];
+    assert_eq!(window.level(at(27)), Some(30.0));
+    assert_eq!(window.level(at(28)), Some(30.0));
+    assert_eq!(window.level(at(29)), Some(30.5));
+    assert_eq!(window.level(at(30)), Some(31.0));
+}
+
+/// The forecasts' windows have the level the gate believes, from the same readings: one rule of
+/// what is the same level, what is a fall and what came late, from `pacer_domain::gate`.
+#[test]
+fn a_window_has_the_level_that_the_gate_believes() {
+    use pacer_domain::gate::{Reading, Told, believe};
+    let length = 5 * HOUR;
+    let resets = T0 + length;
+    let at = |minute: i64| T0 + HOUR + minute * MINUTE;
+    let session = |minute, percent| reading("acme", at(minute), percent, Some(resets), length);
+    let poll = |minute, percent| polled("acme", at(minute), percent, Some(resets), length);
+    let unnamed = |minute, percent| LimitReading {
+        session: None,
+        ..session(minute, percent)
+    };
+    let cases: Vec<(&str, Vec<LimitReading>)> = vec![
+        (
+            "a poll two points under",
+            vec![session(0, 50.0), poll(1, 48.0)],
+        ),
+        ("a session two under", vec![poll(0, 50.0), session(1, 48.0)]),
+        (
+            "half given back, and a late answer",
+            vec![
+                poll(0, 97.0),
+                poll(1, 50.0),
+                session(2, 98.0),
+                session(3, 51.0),
+            ],
+        ),
+        (
+            "an answer that names no session is no poll",
+            vec![poll(0, 97.0), unnamed(1, 50.0), unnamed(2, 50.0)],
+        ),
+        (
+            "further under than any late answer",
+            vec![session(0, 90.0), session(21, 91.0), session(22, 20.0)],
+        ),
+        (
+            "a late answer after the sessions that said the fall",
+            vec![
+                poll(0, 98.0),
+                poll(1, 50.0),
+                session(2, 53.0),
+                session(4, 56.0),
+                session(5, 50.0),
+            ],
+        ),
+    ];
+    for (what, readings) in cases {
+        let told = readings.iter().map(|it| Told {
+            who: it.source.to_string(),
+            reading: Reading {
+                at: it.at,
+                percent: it.amount.used_fraction().unwrap() * 100.0,
+                resets: it.resets,
+            },
+            undated: it.undated,
+            asked: it.is_asked(),
+            by_at_most: it.by_at_most(),
+        });
+        let gate = believe(told, length).last().map(|it| it.percent);
+        let window = series(&readings).windows().last().map(|it| it.last());
+        assert_eq!(window, gate, "{what}");
+    }
 }
 
 #[test]
@@ -1463,7 +1650,8 @@ fn what_is_handed_in_of_an_open_window_is_said_while_it_is_fresh() {
 fn what_was_handed_in_before_a_limit_was_given_back_is_not_said_after_it() {
     let length = 5 * HOUR;
     let resets = T0 + length;
-    // Up to 60 in two hours, then given back: lower from 150 minutes on, for good from 160.
+    // Up to 60 in two hours, then given back at 150 minutes: further under than an answer that
+    // came late can be, so believed at once.
     let mut readings: Vec<LimitReading> = (0..24)
         .map(|n| {
             reading(
@@ -1487,14 +1675,14 @@ fn what_was_handed_in_before_a_limit_was_given_back_is_not_said_after_it() {
     let one = series(&readings);
     let fell = one.open_at(T0 + 171 * MINUTE).unwrap().fell.unwrap();
     let said = |minutes: i64| UtcMs(T0 + minutes * MINUTE);
-    assert!(said(158).0 < fell && fell <= said(161).0);
+    assert!(said(148).0 < fell && fell <= said(150).0);
     let acme = AccountId::in_realm("anthropic", "acme");
     let mut foreign = Foreign::of(&[Rule::PastScaled]);
     foreign.add_live(
         Rule::PastScaled,
         &acme,
         UtcMs(resets),
-        said(158),
+        said(148),
         handed_in(80.0),
     );
     let besides = Besides {
@@ -1510,8 +1698,8 @@ fn what_was_handed_in_before_a_limit_was_given_back_is_not_said_after_it() {
         answer.unwrap().answer
     };
     // Before the fall was known it is fresh; after it, it was said of the level given back.
-    assert!(ask(159).had(Rule::PastScaled));
-    assert!(!ask(161).had(Rule::PastScaled));
+    assert!(ask(149).had(Rule::PastScaled));
+    assert!(!ask(151).had(Rule::PastScaled));
 }
 
 #[test]

@@ -11,9 +11,9 @@ use std::{fs, process, thread};
 
 use pacer_api::{About, SOCKET, Transcripts};
 use pacer_daemon::{
-    Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, Server, TokenFile, endpoints,
-    follow, keep_port, keep_settings_file, keep_widgets, only_one, renew, run_errands, say_alerts,
-    take_telemetry,
+    Alerting, Door, Follow, GLANCE, Hub, OnDisk, OnlyOne, Parts, ROOM_FILE, Room, Server,
+    TokenFile, endpoints, follow, keep_port, keep_room, keep_settings_file, keep_widgets, only_one,
+    renew, run_errands, say_alerts, take_telemetry,
 };
 use pacer_domain::settings::SettingName;
 use pacer_domain::{LimitId, UtcMs, Zone};
@@ -82,6 +82,8 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     // After that: stderr is the log's file by then.
     log::begin();
     parts::end_with_each();
+    // Before any other thread allocates.
+    pacer_platform_native::memory::keep_in_few_places();
     pacer_platform_native::process::keep_memory_private();
     // Early, or a version that comes meanwhile would be taken for this one.
     let here = Here::find();
@@ -95,7 +97,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         return Ok(0);
     };
     telling.knows(&pacer);
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let clock: Arc<dyn Clock> = crate::clock::of_daemon();
     let only =
         only_one(&pacer.data).map_err(|error| cannot("The data folder cannot be used", &error))?;
     let Some(only) = only.map(Arc::new) else {
@@ -104,6 +106,9 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
     only.begins(clock.now());
     // Not before that: the log is the other one's too, and what it said would be gone.
     keep_log_short(&pacer.data);
+    // Everything here asks for the limits after each news, and every command that waits now
+    // and then.
+    pacer.store.remember_limits();
     let store: Arc<dyn Store> = Arc::clone(&pacer.store) as Arc<dyn Store>;
     let mut about = About::new(VERSION, store.id().to_string(), &endpoints());
     about.build = build();
@@ -158,6 +163,19 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         Box::new(SpendSight::new(Box::new(read), told, Box::new(say)))
     });
 
+    // Before the API answers too: a command's look at the limits, in one question.
+    let (looked_at, told_at) = (Arc::clone(&pacer.store), Arc::clone(&pacer.inbox));
+    let agent = pacer.agents[0].id.clone();
+    if let Some(looks) = crate::gate::Answerer::new(looked_at, told_at, agent) {
+        hub.look_with(Box::new(looks));
+    }
+    // And a gate or a status that the small program of a session hands on, which looks there.
+    #[cfg(unix)]
+    hub.run_with(Box::new(crate::gate::HandedOn::new(places.clone())));
+    // Each that waits there for news keeps a connection open.
+    let open = pacer_platform_native::process::open_files_up_to(pacer_daemon::OPEN_FILES);
+    hub.may_open(open);
+
     // Before the API answers: a switch turned off there is followed before that is said.
     let told = reports::Told::default();
     hub.reports_with(Box::new(Switches {
@@ -203,6 +221,25 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         }
     }
 
+    // Beside the socket: the plugin for agents reads it while a session waits, and asks the gate
+    // only when it says that there may be room.
+    let room = places.data.join(ROOM_FILE);
+    let (seen, touched) = (room.clone(), room.clone());
+    let at = room.to_string_lossy().into_owned();
+    let put = move |text: &[u8]| files::put_if_new(&room, text, 0o600);
+    let seen = move || fs::read(&seen).ok();
+    let room = Room {
+        at,
+        put: Box::new(put),
+        seen: Box::new(seen),
+        touch: Box::new(move || files::touch(&touched)),
+    };
+    if let Err(error) = keep_room(room, &hub) {
+        let what =
+            "Paused sessions wait with a program of their own, as a thread cannot be started";
+        say(&cannot(what, &error).message);
+    }
+
     let alerting = Alerting {
         notifier: Arc::new(SystemNotifier::default()),
         open: Box::new(open_app),
@@ -221,7 +258,7 @@ pub fn run(asked: &DaemonArgs) -> Result<u8, Failure> {
         say(&failure.message);
     }
 
-    let mut errands = online::errands(&pacer, &places);
+    let mut errands = online::errands(&pacer, &places, &hub);
     errands.push(memory::errand());
     if let Err(error) = run_errands(errands, &hub) {
         let what = "No server is asked for limits or prices, as a thread cannot be started";

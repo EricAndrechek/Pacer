@@ -273,6 +273,10 @@ t "EDF1 earliest reset: move to the week that resets first" 'WOULD SWITCH → 3 
   1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS" 'WEEK_EDF=1'
 t "EDF1' without WEEK_EDF: stays" '^[0-9:]{8} no switch: 1 at 0%' \
   1 "1:null:-:50:ok:8640 3:null:-:40:ok:1440 $WS"
+AUTO=1 BURN7=1 t "EDF7 no early move onto a sliver of a week" '^[0-9:]{8} no switch: 2 at 0%' \
+  2 "2:null:-:52:ok:8040 1:null:-:95:ok:5460" 'WEEK_EDF=1'
+AUTO=1 BURN7=1 t "EDF8 past a sliver to the next soonest with room" 'WOULD SWITCH → 3 .*\[earliest reset: 3' \
+  2 "2:null:-:52:ok:8040 1:null:-:95:ok:5460 3:null:-:20:ok:6900" 'WEEK_EDF=1'
 t "EDF2 a reset under EDF_MARGIN sooner is no reason to move" '^[0-9:]{8} no switch: 1 at 0%' \
   1 "1:null:-:50:ok:1500 3:null:-:40:ok:1470 $WS" 'WEEK_EDF=1'
 t "EDF3 no stagger onto an account that resets later" '^[0-9:]{8} no switch: 6 at 50%' \
@@ -680,6 +684,71 @@ if [ "$nu" = "stopped:before stopped:quit woke:timer " ]; then
 else
   fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "nudge: who was working when the hold began" "${nu:-<none>}"
 fi
+
+# The weekly burn from when a hold began stays the floor until it ends.
+fl=$(sed -n '/^  if \[ "$hold_said" = 1 \] && \[ -n "$hold_burn7" \]/,/^  fi/p' "$ROT")
+fb=$(for c in "1 36.3 2.1" "1 36.3 40" "0 36.3 2.1" "1 36.3 ''" "1 '' 2.1"; do
+  bash -c "set -- $c; hold_said=\$1; hold_burn7=\$2; burn7=\$3; $fl
+  printf '%s ' \"\${burn7:-none}\""; done)
+if [ "$fb" = "36.3 40 2.1 36.3 2.1 " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "hold: the weekly burn keeps its floor" "$fb"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "hold: the weekly burn keeps its floor" "$fb"
+fi
+
+# With no weekly burn from Pacer, the last known one stands in for BURN7_KEEP.
+kl=$(sed -n '/^  if \[ -n "$burn7" \]; then last_burn7=/,/^  fi/p' "$ROT")
+kb=$(for c in "'' 29 6400" "'' 29 900" "4 29 900" "'' '' 0"; do
+  bash -c "set -- $c; now=9000; BURN7_KEEP=7200; burn7=\$1; last_burn7=\$2; last_burn7_at=\$3; $kl
+  printf '%s/%s ' \"\${burn7:-none}\" \"\${last_burn7:-none}\""; done)
+if [ "$kb" = "29/29 none/29 4/4 none/none " ]; then
+  pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "weekly burn: last known, for a while" "$kb"
+else
+  fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "weekly burn: last known, for a while" "$kb"
+fi
+
+# --- spare capacity for low-priority sessions (SPARE_ROOM) -------------------------
+# sp NAME WANT ACTIVE ACCOUNTS [CONF]: "<spare> <minutes to nextSpareAt>".
+sp() {
+  local d=$T/sp${1// /_} at got want=$2
+  mkdir -p "$d/state"; { echo 'WEEK_MAX=98'; echo NO5_TRUST=0; printf '%s\n' "${5-SPARE_ROOM=50}"; } >"$d/conf"
+  PATH="$T/bin:$PATH" FAKE_DIR=$T FAKE_ACT=$3 FAKE_ACCTS=$4 ROTATE_CONF=$d/conf ROTATE_STATE=$d/state \
+    PACER_API=http://127.0.0.1:1 BURN_OVERRIDE=45 PACE_ROTATION=$d/rotation.json "$ROT" dry >/dev/null 2>&1
+  got=$(jq -r 'if has("spare") then "\(.spare) " + (if .nextSpareAt then ((((.nextSpareAt|fromdateiso8601) - now) / 60 + 2) / 5 | floor * 5 | tostring) else "null" end) else "absent" end' "$d/rotation.json" 2>/dev/null)
+  got=${got/-0/0}
+  if [ "$got" = "$want" ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare $1" "$got"
+  else fail=$(( fail + 1 )); printf 'FAIL  %-42s want %s, got %s: %s\n' "spare $1" "$want" "$got" "$(cat "$d/rotation.json" 2>/dev/null)"; fi
+}
+SPA="1:null:-:74:ok:8000"
+sp "off by default" absent 1 "$SPA 2:null:-:0:ok" ""
+sp "no other account has a reserve" "false 2000" 1 "$SPA 2:null:-:97:ok:2000 4:null:-:99:ok:4000"
+sp "another week has reset" "true 0" 1 "$SPA 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
+sp "a sliver elsewhere is no reserve" "false 4000" 1 "$SPA 2:null:-:60:ok:9000 4:null:-:99:ok:4000"
+sp "the active is about full, one reserve" "false 4000" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
+sp "the active is about full, two reserves" "false 0" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:0:ok:10000"
+sp "close under the limit, one reserve" "true 0" 1 "1:null:-:95:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
+sp "about full, but its own week resets first" "false 4000" 1 "1:null:-:98:ok:2000 2:null:-:99:ok:4000 4:null:-:99:ok:6000"
+sp "a NEVER slot is no reserve" "false 4000" 1 "$SPA 5:0:-:0:ok:9000 4:null:-:99:ok:4000" $'SPARE_ROOM=50\nNEVER="5"'
+sp "a login that ends first is no reserve" "false 6000" 1 "$SPA 4:null:-:99:ok:4000:3000 6:null:-:99:ok:6000"
+sp "no reset is known" "false null" 1 "$SPA 2:null:-:97:ok:-"
+# Once about full it stays false on that account, though the limit moves back up;
+# another account, or a week that reset, starts afresh.
+lt=$(sed -n '/^spare_state()/,/^}/p' "$ROT")
+lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) LEXP=(); SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""; W=0; L=98
+  eff5() { echo 0; }; eff7() { [ "$1" = a ] && echo "$W" || echo 0; }; left7() { echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo "$L"; }; never() { return 1; }; excluded() { return 1; }
+  '"$lt"'
+  for c in "95 98" "96 98" "96 99" "95 99" "2 99"; do read -r W L <<<"$c"; spare_state 1; printf "%s/%s " "$SPARE" "$SPARE_LEFT"; done; W=96 L=98 spare_state 1; W=95 L=99 act=2; spare_state 2; printf "%s %s" "$SPARE" "$SPARE_END"')
+if [ "$lb" = "true/1 false/0 false/0 false/0 true/95 false " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: latched until the switch or a reset" "$lb"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: latched until the switch or a reset" "$lb"; fi
+# Low-priority sessions are told before the switch, never after.
+if awk '/^switch_to\(\)/{f=1} f&&/write_heartbeat/{w=NR} f&&/out=\$\(cswap switch/{c=NR} f&&/^}/{exit} END{exit !(w && c && w<c)}' "$ROT"; then pass=$(( pass + 1 )); printf 'PASS  %-42s\n' "spare: false is written before the switch"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s\n' "spare: false is written before the switch"; fi
+# spare.sh: what those sessions run.
+sg() { printf '%s' "$2" >"$T/sg.json"; local o; o=$(PACE_ROTATION=$T/sg.json "$HERE/spare.sh"); echo "$1:$? "; }
+iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
+sgr="$(sg go "{\"updatedAt\":\"$(iso "$(date +%s)")\",\"spare\":true,\"nextSpareAt\":null}")$(sg no "{\"updatedAt\":\"$(iso "$(date +%s)")\",\"spare\":false,\"nextSpareAt\":null}")$(sg old "{\"updatedAt\":\"$(iso $(( $(date +%s) - 900 )))\",\"spare\":true}")$(sg none "")$(sg field "{\"updatedAt\":\"$(iso "$(date +%s)")\"}")"
+if [ "$(tr -d '\n' <<<"$sgr")" = "go:0 no:10 old:10 none:10 field:10 " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s\n' "spare.sh: only a fresh yes is a go"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare.sh: only a fresh yes is a go" "$sgr"; fi
 
 # The loop that switches: its targets were judged before the switch, so they
 # can name the account now active. The heartbeat must leave it out.

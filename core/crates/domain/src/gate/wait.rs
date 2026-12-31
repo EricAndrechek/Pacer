@@ -1,4 +1,4 @@
-//! Waiting out a pause, one look at the limits after the other (T2 to T7, A1, A2).
+//! Waiting out a pause, one look at the limits after the other (T2 to T7, A1, A2, H4).
 //!
 //! A [`Wait`] is told what each look found and answers what to say, what to write
 //! down and whether it is over. It never sleeps by itself, so a test can put days
@@ -9,6 +9,8 @@ mod say;
 
 use std::collections::BTreeMap;
 use std::mem;
+
+use serde::{Deserialize, Serialize};
 
 use super::hold::{Anchor, after};
 use super::logins::headroom;
@@ -22,8 +24,12 @@ use crate::UtcMs;
 use far::{Far, Switching};
 pub use say::{End, Note, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar, Unread};
 
+/// How far off, in seconds, the reset of a login that work moved to may be for the work to be
+/// held for more room than none (A2). Not `--max-wait`: a longer one would hold for longer.
+const RESETS_SOON: i64 = 6 * 3600;
+
 /// How to wait. Times are in seconds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WaitRules {
     pub bar: Bar,
     /// `--resume-headroom`, when it is a number.
@@ -70,10 +76,22 @@ impl Look<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
+/// All that it knows can be written down and read again, for the wait that goes on from it in
+/// another build of this program ([`Self::going_by`]). So a field keeps its name and what it means,
+/// and one that is added gets a `#[serde(default)]`: what an older build wrote has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Wait {
+    /// Not written down: whoever goes on was asked the same, and works them out as before.
+    #[serde(skip)]
     rules: WaitRules,
+    /// Begun before there is a pause, and none has come yet (T7).
+    armed: bool,
     held: Option<Anchor>,
+    /// The model that the last look was judged by, and whether the pause held to stops only
+    /// others than the one of now.
+    model: Option<String>,
+    is_of_others: bool,
     /// When a pause that says no time for its end began.
     undated_since: Option<UtcMs>,
     /// The pause held to was told of.
@@ -86,8 +104,12 @@ pub struct Wait {
     silent_since: Option<UtcMs>,
     /// What was full at the last look.
     full: Vec<Stop>,
+    /// Whether that is known: not before the first look, as of a wait that took a pause on
+    /// with no answer of its own.
+    knows_full: bool,
     /// The last burn of each window of each login that was seen, for when the work
     /// moves away from it.
+    #[serde(with = "burns")]
     burns: BTreeMap<(String, String), f64>,
     last_look: Option<UtcMs>,
     switching: Switching,
@@ -98,7 +120,8 @@ pub struct Wait {
 }
 
 /// How long to go on asking when there is no answer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Patience {
     answered: bool,
     missed: i64,
@@ -128,7 +151,10 @@ impl Wait {
     pub fn new(rules: WaitRules, held: Option<Anchor>) -> Self {
         Self {
             rules,
+            armed: rules.armed,
             held,
+            model: None,
+            is_of_others: false,
             undated_since: None,
             announced: false,
             rise_said: false,
@@ -136,11 +162,51 @@ impl Wait {
             patience: Patience::default(),
             silent_since: None,
             full: vec![],
+            knows_full: false,
             burns: BTreeMap::new(),
             last_look: None,
             switching: Switching::default(),
             sooner: None,
             sooner_since: None,
+        }
+    }
+
+    /// The wait that was written down, as it goes on by `rules`: the same that it began with.
+    #[must_use]
+    pub fn going_by(self, rules: WaitRules) -> Self {
+        Self { rules, ..self }
+    }
+
+    /// Pacer answered for this pause before the wait began: it takes on a pause that was waited
+    /// out without one, as the agents' plugin does. A first look with no answer is then no end
+    /// of it (T6). What else was full it has not heard until its own first answer: silence at the
+    /// reset is then a miss as any other, not room (T4).
+    pub fn answered_before(&mut self) {
+        self.patience.answer();
+    }
+
+    /// The pause that it took on, while it has found out nothing itself of what is full: then
+    /// whoever has its first look says what the look before that found ([`Self::seed_full`]).
+    pub fn taken_on(&self) -> Option<&Anchor> {
+        self.held.as_ref().filter(|_| !self.knows_full)
+    }
+
+    /// What a look before the first one would have found full: of `binding`, the windows of the
+    /// held login that stop this work, by the limit of now. For a wait that goes on from another
+    /// one, or from a gate: after a switch, room is judged on the full window that resets
+    /// soonest (A2), and without this the first look would know only the one the pause is named
+    /// after, which resets last. A look puts its own in place before anything else reads it.
+    pub fn seed_full(&mut self, binding: &[Window]) {
+        self.full = full(binding, self.rules.bar);
+        self.knows_full = true;
+    }
+
+    /// The model that the next look is judged by. Where that is another one than before, the work
+    /// has changed it: a pause that does not stop it, as `binds` says, is over at that look.
+    pub fn judges_by(&mut self, model: &str, binds: impl Fn(&Stop) -> bool) {
+        let before = self.model.replace(model.to_owned());
+        if before.is_some_and(|before| before != model) {
+            self.is_of_others = self.held.as_ref().is_some_and(|held| !binds(&held.stop));
         }
     }
 
@@ -169,19 +235,25 @@ impl Wait {
             let first = self.silent_since.is_none();
             let since = *self.silent_since.get_or_insert(now);
             if resets.0 - since.0 <= self.rules.max_wait * SECOND_MS {
-                if now >= *resets {
-                    // Another window that was full at the last answer may still be:
-                    // held for in turn, as at any look (T4, T6).
-                    if let Some(next) = self.still_full(stop, now) {
-                        self.held = Some(Anchor::new(next, self.last_look.unwrap_or(now)));
-                        step.at_once = true;
-                        return step;
+                if now < *resets {
+                    if first {
+                        step.says.push(Say::SilentUntilReset);
                     }
-                    step.end = Some(End::Unconfirmed(stop.clone()));
-                } else if first {
-                    step.says.push(Say::SilentUntilReset);
+                    return step;
                 }
-                return step;
+                // Another window that was full at the last answer may still be: held for in
+                // turn, as at any look (T4, T6).
+                if let Some(next) = self.still_full(stop, now) {
+                    self.held = Some(Anchor::new(next, self.last_look.unwrap_or(now)));
+                    step.at_once = true;
+                    return step;
+                }
+                if self.knows_full {
+                    step.end = Some(End::Unconfirmed(stop.clone()));
+                    return step;
+                }
+                // A wait that took the pause on, and was never answered itself, cannot tell
+                // whether another window is full by now (T4): no room, but a miss as any other.
             }
         }
         let first = self.patience.missed == 0;
@@ -229,11 +301,12 @@ impl Wait {
         let full_now = full(look.binding, self.rules.bar);
         let pause = named(&full_now);
         let full_before = mem::replace(&mut self.full, full_now);
+        self.knows_full = true;
         let held = match (self.held.take(), &pause) {
             (Some(held), _) => held,
             (None, Some(stop)) => Anchor::new(stop.clone(), look.now),
             (None, None) => {
-                step.end = (!self.rules.armed).then_some(End::Room);
+                step.end = (!self.armed).then_some(End::Room);
                 return step;
             }
         };
@@ -243,6 +316,57 @@ impl Wait {
         self.hold(&held, pause.as_ref(), look, &mut step);
         self.held = Some(held);
         step
+    }
+
+    /// A look while the work waits for spare capacity (H4), whatever the limits say: it ends
+    /// nothing, tells of nothing and counts for no time that a wait has an end by. The pause
+    /// of a limit that stands meanwhile, if any, is what this returns. It is kept at the limit
+    /// it began at (T2) until its reset comes or it falls, and through a switch, so that the
+    /// first [`Self::look`] after this judges it as it would have (A2).
+    pub fn aside(&mut self, look: &Look) -> Option<Anchor> {
+        self.patience.answer();
+        self.silent_since = None;
+        self.saw(look.windows);
+        // A pause has come, which is what an armed wait is for (T7).
+        self.armed = false;
+        // Whatever the wait said or held for before is over: it says what it finds after.
+        self.switching.begin_again();
+        self.last_look = Some(look.now);
+        (self.sooner, self.sooner_since, self.undated_since) = (None, None, None);
+        (self.announced, self.rise_said, self.lag_said) = (false, false, false);
+        if look.login_ahead.is_some() {
+            return self.held.clone();
+        }
+        let full_now = full(look.binding, self.rules.bar);
+        let accounts = look.accounts();
+        let is_left = |held: &Anchor| {
+            let from = &held.stop.account;
+            matches!(&accounts[..], [to] if !to.is_empty() && !from.is_empty() && to != from)
+        };
+        let before = self.held.take();
+        let is_of_others = mem::take(&mut self.is_of_others);
+        let before =
+            before.filter(|held| !is_of_others && held.release(look.windows, look.now).is_none());
+        self.held = match (before, named(&full_now)) {
+            // Its login was left, and the one in use has a pause of its own.
+            (Some(held), Some(stop)) if is_left(&held) => Some(Anchor::new(stop, look.now)),
+            // What was full with it says how much room is asked of the new login (A2).
+            (Some(held), None) if is_left(&held) => {
+                self.held = Some(held);
+                return self.held.clone();
+            }
+            (Some(held), _) => Some(held),
+            (None, stop) => stop.map(|stop| Anchor::new(stop, look.now)),
+        };
+        self.full = full_now;
+        self.knows_full = true;
+        self.held.clone()
+    }
+
+    /// The pause of a limit that it holds to, for a look that could not read the limits while
+    /// the work waits for spare capacity (H4).
+    pub fn held(&self) -> Option<&Anchor> {
+        self.held.as_ref()
     }
 
     /// What there is to wait for after this look: the pause before it, or the one that
@@ -261,8 +385,10 @@ impl Wait {
             _ => None,
         };
         let release = held.release(look.windows, look.now);
-        if moved.is_some() {
-            // The switch came, so whatever comes now is a pause of its own.
+        let is_of_others = mem::take(&mut self.is_of_others);
+        if moved.is_some() || is_of_others {
+            // The switch came, or the work took another model: whatever comes now is a pause of its
+            // own.
             self.switching.begin_again();
             self.sooner = None;
             self.sooner_since = None;
@@ -282,7 +408,11 @@ impl Wait {
             return Some(Anchor::new(pause.clone(), look.now));
         }
         let Some(to) = moved else {
-            step.end = Some(End::Resumed(resumed(held.stop, release, look.windows)));
+            let label = held.stop.label.clone();
+            step.end = Some(End::Resumed(match release {
+                None => Resumed::OtherModel { label },
+                release => resumed(held.stop, release, look.windows),
+            }));
             return None;
         };
         let Some((stop, needed)) = self.short_of_room(&to, &held, full_before, look) else {
@@ -301,7 +431,8 @@ impl Wait {
     }
 
     /// The window of the login `to` that has less room than the work needs (A2). It is
-    /// the one that paused; of several that were full, the one that resets soonest.
+    /// the one that paused; of several that were full, the one that resets soonest. None of
+    /// that login's is full here, so work that needs no more than that has room.
     fn short_of_room(
         &self,
         to: &str,
@@ -316,7 +447,16 @@ impl Wait {
             .min_by_key(|stop| seconds(stop))
             .unwrap_or(&held.stop);
 
-        let window = look.binding.iter().find(|window| window.is(to, &left.id))?;
+        // What was read of a window that has ended says nothing of the one that is open (W7).
+        let mut open = look.binding.iter().filter(|window| !window.is_due());
+        let window = open.find(|window| window.is(to, &left.id))?;
+        // Work that can go on soon anyway is not woken for a point or two. Held for a reset that
+        // is far off, those points are left unused until then, and the wait ends with 20 where
+        // the gate says go. One that nobody knows is no nearer: it ends the same way (T5).
+        let resets_soon = window.resets_in.is_some_and(|left| left <= RESETS_SOON);
+        if self.rules.headroom.is_none() && !resets_soon {
+            return None;
+        }
         let old_burn = self.burns.get(&(left.account.clone(), left.id.clone()));
         let needed = headroom(window, self.rules.headroom, old_burn.copied());
         let limit = window.limit(self.rules.bar);
@@ -398,6 +538,28 @@ impl Wait {
                 held: held.stop.limit,
             });
         }
+    }
+}
+
+/// The burns, written down: a key of two parts is no name of a field.
+mod burns {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    type Burns = BTreeMap<(String, String), f64>;
+
+    pub(super) fn serialize<S: Serializer>(burns: &Burns, to: S) -> Result<S::Ok, S::Error> {
+        // One that is no number would leave nothing to read, and says nothing.
+        let burns = burns.iter().filter(|(_, burn)| burn.is_finite());
+        to.collect_seq(burns.map(|((account, window), burn)| (account, window, burn)))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Burns, D::Error> {
+        let burns = Vec::<(String, String, f64)>::deserialize(from)?.into_iter();
+        Ok(burns
+            .map(|(account, window, burn)| ((account, window), burn))
+            .collect())
     }
 }
 

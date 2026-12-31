@@ -14,16 +14,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_domain::gate::{Window, same_login};
 use pacer_domain::{
-    AccountId, AccountLink, LimitReading, ProjectId, ProviderId, SLOT_MS, SessionId, Slot,
-    SlotSpan, UtcMs, WriterId,
+    AccountId, AccountLink, LimitReading, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan,
+    UNDER_WAY_MS, UtcMs, WriterId,
 };
-use pacer_ports::{Bucket, Dim, Filter, Grain, SessionQuery, StoreResult, UsageQuery, Views};
+use pacer_ports::{Dim, Filter, Grain, Mark, OwnRequest, StoreResult, UsageQuery, Views};
 
 use crate::sessions::accounts_since;
 pub use elsewhere::{Levels, levels_elsewhere};
 use logins::Whose;
 pub use owners::Owners;
-pub use windows::{LimitNow, levels_after};
+pub use windows::{Believed, LimitNow, heard_after, levels, levels_after};
 
 /// Whoever worked within this time is taken to be at it still.
 const LATELY_MS: i64 = SLOT_MS;
@@ -32,6 +32,9 @@ const LATELY_MS: i64 = SLOT_MS;
 pub struct Asked<'a> {
     pub views: &'a dyn Views,
     pub agent: &'a ProviderId,
+    /// What tells the requests that helpers of a session made from its own. Empty where nobody
+    /// knows that of the agent.
+    pub marks: &'a [Mark],
     /// This machine, as its store is called.
     pub here: &'a WriterId,
     pub now: UtcMs,
@@ -41,6 +44,9 @@ pub struct Asked<'a> {
     pub owners: &'a Owners,
     /// Of the program that asks for its session, if it says so.
     pub began: Option<&'a Began>,
+    /// That program says that it has a login of its own, as by a token in its environment, or one
+    /// from another folder than the machine's: no change of the machine's takes it along.
+    pub has_own: bool,
 }
 
 /// The beginning of a program that runs a session. One that was ended and is resumed is
@@ -81,13 +87,24 @@ pub struct Session {
     /// Since when the machine has been on that login. `None` for a session with a
     /// login of its own, which no switch moves.
     pub since: Option<UtcMs>,
-    /// The models it runs now, the latest first.
+    /// The model it runs now: the one that its own thread asked last, whatever its helpers run.
+    /// Where nobody can say which that is, all that were asked lately, the latest first.
     pub models: Vec<String>,
+    /// Where no request of now tells that model: the one its own thread was last seen on.
+    pub last_model: Option<String>,
+    /// The model that its own thread asked last, however long ago, where a transcript tells whose
+    /// request it was: then it is one of the two above. For who goes by nothing else.
+    pub own_model: Option<String>,
     /// Logins it may still use, having begun before the last one changed.
     pub may_still_bill: Vec<String>,
+    /// When that one changed. Without any of them it is `account` that the machine has left, and
+    /// nobody has said yet for which.
     pub may_still_bill_since: Option<UtcMs>,
     /// The login it used before it was resumed, where nothing tells which it has now.
     pub before: Option<String>,
+    /// When the login that the machine had left refused it, which is why it may still use that
+    /// one, for a while.
+    pub refused: Option<UtcMs>,
 }
 
 /// The login of sessions that have none of their own.
@@ -95,6 +112,15 @@ pub struct Session {
 pub struct DefaultLogin {
     pub account: String,
     pub changed: UtcMs,
+}
+
+/// When a session that the login `left` refused at `at` is to try again: twice as long after the
+/// change as it was then. Claude Code can go on for a while with the login that it has read, and a
+/// session that tried at once would be refused again. One that is on that login for good tries so
+/// a handful of times, until that is known of it ([`UNDER_WAY_MS`]).
+fn tried_again(left: UtcMs, at: UtcMs) -> UtcMs {
+    const AT_LEAST_MS: i64 = 60_000;
+    UtcMs(at.0 + (at.0 - left.0).max(AT_LEAST_MS))
 }
 
 /// Every limit of every agent and login, for whoever shows them. Of the logins that nobody
@@ -197,13 +223,10 @@ impl Asked<'_> {
         let id = SessionId::new(id);
         let owners = self.owners;
         let told = owners.told_by(&id);
-        let models = self.models_of(&id, owners.last_heard_of(&id))?;
-        let mut session = Session {
-            models,
-            ..Session::default()
-        };
+        let mut session = self.models_of(&id, owners.last_heard_of(&id))?;
         let Some((mut account, mut at)) = told else {
-            return Ok((!session.models.is_empty()).then_some(session));
+            let was_seen = !session.models.is_empty() || session.last_model.is_some();
+            return Ok(was_seen.then_some(session));
         };
         if let Some(began) = self.began.filter(|began| at < began.at) {
             match began.login.as_ref().map(account_name) {
@@ -212,15 +235,29 @@ impl Asked<'_> {
             }
         }
         let is_apart = owners.is_apart(&id);
+        let left = owners.left(self.here, &account, at);
+        // Its request can have been on its way while the login changed: that says nothing of the
+        // next one. By when it came alone, as a session that is paused has no other answer.
+        let is_late = !self.has_own && left.is_some_and(|left| at.0 <= left.0 + UNDER_WAY_MS);
+        let was_here = |changed: UtcMs| {
+            let was_unheard = || owners.was_unheard(self.here, at);
+            !self.has_own
+                && at < changed
+                && (owners.was_default(self.here, &account) || was_unheard())
+        };
         match owners.default_login(self.here) {
             _ if is_apart => {}
             Some(login) if login.account == account => session.since = Some(login.changed),
             // It worked on the login that was the machine's before, and has had no answer
-            // since it changed. Whether it followed is not known.
-            Some(login) if at < login.changed && owners.was_default(self.here, &account) => {
+            // since it changed but such a one. Whether it followed is not known.
+            Some(login) if is_late || was_here(login.changed) => {
                 session.since = Some(login.changed);
                 session.account = Some(login.account);
-                if !owners.all_moved(self.here) {
+                let left = left.filter(|_| owners.refused_at(&account, at));
+                session.refused = left
+                    .filter(|left| self.now < tried_again(*left, at))
+                    .and(Some(at));
+                if session.refused.is_some() || !owners.all_moved(self.here) {
                     session.may_still_bill_since = Some(login.changed);
                     session.may_still_bill = vec![account];
                 }
@@ -230,6 +267,8 @@ impl Asked<'_> {
             None => {
                 let switched = self.switched_to.filter(|to| same_login(&account, to));
                 session.since = switched.map(|_| at);
+                let nobody = owners.nobody_since(self.here);
+                session.may_still_bill_since = nobody.filter(|since| is_late || was_here(*since));
             }
         }
         session.may_still_bill = owners.may_be_on(&id, &account, at).into_iter().collect();
@@ -245,58 +284,96 @@ impl Asked<'_> {
         Ok(windows.any(|window| window.account == account && !window.is_due()))
     }
 
-    /// The models a session asked lately, the latest first. Only if the store has its
-    /// requests up to now, as far as anyone can tell: they are in the transcripts, which
-    /// nobody reads for a question about limits. An old answer would be a wrong one.
-    fn models_of(&self, id: &SessionId, heard: Option<UtcMs>) -> StoreResult<Vec<String>> {
+    /// A session with its models, and nothing else. The model of now is known only if the store
+    /// has the session's requests up to now, as far as anyone can tell: they are in the
+    /// transcripts, which nobody reads for a question about limits.
+    fn models_of(&self, id: &SessionId, heard: Option<UtcMs>) -> StoreResult<Session> {
         /// A limit that does not move is told of a minute late, and a request is stored
         /// when it is done.
         const APART_MS: i64 = 90_000;
-        let used = |filter: &Filter, dim: Dim| -> StoreResult<BTreeMap<String, Slot>> {
-            let used = self.views.usage(&UsageQuery {
-                filter: filter.clone(),
-                span: Some(self.lately()),
-                grain: Grain::Slot,
-                zone: pacer_domain::Zone::utc(),
-                by: vec![dim],
-                ..UsageQuery::default()
-            })?;
-            let mut latest = BTreeMap::new();
-            for mut row in used.value {
-                if let (Bucket::Slot(slot), Some(Some(name))) = (row.bucket, row.by.pop()) {
-                    latest.insert(name, slot); // the earliest slot comes first
-                }
+        let lately = self.lately();
+        let is_now = |last: UtcMs| {
+            lately.contains(last.slot()) && last.0 >= heard.unwrap_or(self.now).0 - APART_MS
+        };
+        let own = match self.marks {
+            [] => OwnRequest::Unknown,
+            marks => {
+                let own = self.views.last_own_request(self.agent, id, self.now, marks);
+                own?.value
             }
-            Ok(latest)
         };
-        let mut filter = Filter {
-            providers: Some([self.agent.clone()].into()),
-            sessions: Some([id.clone()].into()),
-            ..Filter::default()
+        let own_model = match &own {
+            OwnRequest::Last { model, .. } => Some(model.to_string()),
+            OwnRequest::Unknown | OwnRequest::Further => None,
         };
-        // A request of which nobody knows where it was is the agent's own, as for a title, or
-        // one that its transcript does not have yet. Neither says what the session works with.
-        // When there is nothing else, as at the very beginning, every limit has to count.
-        let places = used(&filter, Dim::Project)?.into_keys();
-        let places: BTreeSet<_> = places.map(ProjectId::new).collect();
-        if places.is_empty() {
-            return Ok(vec![]);
+        let mut session = Session {
+            own_model,
+            ..Session::default()
+        };
+        if matches!(&own, OwnRequest::Last { at, .. } if is_now(*at)) {
+            session.models.extend(session.own_model.clone());
+            return Ok(session);
         }
-        filter.projects = Some(places);
-        let last = self.views.sessions(&SessionQuery {
-            filter: filter.clone(),
-            span: Some(self.lately()),
-            limit: 1,
-            after: None,
+        let names = |used: Vec<(String, UtcMs)>| used.into_iter().map(|(model, _)| model).collect();
+        let used = self.asked_in(id, lately)?;
+        if used.first().is_some_and(|(_, last)| is_now(*last)) {
+            session.models = names(used);
+        }
+        session.last_model = match own {
+            OwnRequest::Unknown if session.models.is_empty() => self.only_one_seen(id)?,
+            _ => session.own_model.clone(),
+        };
+        Ok(session)
+    }
+
+    /// The model that a session was last seen on, whoever asked: in the quarter of an hour of its
+    /// last request and the one before. Of several nobody knows which its own thread has.
+    fn only_one_seen(&self, id: &SessionId) -> StoreResult<Option<String>> {
+        let from = Slot(i64::MIN);
+        let mut used = self.asked_in(
+            id,
+            SlotSpan {
+                from,
+                ..self.lately()
+            },
+        )?;
+        if let Some(from) = used.first().map(|(_, last)| Slot(last.slot().0 - 1)) {
+            used.retain(|(_, last)| last.slot() >= from);
+        }
+        Ok(match &used[..] {
+            [(model, _)] => Some(model.clone()),
+            _ => None,
+        })
+    }
+
+    /// The models that a session and its helpers asked in `span` for their work, and when each last,
+    /// the latest first.
+    fn asked_in(&self, id: &SessionId, span: SlotSpan) -> StoreResult<Vec<(String, UtcMs)>> {
+        let used = self.views.usage(&UsageQuery {
+            filter: Filter {
+                providers: Some([self.agent.clone()].into()),
+                sessions: Some([id.clone()].into()),
+                ..Filter::default()
+            },
+            span: Some(span),
+            grain: Grain::Whole,
+            zone: pacer_domain::Zone::utc(),
+            by: vec![Dim::Model, Dim::Project],
+            ..UsageQuery::default()
         })?;
-        let last = last.value.first().map(|session| session.last);
-        let up_to = heard.unwrap_or(self.now);
-        if last.is_none_or(|last| last.0 < up_to.0 - APART_MS) {
-            return Ok(vec![]);
+        let mut latest: BTreeMap<String, UtcMs> = BTreeMap::new();
+        for row in used.value {
+            // A request of which nobody knows where it was is the agent's own, as for a title, or
+            // one that its transcript does not have yet. Neither says what the session works with.
+            // When there is nothing else, as at the very beginning, every limit has to count.
+            if let [Some(model), Some(_)] = &row.by[..] {
+                let last = latest.entry(model.clone()).or_insert(row.last);
+                *last = row.last.max(*last);
+            }
         }
-        let mut models: Vec<_> = used(&filter, Dim::Model)?.into_iter().collect();
-        models.sort_by_key(|(_, slot)| std::cmp::Reverse(*slot));
-        Ok(models.into_iter().map(|(model, _)| model).collect())
+        let mut latest: Vec<_> = latest.into_iter().collect();
+        latest.sort_by_key(|(_, last)| std::cmp::Reverse(*last));
+        Ok(latest)
     }
 
     /// How many sessions work with each login now: those that asked something lately, and

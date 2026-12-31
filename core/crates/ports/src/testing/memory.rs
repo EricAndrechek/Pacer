@@ -2,6 +2,7 @@
 //! each time. Too slow for real use and too simple to be wrong in an
 //! interesting way, which makes it the answer sheet for the others.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,16 +13,16 @@ use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
     LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId,
     ProviderError, ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange,
-    SettingScope, SourceId, StoreFile, Usage, UtcMs, WriterId, nobody_after, put_back, settle,
-    settle_errors, settle_limits,
+    SettingScope, Slot, SourceId, StoreFile, TRANSCRIPT, Usage, UtcMs, WriterId, nobody_after,
+    put_back, settle, settle_errors, settle_limits,
 };
 
 use super::lock;
 use crate::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
-    Dim, EndedLimit, Filter, FolderLooks, Gap, Gaps, Grain, Ledger, Missed, Readings, Rederive,
-    Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
-    UsageRow, Views, WriterRole,
+    Dim, EndedLimit, Filter, FolderLooks, Gap, Gaps, Grain, Ledger, MOST_OF_HELPERS, Mark, Missed,
+    OwnRequest, Readings, Rederive, Revision, SessionQuery, SessionSummary, Store, StoreError,
+    StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
 pub struct MemoryStore {
@@ -214,6 +215,11 @@ impl Ledger for MemoryLedger<'_> {
             state.changes += 1;
             state.recount(derive);
         }
+        // A link that counts from another moment now: nothing says what that moved.
+        if topics.contains(&Topic::Accounts) {
+            done.reach.moved(UtcMs(i64::MIN));
+            done.reach.reread(UtcMs(i64::MIN));
+        }
         done.revision = Revision(state.changes);
         done.topics = topics.into_iter().collect();
         Ok(done)
@@ -281,9 +287,34 @@ impl State {
                 if merged.at() != old.at() {
                     self.put_back.remove(&key); // it is another one's date now
                 }
+                if matches!(merged, Fact::Request(_)) {
+                    done.reach.stored(old.at());
+                }
                 merged
             }
         };
+        match &kept {
+            // With every copy of it that there is: which is counted, and when, can be another.
+            Fact::Request(request) => {
+                done.reach.stored(request.at);
+                let is_copy = |copy: &Request| {
+                    copy.id.request() == request.id.request()
+                        && copy.id.stand_in() == request.id.stand_in()
+                        && copy.provider == request.provider
+                };
+                let copies = self.facts.values().filter_map(|(_, fact)| match fact {
+                    Fact::Request(copy) if is_copy(copy) => Some(copy.at),
+                    _ => None,
+                });
+                copies.for_each(|at| done.reach.stored(at));
+            }
+            // All is counted anew here, and nothing says what a link moved.
+            Fact::Account(_) => {
+                done.reach.moved(UtcMs(i64::MIN));
+                done.reach.reread(UtcMs(i64::MIN));
+            }
+            _ => {}
+        }
         self.changes += 1;
         self.facts.insert(key, (self.changes, kept));
         topics
@@ -724,7 +755,9 @@ impl Views for MemoryStore {
             let end = readings
                 .iter()
                 .position(|it| full.is_some_and(|full| minute(it) > full));
-            let more_from = end.map(|end| readings[end].at);
+            // Where its minute begins, and not when it was said: a reading that copies make
+            // has the time of one of them, and the others of its minute can be earlier.
+            let more_from = end.map(|end| UtcMs(minute(&readings[end]) * LIMIT_BUCKET_MS));
             readings.truncate(end.unwrap_or(usize::MAX));
             Readings {
                 readings,
@@ -772,6 +805,78 @@ impl Views for MemoryStore {
             });
             sessions.truncate(query.limit);
             sessions
+        })
+    }
+
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>> {
+        self.answer(|state| {
+            let filter = Filter {
+                providers: Some([agent.clone()].into()),
+                sessions: Some([session.clone()].into()),
+                ..Filter::default()
+            };
+            let of_session = state.matching(&filter, None);
+            let folders = of_session.filter_map(|one| Some((one.at, one.folder.clone()?)));
+            folders.min().map(|(_, folder)| folder)
+        })
+    }
+
+    fn last_own_request(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+        until: UtcMs,
+        marks: &[Mark],
+    ) -> StoreResult<Answer<OwnRequest>> {
+        self.answer(|state| {
+            let filter = Filter {
+                providers: Some([agent.clone()].into()),
+                sessions: Some([session.clone()].into()),
+                ..Filter::default()
+            };
+            let mut slots: BTreeMap<Reverse<Slot>, Vec<&Request>> = BTreeMap::new();
+            for one in state.matching(&filter, None) {
+                if let (Some(request), Some(_), Some(_)) = (&one.request, &one.project, &one.model)
+                    && one.at.slot() <= until.slot()
+                {
+                    slots
+                        .entry(Reverse(one.at.slot()))
+                        .or_default()
+                        .push(request);
+                }
+            }
+            let mut gone = 0;
+            for requests in slots.values() {
+                gone += requests.len();
+                if gone > MOST_OF_HELPERS {
+                    return OwnRequest::Further;
+                }
+                let answers = requests
+                    .iter()
+                    .filter(|request| request.id.index().is_none());
+                let told = answers.filter_map(|request| {
+                    // As the copy says that is counted, and not what the others know besides.
+                    let key = Fact::Request((*request).clone()).key();
+                    let (_, Fact::Request(copy)) = &state.facts[&key] else {
+                        return None;
+                    };
+                    let is_mark =
+                        |(name, value): &Mark| copy.extras.get(agent, name) == Some(value);
+                    let is_sure = copy.source.as_str() == TRANSCRIPT;
+                    let model = request.model.clone().filter(|_| is_sure);
+                    (!marks.iter().any(is_mark)).then_some((request.at, model))
+                });
+                match told.max() {
+                    Some((at, Some(model))) => return OwnRequest::Last { model, at },
+                    Some(_) => return OwnRequest::Unknown,
+                    None => {}
+                }
+            }
+            OwnRequest::Unknown
         })
     }
 

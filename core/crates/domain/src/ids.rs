@@ -1,19 +1,24 @@
 use std::fmt;
+use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{Deserializer, Visitor};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// An id is an opaque string with its own type, so a session can never be
 /// passed where a model is meant. None of them is parsed for meaning.
+///
+/// Its text is shared by every copy of it: a fact has some ten of them, facts are copied
+/// wherever they are read and kept, and a copy of each id used to be an allocation of its own
+/// (a third of all the daemon made, `core/docs/cost.md`).
 macro_rules! ids {
     ($($(#[$meta:meta])* $name:ident;)+) => {$(
         $(#[$meta])*
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-        #[serde(transparent)]
-        pub struct $name(String);
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(Arc<str>);
 
         impl $name {
-            pub fn new(id: impl Into<String>) -> Self {
-                Self(id.into())
+            pub fn new(id: impl AsRef<str>) -> Self {
+                Self(Arc::from(id.as_ref()))
             }
             pub fn as_str(&self) -> &str {
                 &self.0
@@ -25,7 +30,35 @@ macro_rules! ids {
                 f.write_str(&self.0)
             }
         }
+
+        // As the text alone, which is what a record has.
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                to.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                from.deserialize_str(Text).map(Self)
+            }
+        }
     )+};
+}
+
+/// Reads a text into the one allocation an id keeps.
+struct Text;
+
+impl Visitor<'_> for Text {
+    type Value = Arc<str>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a string")
+    }
+
+    fn visit_str<E>(self, text: &str) -> Result<Arc<str>, E> {
+        Ok(Arc::from(text))
+    }
 }
 
 ids! {
@@ -56,14 +89,12 @@ ids! {
 
 impl AccountId {
     pub fn in_realm(realm: &str, id: &str) -> Self {
-        Self(format!("{realm}/{id}"))
+        Self::new(format!("{realm}/{id}"))
     }
 
     /// Who bills this account. The whole id when it names no realm.
     pub fn realm(&self) -> &str {
-        self.0
-            .split_once('/')
-            .map_or(self.0.as_str(), |(realm, _)| realm)
+        self.0.split_once('/').map_or(&*self.0, |(realm, _)| realm)
     }
 }
 

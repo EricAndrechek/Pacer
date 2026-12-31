@@ -111,6 +111,7 @@ impl Answers<'_> {
                 holder,
                 percent: limit.window.percent,
                 read_at: self.last_said(limit).at,
+                step: reading.step.map_or(1.0, |step| step * 100.0),
                 resets: reading.resets,
                 length_ms: limit.window.length_ms,
                 models,

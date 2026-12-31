@@ -130,6 +130,11 @@ pub fn removed(here: &Here, plan: &remove::Plan, done: &remove::Done) -> String 
     if done.keeps_no {
         text.part(["What you turned off in `pacer telemetry` stays off."]);
     }
+    if let Some((place, why)) = &done.tokens {
+        text.part([format!(
+            "The tokens that Pacer kept are still in {place} ({why}). They can be deleted."
+        )]);
+    }
     // On a Mac the app's commands keep theirs in the same folder.
     let notes = here.places.home.join(".claude/pace");
     if notes.is_dir() && !cfg!(target_os = "macos") {

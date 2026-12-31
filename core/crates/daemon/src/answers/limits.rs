@@ -7,6 +7,7 @@ use pacer_api::{
     Series, Window, percent, public_id, seconds_between,
 };
 use pacer_domain::{AccountId, LimitId, LimitReading, UtcMs, same_cycle};
+use pacer_engine::KnownAccounts;
 use pacer_engine::limits::LimitNow;
 use pacer_ports::StoreResult;
 
@@ -22,17 +23,44 @@ const USUAL_BUCKET: i64 = 15 * 60;
 const USUAL_LENGTH_MS: i64 = 7 * 24 * HOUR * 1000;
 
 impl Answers<'_> {
-    /// Whose limits to show: the one asked for, else the one that is logged in. Several
-    /// accounts have no limit together.
+    /// Whose limits to show: the one asked for, else the one that is logged in, else the one that
+    /// is used. Several accounts have no limit together.
     pub(crate) fn limited(&self, whose: Option<&Whose>) -> StoreResult<Option<AccountId>> {
         Ok(match whose {
             Some(Whose::Account(account)) => Some(account.clone()),
             Some(Whose::Nobody) => None,
             None => {
                 let accounts = self.keep.accounts(self.store, self.now)?;
-                accounts.current().map(|current| current.account.clone())
+                match accounts.current() {
+                    Some(current) => Some(current.account.clone()),
+                    None => self.most_used(&accounts)?,
+                }
             }
         })
+    }
+
+    /// The account that most sessions of the last hour are of: what somebody wants to see while
+    /// nobody knows who is logged in, as a session can say whose it is where the login does not.
+    /// Only what they said since that login is there, as the one before it was left because it was
+    /// used up. `None` where nothing was said, and then that is whose the limits are too.
+    fn most_used(&self, accounts: &KnownAccounts) -> StoreResult<Option<AccountId>> {
+        let hour = UtcMs(self.now.0 - HOUR * 1000);
+        let since = accounts
+            .unknown_since()
+            .map_or(hour, |since| since.max(hour));
+        let mut used: BTreeMap<AccountId, usize> = BTreeMap::new();
+        for session in self.keep.sessions_used(self.store, hour)? {
+            // One with a login of its own says nothing of the computer's.
+            if session.last < since || accounts.is_apart(&session.session) {
+                continue;
+            }
+            if let Some(its) = accounts.current_of(&session.session) {
+                *used.entry(its.account).or_default() += 1;
+            }
+        }
+        // Of as many each always the same one, or the screens would go back and forth.
+        let most = used.into_iter().max_by_key(|(_, count)| *count);
+        Ok(most.map(|(account, _)| account))
     }
 
     pub(super) fn limits(&self, whose: Option<&Whose>) -> StoreResult<(Limits, DataSource)> {
@@ -132,8 +160,7 @@ impl Answers<'_> {
             };
             // A little lower is the same level from before the last answer was counted.
             let lower_by = window.percent - percent(said.amount.used_fraction().unwrap_or(-1.0));
-            let by_at_most = percent(said.step.unwrap_or(0.0) + said.low_by.unwrap_or(0.0));
-            let is_level = (0.0..=by_at_most).contains(&lower_by);
+            let is_level = (0.0..=said.by_at_most()).contains(&lower_by);
             (said.at <= self.now && said.at > reading.at)
                 && (is_this && is_the_logins && is_open && is_level)
         };
@@ -144,7 +171,7 @@ impl Answers<'_> {
     /// `/v1/limits`. To work them out takes as long for one account as for all of them, so
     /// whoever shows several asks once.
     pub fn all_limits(&self) -> StoreResult<AllLimits> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let now = self.keep.limits(self.store, self.now)?;
         let early = self.resets_early(&now)?;
         let known = self.keep.accounts(self.store, self.now)?;
@@ -309,6 +336,7 @@ mod tests {
             said_again,
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
         };
         let all = answers.all_limits().unwrap();
         let [one] = &all.accounts[..] else {

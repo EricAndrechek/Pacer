@@ -4,6 +4,8 @@
 //! - `pack`, `texts`, `said`: what makes it small. Every text once, ids as bytes, and
 //!   what a fact says that others say too as one number.
 //! - `requests`, `limits`, `records`: facts as rows, and back, field for field.
+//! - `own`: what the own thread of a session asked last, and where it began.
+//! - `again`: what was read of the limits, for who asks for it again.
 //! - `counting`, `totals`, `sums`, `works`, `places`, `owners`: what facts add up to, changed by
 //!   the difference with every fact. `rederive`: the same by new prices.
 //! - `gaps`: what was written and is in no total.
@@ -12,20 +14,22 @@
 use std::io::ErrorKind;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::UNIX_EPOCH;
 
 use pacer_domain::{
     AccountId, AccountLink, Extras, LimitId, LimitModel, LimitReading, MachineObservation,
-    ProviderError, Record, SettingChange, SettingScope, StoreFile, UtcMs, WriterId, settle_errors,
+    ProviderError, ProviderId, Record, SessionId, SettingChange, SettingScope, StoreFile, UtcMs,
+    WriterId, settle_errors,
 };
 use pacer_ports::{
-    Answer, CountedPage, Cursor, EndedLimit, FolderLooks, Ledger, Missed, Readings, Revision,
-    SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery, UsageRow, Views,
-    WriterRole,
+    Answer, CountedPage, Cursor, EndedLimit, FolderLooks, Ledger, Mark, Missed, OwnRequest,
+    Readings, Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, UsageQuery,
+    UsageRow, Views, WriterRole,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
+mod again;
 mod answers;
 mod clock;
 mod counted;
@@ -37,6 +41,7 @@ mod ledger;
 mod limits;
 mod lock;
 mod number;
+mod own;
 mod owners;
 mod pack;
 mod places;
@@ -54,6 +59,7 @@ mod texts;
 mod totals;
 mod works;
 
+use crate::again::{Again, Ends, Seen};
 use crate::error::{Error, Result};
 use crate::file::Reader;
 
@@ -67,6 +73,19 @@ const ANOTHER_STORE: StoreError = StoreError::Failed {
     code: None,
 };
 
+/// See [`SqliteStore::limits_mark`]. Two that are equal saw the same readings and links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitsMark(i64, i64, Option<i64>);
+
+/// As one word, for who tells another program what it saw.
+impl std::fmt::Display for LimitsMark {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(readings, links, later) = self;
+        write!(f, "{readings}.{links}")?;
+        later.map_or(Ok(()), |later| write!(f, ".{later}"))
+    }
+}
+
 pub struct SqliteStore {
     folder: PathBuf,
     id: WriterId,
@@ -74,6 +93,11 @@ pub struct SqliteStore {
     /// The file that was opened ([`file::number`]).
     opened: Option<(u64, u64)>,
     readers: Mutex<Vec<(Reader, limits::Readings)>>,
+    /// Where the records ended when [`SqliteStore::limits_mark`] last looked, and the newest
+    /// link to an account among them: only what came since is looked at then.
+    links_end: Mutex<Option<(i64, i64)>>,
+    /// Only where somebody said so ([`SqliteStore::remember_limits`]).
+    again: OnceLock<Arc<Again>>,
 }
 
 impl SqliteStore {
@@ -101,6 +125,8 @@ impl SqliteStore {
             // Before it is read: where another one takes its place now, that is noticed.
             opened: file::number(&file::path(folder)).ok(),
             readers: Mutex::default(),
+            links_end: Mutex::default(),
+            again: OnceLock::new(),
         };
         // An older store opens too: a writer can bring it up to date.
         let (id, found) = store.read("opening the store", |db, _| {
@@ -114,6 +140,12 @@ impl SqliteStore {
             was_older: found < SCHEMA,
             ..store
         })
+    }
+
+    /// The disk and number of the file that was opened, which is read from for as long as
+    /// this is open, whatever lies at its path later. `None` where nobody said.
+    pub fn opened(&self) -> Option<(u64, u64)> {
+        self.opened
     }
 
     /// Whether it was of an older Pacer when it was opened. Nothing can be read before
@@ -163,6 +195,86 @@ impl SqliteStore {
         answer().map_err(|error| error.while_opening(what, || file::has_no_room(&self.folder)))
     }
 
+    /// What moves whenever something is stored that the limits or the logins are read from: a
+    /// reading, or a link to an account. A request moves neither, and nearly all that is ever
+    /// stored is requests. For who waits for news of the limits and looks every few seconds,
+    /// in every session: the ends of two tables, however much is in them.
+    ///
+    /// Nor does any other record move it. A daemon stores those of its own accord: what it
+    /// finds in a folder that a session works in, what the machine is. While every record
+    /// counted, each of them had everybody who waits look at once, whose later looks then all
+    /// came as much sooner. The newest link is found among the records that came since the last
+    /// time, which are few, and from the end of the table the first time.
+    ///
+    /// While something is dated later than `now`, as by a clock that was ahead, every change to
+    /// the store moves it: such a date is put right where it is
+    /// ([`pacer_ports::Ledger::clock_says`]), which the ends of the tables do not show.
+    pub fn limits_mark(&self, now: UtcMs) -> StoreResult<LimitsMark> {
+        self.read("looking for news of the limits", |db, _| {
+            let sql = "SELECT coalesce((SELECT max(n) FROM reading), 0), \
+                       coalesce((SELECT max(n) FROM record), 0)";
+            let mut select = db.prepare_cached(sql)?;
+            let (readings, records) = select.query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let links = self.newest_link(db, records)?;
+            let later = match clock::is_any_later(db, now)? {
+                true => Some(db.query_row("SELECT changes FROM meta", [], |row| row.get(0))?),
+                false => None,
+            };
+            Ok(LimitsMark(readings, links, later))
+        })
+    }
+
+    /// The number of the newest link to an account, 0 without one, in a table whose newest
+    /// record is `end`. By the table's own order and no index: the one by kind is in order of
+    /// time, and would have every link read.
+    fn newest_link(&self, db: &Connection, end: i64) -> Result<i64> {
+        let mut known = self
+            .links_end
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let links = match *known {
+            Some((before, links)) if before == end => links,
+            Some((before, links)) if before < end => {
+                let sql = "SELECT max(n) FROM record NOT INDEXED \
+                           WHERE n > ?1 AND kind = 'account'";
+                let mut select = db.prepare_cached(sql)?;
+                let newer: Option<i64> = select.query_row([before], |row| row.get(0))?;
+                newer.unwrap_or(links)
+            }
+            // The first time, or after records were taken away.
+            _ => {
+                let sql = "SELECT n FROM record NOT INDEXED \
+                           WHERE kind = 'account' ORDER BY n DESC LIMIT 1";
+                let mut select = db.prepare_cached(sql)?;
+                let newest: Option<i64> = select.query_row([], |row| row.get(0)).optional()?;
+                newest.unwrap_or(0)
+            }
+        };
+        *known = Some((end, links));
+        Ok(links)
+    }
+
+    /// Keeps what is read of the limits from now on, while it holds: for a daemon, which is asked
+    /// for the same by many, again and again (`again.rs`).
+    pub fn remember_limits(&self) {
+        self.again.get_or_init(Arc::default);
+    }
+
+    /// Gives back the pages that its connections keep of what they read, up to 2 MB each, and
+    /// all connections but one: for who will ask nothing for a while and stays, as a command
+    /// that waits does in every session.
+    pub fn rest(&self) {
+        if let Some(again) = self.again.get() {
+            again.forget();
+        }
+        let mut readers = self.readers();
+        readers.truncate(1);
+        for (reader, _) in readers.iter() {
+            // What cannot be given back stays where it was.
+            let _ = reader.db.execute_batch("PRAGMA shrink_memory");
+        }
+    }
+
     fn readers(&self) -> MutexGuard<'_, Vec<(Reader, limits::Readings)>> {
         self.readers.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -172,20 +284,73 @@ impl SqliteStore {
         what: &'static str,
         work: impl FnOnce(&Connection) -> Result<T>,
     ) -> StoreResult<Answer<T>> {
-        self.answer_with(what, |db, _| work(db))
+        self.answer_with(what, |db, _, _| work(db))
     }
 
     fn limits<T>(
         &self,
         work: impl FnOnce(&Connection, &mut limits::Readings) -> Result<T>,
     ) -> StoreResult<Answer<T>> {
-        self.answer_with("reading limits", work)
+        self.answer_with("reading limits", |db, readings, _| work(db, readings))
     }
 
+    /// The same, with what is remembered of the limits where anything is.
+    fn limits_seen<T>(
+        &self,
+        work: impl FnOnce(&Connection, &mut limits::Readings, Option<&Seen>) -> Result<T>,
+    ) -> StoreResult<Answer<T>> {
+        self.answer_with("reading limits", |db, readings, change| {
+            let again = self.again.get();
+            let seen = again.map(|again| {
+                let ends = || self.limits_end(db, &mut *readings, change);
+                again.at(change, ends)
+            });
+            work(db, readings, seen.transpose()?.as_ref())
+        })
+    }
+
+    fn limits_end(
+        &self,
+        db: &Connection,
+        readings: &mut limits::Readings,
+        change: i64,
+    ) -> Result<Ends> {
+        let sql = "SELECT coalesce((SELECT max(n) FROM reading), 0), \
+                   coalesce((SELECT max(n) FROM record), 0), \
+                   coalesce((SELECT max(at) FROM reading), 0), \
+                   coalesce((SELECT max(at) FROM record WHERE kind = 'account'), 0)";
+        let mut select = db.prepare_cached(sql)?;
+        let (records, ends) = select.query_row([], |row| {
+            let ends = Ends {
+                readings: row.get(0)?,
+                links: 0,
+                last_reading: row.get(2)?,
+                last_link: row.get(3)?,
+                hidden: None,
+            };
+            Ok((row.get(1)?, ends))
+        })?;
+        let links = self.newest_link(db, records)?;
+        // As clock.rs knows what is this computer's.
+        let latest = readings.all(db, limits::select!("at = ?1"), &[&ends.last_reading])?;
+        let mut is_ours = latest
+            .iter()
+            .all(|one| one.reading.writers().eq([&self.id]));
+        for link in records::of_kind::<AccountLink>(db, "account", ends.last_link)? {
+            is_ours &= link.fact.writer == self.id;
+        }
+        Ok(Ends {
+            links,
+            hidden: (!is_ours).then_some(change),
+            ..ends
+        })
+    }
+
+    /// `work` is told the number of the last change that it sees.
     fn answer_with<T>(
         &self,
         what: &'static str,
-        work: impl FnOnce(&Connection, &mut limits::Readings) -> Result<T>,
+        work: impl FnOnce(&Connection, &mut limits::Readings, i64) -> Result<T>,
     ) -> StoreResult<Answer<T>> {
         self.read(what, |db, readings| {
             file::check_version(db)?;
@@ -194,7 +359,7 @@ impl SqliteStore {
             let as_of = Revision(changes.cast_unsigned());
             Ok(Answer {
                 as_of,
-                value: work(db, readings)?,
+                value: work(db, readings, changes)?,
             })
         })
     }
@@ -256,11 +421,17 @@ impl Views for SqliteStore {
         account: Option<&AccountId>,
         until: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.limits(|db, readings| limits::latest(db, readings, account, until))
+        self.limits_seen(|db, readings, seen| match seen {
+            Some(seen) => seen.latest(db, readings, account, until),
+            None => limits::latest(db, readings, account, until),
+        })
     }
 
     fn open_limits(&self, now: UtcMs) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.limits(|db, readings| limits::open(db, readings, now))
+        self.limits_seen(|db, readings, seen| match seen {
+            Some(seen) => seen.open(db, readings, now),
+            None => limits::open(db, readings, now),
+        })
     }
 
     fn ended_limits(&self, ended: Range<UtcMs>) -> StoreResult<Answer<Vec<EndedLimit>>> {
@@ -278,7 +449,10 @@ impl Views for SqliteStore {
         limit: &LimitId,
         since: UtcMs,
     ) -> StoreResult<Answer<Vec<LimitReading>>> {
-        self.limits(|db, readings| limits::history(db, readings, limit, since))
+        self.limits_seen(|db, readings, seen| match seen {
+            Some(seen) => seen.history(db, readings, limit, since),
+            None => limits::history(db, readings, limit, since),
+        })
     }
 
     fn limit_page(
@@ -301,6 +475,28 @@ impl Views for SqliteStore {
 
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>> {
         self.answer("reading sessions", |db| answers::sessions(db, query))
+    }
+
+    fn last_own_request(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+        until: UtcMs,
+        marks: &[Mark],
+    ) -> StoreResult<Answer<OwnRequest>> {
+        self.answer("reading what a session asked", |db| {
+            own::last(db, agent, session, until, marks)
+        })
+    }
+
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>> {
+        self.answer("reading where a session began", |db| {
+            own::began_in(db, agent, session)
+        })
     }
 
     fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>> {

@@ -32,8 +32,9 @@ jobs:
     name: Core (Linux)
     runs-on: ubuntu-24.04
     # 15 was outgrown by the cost tests (cost.rs: strace and a cold read), which took the
-    # job to 14 min 57 s on 2026-12-24.
-    timeout-minutes: 25
+    # job to 14 min 57 s on 2026-12-24, and 25 by the tests beside a daemon, which took it
+    # to 24 min 2 s the same day.
+    timeout-minutes: 35
     outputs:
       mac: ${{ steps.mac.outputs.needed }}
     defaults:
@@ -178,13 +179,36 @@ jobs:
           cargo test --package pacer --test cost --target x86_64-unknown-linux-musl --locked -- --nocapture the_linux_release | tee /tmp/release
           grep -q '^test result: ok. 3 passed' /tmp/release
 
+  # Ten minutes of a daemon with nothing to do, as Linux counts what it writes
+  # (core/docs/store-writes.md). Beside the other job, so that it costs no time.
+  idle:
+    name: Core (idle daemon)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: core
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: A daemon with nothing to do writes nothing
+        run: cargo test --package pacer --test store_writes --locked -- --ignored
+
   mac:
     name: Core (macOS)
     needs: core
     if: needs.core.outputs.mac == 'true'
     # As release.yml and the app's own build.
     runs-on: macos-26
-    timeout-minutes: 30
+    # 26 to 28 minutes on most runners, 32 on a slow one (2026-12-31).
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: core

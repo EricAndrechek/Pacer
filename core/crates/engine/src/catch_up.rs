@@ -22,6 +22,18 @@ const ASK_AGAIN: Duration = Duration::from_millis(50);
 /// read between two steps, and a command that is killed loses one.
 const COUNT_ANEW: usize = 50_000;
 
+/// From so many facts and checkpoints on, a batch is part of a long history, as in a first
+/// read-in: a source hands those over a few thousand at a time. What agents do while Pacer
+/// watches comes by the few, and is stored as it comes.
+const PART_OF_MUCH: usize = 500;
+
+/// Batches of a long history are stored together until they hold this many facts. Each
+/// commit writes every page it changed, and requests are filed by a hash, so a batch of
+/// 2,000 changes a leaf of each such index for nearly every request: a first read-in wrote
+/// 34 times the store it made. Together they change each leaf once. Held in memory until
+/// then; a stop stores them first.
+const TOGETHER: usize = 50_000;
+
 /// For work that nobody ends early.
 pub static NEVER: AtomicBool = AtomicBool::new(false);
 
@@ -134,12 +146,18 @@ pub struct News {
     pub topics: BTreeSet<Topic>,
     /// The earliest use that was added or is counted anew.
     pub oldest: Option<UtcMs>,
+    /// The earliest use that is another account's now, after an account's link: `None` where
+    /// a link moved none, as nearly every one does.
+    pub moved: Option<UtcMs>,
+    /// The earliest reading of a limit that is another account's now, after an account's link.
+    pub reread: Option<UtcMs>,
     /// The earliest end of a window that a new reading of a limit is of.
     pub ends: Option<UtcMs>,
     /// When the earliest new reading of a limit was read. One can come hours after that, from
     /// another computer.
     pub read: Option<UtcMs>,
-    /// How many folders were looked at: projects may have other names now.
+    /// How many folders were found otherwise than at the last look of them: projects may have
+    /// other names now.
     pub looked: usize,
 }
 
@@ -152,6 +170,8 @@ pub(crate) struct Reach {
     pub ends: Option<UtcMs>,
     /// The first reading of a limit.
     pub read: Option<UtcMs>,
+    /// The first use that a total is of: no store says which of these it stored.
+    totals: Option<UtcMs>,
 }
 
 impl Reach {
@@ -163,11 +183,17 @@ impl Reach {
 
     /// Of a batch, as far as `changes` stored anything of it as new or better. What was read
     /// again and found as it was, as when a transcript is read from its start once more,
-    /// changes no day: told as news, it would have every day before worked out again.
+    /// changes no day: told as news, it would have every day before worked out again. So the
+    /// requests reach only as far back as the store says those it stored do
+    /// ([`pacer_ports::Reached::stored`]): a session that is taken up again writes its old
+    /// turns once more beside the new one.
     fn if_stored(self, changes: &ChangeSet) -> Self {
         match changes.added + changes.improved {
             0 => Self::default(),
-            _ => self,
+            _ => Self {
+                used: self.totals.into_iter().chain(changes.reach.stored).min(),
+                ..self
+            },
         }
     }
 }
@@ -176,6 +202,8 @@ impl News {
     pub(crate) fn add(&mut self, changes: &ChangeSet, to: Reach) {
         self.topics.extend(&changes.topics);
         self.oldest = self.oldest.into_iter().chain(to.used).min();
+        self.moved = self.moved.into_iter().chain(changes.reach.moved).min();
+        self.reread = self.reread.into_iter().chain(changes.reach.reread).min();
         self.ends = self.ends.into_iter().chain(to.ends).min();
         self.read = self.read.into_iter().chain(to.read).min();
     }
@@ -300,18 +328,23 @@ impl Engine<'_> {
         progress: &mut dyn FnMut(Progress),
         news: &mut News,
     ) -> StoreResult<bool> {
+        let mut finished = true;
         while ledger.rederive(self.rules, COUNT_ANEW)? == Rederive::More {
-            if stopping.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
             progress(Progress::CountingAnew);
+            if stopping.load(Ordering::Relaxed) {
+                finished = false;
+                break;
+            }
         }
+        // Also when stopped: what was counted anew until then is told. The pass that goes on
+        // finds nothing left to count and tells nothing, so whoever keeps answers would keep
+        // the old ones.
         if self.store.revision()? != news.from {
             // All of it may be about other money and other projects now.
             news.topics.extend([Topic::Usage, Topic::Sessions]);
             news.oldest = Some(UtcMs(i64::MIN));
         }
-        Ok(true)
+        Ok(finished)
     }
 
     fn take_in(
@@ -338,6 +371,7 @@ impl Engine<'_> {
                 used,
                 ends,
                 read: ends,
+                ..Reach::default()
             },
         );
         self.note_machine(ledger, &mut fresh.news)?;
@@ -358,7 +392,8 @@ impl Engine<'_> {
                 }
                 let from = ledger.checkpoints(&source.id(), changed)?;
                 let mut finished = 0;
-                let outcome = source.catch_up(changed, &from, &mut |batch| {
+                let mut together = Together::default();
+                let mut outcome = source.catch_up(changed, &from, &mut |batch| {
                     if work.is_stopping() {
                         return Err(Stop);
                     }
@@ -372,17 +407,37 @@ impl Engine<'_> {
                         }
                     });
                     progress(Progress::Reading { requests, files });
-                    match ledger.apply(batch, self.rules) {
-                        Ok(changes) => {
-                            fresh.news.add(&changes, noted.reach.if_stored(&changes));
-                            Ok(())
-                        }
-                        Err(error) => {
+                    // Whoever hears how far it is may stop it there.
+                    if work.is_stopping() {
+                        return Err(Stop);
+                    }
+                    let mut put = |(batch, reach): (Batch, Reach)| {
+                        let put = self.put(ledger, batch, reach, &mut fresh.news);
+                        put.map_err(|error| {
                             stored = Err(error);
-                            Err(Stop)
-                        }
+                            Stop
+                        })
+                    };
+                    if !Together::can_wait(&batch) {
+                        // What waits was read first.
+                        together.take().map_or(Ok(()), &mut put)?;
+                        return put((batch, noted.reach));
+                    }
+                    together.add(batch, noted.reach);
+                    match together.batch.facts.len() >= TOGETHER {
+                        true => together.take().map_or(Ok(()), put),
+                        false => Ok(()),
                     }
                 });
+                // Also when it was stopped or failed: what it read is stored, as it would be
+                // batch by batch. Not what came after something the store refused.
+                if let Some((batch, reach)) = together.take()
+                    && stored.is_ok()
+                    && let Err(error) = self.put(ledger, batch, reach, &mut fresh.news)
+                {
+                    stored = Err(error);
+                    outcome = outcome.and(Err(SourceError::Stopped));
+                }
                 fresh.sources.push(SourceReport {
                     provider: agent.id.clone(),
                     source: source.id(),
@@ -406,6 +461,67 @@ impl Engine<'_> {
             )?;
         }
         Ok(())
+    }
+
+    /// Stores a batch, and adds to the news what that changed.
+    fn put(
+        &self,
+        ledger: &mut dyn Ledger,
+        batch: Batch,
+        reach: Reach,
+        news: &mut News,
+    ) -> StoreResult<()> {
+        let changes = ledger.apply(batch, self.rules)?;
+        news.add(&changes, reach.if_stored(&changes));
+        Ok(())
+    }
+}
+
+/// Batches of a long history that wait to be stored together ([`TOGETHER`]).
+#[derive(Default)]
+struct Together {
+    batch: Batch,
+    reach: Reach,
+    /// How many are in `batch`.
+    batches: usize,
+}
+
+impl Together {
+    /// Whether `batch` may wait for others. What is the only copy is stored as it comes, as
+    /// whoever gave it may delete it then; so are settings, and what agents do while Pacer
+    /// watches: somebody may wait for that.
+    fn can_wait(batch: &Batch) -> bool {
+        let size = batch.facts.len() + batch.checkpoints.len();
+        !batch.only_copy && batch.settings.is_empty() && size >= PART_OF_MUCH
+    }
+
+    /// In the order they came: of two checkpoints or gaps of one thing the later one holds,
+    /// as it would one commit later. Facts are in any order ([`Ledger::apply`]).
+    fn add(&mut self, batch: Batch, reach: Reach) {
+        // Settings never wait, and the rest is not stored.
+        let Batch {
+            facts,
+            settings: _,
+            checkpoints,
+            gaps,
+            only_copy: _,
+            portion: _,
+        } = batch;
+        self.batch.facts.extend(facts);
+        self.batch.checkpoints.extend(checkpoints);
+        self.batch.gaps.extend(gaps);
+        self.reach.add(reach.used, reach.ends, reach.read);
+        self.batches += 1;
+    }
+
+    /// What waits, if anything does.
+    fn take(&mut self) -> Option<(Batch, Reach)> {
+        let Self {
+            batch,
+            reach,
+            batches,
+        } = std::mem::take(self);
+        (batches > 0).then_some((batch, reach))
     }
 }
 
@@ -436,7 +552,11 @@ fn note(facts: &[Fact], named: &mut Named) -> Noted {
         // said (`UsageTotal::counted_at`): its day is the one that changed.
         let used = match fact {
             Fact::Request(request) => Some(request.at),
-            Fact::Total(total) => Some(total.counted_at().min(total.at)),
+            Fact::Total(total) => {
+                let at = total.counted_at().min(total.at);
+                noted.reach.totals = noted.reach.totals.into_iter().chain([at]).min();
+                Some(at)
+            }
             _ => None,
         };
         noted.reach.add(used, None, None);

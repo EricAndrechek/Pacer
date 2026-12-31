@@ -447,6 +447,140 @@ fn what_was_said_of_a_number_holds_for_the_name() {
     assert_eq!(telling.memory().names(&agent).collect::<Vec<_>>(), [name]);
 }
 
+/// Right after a reset a session tells of the next window by its number, minutes before somebody
+/// lists it by its name. That is the reset of the limit that was told of, once.
+#[test]
+fn a_reset_that_only_the_number_tells_of_is_told_of_once() {
+    let world = World::new();
+    world.set(alert("week|Saga|"), json!({ "on": true, "at": [50] }));
+    world.set(SettingName::AlertReset, json!({ "on": true }));
+    let read = |what: &str, percent: u32, resets: i64, more: Value| {
+        world.wait(MINUTE);
+        let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+            "window": "week", "scope": "model", "scope_of": what,
+            "fraction": f64::from(percent) / 100.0, "resets": resets });
+        let more = more.as_object().unwrap().clone();
+        reading.as_object_mut().unwrap().extend(more);
+        world.store([limit(reading)]);
+    };
+    let number = "264d05e766ec";
+    let is_number = || json!({ "scope_is_number": true, "label": "model-saga-5" });
+    let is_name = || json!({ "source": "poll", "label": "Saga" });
+    let bodies = |telling: &mut Telling| -> Vec<String> {
+        let posted = world.look(telling);
+        posted.into_iter().map(|it| it.body).collect()
+    };
+    let mut telling = world.begin();
+    let mut ends = NOW + 10 * MINUTE;
+    read(number, 40, ends, is_number());
+    assert!(bodies(&mut telling).is_empty());
+    for is_number_first in [true, false] {
+        read("Saga", 72, ends, is_name());
+        assert_eq!(
+            bodies(&mut telling),
+            ["Saga usage hit 72% (threshold 50%)."]
+        );
+        world.wait(ends - world.clock.now().0);
+        assert!(bodies(&mut telling).is_empty());
+        ends += WEEK;
+        let both = [(number, is_number()), ("Saga", is_name())];
+        let mut both = both.into_iter().collect::<Vec<_>>();
+        if !is_number_first {
+            both.reverse();
+        }
+        for (nth, (what, more)) in both.into_iter().enumerate() {
+            read(what, 0, ends, more);
+            let told = bodies(&mut telling);
+            assert_eq!(told.len(), usize::from(nth == 0), "{what}: {told:?}");
+            assert!(told.iter().all(|it| it.starts_with("You're back to 0%.")));
+        }
+    }
+}
+
+/// The server refuses in the first minutes of a window, and says no level (#899): nobody read
+/// that it is full, and it is not told of as if. The next level is the reset of what was told of.
+#[test]
+fn a_refusal_right_after_a_reset_is_no_level() {
+    for (percent, is_dated) in [(72, false), (99, false), (72, true), (99, true)] {
+        let world = World::new();
+        world.set(alert("week"), json!({ "on": true, "at": [50, 100] }));
+        world.set(SettingName::AlertReset, json!({ "on": true }));
+        world.set(SettingName::AlertEarlyReset, json!({ "on": true }));
+        let mut telling = world.begin();
+        let mut hears = |more: Value| -> Vec<String> {
+            let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+                "window": "week", "scope": "account" });
+            let more = more.as_object().unwrap().clone();
+            reading.as_object_mut().unwrap().extend(more);
+            world.store([limit(reading)]);
+            let posted = world.look(&mut telling);
+            world.wait(5 * MINUTE);
+            posted.into_iter().map(|it| it.body).collect()
+        };
+        let ends = NOW + 11 * MINUTE;
+        assert!(hears(json!({ "fraction": 0.4, "resets": ends })).is_empty());
+        let level = f64::from(percent) / 100.0;
+        let told = hears(json!({ "fraction": level, "resets": ends }));
+        assert_eq!(told.len(), 1, "{told:?}");
+        world.wait(5 * MINUTE);
+        let mut refused = json!({ "refusing": true });
+        if is_dated {
+            refused["resets"] = json!(ends + WEEK);
+        }
+        assert_eq!(hears(refused), [""; 0], "{percent} {is_dated}");
+        let went_through = json!({ "refusing": false, "fraction": 0.01, "resets": ends + WEEK });
+        let told = hears(went_through.clone());
+        assert_eq!(told, ["You're back to 1%. Next reset in 7 days."]);
+        for _ in 0..3 {
+            assert_eq!(hears(went_through.clone()), [""; 0], "{percent} {is_dated}");
+        }
+    }
+}
+
+/// A limit that counts Saga and another model together has a number and a share of its own. A
+/// rule for Saga says nothing of it: not where both end together, and not where the week of Saga
+/// has just been reset.
+#[test]
+fn the_limit_of_a_few_models_is_not_told_of_as_that_of_one() {
+    let world = World::new();
+    world.set(alert("week|Saga|"), json!({ "on": true, "at": [50, 80] }));
+    world.set(SettingName::AlertReset, json!({ "on": true }));
+    let read = |what: &str, percent: u32, resets: i64, more: Value| {
+        world.wait(MINUTE);
+        let mut reading = json!({ "at": world.clock.now().0, "account": "maker/acme",
+            "window": "week", "scope": "model", "scope_of": what,
+            "fraction": f64::from(percent) / 100.0, "resets": resets });
+        let more = more.as_object().unwrap().clone();
+        reading.as_object_mut().unwrap().extend(more);
+        world.store([limit(reading)]);
+    };
+    let of = |model: &str| json!({ "scope_is_number": true, "label": model });
+    let is_name = || json!({ "source": "poll", "label": "Saga" });
+    let mut telling = world.begin();
+    let mut bodies = || -> Vec<String> {
+        let posted = world.look(&mut telling);
+        posted.into_iter().map(|it| it.body).collect()
+    };
+    let nothing: [&str; 0] = [];
+    let ends = NOW + 10 * MINUTE;
+    read("9a31f0aa", 85, ends, of("model-ode-5"));
+    read("9a31f0aa", 85, ends, of("model-saga-6"));
+    read("Saga", 40, ends, is_name());
+    assert_eq!(bodies(), nothing);
+    read("9a31f0aa", 86, ends, of("model-saga-6"));
+    assert_eq!(bodies(), nothing);
+    read("Saga", 72, ends, is_name());
+    assert_eq!(bodies(), ["Saga usage hit 72% (threshold 50%)."]);
+    // Another, which nobody has seen with a second model yet. Its week began days before.
+    world.wait(ends - world.clock.now().0);
+    read("0c77d1e2", 89, NOW + 3 * 24 * HOUR_MS, of("model-saga-6"));
+    assert_eq!(bodies(), nothing);
+    read("Saga", 0, ends + WEEK, is_name());
+    let told = bodies();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("You're back to 0%."), "{told:?}");
+}
+
 #[test]
 fn where_nothing_can_be_shown_the_log_says_so_once() {
     let world = World::new();
@@ -503,4 +637,106 @@ fn it_tells_by_itself() {
         until(&|| !world.notifier.showing().is_empty());
         world.hub.stop();
     });
+}
+
+#[test]
+fn a_login_is_told_of_three_days_and_a_day_before_it_ends_and_once_it_is_signed_out() {
+    let world = World::new();
+    world.store([world.week("acme", 10)]);
+    let mut telling = world.begin();
+    let acme = |ends: i64, signed_out| pacer_domain::LoginEnd {
+        account: AccountId::new("maker/acme"),
+        ends: UtcMs(ends),
+        renew: pacer_domain::Renew::Switcher(1),
+        signed_out,
+    };
+    let told = |posted: Vec<Notice>| {
+        let posted = posted.into_iter();
+        posted
+            .map(|it| format!("{}: {}", it.title, it.body))
+            .collect::<Vec<_>>()
+    };
+    let day = 24 * HOUR_MS;
+    // Nothing is judged of logins before anybody looked at them, and the first look only says
+    // where they stand.
+    assert!(world.look(&mut telling).is_empty());
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, false)]));
+    assert_eq!(world.hub.times().logins, 1);
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(2 * day + HOUR_MS);
+    let soon = told(world.look(&mut telling));
+    assert_eq!(soon.len(), 1, "{soon:?}");
+    assert!(soon[0].contains("login ends in 3 days: Renew with `cswap login 1` before then."));
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(2 * day);
+    let ending = told(world.look(&mut telling));
+    assert_eq!(ending.len(), 1, "{ending:?}");
+    assert!(ending[0].contains("login ends in 23 hours: Renew with `cswap login 1` before then."));
+    // It takes the place of the one before, once, also after a restart.
+    assert_eq!(world.notifier.showing().len(), 1);
+    assert!(world.look(&mut telling).is_empty());
+    let mut telling = world.begin();
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(day);
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, true)]));
+    let out = told(world.look(&mut telling));
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(
+        out[0].ends_with(" signed out: Renew with `cswap login 1`."),
+        "{out:?}"
+    );
+    assert_eq!(world.notifier.showing().len(), 1);
+    assert!(world.look(&mut telling).is_empty());
+    // While limits are off nothing is said of logins, and nothing is forgotten either.
+    world.hub.logins_now(None);
+    assert!(world.look(&mut telling).is_empty());
+    world.hub.logins_now(Some(vec![acme(NOW + 5 * day, true)]));
+    assert!(world.look(&mut telling).is_empty());
+    assert_eq!(world.log(), [""; 0]);
+}
+
+#[test]
+fn every_account_whose_login_ends_is_told_of_unless_alert_login_is_off() {
+    let world = World::new();
+    world.store([world.week("acme", 10)]);
+    let mut telling = world.begin();
+    let day = 24 * HOUR_MS;
+    let end = |name: &str, ends: i64, renew, signed_out| pacer_domain::LoginEnd {
+        account: AccountId::new(format!("maker/{name}")),
+        ends: UtcMs(ends),
+        renew,
+        signed_out,
+    };
+    let told = |posted: Vec<Notice>| {
+        let posted = posted.into_iter();
+        posted
+            .map(|it| format!("{}: {}", it.title, it.body))
+            .collect::<Vec<_>>()
+    };
+    // acme is in use; globex was parked by claude-swap, and of it nothing is known but when its
+    // login ends: no limit of it was read.
+    let acme = end("acme", NOW + 20 * day, pacer_domain::Renew::Agent, false);
+    let swap = pacer_domain::Renew::Switcher(2);
+    let globex = |signed_out| end("globex", NOW + 4 * day, swap, signed_out);
+    world
+        .hub
+        .logins_now(Some(vec![acme.clone(), globex(false)]));
+    assert!(world.look(&mut telling).is_empty());
+    world.wait(day + HOUR_MS);
+    let ending = told(world.look(&mut telling));
+    assert_eq!(ending.len(), 1, "{ending:?}");
+    assert!(
+        ending[0].contains("login ends in 3 days: Renew with `cswap login 2` before then."),
+        "{ending:?}"
+    );
+    assert_eq!(world.notifier.showing().len(), 1);
+    // Off: what is shown is taken back, and nothing more is said.
+    world.set(SettingName::AlertLogin, json!({ "on": false }));
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.notifier.showing().is_empty());
+    world.wait(day);
+    world.hub.logins_now(Some(vec![acme, globex(true)]));
+    assert!(world.look(&mut telling).is_empty());
+    assert!(world.notifier.showing().is_empty());
+    assert_eq!(world.log(), [""; 0]);
 }

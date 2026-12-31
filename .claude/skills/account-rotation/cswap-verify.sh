@@ -28,8 +28,9 @@ missing=$(printf '%s' "$json" | jq -r '.accounts[] | [
 n=$(printf '%s' "$json" | jq -r '.accounts | length' 2>/dev/null)
 if [ -z "$missing" ] && [ "${n:-0}" -gt 0 ]; then ok "every account ($n) has the fields read_cswap reads"
 else bad "accounts missing fields: ${missing:-no accounts}"; fi
+# A window that is not running reads 0% with no reset time.
 bad_usage=$(printf '%s' "$json" | jq -r '.accounts[] | select(.usage != null) | .usage
-    | [ (.fiveHour // {}), (.sevenDay // {}) ] | .[] | select(. != {}) | select((has("pct") and has("resetsAt")) | not) | "x"' 2>/dev/null | wc -l | tr -d ' ')
+    | [ (.fiveHour // {}), (.sevenDay // {}) ] | .[] | select(. != {}) | select((has("pct") and (has("resetsAt") or .pct == 0)) | not) | "x"' 2>/dev/null | wc -l | tr -d ' ')
 [ "$bad_usage" = 0 ] && ok "usage windows carry pct and resetsAt" || bad "$bad_usage usage windows lack pct/resetsAt"
 first=$(cswap status 2>/dev/null | head -1)
 if [[ $first =~ ^Status:\ Account-[0-9]+ ]]; then ok "status first line names the active slot"

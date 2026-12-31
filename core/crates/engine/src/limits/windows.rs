@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pacer_domain::gate::{Counts, Reading, Told, Window, believe, burn, names_match};
+use pacer_domain::gate::{self, Belief, Counts, Reading, Told, Window, burn, names_match};
 use pacer_domain::{
     Amount, LimitReading, LimitScope, ProviderId, SourceId, UtcMs, WindowKind, same_cycle,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Whose, is_same_moment, length, limit, teller};
+use super::logins::{Limit, SAME_MOMENT_MS, Teller, Whose, is_same_moment, length, limit, teller};
 use super::name_of;
-use super::owners::Owners;
+use super::owners::{Owners, recent};
 
 const HOUR_MS: i64 = 3_600_000;
 /// A refusal with no word on when it ends is tried again after this long: nobody but a
@@ -25,8 +25,36 @@ pub struct LimitNow {
     pub reading: LimitReading,
     /// The same, as it is judged.
     pub window: Window,
+    /// When the refusal that counts now is over, where it did not say when that is. Nothing that
+    /// is stored tells of that moment.
+    pub refusal_ends: Option<UtcMs>,
+    /// The last level is of a window that is over, and all that is known of the next one is that
+    /// it was refused: it is told as full.
+    pub is_only_refused: bool,
     /// The numbers that its provider has for the model it counts, as far as they are known.
     numbers: BTreeSet<String>,
+    /// What was said last of whether requests go through, until the window it is of is known
+    /// ([`settled`]). None after that.
+    word: Option<Box<Word>>,
+}
+
+/// The last word on whether requests go through. A statusline has none, nor has a list.
+#[derive(Debug, Clone, PartialEq)]
+struct Word {
+    at: UtcMs,
+    /// Whether a window is known that was open then: it said when that one ends, or a level did.
+    was_open: bool,
+    /// If it is that they do not and it still stands: the limit as if nothing else had been said
+    /// of it.
+    refusal: Option<(LimitReading, Window)>,
+}
+
+/// The window that a refusal is of, seen from the one that a level is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    Before,
+    This,
+    Next,
 }
 
 impl LimitNow {
@@ -42,7 +70,7 @@ impl LimitNow {
         let is_letter = |byte: &u8| byte.is_ascii_alphabetic();
         let is_name = || of.as_bytes().windows(3).any(|it| it.iter().all(is_letter));
         let is_named_so = || match &self.window.counts {
-            Counts::Models(models) => is_name() && models.iter().any(|it| names_match(it, of)),
+            Counts::Models(models) => is_name() && are_all_of(models, of),
             Counts::Everything | Counts::SomeModel => false,
         };
         let reading = &self.reading;
@@ -61,23 +89,24 @@ pub fn read(
     now: UtcMs,
     owners: &Owners,
 ) -> StoreResult<Vec<LimitNow>> {
-    let mut newest: BTreeMap<(&Whose, Limit, &SourceId), &LimitReading> = BTreeMap::new();
-    for (reading, whose) in owners.readings() {
-        newest.insert((whose, limit(reading), &reading.source), reading);
-    }
-    let there = newest.into_iter().filter(|((whose, _, _), reading)| {
-        // A pool is not this login's alone, and no reset gives it back.
-        let is_its = reading.scope != LimitScope::Pool;
-        is_its && !is_forgotten(reading, now) && !is_gone(reading, whose, owners, now)
+    let mut limits = owners.by_limit();
+    limits.retain(|(whose, _), its| {
+        let newest: BTreeMap<&SourceId, &LimitReading> = its
+            .iter()
+            .map(|reading| (&reading.source, *reading))
+            .collect();
+        newest.into_values().any(|reading| {
+            // A pool is not this login's alone, and no reset gives it back.
+            let is_its = reading.scope != LimitScope::Pool;
+            is_its && !is_forgotten(reading, now) && !is_gone(reading, whose, owners, now)
+        })
     });
-    let limits: BTreeSet<_> = there.map(|((whose, limit, _), _)| (whose, limit)).collect();
 
     let models = models(views, agent, owners)?;
     let mut ranked = vec![];
-    for (whose, limit) in limits {
-        let history = owners.history(whose, &limit, now);
-        let rank = limit.1 != LimitScope::Account;
-        if let Some(limit) = standing(&history, whose, &models, now) {
+    for ((whose, (_, scope, _)), its) in limits {
+        let rank = *scope != LimitScope::Account;
+        if let Some(limit) = standing(recent(&its, now), whose, &models, now) {
             let window = &limit.window;
             ranked.push(((window.length_ms, rank, window.label.clone()), limit));
         }
@@ -99,6 +128,7 @@ pub fn read(
         found[named] = together(found[named].clone(), found[numbered].clone());
         found.remove(numbered);
     }
+    let mut found: Vec<_> = found.into_iter().map(settled).collect();
     tell_apart(&mut found);
     Ok(found)
 }
@@ -116,26 +146,65 @@ fn models(views: &dyn Views, agent: &ProviderId, owners: &Owners) -> StoreResult
 }
 
 /// Whether two are one limit of one model, which one source names and another only
-/// numbers: they end together, and somebody has seen which model the number is of.
+/// numbers: somebody has seen which model the number is of, and they end together, or one is
+/// the next window of the other.
 fn is_one(a: &LimitNow, b: &LimitNow) -> bool {
-    let names = |limit: &LimitNow| match &limit.window.counts {
-        Counts::Models(names) => names.clone(),
-        Counts::Everything | Counts::SomeModel => vec![],
+    let (name, number) = match a.reading.scope_is_number {
+        true => (b, a),
+        false => (a, b),
     };
-    let mut pairs = names(a).into_iter().flat_map(|a| {
-        let b = names(b).into_iter();
-        b.map(move |b| (a.clone(), b))
-    });
-    can_be_one(a, b) && pairs.any(|(a, b)| names_match(&a, &b))
+    let is_its = match (&name.window.counts, &number.window.counts) {
+        (Counts::Models(names), Counts::Models(models)) => {
+            names.iter().any(|name| are_all_of(models, name))
+        }
+        _ => false,
+    };
+    let ends = end_together(a, b) || is_next(a, b) || is_next(b, a);
+    is_name_and_number(a, b) && is_its && ends
 }
 
-fn can_be_one(a: &LimitNow, b: &LimitNow) -> bool {
+/// Whether every model that a number was seen with is of that name. A limit can count a few
+/// together. Under the name of one of them it would stop only that one, and the windows of an
+/// account often end at the same moment, so that the end does not tell them apart.
+fn are_all_of(models: &[String], name: &str) -> bool {
+    !models.is_empty() && models.iter().all(|model| names_match(model, name))
+}
+
+/// Whether one of the two is named and the other numbered, of the same window of an account.
+fn is_name_and_number(a: &LimitNow, b: &LimitNow) -> bool {
     let (one, two) = (&a.reading, &b.reading);
     let both = (one.scope == LimitScope::Model && two.scope == LimitScope::Model)
         && (&a.window.account, &one.window) == (&b.window.account, &two.window);
-    let ends = one.resets.zip(two.resets);
-    let together = ends.is_some_and(|(a, b)| is_same_moment(a, b));
-    both && together && one.scope_is_number != two.scope_is_number
+    both && one.scope_is_number != two.scope_is_number
+}
+
+fn end_together(a: &LimitNow, b: &LimitNow) -> bool {
+    let ends = a.reading.resets.zip(b.reading.resets);
+    ends.is_some_and(|(a, b)| is_same_moment(a, b))
+}
+
+/// Whether `limit` is the next window of `before`: it is open, and began after that one was
+/// last read. So it is after a reset, of which a session tells within seconds, and whoever lists
+/// all limits only when it is asked again; and where the provider gave a limit back early. One
+/// that had begun by then was open beside the other, and is another limit. So is one of which
+/// nobody knows when it began: two are better than a full one that is hidden.
+fn is_next(limit: &LimitNow, before: &LimitNow) -> bool {
+    let (next, old) = (&limit.reading, &before.reading);
+    // What somebody says of a window after its end was read before that.
+    let last_read = old.resets.map_or(old.at, |ended| ended.min(old.at));
+    // The provider's clock said when it began, and this computer's when the other was read.
+    let begun = next
+        .begun()
+        .map(|begun| UtcMs(begun.0.saturating_add(SAME_MOMENT_MS as i64)));
+    let begun = begun.or(is_unused(limit).then_some(next.at));
+    !limit.window.is_due() && begun.is_some_and(|begun| begun > last_read)
+}
+
+/// Whoever is asked for all limits says no time of reset of a window that nobody has used: it
+/// begins with the first request.
+fn is_unused(limit: &LimitNow) -> bool {
+    let reading = &limit.reading;
+    reading.is_asked() && reading.resets.is_none() && limit.window.percent == 0.0
 }
 
 /// The place in `found` of the limit that the one at `nth` is too, because it can be no
@@ -165,7 +234,9 @@ fn only_name(
         return None;
     }
     let is_named = |it: &LimitNow| names.contains(&limit(&it.reading));
-    let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be_one(it, numbered);
+    // Not the next window of another: that would be a guess on a guess.
+    let can_be = |it: &LimitNow| is_name_and_number(it, numbered) && end_together(it, numbered);
+    let named = |it: &LimitNow| is_its(it) && is_named(it) && can_be(it);
     let named = found.iter().position(named)?;
     // What has another number, perhaps heard on another account, is another limit.
     let name = found[named].window.counts.names();
@@ -196,46 +267,133 @@ fn is_alike(a: &LimitReading, b: &LimitReading) -> bool {
     (a.window == b.window || is_as_long) && ends.is_none_or(|(a, b)| is_same_moment(a, b))
 }
 
-/// The name that stays, with what was said last.
-fn together(a: LimitNow, b: LimitNow) -> LimitNow {
+/// The name that stays, with what was said last. Of a window and the next one that is the next,
+/// whoever spoke last: somebody can say again what stood before the reset.
+fn together(mut a: LimitNow, mut b: LimitNow) -> LimitNow {
     let numbers = a.numbers.union(&b.numbers).cloned().collect();
+    // Whichever way it was said, and whatever was said of levels since.
+    let words = [a.word.take(), b.word.take()].into_iter().flatten();
+    let word = words.max_by_key(|word| word.at);
+    let is_one_window = end_together(&a, &b);
     let (named, other) = if a.reading.scope_is_number {
         (b, a)
     } else {
         (a, b)
     };
-    if named.reading.at >= other.reading.at {
-        // A list says nothing of refusals, so what an answer said of them still stands.
-        let refusing = named.window.refusing || other.window.refusing;
-        return LimitNow {
-            reading: LimitReading {
-                binding: named.reading.binding.or(other.reading.binding),
-                severity: named.reading.severity.or(other.reading.severity),
-                ..named.reading
-            },
-            window: Window {
-                refusing,
-                ..named.window
-            },
-            numbers,
-        };
-    }
+    let is_named_last = match (is_next(&named, &other), is_next(&other, &named)) {
+        (true, false) => true,
+        (false, true) => false,
+        _ => named.reading.at >= other.reading.at,
+    };
+    let (last, before) = match is_named_last {
+        true => (&named, &other),
+        false => (&other, &named),
+    };
+    // Nothing that was said of a window holds of the next one.
+    let before = is_one_window.then_some(before);
+    let (binding, severity) = before
+        .map(|it| (it.reading.binding, it.reading.severity.clone()))
+        .unwrap_or_default();
+    let last = LimitReading {
+        binding: last.reading.binding.or(binding),
+        severity: last.reading.severity.clone().or(severity),
+        ..last.reading.clone()
+    };
+    let window = match is_named_last {
+        true => named.window.clone(),
+        false => other.window,
+    };
+    let (reading, window) = under(&named, last, window);
     LimitNow {
-        reading: LimitReading {
-            scope_of: named.reading.scope_of,
-            scope_is_number: named.reading.scope_is_number,
-            label: named.reading.label,
-            binding: other.reading.binding.or(named.reading.binding),
-            severity: other.reading.severity.or(named.reading.severity),
-            ..other.reading
-        },
-        window: Window {
-            id: named.window.id,
-            label: named.window.label,
-            counts: named.window.counts,
-            ..other.window
-        },
+        reading,
+        window,
         numbers,
+        word,
+        refusal_ends: None,
+        is_only_refused: false,
+    }
+}
+
+/// What was said of a limit, told by the name that `named` has.
+fn under(named: &LimitNow, reading: LimitReading, window: Window) -> (LimitReading, Window) {
+    let reading = LimitReading {
+        scope_of: named.reading.scope_of.clone(),
+        scope_is_number: named.reading.scope_is_number,
+        label: named.reading.label.clone(),
+        ..reading
+    };
+    let window = Window {
+        id: named.window.id.clone(),
+        label: named.window.label.clone(),
+        counts: named.window.counts.clone(),
+        ..window
+    };
+    (reading, window)
+}
+
+/// `limit` with the last word on its refusals, which is of the window that was open when it was
+/// said. One of the window before is over with that. One of the next stands by itself: what is
+/// known of the window that ended says nothing of it.
+fn settled(mut limit: LimitNow) -> LimitNow {
+    let Some(word) = limit.word.take() else {
+        return limit;
+    };
+    let Some((reading, window)) = word.refusal else {
+        return limit;
+    };
+    let until = reading.resets;
+    let of = refused(&limit, word.at, word.was_open, until);
+    match of {
+        Refused::Before => {}
+        Refused::This => {
+            if limit.reading.resets.is_none() {
+                limit.reading.resets = until;
+                limit.window.resets_in = window.resets_in;
+            }
+        }
+        Refused::Next => {
+            (limit.reading, limit.window) = under(&limit, reading, window);
+        }
+    }
+    let is_refusing = of != Refused::Before;
+    limit.window.refusing = is_refusing;
+    limit.is_only_refused = of == Refused::Next;
+    let is_undated = is_refusing && until.is_none();
+    limit.refusal_ends = is_undated.then(|| UtcMs(word.at.0 + REFUSED_MS));
+    limit
+}
+
+/// Which window a refusal was of that came `at`, and said that it ends at `until`, if it did.
+/// `limit` is what the levels have. It is judged by the times alone, and by no more than they
+/// say: a refusal of the second before a reset is over at the reset, also where the clock here
+/// is a second behind and it was the first one after it.
+fn refused(limit: &LimitNow, at: UtcMs, was_open: bool, until: Option<UtcMs>) -> Refused {
+    let reading = &limit.reading;
+    let Some(resets) = reading.resets else {
+        // Nobody had used it when it was listed, so whatever was full before that was given back.
+        // Where none was known to be open, the refusal was of this one: a list has no word on it.
+        let is_new = is_unused(limit) && reading.at > at && was_open;
+        return if is_new {
+            Refused::Before
+        } else {
+            Refused::This
+        };
+    };
+    if let Some(until) = until {
+        if is_same_moment(until, resets) {
+            return Refused::This;
+        }
+        if until > resets {
+            return Refused::Next;
+        }
+    }
+    let has_begun = reading.begun().is_none_or(|begun| begun <= at);
+    if resets <= at {
+        Refused::Next
+    } else if has_begun && same_cycle(until, resets, length(reading)) {
+        Refused::This
+    } else {
+        Refused::Before
     }
 }
 
@@ -291,12 +449,27 @@ fn is_gone(reading: &LimitReading, whose: &Whose, owners: &Owners, now: UtcMs) -
 
 /// Of one limit, the oldest reading first: the levels to go by.
 pub fn levels(history: &[&LimitReading]) -> Vec<Reading> {
-    levels_after(None, history)
+    levels_after(&mut Believed::default(), history)
 }
 
-/// [`levels`] of the readings that came after `before`, the level that was gone by last: what
-/// is believed of each depends on the one before it. Without it.
-pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<Reading> {
+/// What [`levels_after`] goes on from: what was believed of a limit's readings so far.
+pub type Believed = Belief<Teller>;
+
+/// [`levels`] of the readings that came after those `belief` heard, which it has heard too
+/// then: what is believed of each depends on those before it, so one that goes on from where
+/// another stopped believes what one of all of them would. A level that was raised is in place
+/// of the one before, and where that was believed before these, it is the first, with the date
+/// of that one ([`Believed`]).
+pub fn levels_after(belief: &mut Believed, history: &[&LimitReading]) -> Vec<Reading> {
+    let mut levels = vec![];
+    for heard in heard_after(belief, history) {
+        heard.onto(&mut levels);
+    }
+    levels
+}
+
+/// What `belief` makes of each of the readings that came after those it heard.
+pub fn heard_after(belief: &mut Believed, history: &[&LimitReading]) -> Vec<gate::Believed> {
     let Some(newest) = history.last() else {
         return vec![];
     };
@@ -310,24 +483,18 @@ pub fn levels_after(before: Option<Reading>, history: &[&LimitReading]) -> Vec<R
             who: teller(reading),
             reading: level,
             undated: reading.undated,
+            asked: reading.is_asked(),
+            by_at_most: reading.by_at_most(),
         })
     });
     if matches!(newest.kind, WindowKind::Continuous | WindowKind::None) {
-        return told.map(|told| told.reading).collect();
+        return told
+            .map(|told| gate::Believed::Level(told.reading))
+            .collect();
     }
-    let by_at_most = points(newest.step) + points(newest.low_by);
-    let carried = before.map(|reading| Told {
-        who: teller(newest),
-        reading,
-        undated: false,
-    });
-    let is_carried = carried.is_some();
-    // The first is always taken: there is nothing yet that it could be lower than.
-    let mut believed = believe(carried.into_iter().chain(told), length(newest), by_at_most);
-    if is_carried && !believed.is_empty() {
-        believed.remove(0);
-    }
-    believed
+    let length_ms = length(newest);
+    told.filter_map(|told| belief.hear(told, length_ms))
+        .collect()
 }
 
 fn points(fraction: Option<f64>) -> f64 {
@@ -340,31 +507,56 @@ fn standing(
     models: &Models,
     now: UtcMs,
 ) -> Option<LimitNow> {
-    let newest = *history.last()?;
-    let length_ms = length(newest);
-    let low_by = points(newest.low_by);
     let levels = levels(history);
-    let refusal = refusal(history, now);
-    let level = match (levels.last(), refusal) {
-        (Some(level), _) => *level,
-        // It only said that it is full.
-        (None, Some(refusal)) => Reading {
-            at: refusal.at,
-            percent: 100.0,
-            resets: refusal.resets,
-        },
+    let said = history.iter().rfind(|reading| reading.refusing.is_some());
+    let refusal = said.filter(|said| is_refused(said, now));
+    // It only said that it is full.
+    let full = |said: &LimitReading| Reading {
+        at: said.at,
+        percent: 100.0,
+        resets: said.resets,
+    };
+    let mut limit = match (levels.last(), refusal) {
+        (Some(level), _) => told(history, *level, &levels, whose, models, now),
+        (None, Some(refusal)) => told(history, full(refusal), &[], whose, models, now),
         (None, None) => return None,
     };
-    let refusing = refusal.filter(|refusal| {
-        let cycle = level.resets.or(refusal.resets);
-        cycle.is_none_or(|cycle| same_cycle(refusal.resets, cycle, length_ms))
+    limit.word = said.map(|said| {
+        let is_open = |level: &Reading| {
+            let ends = level.resets.filter(|resets| *resets > said.at);
+            ends.is_some_and(|ends| ends.0.saturating_sub(length(said)) <= said.at.0)
+        };
+        let alone = |said: &&LimitReading| {
+            let limit = told(&[*said], full(said), &[], whose, models, now);
+            (limit.reading, limit.window)
+        };
+        Box::new(Word {
+            at: said.at,
+            was_open: said.resets.is_some() || levels.iter().any(is_open),
+            refusal: refusal.map(alone),
+        })
     });
-    let resets = level.resets.or(refusing.and_then(|refusal| refusal.resets));
+    Some(limit)
+}
+
+/// The limit at `level`, the last of `levels`, as `history` tells the rest of it. What requests
+/// were told of it is not in it.
+fn told(
+    history: &[&LimitReading],
+    level: Reading,
+    levels: &[Reading],
+    whose: &Whose,
+    models: &Models,
+    now: UtcMs,
+) -> LimitNow {
+    let newest = history[history.len() - 1];
+    let length_ms = length(newest);
+    let resets = level.resets;
     // A session hears neither, so the last word of who lists all limits stands until the reset.
     let listed = history.iter().rfind(|reading| reading.binding.is_some());
     let listed = listed
         .filter(|reading| resets.is_none_or(|cycle| same_cycle(reading.resets, cycle, length_ms)));
-    let burn = burn(&levels, now, length_ms);
+    let burn = burn(levels, now, length_ms);
     let source = history.iter().rfind(|reading| reading.at == level.at);
     let source = *source.unwrap_or(&newest);
     let number = source.scope_of.as_ref().filter(|_| source.scope_is_number);
@@ -400,8 +592,8 @@ fn standing(
         label: reading.name(),
         counts,
         percent: level.percent,
-        low_by,
-        refusing: refusing.is_some(),
+        low_by: points(newest.low_by),
+        refusing: false,
         // Not a moment early: with a part of a second to go it has not reset yet.
         resets_in: resets.map(|resets| -(now.0 - resets.0).div_euclid(1000)),
         length_ms,
@@ -421,11 +613,14 @@ fn standing(
         }
         _ => BTreeSet::new(),
     };
-    Some(LimitNow {
+    LimitNow {
         reading,
         window,
         numbers,
-    })
+        word: None,
+        refusal_ends: None,
+        is_only_refused: false,
+    }
 }
 
 /// 0.57 is 56.99999999999999 hundredths.
@@ -433,13 +628,12 @@ fn tidy(percent: f64) -> f64 {
     (percent * 1e9).round() / 1e9
 }
 
-/// The last word on whether requests go through, if it is that they do not and still
-/// stands. A statusline has no word on it.
-fn refusal<'a>(history: &[&'a LimitReading], now: UtcMs) -> Option<&'a LimitReading> {
-    let last = *history.iter().rfind(|reading| reading.refusing.is_some())?;
-    let stands = match last.resets {
+/// Whether requests do not go through, by what `said` said last of that. A statusline has no
+/// word on it.
+fn is_refused(said: &LimitReading, now: UtcMs) -> bool {
+    let stands = match said.resets {
         Some(resets) => resets > now,
-        None => last.at.0 + REFUSED_MS > now.0,
+        None => said.at.0 + REFUSED_MS > now.0,
     };
-    (last.refusing == Some(true) && stands).then_some(last)
+    said.refusing == Some(true) && stands
 }

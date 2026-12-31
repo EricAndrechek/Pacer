@@ -1,11 +1,15 @@
 //! What a wait holds to, and what lets it go (T2, T3).
 
+use serde::{Deserialize, Serialize};
+
 use super::{SECOND_MS, Stop, Why, Window};
 use crate::{UtcMs, same_cycle};
 
 /// The window that paused work, at the limit it had then. Kept for the whole wait: a
-/// safe limit rises as soon as everyone stops, and that is no room.
-#[derive(Debug, Clone, PartialEq)]
+/// safe limit rises as soon as everyone stops, and that is no room. Written down with a
+/// [`Wait`](super::Wait).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub stop: Stop,
     pub resets: Option<UtcMs>,
@@ -31,8 +35,9 @@ impl Anchor {
         self.resets.map(|resets| ceil_seconds(left(resets)))
     }
 
-    /// Why it no longer holds. A window that is missing from `windows` holds: that
-    /// nobody speaks of it does not make it empty.
+    /// Why it no longer holds. A window that is missing from `windows` holds until its reset:
+    /// that nobody speaks of it does not make it empty. One that never said when that is has
+    /// nothing left to hold for: it was a refusal and no more, which is over after a while.
     pub fn release(&self, windows: &[Window], now: UtcMs) -> Option<Release> {
         if self.resets.is_some_and(|resets| now >= resets) {
             return Some(Release::Reset);
@@ -40,7 +45,11 @@ impl Anchor {
         let stop = &self.stop;
         let window = windows
             .iter()
-            .find(|window| window.is(&stop.account, &stop.id))?;
+            .find(|window| window.is(&stop.account, &stop.id));
+        let Some(window) = window else {
+            let is_told_of = windows.iter().any(|it| it.account == stop.account);
+            return (self.resets.is_none() && is_told_of).then_some(Release::Reset);
+        };
         if window.is_due() || self.is_another_cycle(window, now) {
             return Some(Release::Reset);
         }

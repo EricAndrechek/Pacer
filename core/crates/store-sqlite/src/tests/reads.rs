@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pacer_domain::{
-    AccountId, AccountLink, Evidence, Extras, Fact, LimitReading, ProviderId, Request, SessionId,
-    SourceId, UtcMs, WriterId,
+    AccountId, AccountLink, Evidence, Extras, Fact, FolderObservation, FolderState, LimitReading,
+    ProviderId, Request, SessionId, SourceId, UtcMs, WriterId,
 };
 use pacer_ports::testing::FlatRules;
 use pacer_ports::{Batch, Ledger, Rederive, Store, WriterRole};
@@ -20,6 +20,7 @@ use super::dice::{self, Dice, START};
 use crate::SqliteStore;
 use crate::file;
 use crate::ledger::SqliteLedger;
+use crate::limits::{self, Readings};
 use crate::lock::WriterLock;
 use crate::testing::Folder;
 
@@ -30,18 +31,18 @@ const MINUTE: i64 = 60_000;
 
 /// What each statement did, while it was asked to listen.
 #[derive(Default)]
-struct Heard {
+pub struct Heard {
     /// Every statement the writer ran, as it was written.
     all: BTreeSet<String>,
     /// Where SQLite's count of steps was when each began, by statement.
     begun: HashMap<String, Vec<i64>>,
-    listening: bool,
-    ran: Ran,
+    pub listening: bool,
+    pub ran: Ran,
 }
 
 /// For each statement: how often it ran, and the steps of SQLite's machine it took. Each row it
 /// looks at takes a few.
-type Ran = BTreeMap<String, (u32, i64)>;
+pub type Ran = BTreeMap<String, (u32, i64)>;
 
 impl Heard {
     fn hear(&mut self, event: &TraceEvent<'_>) {
@@ -71,6 +72,20 @@ impl Heard {
     }
 }
 
+/// Has a connection tell what it runs.
+pub fn listen(db: &mut Connection) -> Arc<Mutex<Heard>> {
+    let heard = Arc::new(Mutex::new(Heard::default()));
+    let into = Arc::clone(&heard);
+    let events = TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE;
+    let hear = move |event: TraceEvent<'_>| {
+        into.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hear(&event);
+    };
+    db.trace_v2(events, Some(hear)).unwrap();
+    heard
+}
+
 /// A writer of the store in `folder` that tells what it ran, with nothing in its memory yet.
 struct Writer {
     ledger: SqliteLedger,
@@ -82,15 +97,7 @@ impl Writer {
     fn of(folder: &Path) -> Self {
         let lock = WriterLock::take(folder, WriterRole::Daemon).unwrap();
         let mut db = file::write(&file::path(folder)).unwrap();
-        let heard = Arc::new(Mutex::new(Heard::default()));
-        let into = Arc::clone(&heard);
-        let events = TraceEventCodes::SQLITE_TRACE_STMT | TraceEventCodes::SQLITE_TRACE_PROFILE;
-        let hear = move |event: TraceEvent<'_>| {
-            into.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .hear(&event);
-        };
-        db.trace_v2(events, Some(hear)).unwrap();
+        let heard = listen(&mut db);
         Self {
             ledger: SqliteLedger::new(db, lock),
             heard,
@@ -120,7 +127,7 @@ impl Writer {
     }
 }
 
-fn link(session: &str, account: &str, at: i64) -> Fact {
+pub fn link(session: &str, account: &str, at: i64) -> Fact {
     AccountLink {
         provider: ProviderId::new("claude-code"),
         writer: WriterId::new("w1"),
@@ -136,7 +143,7 @@ fn link(session: &str, account: &str, at: i64) -> Fact {
     .into()
 }
 
-fn request(session: &str, at: i64) -> Fact {
+pub fn request(session: &str, at: i64) -> Fact {
     let request = dice::request_named(UtcMs(at), format!("req-{session}-{at}"));
     Request {
         session: Some(SessionId::new(session)),
@@ -155,7 +162,7 @@ fn limit_reading(session: &str, at: i64, account: Option<&str>) -> LimitReading 
 }
 
 /// As a plugin tells it, with the account; as a statusline does, without.
-fn reading(session: &str, at: i64, account: Option<&str>) -> Fact {
+pub fn reading(session: &str, at: i64, account: Option<&str>) -> Fact {
     limit_reading(session, at, account).into()
 }
 
@@ -273,6 +280,102 @@ fn a_take_in_reads_as_much_however_many_readings_there_are() {
         assert_eq!(runs(again, looked_up), 0, "{looked_up}: {again:#?}");
     }
     assert_eq!(runs(request, "open = 2"), 1, "{request:#?}");
+}
+
+/// Which windows are open is asked for every gate, every `pacer status` and every look of a
+/// `pacer wait`, in every session. It was answered by going past every reading that tells of
+/// one: 313,302 steps on the owner's store on 2026-12-24, where 22,353 readings told of 26
+/// windows. Now it goes from one window to the next in the index.
+#[test]
+fn the_open_limits_are_found_however_many_readings_tell_of_them() {
+    const HOUR: i64 = 60 * MINUTE;
+    let asked = |readings: i64| {
+        let folder = Folder::new();
+        drop(SqliteStore::open(folder.path()).unwrap());
+        let last = LimitReading {
+            resets: Some(UtcMs(START + 5 * HOUR)),
+            ..limit_reading("s1", START, Some("acme"))
+        };
+        Writer::of(folder.path()).apply(vec![last.clone().into()]);
+        {
+            // The same window read every second before that, put in as SQL as in `fill`.
+            let db = Connection::open(file::path(folder.path())).unwrap();
+            db.execute_batch("CREATE TEMP TABLE one AS SELECT * FROM reading")
+                .unwrap();
+            let copies = "WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?1) \
+                          INSERT INTO reading SELECT n + i, -i, series, said, session, \
+                          at - 1000 * i, fraction, resets, rest, open, dated FROM k JOIN temp.one";
+            db.execute(copies, [readings - 1]).unwrap();
+            db.execute("UPDATE meta SET changes = (SELECT max(n) FROM reading)", [])
+                .unwrap();
+        }
+        let mut reader = file::read(&file::path(folder.path())).unwrap();
+        let heard = listen(&mut reader.db);
+        heard.lock().unwrap().listening = true;
+        // Before any of them, at the last one, and when the window is over.
+        let nows = [START - readings * 1000, START, START + 5 * HOUR];
+        let open =
+            nows.map(|now| limits::open(&reader.db, &mut Readings::default(), UtcMs(now)).unwrap());
+        assert_eq!(open, [vec![], vec![last], vec![]]);
+        let ran = std::mem::take(&mut heard.lock().unwrap().ran);
+        steps(&ran)
+    };
+    let (few, many) = (asked(10), asked(20_000));
+    assert_eq!(
+        few, many,
+        "steps with 10 readings of a window and with 20,000"
+    );
+    assert!(few < 600, "{few} steps");
+}
+
+/// What a daemon finds in a folder that a session works in, as it looks there of its own
+/// accord.
+fn folder_seen(folder: &str, at: i64) -> Fact {
+    FolderObservation {
+        provider: ProviderId::new("claude-code"),
+        writer: WriterId::new("w1"),
+        at: UtcMs(at),
+        folder: folder.to_owned(),
+        state: FolderState::Gone,
+        temporary: false,
+        repository: None,
+        extras: Extras::default(),
+    }
+    .into()
+}
+
+/// What everybody who waits looks for every 2 s moves with a reading and with a link to an
+/// account, which the limits and the logins are read from, and with nothing else. While every
+/// record moved it, a daemon that had looked at a session's folder had every wait look at
+/// once, and all its later looks came as much sooner: one recorded case in six ended a second
+/// late beside a daemon on a loaded machine.
+#[test]
+fn only_readings_and_links_are_news_of_the_limits() {
+    let folder = Folder::new();
+    let store = SqliteStore::open(folder.path()).unwrap();
+    let mark = |store: &SqliteStore| store.limits_mark(UtcMs(START + 24 * 60 * MINUTE));
+    let mark = |store: &SqliteStore| mark(store).unwrap();
+    let mut writer = Writer::of(folder.path());
+    writer.apply(worked("s1", START));
+    let before = mark(&store);
+
+    writer.apply(vec![request("s1", START + 40 * MINUTE)]);
+    assert_eq!(mark(&store), before, "a request");
+    writer.apply(vec![folder_seen("/w/acme", START + 41 * MINUTE)]);
+    assert_eq!(mark(&store), before, "what is in a folder");
+
+    writer.apply(vec![link("s2", "globex", START + 42 * MINUTE)]);
+    let linked = mark(&store);
+    assert_ne!(linked, before, "a link to an account");
+    writer.apply(vec![folder_seen("/w/globex", START + 43 * MINUTE)]);
+    assert_eq!(mark(&store), linked, "what is in a folder, after a link");
+    // Whoever looks for the first time finds the same, from the end of the table.
+    let another = SqliteStore::open(folder.path()).unwrap();
+    assert_eq!(mark(&another), linked);
+
+    writer.apply(vec![reading("s2", START + 44 * MINUTE, Some("globex"))]);
+    assert_ne!(mark(&store), linked, "a reading");
+    assert_eq!(mark(&another), mark(&store));
 }
 
 /// A plugin says whose a session is with nearly every answer. Where that is what was known, it

@@ -3,17 +3,21 @@
 //!
 //! Sessions use the copies while they are replaced. So each version of a plugin has a
 //! folder of its own, which is there whole or not at all; one small file says which is the
-//! one to use, and changes in one step. The version before stays for who has just read that
-//! file.
+//! one to use, and changes in one step. A version that was replaced stays for a month
+//! ([`IS_USED`]), for the sessions that began with it.
+//!
+//! And `pacer-gate`, which is not a copy of Pacer's folder but goes beside the program
+//! ([`Gate`]).
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::{fs, process};
+use std::time::Duration;
+use std::{env, fs, process};
 
-use pacer_platform_native::files::{make_folder, put};
+use pacer_platform_native::files::{is_written_within, make_folder, put, touch};
 use pacer_source_claude::settings::{MARKETPLACE, Plugin};
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +34,22 @@ pub struct CarriedPlugin {
 /// In the folder that Claude Code's settings name.
 const INDEX: &str = ".claude-plugin/marketplace.json";
 
+/// A file of each plugin. Its time says when the plugin was written, or replaced by another.
+const MANIFEST: &str = ".claude-plugin/plugin.json";
+
+/// How long a session is thought to use the plugin that it began with, after another came in
+/// its place: the skill's commands are run from there.
+const IS_USED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 const STEP_FILE: &str = "bin/pacer-statusline";
+
+/// What agents start for a gate and a status (`crates/gate`, `core/docs/gate.md`): it finds the
+/// program beside itself by one of these names.
+const GATE_FILE: &str = "pacer-gate";
+const NAMES_IT_FINDS: [&str; 2] = ["pacer", "pacerd"];
+/// What every `pacer-gate` says where it has nobody to ask (`crates/gate/src/main.rs`), so what
+/// is in each of them: one written by an earlier version is Pacer's too.
+pub const GATE_SAYS: &str = "pace: no Pacer to ask";
 
 /// `None` when this build was made without it.
 pub fn plugin(plugin: Plugin) -> Option<&'static CarriedPlugin> {
@@ -128,6 +147,10 @@ pub fn write(data: &Path) -> io::Result<()> {
             put(&path, program, 0o700)?;
         }
     }
+    for replaced in before.difference(&now) {
+        // Without it, its time is when it was written.
+        let _ = touch(&folder.join(replaced).join(MANIFEST));
+    }
     let text = index();
     if !is_same(&at, &text) {
         make_folder(&folder.join(".claude-plugin"))?;
@@ -135,8 +158,9 @@ pub fn write(data: &Path) -> io::Result<()> {
     }
     for found in fs::read_dir(&folder)?.flatten() {
         let name = found.file_name().to_string_lossy().into_owned();
-        let is_plugin = name.starts_with("pacer-") || name.starts_with(".new-");
-        if is_plugin && !now.contains(&name) && !before.contains(&name) {
+        let is_used = || is_written_within(&found.path().join(MANIFEST), IS_USED);
+        let is_left = name.starts_with(".new-") || name.starts_with("pacer-") && !is_used();
+        if is_left && !now.contains(&name) && !before.contains(&name) {
             // It is looked at again the next time.
             let _ = fs::remove_dir_all(found.path());
         }
@@ -202,6 +226,80 @@ fn is_same(path: &Path, text: &[u8]) -> bool {
 fn is_program(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).is_ok_and(|found| found.permissions().mode() & 0o100 != 0)
+}
+
+/// `pacer-gate`, as this program carries it, and where it goes: beside the file of the program,
+/// through every link, which is the one that an update replaces in place. The skill's `pacer`
+/// script and the plugin's hook ask it for a gate wherever it is beside the program they find,
+/// and ask the program where it is not. The Linux release carries it, as it carries the step;
+/// Pacer.app and Homebrew have it beside the program already, and a build without it has none to
+/// write.
+pub struct Gate {
+    pub path: PathBuf,
+    pub program: &'static [u8],
+}
+
+/// Where this program carries it: `None` for most builds.
+pub fn gate() -> Option<Gate> {
+    let program = GATE?;
+    let running = env::current_exe().and_then(fs::canonicalize).ok()?;
+    Some(Gate {
+        path: gate_beside(&running)?,
+        program,
+    })
+}
+
+/// Beside `program`, if that is a name it finds there. Beside one of another name it would find
+/// none, and a gate asked of it would go ungated. Never into an app, whose files its signature
+/// covers: Pacer.app has its own.
+pub fn gate_beside(program: &Path) -> Option<PathBuf> {
+    let name = program.file_name()?;
+    let is_found = NAMES_IT_FINDS.iter().any(|known| name == *known);
+    let is_ours = is_found && !pacer_update::is_in_app(program);
+    is_ours.then(|| program.with_file_name(GATE_FILE))
+}
+
+impl Gate {
+    /// Where it is missing or one of another version: a program for anybody to run, as the one
+    /// beside it is. `put` keeps it whole for who starts it meanwhile. A file there that no
+    /// setup wrote is somebody else's, as for [`Gate::remove`], and stays as it is: agents ask
+    /// whatever program is there, as they would have before.
+    pub fn write(&self) -> io::Result<()> {
+        if is_same(&self.path, self.program) && is_program(&self.path) {
+            return Ok(());
+        }
+        match fs::symlink_metadata(&self.path) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Ok(_) if is_same(&self.path, self.program) || is_a_gate(&self.path) => {}
+            Ok(_) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        put(&self.path, self.program, 0o755)
+    }
+
+    /// Where it is one that setup wrote, of this version or of one before an update that has
+    /// not yet written its own: another is not setup's to take.
+    pub fn remove(&self) -> io::Result<()> {
+        match is_same(&self.path, self.program) || is_a_gate(&self.path) {
+            true => fs::remove_file(&self.path),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Where it is one that setup wrote, of any version.
+pub fn remove_gate(path: &Path) -> io::Result<()> {
+    match is_a_gate(path) {
+        true => fs::remove_file(path),
+        false => Ok(()),
+    }
+}
+
+fn is_a_gate(path: &Path) -> bool {
+    let says = GATE_SAYS.as_bytes();
+    // A few hundred kB at most; a file much longer than any is somebody else's.
+    let is_small = fs::metadata(path).is_ok_and(|file| file.is_file() && file.len() < 1 << 22);
+    is_small && fs::read(path).is_ok_and(|text| text.windows(says.len()).any(|at| at == says))
 }
 
 /// Takes the copies away. A session that runs goes on without them.

@@ -313,6 +313,56 @@ pub struct ChangeSet {
     /// Facts already there, replaced by a better copy.
     pub improved: usize,
     pub unchanged: usize,
+    /// How far back that reaches, where a store can tell.
+    pub reach: Reached,
+}
+
+/// How far back what one [`Ledger::apply`] stored reaches: the earliest moment of each, or one
+/// before it where a store cannot tell exactly, and `None` where there is nothing of it. So
+/// whoever keeps something worked out from all of history reads again from there, and not from
+/// the beginning: an account's link is learned every time a session starts, and nearly always
+/// moves nothing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Reached {
+    /// The earliest request that was stored as new or better, by the time of any of its copies
+    /// and of what is counted of them.
+    pub stored: Option<UtcMs>,
+    /// The earliest request that counts for another account now, after an account's link.
+    pub moved: Option<UtcMs>,
+    /// The earliest reading of a limit that is another account's now, after an account's link.
+    pub reread: Option<UtcMs>,
+}
+
+impl Reached {
+    /// Everything, where nothing is known of how far a change reaches.
+    pub const ALL: Self = Self {
+        stored: Some(UtcMs(i64::MIN)),
+        moved: Some(UtcMs(i64::MIN)),
+        reread: Some(UtcMs(i64::MIN)),
+    };
+
+    pub fn stored(&mut self, at: UtcMs) {
+        self.stored = Some(self.stored.map_or(at, |was| was.min(at)));
+    }
+
+    pub fn moved(&mut self, at: UtcMs) {
+        self.moved = Some(self.moved.map_or(at, |was| was.min(at)));
+    }
+
+    pub fn reread(&mut self, at: UtcMs) {
+        self.reread = Some(self.reread.map_or(at, |was| was.min(at)));
+    }
+
+    /// Both together.
+    #[must_use]
+    pub fn with(self, other: Self) -> Self {
+        let first = |a: Option<UtcMs>, b: Option<UtcMs>| a.into_iter().chain(b).min();
+        Self {
+            stored: first(self.stored, other.stored),
+            moved: first(self.moved, other.moved),
+            reread: first(self.reread, other.reread),
+        }
+    }
 }
 
 /// An answer and the revision it was true at.
@@ -404,6 +454,30 @@ pub trait Views: Send + Sync {
     /// Sessions that made a request the query matches, the latest first.
     fn sessions(&self, query: &SessionQuery) -> StoreResult<Answer<Vec<SessionSummary>>>;
 
+    /// What the own thread of a session asked last, in the quarter hours up to that of `until`.
+    /// Its helpers ask in its name too, and `marks` are what tells their requests: any of them.
+    ///
+    /// Only requests count whose model and project are known, and of an answer that took several
+    /// calls the last. The newest of them that is no helper's tells, if it is from a transcript
+    /// ([`pacer_domain::TRANSCRIPT`]): nothing else is sure to have the marks. Helpers can have
+    /// asked thousands of times since, so this goes back a quarter hour at a time, and no further
+    /// than [`MOST_OF_HELPERS`] requests.
+    fn last_own_request(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+        until: UtcMs,
+        marks: &[Mark],
+    ) -> StoreResult<Answer<OwnRequest>>;
+
+    /// The folder of the first counted request of a session that says one: where it began,
+    /// whatever folder a command of its went to later.
+    fn began_in(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+    ) -> StoreResult<Answer<Option<String>>>;
+
     /// Every model that a reading ever told a numbered limit's number with, sorted. Also of
     /// readings that a better copy has replaced.
     fn limit_models(&self) -> StoreResult<Answer<Vec<LimitModel>>>;
@@ -436,6 +510,26 @@ pub trait Views: Send + Sync {
     /// cursor it returns; an empty page is the end. A record improved meanwhile
     /// comes again.
     fn records_after(&self, cursor: Cursor, limit: usize) -> StoreResult<(Vec<Record>, Cursor)>;
+}
+
+/// A field that an agent's requests have when it was not the session's own thread that asked, by
+/// its name in [`pacer_domain::Extras`] and its value. Only the agent's crate knows what they are.
+pub type Mark = (&'static str, serde_json::Value);
+
+/// How many requests [`Views::last_own_request`] goes through at most.
+pub const MOST_OF_HELPERS: usize = 8_192;
+
+/// What [`Views::last_own_request`] says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnRequest {
+    Last {
+        model: ModelId,
+        at: UtcMs,
+    },
+    /// There is none, or nobody can say whose the last one was.
+    Unknown,
+    /// All that it went through were helpers', and there are more.
+    Further,
 }
 
 /// A window of a limit that is over.

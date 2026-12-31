@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use pacer_api::{
-    Account, AccountLimits, Accounts, Activity, Client, Moment, SCHEMA_VERSION, UNATTRIBUTED,
-    public_id,
+    Account, AccountLimits, Accounts, Activity, Client, Moment, RenewWith, SCHEMA_VERSION,
+    UNATTRIBUTED, public_id,
 };
-use pacer_domain::{AccountId, LimitReading, ProviderId, Switcher, UtcMs};
+use pacer_domain::{AccountId, LimitReading, LoginEnd, ProviderId, Renew, Switcher, UtcMs};
 use pacer_engine::limits::LimitNow;
-use pacer_engine::{Heard, KnownAccounts, SessionNow};
+use pacer_engine::{Heard, KnownAccounts, SessionUsed};
 use pacer_ports::StoreResult;
 use serde_json::Value;
 
@@ -17,7 +17,6 @@ use super::{Answers, Whose};
 /// Any fewer letters name too many.
 const SHORTEST: usize = 4;
 const HOUR_MS: i64 = 60 * 60 * 1000;
-const MOST_SESSIONS: usize = 10_000;
 /// A program counts as on an account for so long after it used it, as the app before this
 /// core had it.
 const IN_USE_MS: i64 = 30 * 60 * 1000;
@@ -74,7 +73,7 @@ impl Answers<'_> {
         // switches takes the running sessions along.
         let mut used_now = BTreeSet::new();
         let since = UtcMs(self.now.0 - HOUR_MS);
-        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_used(self.store, since)? {
             let is_active = self.activity(session.last) == Activity::Active;
             if let Some(account) = self.current_of(&session, &known) {
                 if is_active {
@@ -97,6 +96,7 @@ impl Answers<'_> {
             let described = known.described.get(id).cloned().unwrap_or_default();
             let word = |name: &str| described.words.get(name).cloned();
             let overage = self.overage(&latest, id);
+            let login = self.login_of(id);
             accounts.push(Account {
                 id: public_id(id).to_owned(),
                 label: label(Some(id), &known),
@@ -117,6 +117,9 @@ impl Answers<'_> {
                 overage_usd: overage.map(|(usd, _)| usd),
                 overage_at: overage.map(|(_, at)| Moment(at)),
                 clients: in_use(clients.remove(id).unwrap_or_default()),
+                login_ends_at: login.map(|it| Moment(it.ends)),
+                renew_with: login.map(|it| renew_with(it.renew)),
+                signed_out: login.map(|it| it.signed_out),
             });
         }
         if let Some(used) = usage.remove(&None) {
@@ -135,6 +138,12 @@ impl Answers<'_> {
             },
             accounts,
         })
+    }
+
+    /// When the login of `account` ends, as whoever asks for limits said last.
+    pub(super) fn login_of(&self, account: &AccountId) -> Option<&LoginEnd> {
+        let logins = self.logins.unwrap_or_default();
+        logins.iter().find(|it| it.account == *account)
     }
 
     /// What `account` spent beyond its plan this month, and when that was said, of the newest
@@ -156,7 +165,7 @@ impl Answers<'_> {
     fn clients(&self, known: &KnownAccounts) -> StoreResult<Clients> {
         let since = UtcMs(self.now.0 - IN_USE_MS);
         let mut clients = Clients::new();
-        for session in self.keep.sessions_now(self.store, since, MOST_SESSIONS)? {
+        for session in self.keep.sessions_used(self.store, since)? {
             if let Some(account) = self.current_of(&session, known) {
                 let last = clients.entry(account).or_default();
                 let last = last.entry(app(&session, known)).or_insert(session.last);
@@ -196,10 +205,32 @@ impl Answers<'_> {
 /// The program that a session is of. A session that has a login of its own is Claude
 /// Desktop's: nothing else that Pacer reads keeps one. Profiles of an account switcher have
 /// their own too, but their transcripts are not read.
-fn app(session: &SessionNow, known: &KnownAccounts) -> &'static str {
+fn app(session: &SessionUsed, known: &KnownAccounts) -> &'static str {
     match known.is_apart(&session.session) {
         true => "claude-desktop",
         false => "claude-code",
+    }
+}
+
+/// In the words of the API.
+fn renew_with(renew: Renew) -> RenewWith {
+    match renew {
+        Renew::Agent => RenewWith {
+            kind: "claude-code",
+            slot: None,
+        },
+        Renew::Switcher(slot) => RenewWith {
+            kind: "claude-swap",
+            slot: Some(slot),
+        },
+    }
+}
+
+/// How a login is renewed, as a person is told: also in the Mac app's hover.
+pub(super) fn renew_sentence(renew: Renew) -> String {
+    match renew {
+        Renew::Agent => "Sign in again with /login in Claude Code".to_owned(),
+        Renew::Switcher(slot) => format!("Renew with `cswap login {slot}`"),
     }
 }
 
@@ -285,5 +316,8 @@ fn nobody(usage: pacer_api::AccountUsage) -> Account {
         overage_usd: None,
         overage_at: None,
         clients: vec![],
+        login_ends_at: None,
+        renew_with: None,
+        signed_out: None,
     }
 }

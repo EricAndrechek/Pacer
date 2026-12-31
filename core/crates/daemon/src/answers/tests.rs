@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use pacer_domain::{Fact, LimitReading, LimitScope, Request, SessionId, SourceId, WriterId};
+use pacer_domain::{
+    Evidence, Fact, LimitReading, LimitScope, Renew, Request, SessionId, SourceId, WriterId,
+};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, WriterRole};
 use serde_json::{Value, json};
@@ -15,6 +17,16 @@ const DAY: i64 = 24 * HOUR;
 
 /// What `facts` are answered with, where a request costs a dollar.
 fn ask<T>(facts: Vec<Fact>, switcher: &Switcher, question: impl Fn(&Answers) -> T) -> T {
+    ask_with(facts, switcher, None, question)
+}
+
+/// The same, where whoever asks for limits said this of the logins.
+fn ask_with<T>(
+    facts: Vec<Fact>,
+    switcher: &Switcher,
+    logins: Option<&[LoginEnd]>,
+    question: impl Fn(&Answers) -> T,
+) -> T {
     let store = MemoryStore::with_id(WriterId::new("w1"));
     let rules = FlatRules {
         nano_per_token: 200_000_000,
@@ -37,6 +49,7 @@ fn ask<T>(facts: Vec<Fact>, switcher: &Switcher, question: impl Fn(&Answers) -> 
         said_again: &[],
         version: "0",
         switcher: &|| switcher.clone(),
+        logins,
     })
 }
 
@@ -96,6 +109,43 @@ fn accounts_are_listed_by_their_numbers_wherever_they_are() {
     let (listed, parallelism) = order(&all);
     assert_eq!(listed, ["globex", "acme", "initech", "umbrella"]);
     assert_eq!(parallelism, "concurrent");
+}
+
+#[test]
+fn an_account_says_when_its_login_ends_how_it_is_renewed_and_whether_it_is_signed_out() {
+    let id = |name: &str| AccountId::new(format!("maker/{name}"));
+    let logins = [
+        LoginEnd {
+            account: id("acme"),
+            ends: UtcMs(NOW + 2 * DAY + 1500),
+            renew: Renew::Switcher(1),
+            signed_out: false,
+        },
+        LoginEnd {
+            account: id("globex"),
+            ends: UtcMs(NOW - DAY),
+            renew: Renew::Agent,
+            signed_out: true,
+        },
+    ];
+    let accounts = ask_with(four_accounts(), &Switcher::default(), Some(&logins), |it| {
+        json(&it.accounts().unwrap())
+    });
+    let all = accounts["accounts"].as_array().unwrap();
+    let of = |name: &str| all.iter().find(|it| it["id"] == name).unwrap().clone();
+    let acme = of("acme");
+    assert_eq!(acme["loginEndsAt"], json!("2026-03-09T12:00:01Z"));
+    assert_eq!(acme["renewWith"], json!({"kind": "claude-swap", "slot": 1}));
+    assert_eq!(acme["signedOut"], json!(false));
+    let globex = of("globex");
+    assert_eq!(globex["loginEndsAt"], json!("2026-03-06T12:00:00Z"));
+    assert_eq!(globex["renewWith"], json!({"kind": "claude-code"}));
+    assert_eq!(globex["signedOut"], json!(true));
+    // Nothing of one whose logins are not read.
+    let initech = of("initech");
+    for field in ["loginEndsAt", "renewWith", "signedOut"] {
+        assert!(initech.get(field).is_none(), "{initech}");
+    }
 }
 
 /// Somebody with one account works on no several at once, whatever folders there are.
@@ -195,6 +245,72 @@ fn spent(session: &str, days_ago: i64, hour: i64, dollars: usize) -> Vec<Fact> {
         Fact::from(Request { session, ..request })
     };
     (0..dollars).map(one).collect()
+}
+
+/// As where a switcher put a login there that no server was asked about yet.
+#[test]
+fn while_nobody_knows_who_is_logged_in_the_limits_are_of_whoever_is_used_most() {
+    let at = |minutes: i64| NOW - minutes * HOUR / 60;
+    let nobody = |ago| {
+        let Fact::Account(mut link) = link("", "", at(ago)) else {
+            unreachable!()
+        };
+        (link.session, link.account) = (None, None);
+        link.evidence = Evidence::LoginFile;
+        Fact::from(link)
+    };
+    // Each session with whose it said that it is, and when, and when it was used last. Nobody is
+    // known since `ago`.
+    let shown = |ago: i64, sessions: &[(&str, &str, i64, i64)]| {
+        let mut facts = vec![
+            reading("acme", at(59), 97, NOW + DAY),
+            reading("globex", at(58), 20, NOW + DAY),
+            nobody(ago),
+        ];
+        for (session, account, said, used) in sessions {
+            let request = testing::request(&WriterId::new("w1"), session, at(*used), None);
+            if !account.is_empty() {
+                facts.push(link(session, account, at(*said)));
+            }
+            let session = Some(SessionId::new(*session));
+            facts.push(Fact::from(Request { session, ..request }));
+        }
+        ask(facts, &Switcher::default(), |answers| {
+            let accounts = json(&answers.accounts().unwrap());
+            assert_eq!(accounts["activeAccountId"], Value::Null);
+            let limited = answers.limited(None).unwrap();
+            let limited = limited.map(|account| pacer_api::public_id(&account).to_owned());
+            let file = json(&answers.widgets().unwrap());
+            assert_eq!(file["activeAccountId"], json!(limited));
+            limited
+        })
+    };
+    let most = [
+        ("1", "acme", 6, 6),
+        ("2", "acme", 5, 5),
+        ("3", "globex", 1, 1),
+    ];
+    assert_eq!(shown(7, &most).as_deref(), Some("acme"));
+    // Of as many each always the same one, whichever was used last.
+    for used in [1, 4] {
+        let two = [("1", "acme", 6, 2), ("2", "globex", 6, used)];
+        assert_eq!(shown(7, &two).as_deref(), Some("globex"));
+    }
+    // An account that is full was left a while ago, for one that nobody could name.
+    let left = [
+        ("1", "acme", 55, 50),
+        ("2", "acme", 45, 40),
+        ("3", "acme", 30, 20),
+        ("4", "globex", 10, 1),
+        // They were acme's before, and do not say whose they are now.
+        ("5", "acme", 40, 2),
+        ("6", "acme", 40, 3),
+        ("7", "", 0, 1),
+    ];
+    assert_eq!(shown(15, &left).as_deref(), Some("globex"));
+    assert_eq!(shown(15, &left[..3]), None);
+    assert_eq!(shown(15, &left[4..]), None);
+    assert_eq!(shown(15, &[]), None);
 }
 
 /// The rules themselves are tried in [`super::compared`].
@@ -455,6 +571,7 @@ fn each_limit_is_forecast_as_its_forecaster_says_it() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let of = |whose: Option<Whose>| json(&answers.limit_forecasts(whose.as_ref()).unwrap());
     let all = of(None);
@@ -580,6 +697,7 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let get = |target: &str| crate::reply(&answers, target).unwrap();
     let compared = |target: &str| -> Value {
@@ -755,6 +873,127 @@ fn each_rule_of_a_limit_is_compared_as_its_forecaster_says_it() {
     assert_eq!(status("/v1/limits/forecast/compare?window=week"), 400);
 }
 
+/// Nothing spent since the reading: the live level is the reading, `live_estimate` 0, and the
+/// age still says how far the spend behind it was read (the rotation controller trusts a
+/// level only as an estimate, so it must tell the two apart).
+#[test]
+fn a_live_level_that_is_the_reading_says_it_is_not_an_estimate() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 10 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 41.0,
+        is_estimate: false,
+        whole: 41.0,
+        added: 0.0,
+        basis: "tier".to_owned(),
+        rule: "pooled".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW - 20_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+        logins: None,
+    };
+    let metrics = answers.metrics(None).unwrap().text();
+    let line = |name: &str| {
+        let found = metrics.lines().find(|line| line.starts_with(name));
+        found
+            .unwrap_or_else(|| panic!("{name}: {metrics}"))
+            .to_owned()
+    };
+    assert!(line("pacer_rate_limit_live_estimate{").ends_with(" 0"));
+    assert!(line("pacer_rate_limit_live_used_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_used_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_live_whole_ratio{").ends_with(" 0.41"));
+    assert!(line("pacer_rate_limit_live_age_seconds{").ends_with(" 20"));
+    assert!(line("pacer_rate_limit_live_basis_info{").contains("basis=\"tier\""));
+}
+
+/// The file that paused sessions wait on is judged as the gate judges (`crate::room`): a window
+/// read under any limit can be over one by its estimate, and then it is full there too.
+#[test]
+fn what_paused_sessions_wait_on_is_judged_on_every_estimate() {
+    use pacer_ports::LiveNow;
+    use pacer_ports::testing::SetForecasts;
+
+    let read = NOW - 2 * 60 * 1000;
+    let facts = vec![
+        link("s1", "acme", NOW - DAY),
+        reading("acme", read, 41, NOW + DAY),
+    ];
+    let set = std::sync::Arc::new(SetForecasts::default());
+    let keep = Keep::default();
+    keep.forecast_with(Box::new(std::sync::Arc::clone(&set)));
+    let live = LiveNow {
+        percent: 99.0,
+        is_estimate: true,
+        whole: 99.0,
+        added: 58.0,
+        basis: "own".to_owned(),
+        rule: "per-kind".to_owned(),
+        until: UtcMs(read + HOUR),
+        range: None,
+        fed: UtcMs(NOW - 20_000),
+    };
+    set.set_live("agent-a|week", Some("maker/acme"), live);
+    let store = MemoryStore::with_id(WriterId::new("w1"));
+    let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+    let batch = Batch {
+        facts,
+        ..Batch::default()
+    };
+    ledger.apply(batch, &FlatRules::default()).unwrap();
+    drop(ledger);
+    let (names, zone, online) = (names(), Zone::utc(), LimitsOnline::default());
+    let answers = Answers {
+        store: &store,
+        names: &names,
+        keep: &keep,
+        zone: &zone,
+        now: UtcMs(NOW),
+        lag: None,
+        online: &online,
+        said_again: &[],
+        version: "0",
+        switcher: &Switcher::default,
+        logins: None,
+    };
+    let judged = answers.judged().unwrap();
+    let week = judged.windows.iter().find(|window| window.id == "week");
+    let week = week.unwrap_or_else(|| panic!("{judged:?}"));
+    assert_eq!(week.percent, 99.0);
+    assert_eq!(week.live.as_ref().map(|live| live.reading), Some(41.0));
+}
+
 /// The live estimate beside the reading, where the forecaster has one, in every answer that
 /// says it (`core/docs/api.md`, `core/docs/widget-file.md`): `/v1/limits`, `/metrics` and the
 /// widgets' file. None while the requests are read more than a minute late.
@@ -806,6 +1045,7 @@ fn the_live_estimate_is_said_beside_the_reading() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let now = answers(None);
     let all = json(&now.all_limits().unwrap());
@@ -943,6 +1183,7 @@ fn the_alerts_are_told_of_an_estimate_and_of_one_that_stood_down() {
         said_again: &[],
         version: "0",
         switcher: &Switcher::default,
+        logins: None,
     };
     let wants = |estimates: bool| {
         let settings = [

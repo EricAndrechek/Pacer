@@ -15,7 +15,7 @@ use pacer_domain::{
 };
 use pacer_ports::testing::FlatRules;
 use pacer_ports::{
-    Batch, Checkpoint, Dim, Filter, Gap, Gaps, Grain, SessionQuery, UsageQuery, Why,
+    Batch, Checkpoint, Dim, Filter, Gap, Gaps, Grain, Mark, SessionQuery, UsageQuery, Why,
 };
 use serde_json::json;
 
@@ -77,7 +77,7 @@ impl Dice {
     }
 
     /// Few enough to meet, in three days; some are in one minute, some in one slot.
-    fn at(&mut self) -> UtcMs {
+    pub fn at(&mut self) -> UtcMs {
         let near = self.pick(&[0, 20_000, 61_000, 899_999]);
         UtcMs(START + i64::from(self.throw(16)) * 13_500_000 + near)
     }
@@ -196,9 +196,19 @@ impl Dice {
             speed: self.rarely(5, |_| "fast".to_owned()),
             region: self.rarely(5, |_| "us".to_owned()),
             cost: self.cost(),
-            extras: self.extras(&provider),
+            extras: self.of_helper(&provider),
             provider,
         }
+    }
+
+    /// What a request says besides, often that a helper asked.
+    fn of_helper(&mut self, provider: &ProviderId) -> Extras {
+        let mut extras = self.extras(provider);
+        if self.throw(2) == 1 {
+            let (name, value) = self.pick(&marks());
+            extras.set(provider, name, value);
+        }
+        extras
     }
 
     /// One of those that make up nearly all of a real history: they differ in little
@@ -213,7 +223,17 @@ impl Dice {
         request.finished = self.throw(3) < 2;
         request.tokens = self.tokens();
         request.cost = self.cost();
+        request.extras = self.of_helper(&request.provider);
         request
+    }
+
+    /// Whose last own request to ask for, and until when.
+    pub fn whose(&mut self) -> (ProviderId, SessionId, UtcMs) {
+        let session = match self.throw(2) {
+            0 => SessionId::new("s3"),
+            _ => self.session(),
+        };
+        (self.provider(), session, self.at())
     }
 
     pub fn reading(&mut self) -> LimitReading {
@@ -621,4 +641,9 @@ pub fn request_named(at: UtcMs, id: String) -> Request {
         finished: true,
         ..Dice::new(vec![]).request()
     }
+}
+
+pub fn marks() -> [Mark; 3] {
+    let kind = |kind: &str| ("kind", kind.into());
+    [("aside", true.into()), kind("helper"), kind("run")]
 }

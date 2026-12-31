@@ -7,9 +7,11 @@ use pacer_domain::{Fact, SourceId, UtcMs, WriterId, write_record};
 use pacer_ports::testing::{FlatRules, MemoryStore};
 use pacer_ports::{Batch, Cursor, Ledger, Rederive, Store, Views, WriterRole};
 use proptest::prelude::*;
+use rusqlite::Connection;
 
 use super::dice::{self, Dice};
 use crate::SqliteStore;
+use crate::file;
 use crate::testing::Folder;
 
 /// The store, opened again now and then.
@@ -60,7 +62,7 @@ impl Pair {
             }
             told
         });
-        assert_eq!(mine, right);
+        super::told_alike(&mine, &right);
     }
 
     fn both<T>(&self, mut work: impl FnMut(&mut dyn Ledger) -> T) -> (T, T) {
@@ -77,7 +79,7 @@ impl Pair {
             let apply = |batch: &Batch| ledger.apply(batch.clone(), rules);
             batches.iter().map(apply).collect::<Vec<_>>()
         });
-        assert_eq!(mine, right);
+        super::told_alike(&mine, &right);
     }
 
     /// New rules in small steps, with batches between them that follow the old ones.
@@ -91,7 +93,8 @@ impl Pair {
             assert_eq!(self.store.usage(&all), self.memory.usage(&all));
             if let Some(batch) = between.next() {
                 let mine = ledger.apply(batch.clone(), &self.rules);
-                assert_eq!(mine, memory.apply(batch.clone(), &self.rules));
+                let right = memory.apply(batch.clone(), &self.rules);
+                super::told_alike(&[mine], &[right]);
             }
         }
         while memory.rederive(&rules, 1_000).unwrap() == Rederive::More {}
@@ -141,6 +144,12 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
         {
             query.after = Some(last.place());
         }
+    }
+    for _ in 0..4 {
+        let (agent, session, until) = dice.whose();
+        let marks = dice::marks();
+        same!(|store: &dyn Views| store.last_own_request(&agent, &session, until, &marks));
+        same!(|store: &dyn Views| store.began_in(&agent, &session));
     }
     for _ in 0..3 {
         let (account, until) = dice.limits();
@@ -201,6 +210,16 @@ pub fn agree(store: &SqliteStore, memory: &MemoryStore, dice: &mut Dice) {
     }
 }
 
+/// What the requests of a stretch are read by (`Reader::counted_between_in`): a counted copy
+/// that has `settled` has its own time there.
+fn settled_is_its_time(folder: &Folder) {
+    let db = Connection::open(file::path(folder.path())).unwrap();
+    let sql = "SELECT count(*) FROM request \
+               WHERE used IS NOT NULL AND settled IS NOT NULL AND settled <> at";
+    let other: i64 = db.query_row(sql, [], |row| row.get(0)).unwrap();
+    assert_eq!(other, 0);
+}
+
 /// Everything stored, read in pages. The order within one batch is each store's own.
 fn records(store: &dyn Views) -> Vec<String> {
     let (mut all, mut cursor) = (Vec::new(), Cursor::default());
@@ -257,6 +276,7 @@ proptest! {
             prop_assert_eq!(last, pair.memory.revision().unwrap());
         }
         agree(&pair.store, &pair.memory, &mut questions);
+        settled_is_its_time(&pair.folder);
     }
 
     /// One writer for all of them, as a daemon is for days. It remembers whose each session's

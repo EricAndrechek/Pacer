@@ -32,11 +32,18 @@ on this computer.
 
 ## 2. Who watches the limit
 
-**Where Pacer's plugin runs, it does.** It looks before each request. Near a
-limit you get a message that begins with `Pacer:`. Do what it says and end your
-turn: another message starts you again when there is room. Subagents get their
-own. You need nothing of sections 3 to 5: no gate before a wave, no wait in the
-background, no clause in a prompt. A `claude -p` with the plugin waits by itself.
+**Where Pacer's plugin runs, it does.** It looks before each request. At a
+prompt, near a limit you get a message that begins with `Pacer:`. Do what it
+says and end your turn: another message starts you again when there is room. A
+subagent is told to end with a report, which starts its parent again. In a
+`claude -p` run, the next request waits for room, six hours at the most, and
+then goes on with room or without (for spare capacity, below, it waits until
+there is some): do not end the run for a pause. You need
+nothing of sections 3 to 5: no gate before a wave, no clause in a prompt, and no
+`pacer wait`, neither at the start nor on a pause. Where Pacer's daemon runs,
+the plugin waits inside Claude Code, with no `pacer wait` (a request that it
+holds in a `claude -p` run runs a `sleep`, four minutes at a time); elsewhere it
+runs a `pacer wait` for you.
 
 The plugin runs if this skill is called `pacer-agents:pacer` or `pacer:pacer`.
 `pacer doctor` says whether it works here.
@@ -71,7 +78,8 @@ reader looks again for all of them, so a hundred lanes cost one look.
      give every subagent the clause in section 4.
    - Exit 10 (`pace: PAUSE`): start nothing new, and go to step 2. The line says
      what ends the pause: a switch that an account switcher is about to make, a
-     switch to another login with room (tell the user), or the reset.
+     switch to another login with room (tell the user), the reset, or spare
+     capacity on another login.
 2. **On a pause, checkpoint,** so that a crash loses nothing:
    - commit what is open in each worktree that you work in, never on the default
      branch: `git add -A && git commit -m "pace-checkpoint"`;
@@ -82,9 +90,10 @@ reader looks again for all of them, so a hundred lanes cost one look.
 3. **Wait without using turns:** run `${CLAUDE_SKILL_DIR}/pacer wait` with
    `run_in_background: true`, even if the wait of step 0 still runs. It judges as
    the gate did and **ends when there is room again, which starts you again**:
-   `… Resume.` A switch to a login with room ends it within seconds. Then read
-   what you wrote down, start what was in flight and what was left, arm step 0
-   again, and go on.
+   `… Resume.` A switch to a login with room ends it within seconds. It goes by the
+   model that the gate was given. If neither names one, it follows your main
+   thread's, also after `/model`. Then read what you wrote down, start what was in
+   flight and what was left, arm step 0 again, and go on.
    - Not another `--through-next-pause`: one that is started after the pause and
      sees room first waits for the *next* pause.
    - **Exit 20:** the reset is too far off to wait for (`--max-wait`, six hours),
@@ -134,10 +143,9 @@ open for hours.
 
 **Put the model that you gave that subagent in place of `<MODEL>`** (`sonnet`,
 `opus`, `haiku`, `fable`). Some limits are of one model only, and stop only work
-with that model. A subagent's turns are written down under its parent's session,
-so nobody can tell which model is its own. An orchestrator passes `--model` too.
-Without one, `pacer` takes the model that the session runs, and with several at
-once only the limits of the whole login, and says so.
+with that model. A subagent asks in the name of its parent's session, so without
+`--model` it is judged by the model of its parent. An orchestrator passes `--model`
+too. Without one, `pacer` takes the model that the session's main thread asked last.
 
 A verdict belongs to the model it was asked for: gate once per model that the
 wave uses. The file keeps each one's, so `status --model sonnet` answers from
@@ -201,6 +209,11 @@ these counts:
 
 ## Worth knowing
 
+- **A pause for want of spare capacity** is no limit: the user named this folder
+  as work that runs only while another login has some to spare
+  (`spare.folders`). Stop as for any pause, and `pacer wait` as for any: it ends
+  when there is some, which can take days, and never with exit 20. Do not change
+  that setting, the login or the folder to get around it.
 - A session cannot `sleep` through a long pause, as its commands are ended after
   some minutes. So the wait runs in the background, and its end wakes you.
 - A wait in the background can end when the computer sleeps or restarts. What you

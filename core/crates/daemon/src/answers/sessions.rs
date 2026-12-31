@@ -6,7 +6,7 @@ use pacer_api::{
 };
 use pacer_domain::{AccountId, ProjectId, SessionId, UtcMs};
 use pacer_engine::{
-    KnownAccounts, KnownProjects, SessionNow, last_session, models_of, session_now, sessions_now,
+    KnownAccounts, KnownProjects, SessionUsed, last_session, models_of, session_now, sessions_now,
 };
 use pacer_ports::StoreResult;
 
@@ -86,7 +86,7 @@ impl Answers<'_> {
     /// the account it was used with: nothing says that there will be another.
     pub(super) fn current_of(
         &self,
-        session: &SessionNow,
+        session: &SessionUsed,
         accounts: &KnownAccounts,
     ) -> Option<AccountId> {
         let current = match self.activity(session.last) {
@@ -106,7 +106,7 @@ impl Answers<'_> {
         let accounts = self.keep.accounts(self.store, self.now)?;
         let mut sessions = Vec::new();
         for session in self.keep.sessions_now(self.store, since, MOST)? {
-            let current = self.current_of(&session, &accounts);
+            let current = self.current_of(&session.used(), &accounts);
             let is_asked = match whose {
                 None => true,
                 Some(Whose::Account(account)) => current.as_ref() == Some(account),

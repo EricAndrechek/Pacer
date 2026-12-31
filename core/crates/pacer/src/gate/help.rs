@@ -41,6 +41,10 @@ const WAIT: &str = "  --max-wait SECONDS   the furthest reset it sleeps until (2
   --end-with-parent    end when the program that started it ends (exit 30)
   --through-next-pause wait for a pause to begin, and then for it to end
 ";
+const HOLD: &str =
+    "  --hold               a pause on file stands at the limit it began at: one that
+                       rises because everyone stopped is no room
+";
 const NO_REFRESH: &str = "  --no-refresh         do not look again when the answer on file is old
 ";
 
@@ -58,7 +62,7 @@ pacer gate: says whether to go on or to stop before a usage limit. It prints
                 (4, REFUSED),
                 (1, WRONG),
             ],
-            vec![MODEL, ACCOUNT, WINDOW, CAP, MAX_AGE, STATE, PACING],
+            vec![MODEL, ACCOUNT, WINDOW, CAP, MAX_AGE, STATE, PACING, HOLD],
         ),
         Task::Status => (
             "\

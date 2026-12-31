@@ -44,11 +44,13 @@ VALUE is JSON, or on or off. These are all the names:
   collection.folders/ID        folders=[\"/work/acme\"]
   alert.limit/AGENT/LIMIT      at=[75,90], on=false
   alert.rule/ID                name=Busy metric=day_cost above=100
-  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary
+  alert.day_cost, alert.reset, alert.early_reset, alert.day_summary, alert.login
   alerts.on, online.limits, online.prices, online.keychain, update.automatic
   api.port                     on port=7223 address=127.0.0.1
   desktop.folders              folders=[\"/work/Claude-Acme\"], for a Claude
                                Desktop with a folder of its own
+  spare.folders                folders=[\"~/work/acme\"], whose work waits until
+                               another login has spare capacity
   menubar                      icon=rings, what the menu bar shows
   telemetry.crashes, telemetry.usage, as `pacer telemetry` turns them
 

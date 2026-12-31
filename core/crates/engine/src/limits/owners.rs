@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use pacer_domain::gate::reach_ms;
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Evidence, Fact, LimitId, LimitReading, LoginId,
-    ProviderId, SessionId, SourceId, UtcMs, WriterId, settle_limits,
+    LoginsLeft, ProviderId, SessionId, SourceId, UNDER_WAY_MS, UtcMs, WriterId, settle_limits,
 };
 use pacer_ports::{StoreResult, Views};
 
-use super::logins::{Limit, Whose, length, limit, teller, whose};
+use super::logins::{LimitOf, Whose, length, limit, limit_of, teller, whose};
 use super::{DefaultLogin, account_name, name_of};
 use crate::accounts::{is_apart, is_of_machine};
 
@@ -46,6 +46,36 @@ impl Owners {
         Self::new(views, &newest, &links, waiting, agent, now)
     }
 
+    /// The same, with what [`Views::account_links`] says: for who read that for this moment
+    /// already.
+    pub fn read_with(
+        views: &dyn Views,
+        links: &[AccountLink],
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> StoreResult<Self> {
+        let newest = views.latest_limits(None, now)?.value;
+        Self::new(views, &newest, links, waiting, agent, now)
+    }
+
+    /// Only who is signed in where, from what [`Views::account_links`] says and nothing of
+    /// the limits: for whoever asks which login the machine or a folder is on, and nothing
+    /// else, as `pacer status` does for each of many readers. The limits are thousands of
+    /// readings, and none of them says that. [`Self::default_login`] and [`Self::of_folder`]
+    /// answer as from [`Self::read`]; nothing else here is to be asked of it.
+    pub fn of_logins(
+        links: &[AccountLink],
+        waiting: &[Fact],
+        agent: &ProviderId,
+        now: UtcMs,
+    ) -> Self {
+        Self {
+            links: links_of(links, waiting, agent, now),
+            told: vec![],
+        }
+    }
+
     /// From [`Views::latest_limits`] and [`Views::account_links`].
     pub(super) fn new(
         views: &dyn Views,
@@ -55,16 +85,12 @@ impl Owners {
         agent: &ProviderId,
         now: UtcMs,
     ) -> StoreResult<Self> {
-        let (mut readings, mut links) = (vec![], links.to_vec());
-        for fact in waiting {
-            match fact {
-                Fact::Limit(reading) => readings.push(reading.clone()),
-                Fact::Account(link) => links.push(link.clone()),
-                _ => {}
-            }
-        }
-        links.retain(|link| link.provider == *agent && link.at <= now);
-        links.sort_by_key(|link| link.at);
+        let links = links_of(links, waiting, agent, now);
+        let waiting = waiting.iter().filter_map(|fact| match fact {
+            Fact::Limit(reading) => Some(reading.clone()),
+            _ => None,
+        });
+        let mut readings: Vec<_> = waiting.collect();
         readings.retain(|reading| reading.provider == *agent && reading.at <= now);
         let newest = newest.iter().filter(|reading| reading.provider == *agent);
         let newest: Vec<_> = newest.cloned().collect();
@@ -113,17 +139,15 @@ impl Owners {
         told.filter_map(|(reading, whose)| Some((reading, whose.as_ref()?)))
     }
 
-    /// What was read of one limit of one login, as far back as anything asks for, oldest
-    /// first.
-    pub(super) fn history(&self, of: &Whose, one: &Limit, now: UtcMs) -> Vec<&LimitReading> {
-        let its = self
-            .readings()
-            .filter(|(reading, whose)| *whose == of && limit(reading) == *one);
-        let its: Vec<_> = its.map(|(reading, _)| reading).collect();
-        let since = since(&its, now);
-        its.into_iter()
-            .filter(|reading| reading.at >= since)
-            .collect()
+    /// What was read of each limit of each login, oldest first: gone through once for all of
+    /// them, as there are thousands.
+    pub(super) fn by_limit(&self) -> BTreeMap<(&Whose, LimitOf<'_>), Vec<&LimitReading>> {
+        let mut all: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for (reading, whose) in self.readings() {
+            let its = all.entry((whose, limit_of(reading))).or_default();
+            its.push(reading);
+        }
+        all
     }
 
     /// What each source told last of each limit: whose it is as everywhere else here, the
@@ -212,7 +236,7 @@ impl Owners {
         its.next().map(|(reading, _)| reading.at)
     }
 
-    pub(super) fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
+    pub fn default_login(&self, here: &WriterId) -> Option<DefaultLogin> {
         let links: Vec<_> = self.default_links(here).collect();
         let last = links.last()?;
         let account = last.account.as_ref()?; // see [`Self::nobody_since`]
@@ -247,7 +271,7 @@ impl Owners {
     }
 
     /// The account of the login that is in a folder of its own.
-    pub(super) fn of_folder(&self, here: &WriterId, folder: &str) -> Option<String> {
+    pub fn of_folder(&self, here: &WriterId, folder: &str) -> Option<String> {
         let is_it = |link: &&AccountLink| {
             let login = link.login.as_ref().map(LoginId::as_str);
             link.session.is_none() && link.writer == *here && login == Some(folder)
@@ -268,6 +292,69 @@ impl Owners {
         links.any(|link| link_name(link).as_deref() == Some(account))
     }
 
+    /// When the machine left the login `account`, or one that nobody had heard of, as it was at
+    /// `at`: nothing while it was on it, or if it never had been.
+    pub(super) fn left(&self, here: &WriterId, account: &str, at: UtcMs) -> Option<UtcMs> {
+        let mut left = LoginsLeft::default();
+        let mut now = None;
+        for link in self.default_links(here) {
+            // The switcher says so a moment after the login file showed it.
+            if link.at > at && now != Some(&link.account) {
+                break;
+            }
+            now = Some(&link.account);
+            let is_switch = link.evidence == Evidence::Switcher;
+            left.signs_in(link_name(link), link.at, is_switch);
+        }
+        left.left(&account.to_owned())
+    }
+
+    /// Whether nobody knew at `at` which login the machine was on, and a switcher said since that
+    /// it left that one: it names the login it goes to alone. So the login before the first switch
+    /// that Pacer hears of is any that a session was heard on. Not in a moment without a name after
+    /// one that was known ([`LoginsLeft::signs_in`]).
+    pub(super) fn was_unheard(&self, here: &WriterId, at: UtcMs) -> bool {
+        let links: Vec<_> = self.default_links(here).collect();
+        let (before, after) = links.split_at(links.partition_point(|link| link.at <= at));
+        let is_known = before.last().is_some_and(|link| link.account.is_some());
+        let mut named = after.iter().skip_while(|link| link.account.is_none());
+        let Some(first) = named.next().filter(|_| !is_known) else {
+            return false;
+        };
+        let nobody = before.iter().rev();
+        let nobody = nobody.take_while(|link| link.account.is_none());
+        let is_moment = |since: UtcMs| first.at.0 - since.0 <= UNDER_WAY_MS;
+        let was_known = before.iter().any(|link| link.account.is_some());
+        if was_known && nobody.last().is_some_and(|link| is_moment(link.at)) {
+            return false;
+        }
+        let again = named.take_while(|link| link.account == first.account);
+        let mut says_it = std::iter::once(first).chain(again);
+        says_it.any(|link| link.evidence == Evidence::Switcher)
+    }
+
+    /// Whether requests did not go through on the login `account` at `at`, as an answer of that
+    /// moment said. It is stored where it is news of the login, and not for each session again.
+    pub(super) fn refused_at(&self, account: &str, at: UtcMs) -> bool {
+        let mut windows = BTreeMap::new();
+        for (reading, whose) in &self.told {
+            let is_its = || {
+                whose
+                    .as_ref()
+                    .is_some_and(|whose| name_of(whose) == account)
+            };
+            if let Some(refusing) = reading.refusing
+                && reading.at <= at
+                && !reading.undated
+                && is_its()
+            {
+                let is_open = reading.resets.is_none_or(|resets| resets > at);
+                windows.insert(reading.identity(), refusing && is_open);
+            }
+        }
+        windows.into_values().any(|refusing| refusing)
+    }
+
     /// Of the machine's ordinary login, from whoever can know it.
     fn default_links<'a>(&'a self, here: &'a WriterId) -> impl Iterator<Item = &'a AccountLink> {
         let links = self.links.iter();
@@ -275,8 +362,34 @@ impl Owners {
     }
 }
 
+/// The links of one agent up to `now`, with those that wait, oldest first.
+fn links_of(
+    stored: &[AccountLink],
+    waiting: &[Fact],
+    agent: &ProviderId,
+    now: UtcMs,
+) -> Vec<AccountLink> {
+    let waiting = waiting.iter().filter_map(|fact| match fact {
+        Fact::Account(link) => Some(link),
+        _ => None,
+    });
+    let all = stored.iter().chain(waiting);
+    let mut links: Vec<_> = all
+        .filter(|link| link.provider == *agent && link.at <= now)
+        .cloned()
+        .collect();
+    links.sort_by_key(|link| link.at);
+    links
+}
+
 fn link_name(link: &AccountLink) -> Option<String> {
     link.account.as_ref().map(account_name)
+}
+
+/// Those of one limit of one login, the oldest first, as far back as anything asks for.
+pub(super) fn recent<'a, 'r>(its: &'a [&'r LimitReading], now: UtcMs) -> &'a [&'r LimitReading] {
+    let since = since(its, now);
+    &its[its.partition_point(|reading| reading.at < since)..]
 }
 
 /// From when on `newest` and what came before it is needed, which are of one limit. The

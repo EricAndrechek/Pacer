@@ -196,11 +196,25 @@ pub fn about<T: DeserializeOwned>(
     Ok(all)
 }
 
-/// The value set at exactly this scope.
+/// The value set at exactly this scope. By the hash that [`keep`] finds it by: a daemon asks for
+/// one or another every second or two, and read all of them, some tens, to find it.
 pub fn setting(db: &Connection, key: &str, scope: &SettingScope) -> Result<Option<SettingChange>> {
-    // Settings are few: tens, and read when a program starts.
-    let mut all = settings(db)?.into_iter();
-    Ok(all.find(|change| change.key == key && change.scope == *scope))
+    let hash = pack::hash(SettingChange::slot_of(key, scope).as_str());
+    let sql = "SELECT body FROM record WHERE hash = ?1 AND kind = ?2";
+    let mut select = db.prepare_cached(sql)?;
+    let mut rows = select.query(params![hash, SETTING])?;
+    while let Some(row) = rows.next()? {
+        let change = setting_in(row)?;
+        if change.key == key && change.scope == *scope {
+            return Ok(Some(change));
+        }
+    }
+    Ok(None)
+}
+
+fn setting_in(row: &Row) -> Result<SettingChange> {
+    let body = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+    Ok(serde_json::from_str(body)?)
 }
 
 pub fn settings(db: &Connection) -> Result<Vec<SettingChange>> {
@@ -208,8 +222,7 @@ pub fn settings(db: &Connection) -> Result<Vec<SettingChange>> {
     let mut rows = select.query([SETTING])?;
     let mut all = Vec::new();
     while let Some(row) = rows.next()? {
-        let body = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-        all.push(serde_json::from_str::<SettingChange>(body)?);
+        all.push(setting_in(row)?);
     }
     all.sort_by_cached_key(SettingChange::slot);
     Ok(all)

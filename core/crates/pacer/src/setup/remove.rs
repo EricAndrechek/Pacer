@@ -5,7 +5,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use pacer_daemon::Intake;
+use pacer_daemon::{Intake, ROOM_FILE};
 use pacer_platform_native::files::{Kept, OwnPlace};
 use pacer_platform_native::services::{self, Manager};
 use pacer_source_claude::Places;
@@ -15,7 +15,7 @@ use super::claude::change;
 use super::record::{Record, leave, only_one};
 use super::service::{self, Found, LOG_FILE, NAME, Unit, manager, own_path, remove_if_there};
 use super::{Here, carried, listed, moment};
-use crate::{Failure, prices, reports};
+use crate::{Failure, prices, reports, settings_file};
 
 /// One settings file with something of Pacer's in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +83,8 @@ pub struct Done {
     pub listed: Vec<PathBuf>,
     /// Somebody has turned off what Pacer tells its makers, and that stays.
     pub keeps_no: bool,
+    /// Where the tokens that Pacer kept are still, and why.
+    pub tokens: Option<(String, String)>,
 }
 
 impl Done {
@@ -256,20 +258,42 @@ pub fn remove(here: &Here, plan: &Plan) -> Result<Done, Failure> {
         here.take_in_inbox();
         Intake::remove(data).map_err(cannot)?;
         carried::remove(data).map_err(cannot)?;
+        // And what setup wrote beside the program, where it is still that. One that cannot be
+        // taken is no copy that a session would run without the program.
+        if let Some(gate) = carried::gate() {
+            let _ = gate.remove();
+        }
         moment("copies");
         match fs::remove_dir_all(here.inbox()) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(cannot(error)),
             _ => {}
         }
-        for file in FETCHED.into_iter().chain([LOG_FILE]) {
+        // With the service gone, the file of paused sessions would speak for nobody.
+        for file in FETCHED.into_iter().chain([LOG_FILE, ROOM_FILE]) {
             remove_if_there(&data.join(file)).map_err(cannot)?;
         }
         done.keeps_no = reports::forget(&here.places).map_err(cannot)?;
+        // The tokens go with Pacer. When each was asked with stays, as history does.
+        done.tokens = forget_tokens(here);
+        settings_file::remove_if_untouched(&here.places);
         // Last: until here, a second try knows what there is to undo.
         Record::remove(data).map_err(cannot)?;
         leave(data, only);
     }
     Ok(done)
+}
+
+#[cfg(unix)]
+fn forget_tokens(here: &Here) -> Option<(String, String)> {
+    let vault = pacer_platform_native::vault::of(&here.places);
+    let failed = vault.forget().err()?;
+    Some((vault.place(), failed.to_string()))
+}
+
+/// Pacer keeps none there yet.
+#[cfg(not(unix))]
+fn forget_tokens(_: &Here) -> Option<(String, String)> {
+    None
 }
 
 /// Ends the service, and the folder it is in goes with it if setup made that.

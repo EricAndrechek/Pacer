@@ -13,7 +13,7 @@ use pacer_source_claude::{ClientVersion, Places, Used};
 use super::claude::{Claude, Need, Obstacle, apart, need};
 use super::environment::value_in;
 use super::options::Options;
-use super::record::{Copies, Record};
+use super::record::Record;
 use super::requests::{self, Listener, Requests};
 use super::service::{
     Found, NAME, Unit, is_in_app, is_kept_by_app, manager, other_on_path, own_path, passed_on,
@@ -236,7 +236,7 @@ pub fn make(
         Requests::AsIs => false,
     };
     Plan {
-        copies: record_or_none.copies != Copies::of_this_program()
+        copies: !record_or_none.copies.are_of_this_program()
             || !carried::is_written(&here.data)
             || !here.inbox().is_dir(),
         settings,

@@ -263,6 +263,11 @@ impl Kind for Request {
 }
 
 impl Request {
+    /// [`crate::Fact::key`] of it, for whoever has it and no fact made of it.
+    pub fn key(&self) -> FactKey {
+        Kind::key(self)
+    }
+
     /// Every machine that has it. What is known only to one of them, the account
     /// of a login or what git said about a folder, is looked for in this order.
     pub fn writers(&self) -> impl Iterator<Item = &WriterId> {

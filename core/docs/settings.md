@@ -124,9 +124,18 @@ that can matter (`crates/daemon/src/alerts.rs`):
   before the notice is shown: a daemon that starts again says nothing twice, at worst once too little.
   Turning alerts off forgets it, and takes away the notices that can still be seen.
 - **A notice goes** when its limit resets, also if nothing else happens then.
-- **An early reset** is said once lower levels are believed (`gate::believe`, ten minutes) and have
-  stayed for four more, of the account that is in use. It says whose doing it seems to be: the
-  provider's where other accounts fell too, somebody's own where only this one did.
+- **An early reset** is said once lower levels are believed (`gate::believe`: at once from a poll,
+  else up to ten minutes) and have stayed for four more, of the account that is in use. It says
+  whose doing it seems to be: the provider's where other accounts fell too, somebody's own where
+  only this one did. A limit of which only some was given back has no notice: it was not reset.
+- **A login that ends** ([online](online.md#when-a-login-ends)) is said three days before its
+  end, a day before it, and when its account is signed out, each once for each login (by its end):
+  "Pacer: Work login ends in 3 days" with "Renew with `cswap login 1` before then.", and "Pacer: Work signed
+  out" with "Renew with `cswap login 1`." Of every account whose login Pacer knows the end of: the
+  one in use, those that claude-swap parked, and those seen only before. Unlike a limit, a login
+  first seen within the three days or signed out, as at the first start, is said at once: work is about to
+  stop, and nothing else says so. Its switch is `alert.login`; off, the notices that can still be
+  seen are taken away, and turned on again it says where each login stands.
 
 ### `alert.limit/<agent>/<limit>`: how full a limit is
 
@@ -175,13 +184,14 @@ account's (basis `tier`). What estimates reached is kept apart from what reading
 estimate that the next reading puts lower is no fall. **Where nothing was said** it is off. The
 import takes it from the Mac app's "Alert from: Readings and live estimates".
 
-### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`
+### `alert.day_cost`, `alert.reset`, `alert.early_reset`, `alert.day_summary`, `alert.login`
 
 ```json
 {"name":"alert.day_cost","scope":"everywhere","value":{"on":true,"usd":50.0},"at":1766000000000,"writer":"w1"}
 {"name":"alert.reset","scope":"everywhere","value":{"on":true},"at":1766000000000,"writer":"w1"}
 {"name":"alert.early_reset","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
 {"name":"alert.day_summary","scope":"everywhere","value":{"hour":21,"on":true},"at":1766000000000,"writer":"w1"}
+{"name":"alert.login","scope":"everywhere","value":{"on":false},"at":1766000000000,"writer":"w1"}
 ```
 
 | | Says | Where nothing was said |
@@ -190,6 +200,7 @@ import takes it from the Mac app's "Alert from: Readings and live estimates".
 | `alert.reset` | that a limit was reset when it was due | off |
 | `alert.early_reset` | that the provider reset a limit before that | on |
 | `alert.day_summary` | what today came to, once after `hour` (0 to 23) if there was anything | off, 21 |
+| `alert.login` | that an account's login ends within three days, that it ends within one, and that it was signed out | on |
 
 ### `alerts.on` and `alerts.muted_until/<agent>/<account>/<limit>`
 
@@ -211,14 +222,15 @@ On this computer, `true` or `false`. One with any other value is off, as nobody 
 that would turn on. Each has a command that also says how things stand.
 
 ```json
-{"name":"online.keychain","scope":"machine","scope_of":"w1","value":false,"at":1766000000000,"writer":"w1"}
+{"name":"online.desktop","scope":"machine","scope_of":"w1","value":true,"at":1766000000000,"writer":"w1"}
 ```
 
 | | | Where nothing was said |
 | --- | --- | --- |
 | `online.limits` | the daemon asks the provider how full the limits are | on |
 | `online.prices` | the daemon looks for new prices | on |
-| `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | off |
+| `online.keychain` | it may read Claude Code's login in a Mac's keychain for that | on |
+| `online.desktop` | it may read Claude Desktop's logins on a Mac for that, with Desktop's key in the keychain, which brings up a dialog ([online](online.md#claude-desktop)) | off |
 | `update.automatic` | the daemon installs new versions | on where the install script put Pacer |
 
 ## The local API
@@ -262,6 +274,33 @@ read as the others are, on any system. **Where nothing was said** there is none.
   stays.
 - One that is not there, as on a disk that is not connected, stays in the setting and is read when
   it comes back, half an hour later at most. `pacer doctor` names it.
+
+## Several logins
+
+### `spare.folders`: work that waits for spare capacity
+
+```json
+{"name":"spare.folders","scope":"machine","scope_of":"w1","value":{"folders":["~/work/acme","/w/batch"]},"at":1766000000000,"writer":"w1"}
+```
+
+On this computer. Somebody can have several Claude logins and a program that moves this computer
+from one to the next. The sessions in the folders named here run only while another login still has
+a real reserve, which that program says; the last of it stays for everything else. What counts as
+one, and what such a session hears, is in [gate.md](gate.md#work-that-waits-for-spare-capacity).
+**Where nothing was said** there is none, and nothing is any different.
+
+- Folders are whole paths, or start with `~/`, which is this computer's home folder (`~` alone is
+  all of it). Everything inside counts. A folder does not have to be there.
+- A git worktree that is beside the folder and not in it is another folder: name it as well.
+- A change holds at the next look: within about a minute for a session that works, and five for one
+  that waits.
+- Without a program that says whether there is spare capacity **that work never runs**. `pacer
+  doctor` says so.
+
+```sh
+pacer config set spare.folders 'folders=["~/work/acme"]'
+pacer config unset spare.folders
+```
 
 ## The menu bar
 
@@ -431,7 +470,12 @@ file and comes back out as it was (a test does that).
   its data folder, by where the file is after every link and by the disk it
   is on, for the last 16 places. It reads that again at every look, as a command keeps the file
   too where no daemon of its version runs, and a shell with other variables can name another file.
-  Only against a record can Pacer tell what somebody changed.
+  Only against a record can Pacer tell what somebody changed. Before it writes the file it puts in
+  the record what it is about to write, so a file that says that is its own, also where Pacer ended
+  before it could write that it had, as a daemon that is stopped can: what was set after it is not
+  taken back by it. Where the file is not there, as one that was
+  deleted, the record is of no disk, so no file that is there later matches it, nor the older
+  record of the same place: the store holds.
 - **Without a record, the store holds.** Of a file that Pacer has no record of, as one that a link
   leads to now and did not before, one on another disk, or somebody's dotfiles from another
   computer, nobody can say whether it is older or newer than the store. It fills only what the

@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use pacer_api::{About, FRESH, Moment, SOCKET, setting_path};
+use pacer_api::{About, FRESH, LOOK, Moment, SOCKET, setting_path};
 use serde_json::Value;
 
 /// The daemon answers this from memory, at most after a tenth of a second for what is just
@@ -83,7 +83,8 @@ pub fn last_read(folder: &Path) -> Vec<LastRead> {
     answer.map_or(vec![], |answer| each_read(&answer))
 }
 
-fn each_read(answer: &Value) -> Vec<LastRead> {
+/// The same from what `/v1/limits` says, for who has that already.
+pub fn each_read(answer: &Value) -> Vec<LastRead> {
     let accounts = answer["accounts"].as_array().into_iter().flatten();
     let windows = accounts.flat_map(|one| {
         let account = one["account"].as_str();
@@ -117,6 +118,33 @@ fn each_read(answer: &Value) -> Vec<LastRead> {
     read.collect()
 }
 
+/// What the daemon that answers in `folder` says to one look at the limits (`/v1/look`), asked
+/// with `query`, if it says so within `patience`. Nothing from one without that route, as an
+/// older one is: who asked then reads the store itself.
+///
+/// Whether it is the daemon of this version and of the store in `folder` its answer says,
+/// and is for who asked to see: unlike [`daemon`], who asks this has opened no store.
+pub fn look(folder: &Path, query: &str, patience: Duration) -> Option<String> {
+    let asked = request("GET", &format!("{LOOK}?{query}"), "");
+    let (status, answer) = exchange(&folder.join(SOCKET), asked, patience)?;
+    (status == 200).then_some(answer)
+}
+
+/// `name=value` for a question, with all in `value` as codes that could end it or mean
+/// something else.
+pub fn pair(name: &str, value: &str) -> String {
+    let mut pair = format!("{name}=");
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                pair.push(char::from(byte));
+            }
+            _ => pair.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    pair
+}
+
 /// Has the daemon write down a setting, or take back with `None` what was said of it, so that
 /// whoever shows it hears of that at once. The status and the text of its answer. Without one
 /// nobody knows whether it was done.
@@ -144,6 +172,19 @@ pub fn change(
         None => request("DELETE", &path, ""),
     };
     exchange(&folder.join(SOCKET), asked, PATIENCE_TO_CHANGE)
+}
+
+/// Longer than the daemon takes to ask Anthropic once with a token, and to keep it.
+const PATIENCE_TO_ADD: Duration = Duration::from_secs(90);
+
+/// Asks the daemon at its socket, with time for one question to a server. The status and the
+/// text of its answer. `body` is for a POST, and is sent nowhere else.
+pub fn tokens(folder: &Path, method: &str, path: &str, body: &str) -> Option<(u16, String)> {
+    exchange(
+        &folder.join(SOCKET),
+        request(method, path, body),
+        PATIENCE_TO_ADD,
+    )
 }
 
 fn about(folder: &Path, path: String, patience: Duration) -> Option<About> {

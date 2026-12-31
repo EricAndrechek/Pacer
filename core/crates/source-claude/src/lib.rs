@@ -14,12 +14,15 @@ mod transcript;
 use pacer_domain::ProviderId;
 
 pub use logins::{
-    Around, Asking, Hindrance, Last, LoginSeen, LoginState, NoLogin, Outcome, Place, Round,
+    Added, Around, Asking, Checked, DESKTOP_KEY, DesktopKey, Hindrance, Last, LoginSeen,
+    LoginState, NoLogin, Outcome, Place, Removed, Round, TokenRow, TokenSource, check, id_of_token,
     keychain_item, logins, mac, signed_in_at, switcher_now,
 };
 pub use readings::{API_WINDOWS, ApiWindow, Inbox, PLUGIN_USAGE};
 pub use telemetry::Telemetry;
-pub use transcript::{ClientVersion, NO_FOLDER, Places, Transcripts, Used, is_of_desktop};
+pub use transcript::{
+    ClientVersion, NO_FOLDER, Places, Transcripts, Used, helper_marks, is_of_desktop,
+};
 
 /// Claude Code, in every fact these sources write.
 pub fn provider() -> ProviderId {

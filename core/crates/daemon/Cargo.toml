@@ -16,6 +16,7 @@ pacer-engine.workspace = true
 pacer-ports.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 pacer-ports = { workspace = true, features = ["testing"] }

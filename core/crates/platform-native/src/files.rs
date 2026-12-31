@@ -239,6 +239,25 @@ fn put_beside(
     written
 }
 
+/// Gives a file that is there the time of now, and changes nothing in it: that it is still
+/// kept, to whoever looks at when it was written. One that is not there is not made.
+#[allow(clippy::disallowed_methods)] // the time a file has, which is the system's own
+pub fn touch(path: &Path) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_modified(std::time::SystemTime::now())
+}
+
+/// Whether a file was written, or [`touch`]ed, within this time. Also where its time cannot be
+/// told or is to come, as after a clock was set back; not where it is not there.
+#[allow(clippy::disallowed_methods)] // the time a file has, which is the system's own
+pub fn is_written_within(path: &Path, time: std::time::Duration) -> bool {
+    path.metadata().is_ok_and(|file| {
+        let written = file.modified().ok();
+        let ago = written.and_then(|at| at.elapsed().ok());
+        ago.is_none_or(|ago| ago < time)
+    })
+}
+
 /// Makes a folder and those above it, for the person alone.
 pub fn make_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -246,6 +265,70 @@ pub fn make_folder(path: &Path) -> io::Result<()> {
         .recursive(true)
         .mode(0o700)
         .create(path)
+}
+
+/// Opens the file at `path` as `how` says, and only a file: never through a link at the end of
+/// its name, and never a pipe or a device, whose opening could wait for ever. Where a link or
+/// such a thing is, somebody else put it there: what Pacer keeps it writes beside and renames,
+/// which replaces a link and follows none. A daemon opens these for the commands it runs for
+/// others (`core/docs/gate.md`, "The small program"), and must not be led elsewhere by a link
+/// that one of them put in the folder.
+pub fn open_plain(path: &Path, how: &mut OpenOptions) -> io::Result<File> {
+    let file = how
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::from(ErrorKind::InvalidInput));
+    }
+    Ok(file)
+}
+
+/// All that is in the file at `path`, opened by [`open_plain`].
+pub fn read_plain(path: &Path) -> io::Result<Vec<u8>> {
+    let mut file = open_plain(path, OpenOptions::new().read(true))?;
+    let mut all = Vec::new();
+    file.read_to_end(&mut all)?;
+    Ok(all)
+}
+
+/// Whether the disk that `path` is on takes `Work` and `work` for one name, as a Mac's does
+/// unless it was made otherwise. Where a Mac does not say, as for what is not there, it does:
+/// whoever asks compares names that differ in nothing else.
+pub fn takes_any_case(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {
+            return false;
+        };
+        // SAFETY: a C string that lives through the call.
+        unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) != 1 }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// A socket at `path` that keeps one connection waiting and no more, which it never takes:
+/// for a test of a daemon too busy to take another. On Linux the next one to connect waits
+/// for as long as a send of its may wait (and for ever where nothing says how long that is);
+/// a Mac takes it, and nothing answers.
+#[cfg(feature = "testing")]
+pub fn too_busy_at(
+    path: &Path,
+) -> io::Result<(
+    std::os::unix::net::UnixListener,
+    std::os::unix::net::UnixStream,
+)> {
+    use std::os::fd::AsRawFd;
+    let listener = std::os::unix::net::UnixListener::bind(path)?;
+    // SAFETY: the descriptor is the listener's, open for as long as it is.
+    if unsafe { libc::listen(listener.as_raw_fd(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let waiting = std::os::unix::net::UnixStream::connect(path)?;
+    Ok((listener, waiting))
 }
 
 /// Always the same name, so that one left by a Pacer that was killed is found.
@@ -370,6 +453,52 @@ pub fn user() -> u32 {
     unsafe { libc::geteuid() }
 }
 
+/// The user that the process at the other end of `socket` ran as when it connected, as the
+/// system says: not anything that it says itself.
+#[cfg(target_os = "macos")]
+pub fn user_at_the_other_end(socket: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let (mut user, mut group) = (0, 0);
+    // SAFETY: the descriptor is open for as long as `socket` is, and both numbers live
+    // through the call.
+    let done = unsafe { libc::getpeereid(socket.as_raw_fd(), &raw mut user, &raw mut group) };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(user)
+}
+
+#[cfg(target_os = "linux")]
+pub fn user_at_the_other_end(socket: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut said = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut size = libc::socklen_t::try_from(std::mem::size_of::<libc::ucred>())
+        .map_err(|_| io::Error::from(ErrorKind::InvalidInput))?;
+    // SAFETY: `said` has room for what is asked for, and `size` says how much that is.
+    let done = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&raw mut said).cast(),
+            &raw mut size,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(said.uid)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn user_at_the_other_end(_: &std::os::unix::net::UnixStream) -> io::Result<u32> {
+    Err(ErrorKind::Unsupported.into())
+}
+
 /// Whether files can be made and renamed in `folder`, with everything the system goes
 /// by: modes, lists of access, and drives that are read-only.
 pub fn may_write(folder: &Path) -> bool {
@@ -387,6 +516,14 @@ mod tests {
     use std::{env, process};
 
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn the_other_end_of_a_socket_is_this_user() {
+        let (one, other) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert_eq!(user_at_the_other_end(&one).unwrap(), user());
+        assert_eq!(user_at_the_other_end(&other).unwrap(), user());
+    }
 
     struct Folder(PathBuf);
 
@@ -434,6 +571,33 @@ mod tests {
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).expect("there").mode() & 0o777
+    }
+
+    /// The daemon says that it still keeps a file that says nothing new.
+    #[test]
+    fn a_touch_changes_the_time_and_nothing_else() {
+        let folder = Folder::new();
+        let path = folder.file("room.json", "kept", 0o600);
+        let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(long_ago))
+            .expect("an old time");
+        touch(&path).expect("touched");
+        let modified = fs::metadata(&path)
+            .and_then(|it| it.modified())
+            .expect("a time");
+        assert!(modified > long_ago);
+        assert_eq!(fs::read_to_string(&path).expect("text"), "kept");
+        assert_eq!(mode(&path), 0o600);
+        // One that was taken away is not made again.
+        fs::remove_file(&path).expect("taken away");
+        assert_eq!(
+            touch(&path).map_err(|it| it.kind()),
+            Err(ErrorKind::NotFound)
+        );
+        assert!(folder.names().is_empty());
     }
 
     #[test]

@@ -51,6 +51,9 @@ pub struct Seen {
 pub struct Switched {
     pub account: Option<AccountId>,
     pub at: UtcMs,
+    /// Whether the login of the account before was there until then. Else nobody knows whose
+    /// was.
+    pub is_from_its: bool,
 }
 
 pub enum Look<'a> {
@@ -200,9 +203,13 @@ impl Seen {
             let ends = just_after(last.last_look(now));
             // The log has the switches while nobody looked, and nothing else.
             let is_told = last.is_switched || !is_later(since, last.at);
+            // One that signs in anew to the account that was there leaves nobody in between.
+            let is_from_its = switched.as_ref().is_some_and(|it| {
+                it.is_from_its || (it.account.is_some() && it.account == last.account)
+            });
             match last.is_going_on() {
                 false => last.nobody_from,
-                true if switched.is_some() && is_told => None,
+                true if is_from_its && is_told => None,
                 true => Some(ends),
             }
         });
@@ -231,6 +238,13 @@ impl Seen {
         self.before = self.before.filter(|at| *at <= now);
         self.nobody_from = self.nobody_from.filter(|at| *at <= now);
     }
+}
+
+/// Whether a login that is there since `since` came right before what a switcher wrote down at
+/// `switched`. One that came after that is somebody else's doing. `since` can be up to a second
+/// late, as the keychain has no parts of one ([`super::keychain::surely_by`]).
+pub fn is_right_before(since: UtcMs, switched: UtcMs) -> bool {
+    (-AT_ONCE_MS..1000).contains(&(since.0 - switched.0))
 }
 
 pub fn is_later(at: UtcMs, than: UtcMs) -> bool {

@@ -459,12 +459,12 @@ fn a_window_that_began_within_the_last_hour_is_taken_from_its_start_at_nothing()
 
 #[test]
 fn after_the_limit_was_given_back_only_what_came_since_is_fitted() {
-    // Up to 60 in two hours, given back at 150 minutes and lower for ten minutes and more, then
-    // up from 4 to 14 in half an hour.
+    // Up to 60 in two hours, given back at 150 minutes, further under than an answer that came
+    // late can be, so believed at once; then up from 4 to 14 in half an hour.
     let mut readings: Vec<(i64, f64)> = (1..=24).map(|n| (n * 5, n as f64 * 2.5)).collect();
-    readings.extend([(150, 2.0), (155, 3.0), (161, 4.0), (176, 9.0), (191, 14.0)]);
-    let seen = seen(&readings, 191);
-    // From when it was believed to have fallen, at 4.
+    readings.extend([(150, 4.0), (165, 9.0), (180, 14.0)]);
+    let seen = seen(&readings, 180);
+    // From when it fell, at 4.
     assert_eq!(seen.points.first().map(|(_, level)| *level), Some(4.0));
     assert!(seen.points.iter().all(|(_, level)| *level < 60.0));
     assert!((seen.used - 14.0).abs() < 1e-9);

@@ -117,6 +117,9 @@ pub fn look(here: &Here, claude: &Claude, pacer: Option<&Pacer>, checks: &mut Ve
     if step {
         checks.push(try_step(here));
     }
+    if claude.has_plugin(Plugin::Agents) {
+        checks.push(waits(here));
+    }
     if claude.has_plugin(Plugin::Agents) && !finds_pacer(here) {
         let check = Check::todo(
             PLUGIN,
@@ -130,6 +133,25 @@ pub fn look(here: &Here, claude: &Claude, pacer: Option<&Pacer>, checks: &mut Ve
             )),
             Err(_) => check,
         });
+    }
+}
+
+/// How a paused session waits (`core/docs/gate.md`, "A wait with no process"): inside Claude
+/// Code where the daemon keeps the file that it waits on, as the daemon says, and else with a
+/// `pacer wait` of its own.
+fn waits(here: &Here) -> Check {
+    let about = pacer_client::any_daemon(&here.data);
+    let file = about.and_then(|about| about.room_file);
+    match file.filter(|file| Path::new(file).is_file()) {
+        Some(_) => Check::ok(
+            PLUGIN,
+            "A paused session waits inside Claude Code, on the file that the daemon keeps.",
+        ),
+        None => Check::note(
+            PLUGIN,
+            "A paused session waits with a `pacer wait` of its own: no daemon keeps the file that \
+             it could wait on.",
+        ),
     }
 }
 

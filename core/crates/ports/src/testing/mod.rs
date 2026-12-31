@@ -10,7 +10,7 @@ mod memory;
 
 pub use fakes::{
     Asked, FlatRules, ListSource, ManualClock, ManualWatcher, MemoryCredentials, MemoryKeychain,
-    RecordingNotifier, SetForecasts, SetSpend,
+    MemoryVault, RecordingNotifier, SetForecasts, SetSpend,
 };
 pub use generate::request;
 pub use memory::MemoryStore;

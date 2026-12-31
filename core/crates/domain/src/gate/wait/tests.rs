@@ -1,4 +1,6 @@
 mod answer;
+mod aside;
+mod model;
 
 use proptest::prelude::*;
 
@@ -64,6 +66,8 @@ impl World {
                 .into_iter()
                 .collect(),
             next_room: room.map(after),
+            spare: None,
+            next_spare: None,
         })
     }
 }
@@ -94,11 +98,22 @@ struct Ended {
     answered: i64,
 }
 
-/// Runs a wait to its end.
+/// The same wait in the next build of this program, from what the one before wrote down.
+fn goes_on(wait: &Wait, rules: WaitRules) -> Wait {
+    let written = serde_json::to_string(wait).unwrap();
+    let read: Wait = serde_json::from_str(&written).unwrap();
+    read.going_by(rules)
+}
+
+/// Runs a wait to its end. Before each look it goes on as another build, which knows all that it
+/// knew.
 fn wait(world: &World, rules: WaitRules) -> Ended {
     let mut wait = Wait::new(rules, None);
     let (mut at, mut says, mut windows, mut answered) = (0, vec![], vec![], 0);
     loop {
+        let next = goes_on(&wait, rules);
+        assert_eq!(next, wait);
+        wait = next;
         let silent = world
             .silence
             .filter(|(from, to, _)| (*from..*to).contains(&at));
@@ -308,6 +323,44 @@ fn a_refusal_is_waited_out_and_its_end_is_told() {
     assert_eq!(end, Some(End::Resumed(accepted)));
 }
 
+/// A refusal that says neither a level nor until when is all that is known of its window, and is
+/// over after a while (#899): then nobody tells of the window any more. The gate says go, and a
+/// wait held on for as long as it may.
+#[test]
+fn a_refusal_that_nobody_tells_of_any_more_is_over() {
+    let refused = Window {
+        refusing: true,
+        ..window("w0", 100.0, None)
+    };
+    let other = window("w1", 10.0, Some(9000));
+    // What the wait finds after a quarter of an hour in which it was refused.
+    let then = |pause: &Window, windows: &[Window]| {
+        let mut wait = Wait::new(RULES, None);
+        let mut look = |at, windows: &[Window]| {
+            let look = Look {
+                now: after(at),
+                windows,
+                binding: windows,
+                others: &[],
+                follows_login: true,
+                heartbeat: None,
+                login_ahead: None,
+            };
+            wait.look(&look).end
+        };
+        assert_eq!(look(0, &[pause.clone(), other.clone()]), None);
+        look(900, windows)
+    };
+    let label = "w0".to_owned();
+    let over = Some(End::Resumed(Resumed::Reset { label }));
+    assert_eq!(then(&refused, std::slice::from_ref(&other)), over);
+    // One that said when it resets is held until then, and so is one of a login that nobody says
+    // anything of.
+    let dated = window("w0", 100.0, Some(3000));
+    assert_eq!(then(&dated, std::slice::from_ref(&other)), None);
+    assert_eq!(then(&refused, &[]), None);
+}
+
 #[test]
 fn a_limit_that_never_says_when_it_resets_is_given_up_on() {
     let mut never = level(100.0, 0);
@@ -331,4 +384,110 @@ fn silence_does_not_resume_while_another_window_may_still_be_full() {
     assert_eq!(ended.end, End::Unread(Unread::Silent));
     // Held to the first reset, then `max_age` for the one with none.
     assert!(ended.at >= 3600 + RULES.max_age, "{} s", ended.at);
+}
+
+/// A wait that took a pause on (`answered_before`) and never had an answer of its own does not
+/// know what else was full: at the reset in silence that is no room, but a miss as any other,
+/// held for `max_age` and then given up on (T4, T6). One that had looked knows: nothing else was
+/// full, and the reset is a resume.
+#[test]
+fn silence_at_the_reset_resumes_only_a_wait_that_knows_what_else_was_full() {
+    let five = Stop {
+        account: "acme".to_owned(),
+        ..full(&[window("w0", 99.0, Some(3600))], RULES.bar)[0].clone()
+    };
+    let held = || Some(Anchor::new(five.clone(), START));
+    let silent_until = |wait: &mut Wait, from: i64| {
+        let mut at = from;
+        loop {
+            let step = wait.unread(after(at), Unread::Silent);
+            if let Some(end) = step.end {
+                return (at, end, step.says);
+            }
+            at += RULES.interval;
+            assert!(at < 86_400, "it never ends");
+        }
+    };
+
+    let mut taken_on = Wait::new(RULES, held());
+    taken_on.answered_before();
+    let (at, end, _) = silent_until(&mut taken_on, 60);
+    assert_eq!(end, End::Unread(Unread::Silent));
+    // The first miss is at the reset.
+    assert_eq!(at, 3600 + RULES.max_age - RULES.interval);
+
+    let mut looked = Wait::new(RULES, held());
+    let mut windows = vec![window("w0", 99.0, Some(3600))];
+    windows[0].account = "acme".to_owned();
+    let step = looked.look(&Look {
+        now: START,
+        windows: &windows,
+        binding: &windows,
+        others: &[],
+        follows_login: true,
+        heartbeat: None,
+        login_ahead: None,
+    });
+    assert_eq!(step.end, None);
+    let (at, end, _) = silent_until(&mut looked, 60);
+    assert_eq!(end, End::Unconfirmed(five.clone()));
+    assert_eq!(at, 3600);
+}
+
+/// More room than none is asked of the login that work moved to only where that resets within six
+/// hours (A2): whatever `--max-wait`, and not where nobody says when. Points that were given are
+/// asked for always, and no login that is full has room. A window that has ended asks for none.
+#[test]
+fn a_switch_asks_for_points_only_where_the_reset_is_near() {
+    let cases = [
+        (97.0, Some(1), None, false),
+        (97.0, Some(21_600), None, false),
+        (97.0, Some(21_601), None, true),
+        (97.0, Some(500_000), None, true),
+        (97.0, None, None, true),
+        (93.0, Some(21_600), None, true),
+        (98.0, Some(21_601), None, false),
+        (98.0, None, None, false),
+        (97.0, Some(500_000), Some(2), false),
+        (97.0, None, Some(2), false),
+        (97.0, Some(500_000), Some(1), true),
+        (97.0, Some(1), Some(0), true),
+        (98.0, Some(500_000), Some(0), false),
+        (97.0, Some(0), None, true),
+        (97.0, Some(-7_200), None, true),
+        (97.0, Some(-7_200), Some(5), true),
+    ];
+    for (percent, resets_in, headroom, goes) in cases {
+        for max_wait in [3_600, 21_600, 700_000] {
+            let rules = WaitRules {
+                headroom,
+                max_wait,
+                ..RULES
+            };
+            let on = |account: &str, percent, resets_in| Window {
+                account: account.to_owned(),
+                ..window("w0", percent, resets_in)
+            };
+            let mut wait = Wait::new(rules, None);
+            let mut look = |at, windows: &[Window]| {
+                wait.look(&Look {
+                    now: after(at),
+                    windows,
+                    binding: windows,
+                    others: &[],
+                    follows_login: true,
+                    heartbeat: None,
+                    login_ahead: None,
+                })
+            };
+            assert_eq!(look(0, &[on("acme", 99.0, Some(3_000))]).end, None);
+            let end = look(60, &[on("globex", percent, resets_in)]).end;
+            let switched = Resumed::Switched {
+                from: "acme".to_owned(),
+                to: "globex".to_owned(),
+            };
+            let case = format!("{percent} {resets_in:?} {headroom:?} {max_wait}");
+            assert_eq!(end == Some(End::Resumed(switched)), goes, "{case}: {end:?}");
+        }
+    }
 }

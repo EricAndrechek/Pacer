@@ -345,13 +345,19 @@ pub fn wait_for_disk(db: &Connection, wait: bool) -> Result<()> {
 /// waits for the disk then. In a fill the same pages change again and again, so doing
 /// that rarely halves what is written. Nothing is at risk meanwhile: a batch in the
 /// log is stored, and whoever opens the store next finds it there.
+///
+/// So it is with little, too: a daemon's commits change the same dozen pages each time,
+/// and a third of them are counters that every commit writes again. Each page in the log
+/// is written to the store once, however often it changed, so the store is written to a
+/// quarter as often as with SQLite's 1,000 pages: once in 16 MB of log. What a power cut
+/// can take back is `core/docs/store-writes.md`.
 pub fn expect(db: &Connection, much: bool) -> Result<()> {
     db.execute_batch(if much {
         "PRAGMA cache_size = -16000; PRAGMA wal_autocheckpoint = 16000; \
          PRAGMA journal_size_limit = -1;"
     } else {
-        "PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 1000; \
-         PRAGMA journal_size_limit = 8000000; PRAGMA shrink_memory;"
+        "PRAGMA cache_size = -2000; PRAGMA wal_autocheckpoint = 4000; \
+         PRAGMA journal_size_limit = 20000000; PRAGMA shrink_memory;"
     })?;
     Ok(())
 }

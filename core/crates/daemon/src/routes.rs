@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use pacer_api::{PROMETHEUS, SETTING, STORE, to_json};
+use pacer_api::{PROMETHEUS, SETTING, STORE, TOKENS, to_json};
 use pacer_ports::{StoreError, StoreResult};
 use serde::Serialize;
 
@@ -12,7 +12,7 @@ pub const JSON: &str = "application/json; charset=utf-8";
 pub const TEXT: &str = "text/plain";
 
 /// What is answered here. [`crate::server`] has the others.
-pub const FROM_THE_STORE: [&str; 17] = [
+pub const FROM_THE_STORE: [&str; 18] = [
     "/metrics",
     "/v1/snapshot",
     "/v1/accounts",
@@ -27,6 +27,7 @@ pub const FROM_THE_STORE: [&str; 17] = [
     "/v1/usage/models",
     "/v1/usage/compared",
     "/v1/usage/forecast",
+    "/v1/usage/forecast/month",
     "/v1/settings",
     "/v1/projects",
     "/v1/collections",
@@ -35,7 +36,13 @@ pub const FROM_THE_STORE: [&str; 17] = [
 /// What people set up, and what became of it. It says where everything is, so whoever comes
 /// from anywhere does not hear of it.
 pub fn is_private(path: &str) -> bool {
-    let all = ["/v1/settings", "/v1/projects", "/v1/collections", STORE];
+    let all = [
+        "/v1/settings",
+        "/v1/projects",
+        "/v1/collections",
+        STORE,
+        TOKENS,
+    ];
     all.contains(&path) || path.starts_with(SETTING)
 }
 
@@ -176,6 +183,7 @@ fn answer(
         "/v1/usage/models" => Reply::json(&answers.models(whose()?.as_ref())?),
         "/v1/usage/compared" => Reply::json(&answers.compared(whose()?.as_ref())?),
         "/v1/usage/forecast" => Reply::json(&answers.spend_forecast(whose()?.as_ref())?),
+        "/v1/usage/forecast/month" => Reply::json(&answers.month_forecast(whose()?.as_ref())?),
         "/v1/settings" => Reply::json(&answers.settings()?),
         "/v1/projects" => Reply::json(&answers.projects(given("inside"))?),
         "/v1/collections" => Reply::json(&answers.collections()?),

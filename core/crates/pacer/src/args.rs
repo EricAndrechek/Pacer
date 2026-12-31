@@ -29,6 +29,7 @@ pub enum Command {
     /// Reads the rest itself.
     Update(Vec<OsString>),
     Online(Vec<OsString>),
+    Tokens(Vec<OsString>),
     Projects(Vec<OsString>),
     Config(Vec<OsString>),
     Telemetry(Vec<OsString>),
@@ -127,6 +128,7 @@ pacer keeps track of what coding agents use.
   pacer mode      whether agents in a session see how much of a limit is used
   pacer daemon    reads what is new as it comes, and answers other programs
   pacer online    what the daemon asks servers for, and whether it does
+  pacer tokens    the tokens of logins that it asks for limits with
   pacer telemetry what it tells Pacer's makers, and whether it does
   pacer config    everything that can be set: budgets, alerts, collections
   pacer feedback  tells Pacer's makers what is wrong with it
@@ -222,6 +224,7 @@ pub fn read(mut words: lexopt::Parser) -> Result<Command, Failure> {
             Some("setup") => Ok(Command::Setup(rest(words)?)),
             Some("doctor") => Ok(Command::Doctor(rest(words)?)),
             Some("online") => Ok(Command::Online(rest(words)?)),
+            Some("tokens") => Ok(Command::Tokens(rest(words)?)),
             Some("projects") => Ok(Command::Projects(rest(words)?)),
             Some("config") => Ok(Command::Config(rest(words)?)),
             Some("telemetry") => Ok(Command::Telemetry(rest(words)?)),

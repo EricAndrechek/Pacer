@@ -53,6 +53,9 @@ pub struct LiveAsk {
     /// under it.
     pub percent: f64,
     pub read_at: UtcMs,
+    /// The points that its newest reading is said to: 1 when it is said in whole points. An
+    /// estimate goes on across a reading that it floors or rounds to.
+    pub step: f64,
     pub resets: Option<UtcMs>,
     pub length_ms: i64,
     /// Where it is one model's: the names of the models it counts. Empty where it counts all.

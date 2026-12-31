@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use pacer_api::{
@@ -11,7 +11,7 @@ use pacer_api::{
     StoreNow, Telemetry, Transcripts, WindowNames, seconds_between,
 };
 use pacer_domain::settings::SettingName;
-use pacer_domain::{Fact, LimitReading, Switcher, UtcMs, Zone};
+use pacer_domain::{Fact, LimitReading, LoginEnd, Switcher, UtcMs, Zone};
 use pacer_engine::{self as engine, Current, Engine, Freshness, News};
 use pacer_ports::{
     Clock, Forecasts, Revision, SpendForecasts, Store, StoreError, StoreResult, Topic, WriterRole,
@@ -20,11 +20,15 @@ use serde_json::Value;
 
 use crate::answers::{Answers, Programs};
 use crate::bell::Bell;
+#[cfg(unix)]
+use crate::commands::{Commands, Running};
 use crate::keep::{Keep, Midnights, Writing};
+use crate::looks::{Lobby, Looks};
 use crate::online::LimitsOnline;
 use crate::reports::{self, Reports};
 use crate::routes::{self, Refused, Reply};
 use crate::token::TokenFile;
+use crate::tokens::TokenDesk;
 
 /// A snapshot is made again after this long, for what changes with the time alone: how
 /// fast a limit fills is about the last minutes.
@@ -84,11 +88,24 @@ pub struct Hub {
     told: Condvar,
     snapshot: Mutex<Option<Kept>>,
     on_disk: OnceLock<LookOnDisk>,
+    tokens: OnceLock<Box<dyn TokenDesk>>,
     /// What tells Pacer's makers, where there is that.
     reports: OnceLock<Box<dyn Reports>>,
     /// Held for each other answer. One takes a few milliseconds, and the store keeps
     /// megabytes for each that reads at the same time.
-    asking: Mutex<()>,
+    asking: Turn,
+    /// Who answers `/v1/look`, where the program gave one.
+    looks: OnceLock<Box<dyn Looks>>,
+    /// Those that wait there for news.
+    lobby: Lobby,
+    /// Who runs a command that a small program hands on (`/v1/run`), where the program gave one.
+    #[cfg(unix)]
+    commands: OnceLock<Box<dyn Commands>>,
+    /// How many of them run now.
+    #[cfg(unix)]
+    running: Running,
+    /// This, for a thread that is started from an answer and stays.
+    me: Weak<Hub>,
 }
 
 /// How often there was something to tell.
@@ -109,10 +126,15 @@ pub(crate) struct Times {
     pub forecasts: u64,
     /// The same of today's spend.
     pub spend: u64,
+    /// When a login ends, how it is renewed, or whether an account is signed out is
+    /// different: what `/v1/accounts` says of logins, which is of no revision.
+    pub logins: u64,
     /// Something in the settings file's folder changed, which may be the file.
     pub touched: u64,
     /// What the settings file has that cannot be used is different, or where it is.
     pub file: u64,
+    /// Somebody began to wait at `/v1/look`.
+    pub looks: u64,
 }
 
 #[derive(Default)]
@@ -132,6 +154,8 @@ struct State {
     reading: Option<Reading>,
     telemetry: Option<Telemetry>,
     online: Arc<LimitsOnline>,
+    /// As whoever asks for limits said them last. `None` until then, and while limits are off.
+    logins: Option<Arc<Vec<LoginEnd>>>,
     said_again: Arc<Vec<LimitReading>>,
     notices: Option<Cow<'static, str>>,
     /// Where the API answers, or why it does not, and up to which revision the setting was
@@ -142,12 +166,16 @@ struct State {
     programs: Option<Programs>,
     /// How it stands with the settings file, where there is one.
     settings_file: Option<SettingsFile>,
+    /// The file that paused sessions wait on, while it is kept as it should be.
+    room_file: Option<String>,
 }
 
 /// Everybody's snapshot, and for how long it is right.
 #[derive(Clone)]
 struct Kept {
     of: Revision,
+    /// As [`Keep::told`] had it: one made between a commit and its news lacks part of it.
+    told: Revision,
     said_again: Arc<Vec<LimitReading>>,
     /// Of [`Times::forecasts`]: a live estimate moves without the store.
     forecasts: u64,
@@ -183,9 +211,53 @@ fn changed_by(news: &News) -> impl Iterator<Item = Changed> {
     topics.chain((news.looked > 0).then_some(Changed::Projects))
 }
 
+/// One at a time, as a lock is, that can also be waited for no longer than so long.
+#[derive(Debug, Default)]
+struct Turn {
+    is_taken: Mutex<bool>,
+    free: Condvar,
+}
+
+/// Somebody's turn, until this is dropped.
+struct Taken<'a>(&'a Turn);
+
+impl Turn {
+    fn take(&self) -> Taken<'_> {
+        let is_taken = self.free.wait_while(self.is_taken(), |taken| *taken);
+        *is_taken.unwrap_or_else(PoisonError::into_inner) = true;
+        Taken(self)
+    }
+
+    /// `None` when it is not free by then.
+    #[cfg(unix)]
+    fn take_within(&self, longest: Duration) -> Option<Taken<'_>> {
+        let waited = self
+            .free
+            .wait_timeout_while(self.is_taken(), longest, |taken| *taken);
+        let (mut is_taken, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        if *is_taken {
+            return None;
+        }
+        *is_taken = true;
+        drop(is_taken);
+        Some(Taken(self))
+    }
+
+    fn is_taken(&self) -> MutexGuard<'_, bool> {
+        self.is_taken.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *self.0.is_taken() = false;
+        self.0.free.notify_one();
+    }
+}
+
 impl Hub {
     pub fn new(parts: Parts) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             bell: Bell::new(Arc::clone(&parts.clock)),
             parts,
             keep: Keep::default(),
@@ -193,8 +265,16 @@ impl Hub {
             told: Condvar::new(),
             snapshot: Mutex::new(None),
             on_disk: OnceLock::new(),
+            tokens: OnceLock::new(),
             reports: OnceLock::new(),
-            asking: Mutex::new(()),
+            asking: Turn::default(),
+            looks: OnceLock::new(),
+            lobby: Lobby::default(),
+            #[cfg(unix)]
+            commands: OnceLock::new(),
+            #[cfg(unix)]
+            running: Running::default(),
+            me: Weak::clone(me),
         })
     }
 
@@ -325,6 +405,64 @@ impl Hub {
         let _ = self.on_disk.set(look);
     }
 
+    /// Who answers `/v1/look`, said once before anybody asks. Without it there is no such
+    /// route, and a command reads the store itself.
+    pub fn look_with(&self, looks: Box<dyn Looks>) {
+        let _ = self.looks.set(looks);
+    }
+
+    pub(crate) fn looks(&self) -> Option<&dyn Looks> {
+        self.looks.get().map(Box::as_ref)
+    }
+
+    pub(crate) fn lobby(&self) -> &Lobby {
+        &self.lobby
+    }
+
+    /// Who runs the commands that are handed on at `/v1/run`, said once before anybody asks.
+    /// Without it there is no such route, and the small program runs the whole one.
+    #[cfg(unix)]
+    pub fn run_with(&self, commands: Box<dyn Commands>) {
+        let _ = self.commands.set(commands);
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn commands(&self) -> Option<&dyn Commands> {
+        self.commands.get().map(Box::as_ref)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn running(&self) -> &Running {
+        &self.running
+    }
+
+    /// The daemon may have `open` files at once, as the system says (`None` where it says
+    /// nothing): so many may wait at `/v1/look` as leave room for the rest.
+    pub fn may_open(&self, open: Option<u64>) {
+        self.lobby.hold_at_most(crate::looks::may_wait(open));
+    }
+
+    /// `None` when it is being dropped.
+    pub(crate) fn shared(&self) -> Option<Arc<Self>> {
+        self.me.upgrade()
+    }
+
+    /// Somebody else waits at `/v1/look` now, whose time may be the first that is up.
+    pub(crate) fn wake_lobby(&self) {
+        self.state().times.looks += 1;
+        self.told.notify_all();
+    }
+
+    /// Who keeps the tokens that limits are asked for with, for `/v1/tokens`. Said once,
+    /// before anybody asks.
+    pub fn tokens_with(&self, desk: Box<dyn TokenDesk>) {
+        let _ = self.tokens.set(desk);
+    }
+
+    pub(crate) fn desk(&self) -> Option<&dyn TokenDesk> {
+        self.tokens.get().map(Box::as_ref)
+    }
+
     /// What tells Pacer's makers, said once before anybody asks: without it, a switch that is
     /// changed is heard of at the next look of the settings file.
     pub fn reports_with(&self, reports: Box<dyn Reports>) {
@@ -445,6 +583,20 @@ impl Hub {
         self.state().notices = word.map(Into::into);
     }
 
+    /// The file that paused sessions wait on, while it is kept as it should be.
+    pub(crate) fn room_file(&self) -> Option<String> {
+        self.state().room_file.clone()
+    }
+
+    /// Writes down whether the file that paused sessions wait on is kept as it should be, as
+    /// [`About::room_file`] has it.
+    pub(crate) fn keeps_room(&self, file: Option<&str>) {
+        let mut state = self.state();
+        if state.room_file.as_deref() != file {
+            state.room_file = file.map(str::to_owned);
+        }
+    }
+
     /// So many messages are lost, as more came than could be stored.
     pub(crate) fn dropped(&self, messages: u64) {
         self.telemetry(|telemetry| {
@@ -525,6 +677,26 @@ impl Hub {
         // The store is the same, and this is in the snapshot. Whoever makes one now holds it
         // until it is done, and has read what was there before.
         *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.told.notify_all();
+    }
+
+    /// When each account's login ends and whether it is signed out, from whoever asks for
+    /// limits: `None` while nothing is said of them, as with limits off.
+    pub fn logins_now(&self, logins: Option<Vec<LoginEnd>>) {
+        let mut state = self.state();
+        if state.logins.as_deref() == logins.as_ref() {
+            return;
+        }
+        // Nothing said and no login known show the same: no field of an account changes, and
+        // nobody has to ask again, as somebody who comes back would on every new start.
+        let none: &[LoginEnd] = &[];
+        let was = state.logins.as_deref().map_or(none, Vec::as_slice);
+        let is_news = was != logins.as_deref().unwrap_or(none);
+        state.logins = logins.map(Arc::new);
+        if is_news {
+            state.times.logins += 1;
+        }
+        drop(state);
         self.told.notify_all();
     }
 
@@ -616,6 +788,7 @@ impl Hub {
             folders_left: state.folders_left,
             telemetry: state.telemetry.clone(),
             notices: state.notices.clone(),
+            room_file: state.room_file.clone(),
             port,
             ..self.parts.about.clone()
         }
@@ -631,9 +804,14 @@ impl Hub {
     }
 
     fn with<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
-        let (online, said_again) = {
+        let (online, said_again, logins) = {
             let state = self.state();
-            (Arc::clone(&state.online), Arc::clone(&state.said_again))
+            let logins = state.logins.clone();
+            (
+                Arc::clone(&state.online),
+                Arc::clone(&state.said_again),
+                logins,
+            )
         };
         ask(&Answers {
             store: self.parts.store.as_ref(),
@@ -646,6 +824,7 @@ impl Hub {
             said_again: &said_again,
             version: &self.parts.about.version,
             switcher: &self.parts.switcher,
+            logins: logins.as_deref().map(Vec::as_slice),
         })
     }
 
@@ -682,9 +861,39 @@ impl Hub {
         })
     }
 
-    /// One answer after the other.
-    fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
-        let _asking = self.asking.lock().unwrap_or_else(PoisonError::into_inner);
+    /// One answer after the other, about `now`: the moment that who asks means, which is the
+    /// clock's but for a moment.
+    pub(crate) fn in_turn_at<T>(&self, now: UtcMs, ask: impl FnOnce(&Answers) -> T) -> T {
+        let _asking = self.asking.take();
+        self.with(now, ask)
+    }
+
+    /// The same, for one that has something else to do than wait for longer than `longest`.
+    #[cfg(unix)]
+    pub(crate) fn in_turn_within<T>(
+        &self,
+        longest: Duration,
+        now: UtcMs,
+        ask: impl FnOnce(&Answers) -> T,
+    ) -> Option<T> {
+        let _asking = self.asking.take_within(longest)?;
+        Some(self.with(now, ask))
+    }
+
+    /// What reads the store for no answer, in its turn all the same: every reader at once
+    /// has megabytes of its own.
+    pub(crate) fn in_its_turn<T>(&self, read: impl FnOnce() -> T) -> T {
+        let _asking = self.asking.take();
+        read()
+    }
+
+    pub(crate) fn not_answered(&self, error: &StoreError) -> Reply {
+        self.unanswered(error)
+    }
+
+    /// One answer after the other. What went wrong is for the caller to say.
+    pub(crate) fn in_turn<T>(&self, ask: impl FnOnce(&Answers) -> T) -> T {
+        let _asking = self.asking.take();
         self.with(self.clock().now(), ask)
     }
 
@@ -741,13 +950,14 @@ impl Hub {
         let now = self.clock().now();
         // Held while one is made, so that of many who ask at once the first makes it.
         let mut kept = self.snapshot.lock().unwrap_or_else(PoisonError::into_inner);
-        let revision = self.parts.store.revision()?;
+        let store = &*self.parts.store;
+        let (revision, told) = (store.revision()?, self.keep.told(store)?);
         let (said_again, forecasts) = {
             let state = self.state();
             (Arc::clone(&state.said_again), state.times.forecasts)
         };
         if let Some(kept) = kept.as_ref()
-            && kept.of == revision
+            && (kept.of, kept.told) == (revision, told)
             && Arc::ptr_eq(&kept.said_again, &said_again)
             && kept.forecasts == forecasts
             && (kept.made..kept.until).contains(&now)
@@ -770,6 +980,7 @@ impl Hub {
         let resets = made.snapshot.resets().filter(|at| *at > now);
         *kept = Some(Kept {
             of: revision,
+            told,
             said_again,
             forecasts,
             made: now,

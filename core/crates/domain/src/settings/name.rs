@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::{
     AccountName, AlertRule, ApiPort, Collection, CollectionFolders, DayCostAlert, DaySummary,
     DesktopFolders, EARLY_RESET_IS_ON, LimitAlert, MenuBar, ProjectBudget, ProjectColor,
-    SettingValue, Switched,
+    SettingValue, SpareFolders, Switched,
 };
 use crate::{
     AccountId, Extras, FactKey, Invalid, ProjectId, ProjectPair, ProviderId, SettingChange,
@@ -32,6 +32,8 @@ pub enum SettingName {
     AlertReset,
     AlertEarlyReset,
     AlertDaySummary,
+    /// That an account's login ends within a day, and that it was signed out.
+    AlertLogin,
     /// Whether the thresholds of `alert.limit` are judged on live estimates too.
     AlertEstimates,
     /// Whether this computer says any alert.
@@ -45,12 +47,16 @@ pub enum SettingName {
     OnlineLimits,
     OnlinePrices,
     OnlineKeychain,
+    /// Whether Claude Desktop's logins may be read, with its key in a Mac's keychain.
+    OnlineDesktop,
     UpdateAutomatic,
     /// Where the API answers beside the socket, if anywhere.
     ApiPort,
     AccountName(AccountId),
     /// Where Claude Desktop keeps its sessions too, beside the usual place.
     DesktopFolders,
+    /// Whose work waits for spare capacity on another login.
+    SpareFolders,
     /// What a menu bar or a tray shows.
     MenuBar,
     /// Whether Pacer tells its makers when it crashes, and how long things take.
@@ -60,19 +66,22 @@ pub enum SettingName {
 }
 
 /// Those of which there is one, in the order they are listed.
-pub const ONE_OF_EACH: [SettingName; 15] = [
+pub const ONE_OF_EACH: [SettingName; 18] = [
     SettingName::AlertDayCost,
     SettingName::AlertReset,
     SettingName::AlertEarlyReset,
     SettingName::AlertDaySummary,
+    SettingName::AlertLogin,
     SettingName::AlertEstimates,
     SettingName::AlertsOn,
     SettingName::OnlineLimits,
     SettingName::OnlinePrices,
     SettingName::OnlineKeychain,
+    SettingName::OnlineDesktop,
     SettingName::UpdateAutomatic,
     SettingName::ApiPort,
     SettingName::DesktopFolders,
+    SettingName::SpareFolders,
     SettingName::MenuBar,
     SettingName::TelemetryCrashes,
     SettingName::TelemetryUsage,
@@ -187,6 +196,7 @@ impl SettingName {
             Self::AlertReset => "alert.reset",
             Self::AlertEarlyReset => "alert.early_reset",
             Self::AlertDaySummary => "alert.day_summary",
+            Self::AlertLogin => "alert.login",
             Self::AlertEstimates => "alert.estimates",
             Self::AlertsOn => "alerts.on",
             Self::AlertsMutedUntil { .. } => MUTED,
@@ -194,9 +204,11 @@ impl SettingName {
             Self::OnlineLimits => "online.limits",
             Self::OnlinePrices => "online.prices",
             Self::OnlineKeychain => "online.keychain",
+            Self::OnlineDesktop => "online.desktop",
             Self::UpdateAutomatic => "update.automatic",
             Self::ApiPort => "api.port",
             Self::DesktopFolders => "desktop.folders",
+            Self::SpareFolders => "spare.folders",
             Self::MenuBar => "menubar",
             Self::TelemetryCrashes => "telemetry.crashes",
             Self::TelemetryUsage => "telemetry.usage",
@@ -228,14 +240,17 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertLogin
             | Self::AlertEstimates
             | Self::AlertsOn
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::ApiPort
             | Self::DesktopFolders
+            | Self::SpareFolders
             | Self::MenuBar
             | Self::TelemetryCrashes
             | Self::TelemetryUsage => vec![],
@@ -264,6 +279,7 @@ impl SettingName {
             | Self::AlertReset
             | Self::AlertEarlyReset
             | Self::AlertDaySummary
+            | Self::AlertLogin
             | Self::AlertEstimates
             | Self::AccountName(_)
             // What a person chose, which is theirs on every computer they have.
@@ -276,9 +292,11 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::ApiPort
-            | Self::DesktopFolders => true,
+            | Self::DesktopFolders
+            | Self::SpareFolders => true,
         }
     }
 
@@ -312,7 +330,7 @@ impl SettingName {
             Self::AlertLimit { .. } => settled::<LimitAlert>(value),
             Self::AlertRule(_) => settled::<AlertRule>(value),
             Self::AlertDayCost => settled::<DayCostAlert>(value),
-            Self::AlertReset | Self::AlertEarlyReset | Self::AlertEstimates => {
+            Self::AlertReset | Self::AlertEarlyReset | Self::AlertLogin | Self::AlertEstimates => {
                 settled::<Switched>(value)
             }
             Self::AlertDaySummary => settled::<DaySummary>(value),
@@ -321,12 +339,14 @@ impl SettingName {
             | Self::OnlineLimits
             | Self::OnlinePrices
             | Self::OnlineKeychain
+            | Self::OnlineDesktop
             | Self::UpdateAutomatic
             | Self::TelemetryCrashes
             | Self::TelemetryUsage => settled::<bool>(value),
             Self::ApiPort => settled::<ApiPort>(value),
             Self::AccountName(_) => settled::<AccountName>(value),
             Self::DesktopFolders => settled::<DesktopFolders>(value),
+            Self::SpareFolders => settled::<SpareFolders>(value),
             Self::MenuBar => settled::<MenuBar>(value),
         }
     }
@@ -339,14 +359,22 @@ impl SettingName {
             Self::AlertDayCost => Some(DayCostAlert::default().value()),
             Self::AlertReset | Self::AlertEstimates => Some(Switched::to(false).value()),
             Self::AlertEarlyReset => Some(Switched::to(EARLY_RESET_IS_ON).value()),
+            // Signed out, an account's sessions stop.
+            Self::AlertLogin => Some(Switched::to(true).value()),
             Self::AlertDaySummary => Some(DaySummary::default().value()),
-            Self::AlertsOn | Self::OnlineKeychain => Some(false.into()),
+            // Off until the person is asked, as a system asks them first; and Desktop's key
+            // brings up a dialog.
+            Self::AlertsOn | Self::OnlineDesktop => Some(false.into()),
+            // Claude Code's item is read by Apple's own tool without a dialog, and the Mac app
+            // does not ask the server with it any more: it asks the daemon.
             Self::OnlineLimits
             | Self::OnlinePrices
+            | Self::OnlineKeychain
             | Self::TelemetryCrashes
             | Self::TelemetryUsage => Some(true.into()),
             Self::ApiPort => Some(ApiPort::default().value()),
             Self::DesktopFolders => Some(DesktopFolders::default().value()),
+            Self::SpareFolders => Some(SpareFolders::default().value()),
             // Depends on who put the program here.
             Self::UpdateAutomatic
             | Self::ProjectPair(..)
@@ -371,6 +399,7 @@ impl SettingName {
                 | Self::OnlineLimits
                 | Self::OnlinePrices
                 | Self::OnlineKeychain
+                | Self::OnlineDesktop
                 | Self::UpdateAutomatic
                 | Self::TelemetryCrashes
                 | Self::TelemetryUsage

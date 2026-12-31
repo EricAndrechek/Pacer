@@ -42,8 +42,10 @@ pub const DESKTOPS: &str = "pacer.desktop.extraDataDirectories";
 /// The same where the app found one that ran, and by that the `CLAUDE_CONFIG_DIR` that it ran
 /// with, or an empty text.
 pub const DESKTOPS_SEEN: &str = "pacer.desktop.rememberedInstalls";
+/// Whether it read Claude Desktop's logins, with Desktop's key in the keychain.
+pub const DESKTOP_LOGINS: &str = "pacer.desktop.credentialsEnabled";
 
-const ASKED: [&str; 18] = [
+const ASKED: [&str; 19] = [
     ALERTS_OF_WINDOWS[0].0,
     ALERTS_OF_WINDOWS[1].0,
     DAY_COST,
@@ -62,6 +64,7 @@ const ASKED: [&str; 18] = [
     MUTED,
     DESKTOPS,
     DESKTOPS_SEEN,
+    DESKTOP_LOGINS,
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -363,7 +366,8 @@ mod tests {
         assert_eq!(found.texts(DESKTOPS), ["~/Acme/Desk", "/work/globex/desk"]);
         let seen: Vec<_> = found.named(DESKTOPS_SEEN).collect();
         assert_eq!(seen.len(), 2);
-        assert_eq!(found.words.len() + 1, ASKED.len());
+        // The token is kept apart, and that file has nothing of Desktop's logins.
+        assert_eq!(found.words.len() + 2, ASKED.len());
         let shown = format!("{:?}", found.words);
         assert!(!shown.contains("not-a-secret") && !shown.contains(TOKEN));
         // Another kind than it should be is as if it was not there.

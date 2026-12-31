@@ -42,14 +42,19 @@ then, and says how far it missed the level at the reset. PACER_DATA_DIR names
 the store; it is only read.
 
   --from DAY        only windows that reset on DAY or later; 2026-10-25 if not
-                    given
+                    given, and with --month every month
   --until DAY       only windows that reset before DAY
   --split DAY       also those that reset on DAY or later, apart; 2026-12-21,
-                    and with --spend 2026-11-22: where what was held out begins
+                    with --spend 2026-11-22 and with --month 2026-10-01: where
+                    what was held out begins
   --halve-from DAY  a test of limits: as if from DAY on every limit filled half
                     as fast
   --spend           where each day's spend ended at midnight, instead of limits:
                     its misses as a share of what the day cost, by the hour
+  --month           where each calendar month's spend ended, instead of limits,
+                    and that of every thirty days in a row: its misses as a
+                    share of what it cost, by the day of the month. DAY above
+                    is the one it ends on
   --live            the live estimate between readings instead: how far it and
                     the reading alone missed the next reading, by its age, on
                     the last 30 days of each limit
@@ -73,6 +78,7 @@ those from the split on.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 
+mod month;
 mod spend;
 
 struct Asked {
@@ -84,6 +90,7 @@ struct Asked {
     switches: live::Switches,
     spend: bool,
     at_cuts: Option<Vec<f64>>,
+    month: bool,
 }
 
 pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
@@ -113,6 +120,9 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
             .map_err(|error| Failure::no_answer(format!("The store could not be read: {error}.")));
     }
     let zone = usage::zone(now);
+    if asked.month {
+        return month::run(&store, &zone, now, &asked);
+    }
     if asked.spend {
         return spend::run(&store, &zone, now, &asked);
     }
@@ -157,9 +167,12 @@ pub fn run(words: Vec<OsString>) -> Result<String, Failure> {
     Ok(out)
 }
 
-/// Where the days held out of choosing the constants begin: of the limits' forecasts, and of
-/// the day's spend.
-const HELD_OUT: [&str; 2] = ["2026-12-21", "2026-11-22"];
+/// Where the days held out of choosing the constants begin: of the limits' forecasts, of the
+/// day's spend, and of the month's.
+const HELD_OUT: [&str; 3] = ["2026-12-21", "2026-11-22", "2026-10-01"];
+
+/// What `--month` goes from, unless asked otherwise: before anybody used Claude Code.
+const EVERY_MONTH: &str = "2020-01-01";
 
 fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
     let mut asked = Asked {
@@ -171,14 +184,19 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
         switches: live::Switches::default(),
         spend: false,
         at_cuts: None,
+        month: false,
     };
-    let mut split = None;
+    let (mut split, mut from) = (None, None);
     let mut words = lexopt::Parser::from_args(words);
     while let Some(word) = words.next().map_err(misused)? {
         match word {
             Short('h') | Long("help") => return Ok(None),
             Long("from") => {
-                asked.from = day(&words.value().map_err(misused)?.string().map_err(misused)?)?
+                from = Some(day(&words
+                    .value()
+                    .map_err(misused)?
+                    .string()
+                    .map_err(misused)?)?)
             }
             Long("until") => {
                 asked.until = Some(day(&words
@@ -216,17 +234,38 @@ fn read(words: Vec<OsString>) -> Result<Option<Asked>, Failure> {
                 let shares = words.value().map_err(misused)?.string().map_err(misused)?;
                 asked.at_cuts = Some(cuts(&shares)?);
             }
+            Long("month") => asked.month = true,
             other => return Err(misused(other.unexpected())),
         }
     }
-    if asked.spend && asked.halve_from.is_some() {
+    let of_spend = asked.spend || asked.month;
+    if of_spend && asked.halve_from.is_some() {
         return Err(Failure::misused(
-            "--halve-from is a test of limits: a day's spend has nothing to fill.",
+            "--halve-from is a test of limits: spend has nothing to fill.",
         ));
     }
+    if of_spend && asked.at_cuts.is_some() {
+        return Err(Failure::misused("--at-cuts is of limits, not of spend."));
+    }
+    if usize::from(asked.spend) + usize::from(asked.month) + usize::from(asked.live) > 1 {
+        return Err(Failure::misused(
+            "--spend, --month or --live: one at a time.",
+        ));
+    }
+    let held_out = match (asked.spend, asked.month) {
+        (_, true) => HELD_OUT[2],
+        (true, _) => HELD_OUT[1],
+        _ => HELD_OUT[0],
+    };
     asked.split = match split {
         Some(split) => split,
-        None => day(HELD_OUT[usize::from(asked.spend)])?,
+        None => day(held_out)?,
+    };
+    // A person has had few months: all of them, unless asked otherwise.
+    asked.from = match (from, asked.month) {
+        (Some(from), _) => from,
+        (None, true) => day(EVERY_MONTH)?,
+        (None, false) => asked.from,
     };
     Ok(Some(asked))
 }

@@ -8,7 +8,8 @@ use pacer_domain::{AccountId, Day, ProviderId, UtcMs, WriterId};
 use serde_json::{Value, json};
 
 use crate::{
-    DAY_MS, Elsewhere, Facts, HOUR_MS, Level, Limit, MINUTE_MS, Memory, Say, Spent, Wants, judge,
+    DAY_MS, Elsewhere, Facts, HOUR_MS, Level, Limit, Login, MINUTE_MS, Memory, Say, Spent, Wants,
+    judge,
 };
 
 /// Noon UTC on 18 December 2026.
@@ -120,6 +121,21 @@ impl Told {
             limits,
             spent,
             elsewhere: &elsewhere,
+            logins: None,
+        };
+        judge(&facts, &self.wants, &mut self.memory)
+    }
+
+    /// What is said when the logins are as they are at `now`.
+    pub fn logins(&mut self, now: UtcMs, logins: &[Login]) -> Say {
+        let facts = Facts {
+            now,
+            today: self.today,
+            hour: self.hour,
+            limits: &[],
+            spent: None,
+            elsewhere: &|_, _| vec![],
+            logins: Some(logins),
         };
         judge(&facts, &self.wants, &mut self.memory)
     }

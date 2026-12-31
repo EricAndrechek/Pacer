@@ -7,38 +7,49 @@
 
 mod feedback;
 mod file;
+#[cfg(unix)]
+mod handed;
 mod help;
 mod known;
+mod look;
 mod mode;
+mod newer;
 mod options;
 mod others;
+mod own;
 mod pacing;
 mod report;
 mod rotation;
 mod say;
 mod settings;
 mod sight;
+mod spare;
 mod status;
 mod terminal;
 mod wait;
 mod words;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use pacer_domain::gate::{Outlook, Stop, go_end, go_life, outlook, pause};
+use pacer_domain::gate::{Anchor, Heartbeat, Outlook, Stop, go_end, go_life, outlook, pause};
 use pacer_domain::{UtcMs, Zone};
 
-use file::{Locked, StateFile, Trip, Verdict, session_tag};
+use file::{Contents, Locked, Since, StateFile, Trip, Verdict, session_tag};
 use known::{Io, Known, Trouble};
 use options::{NotRead, Options};
 use pacing::Pacing;
 use say::{Prospect, Told};
 use settings::Settings;
 use sight::Sight;
+use wait::Along;
 use words::{Clock, human, number};
 
 pub use feedback::Passed;
+#[cfg(unix)]
+pub use handed::HandedOn;
+pub use look::{Answerer, spare_folders};
 pub use options::Task;
 pub use terminal::{feedback, mode, run};
 pub use words::short;
@@ -59,6 +70,30 @@ impl FromIterator<(String, String)> for Env {
     fn from_iter<T: IntoIterator<Item = (String, String)>>(all: T) -> Self {
         Self(all.into_iter().collect())
     }
+}
+
+thread_local! {
+    /// The process that the command on this thread is, where that is not this one: a daemon
+    /// runs it for the small program that handed it on, whose process it is (`handed.rs`).
+    static PROCESS: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+/// The number of the process that this command is: what it asks the daemon is named by it.
+fn process_id() -> u32 {
+    PROCESS.get().unwrap_or_else(std::process::id)
+}
+
+/// Whether this thread runs a command for the small program that handed it on (`handed.rs`).
+/// What goes wrong in it is not this daemon's to tell: the small program runs the command
+/// again by itself, which tells it once, as its own.
+pub fn runs_for_another() -> bool {
+    PROCESS.get().is_some()
+}
+
+/// What a program that switches this computer's login wrote lately (R1), and where it does.
+pub fn heartbeat(now: UtcMs) -> (PathBuf, Option<Heartbeat>) {
+    let env = terminal::variables_of(std::env::vars_os());
+    (rotation::path(&env), rotation::read(&env, now))
 }
 
 /// Where sessions leave verdicts for each other, the Mac app's too.
@@ -100,6 +135,14 @@ struct Gate<'a> {
     muted: bool,
     /// Who started this run, when it is to end with them.
     parent: Option<u32>,
+    /// Whether this work is in a folder whose work waits for spare capacity (H1), as of the
+    /// last look.
+    listed: Option<bool>,
+    /// A wait goes by the model that its session's own thread asked last (`own.rs`).
+    by_own_model: bool,
+    /// When this run began, and its file as it was then: where a daemon runs it for the small
+    /// program, which can run it again meanwhile ([`Gate::write`]).
+    began: Option<(UtcMs, Contents)>,
 }
 
 /// Answers `task`, whose words are still in `words`.
@@ -126,11 +169,18 @@ fn answer(
             return MISUSED;
         }
     };
+    // From the build before this one, which said all that there is to say of the beginning.
+    let along = (task == Task::Wait).then(|| Along::left_in(env)).flatten();
     // On stderr, so that a verdict on stdout reads as it always does.
-    for warning in warnings {
+    for warning in warnings.iter().filter(|_| along.is_none()) {
         io.err(&format!("pace: {warning}.\n"));
     }
     let parent = asked.end_with_parent.then(|| io.parent()).flatten();
+    let file = state_file(asked.state.clone(), env);
+    let began = runs_for_another().then(|| {
+        let then = file.read().unwrap_or_else(Contents::none);
+        (io.now(), then)
+    });
     let mut gate = Gate {
         env,
         io,
@@ -138,20 +188,31 @@ fn answer(
         zone,
         settings: Settings::of(&asked),
         pacing,
-        file: state_file(asked.state.clone(), env),
+        file,
         asked,
         has_lock: false,
         hurried: false,
         muted: false,
         parent,
+        listed: None,
+        by_own_model: false,
+        began,
     };
+    if let Some(along) = along {
+        return gate.goes_on(along).unwrap_or_else(|exit| exit);
+    }
     // Those that read the limits know whose they are first. `status` reads a file.
     if task != Task::Status {
         gate.settings.default_model(&gate.asked, gate.env);
         gate.find_model();
     }
     let done = match task {
-        Task::Gate => gate.gate(),
+        Task::Gate => {
+            // Asked by whoever waits a pause out with no wait of its own: the pause is judged as
+            // the wait would hold it (T2), not by the limit of now.
+            let held = gate.asked.hold.then(|| gate.held_on_file()).flatten();
+            gate.gate(held)
+        }
         Task::Status => gate.status(),
         Task::Wait => gate.wait(),
         Task::Safecap => gate.safecap(),
@@ -187,14 +248,26 @@ fn state_file(asked: Option<PathBuf>, env: &Env) -> StateFile {
 }
 
 impl Gate<'_> {
-    fn gate(&mut self) -> Result<Exit, Exit> {
+    /// `held` is the pause to hold to, if any (T2).
+    fn gate(&mut self, held: Option<Anchor>) -> Result<Exit, Exit> {
         if self.file.of_session {
             self.file.prune_sessions(self.io.now());
         }
         let sight = match self.read() {
             Ok(sight) => sight,
             Err(trouble) => {
-                self.record_unknown(None, &not_gating(trouble.name()));
+                // No limits to judge by are no word of spare capacity (H3).
+                if let Some(waits) = self.waits_for_spare(None, false) {
+                    self.say_held(None, &waits, held.as_ref());
+                    return Ok(PAUSE);
+                }
+                // The wait that takes the pause on holds it at its limit (T2): an `unknown` in
+                // its place would leave it nothing to hold. Nor does a hold end by silence (H4).
+                let on_file = self.asked.hold.then(|| self.on_file()).flatten();
+                let stands = held.is_some() || on_file.is_some_and(|it| it.waits_for_spare());
+                if !stands {
+                    self.record_unknown(None, &not_gating(trouble.name()));
+                }
                 self.tell(&trouble);
                 if trouble.name() == "off" {
                     self.out("pace: no Pacer — proceeding ungated.");
@@ -202,9 +275,38 @@ impl Gate<'_> {
                 return Err(exit_of(&trouble));
             }
         };
+        if let Some(held) = held {
+            // Nobody asks again in a moment, as whoever waits does.
+            let sight = match self.asked.hold {
+                true => sight,
+                false => self.catch_up_with_login(sight),
+            };
+            return self.hold(held, &sight);
+        }
         self.check_window(&sight, true)?;
-        let sight = self.catch_up_with_login(sight);
-        let Some(stop) = pause(&sight.binding, self.settings.bar()) else {
+        // Before a look that waits for the limits to follow a switch, which is no use here.
+        let mut waits = self.waits_for_spare(Some(&sight), false);
+        let by_last = waits.is_none() && self.can_go_by_the_last(&sight);
+        let sight = match waits {
+            Some(_) => sight,
+            None if by_last => self.go_by_the_last(sight),
+            None => self.catch_up_with_login(sight),
+        };
+        if waits.is_none() && self.listed == Some(true) {
+            // For longer than others, who are judged by the login before after a minute.
+            let is_ahead = self.login_ahead_of_wait(&sight).is_some();
+            // And what was spare can be gone since it looked for a request.
+            if is_ahead || by_last {
+                waits = self.waits_for_spare(Some(&sight), is_ahead);
+            }
+        }
+        let stop = pause(&sight.binding, self.settings.bar());
+        if let Some(waits) = waits {
+            let beneath = stop.map(|stop| Anchor::new(stop, sight.now));
+            self.say_held(Some(&sight), &waits, beneath.as_ref());
+            return Ok(PAUSE);
+        }
+        let Some(stop) = stop else {
             // The forecast that `--eta` asks for is stage 4 of `docs/core-design.md`. A
             // pause stands without it, and a go would have been another one.
             if self.settings.eta > 0 {
@@ -265,6 +367,7 @@ impl Gate<'_> {
             clock: self.clock(),
             max_wait: self.asked.max_wait,
             max_age: self.asked.max_age,
+            for_spare: self.listed == Some(true),
         }
     }
 
@@ -282,15 +385,16 @@ impl Gate<'_> {
     fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
         let end = go_end(&sight.binding, self.settings.bar());
         let mut life = go_life(end.as_ref(), self.asked.max_age);
-        if sight.ahead.is_some() {
-            // Until the limits follow the login.
+        if sight.ahead.is_some() || self.settings.is_last || self.listed == Some(true) {
+            // Until the limits follow the login, or a request tells the model (W4); and spare
+            // capacity can be gone in a moment (H5).
             life = life.min(60.0);
         }
         let until = UtcMs(self.io.now().0 + (life * 1000.0) as i64);
         let note = note.unwrap_or_else(|| self.told(sight).levels());
         let mut verdict = self.verdict("go", Some(sight), &note);
         verdict.go_until = Some(until);
-        self.write(&verdict);
+        self.write(&verdict, Some(sight.now));
         Some(until)
     }
 
@@ -313,13 +417,13 @@ impl Gate<'_> {
         verdict.from_before = sight.session.before.as_ref() == Some(&stop.account);
         verdict.resets_in = left;
         verdict.switch = file::outlook_word(outlook);
-        self.write(&verdict);
+        self.write(&verdict, Some(sight.now));
     }
 
     /// `sight` is the last there was, if any.
     fn record_unknown(&mut self, sight: Option<&Sight>, note: &str) {
         let verdict = self.verdict("unknown", sight, note);
-        self.write(&verdict);
+        self.write(&verdict, sight.map(|sight| sight.now));
     }
 
     fn verdict(&mut self, status: &'static str, sight: Option<&Sight>, note: &str) -> Verdict {
@@ -363,14 +467,28 @@ impl Gate<'_> {
             new_session: status == "paused" && self.is_new(&session),
             from_before: false,
             note: format!("{note}{asides}"),
+            room_file: (status == "paused")
+                .then(|| self.known.room_file())
+                .flatten(),
+            for_spare: (self.listed == Some(true)).then(|| self.for_spare()),
         }
     }
 
     /// Others may be writing, each for a moment, or gating again for a few seconds. A
     /// verdict that is late is better than none, so after a second it goes in without
-    /// the lock.
-    fn write(&mut self, verdict: &Verdict) {
+    /// the lock. One that is about an earlier moment than one written since this began is not
+    /// ([`StateFile::write`]). `judged` is the moment it is about: the one this began at, where
+    /// the limits could not be read.
+    fn write(&mut self, verdict: &Verdict, judged: Option<UtcMs>) {
         const TRIES: usize = 50;
+        // As a daemon that is slow to come to it, for a test.
+        let late = crate::open::trial("WRITE_LATE_MS").and_then(|ms| ms.parse().ok());
+        if let Some(ms) = late.filter(|_| runs_for_another()) {
+            pacer_ports::Clock::sleep(
+                &pacer_platform_native::SystemClock,
+                std::time::Duration::from_millis(ms),
+            );
+        }
         let mut lock = self.file.lock();
         if !self.has_lock {
             for _ in 0..TRIES {
@@ -380,7 +498,18 @@ impl Gate<'_> {
                 self.io.sleep(0.02);
             }
         }
-        if !self.file.write(verdict, self.io.now()) {
+        // Whoever asked a daemon for this went away, and runs it again by itself: this one
+        // would come late, after that one's verdict. And one that is still there may have
+        // waited long enough for another to be written meanwhile, of a later moment: a daemon
+        // keeps that (`StateFile::write`). The whole program writes as the Mac app's does.
+        if !self.io.is_heard() {
+            return;
+        }
+        let since = self.began.as_ref().map(|(at, began)| Since {
+            judged: judged.unwrap_or(*at),
+            began,
+        });
+        if !self.file.write(verdict, self.io.now(), since) {
             let path = self.file.path.display();
             let line = format!(
                 "pace: {path} could not be written, so `pacer status` will not see this verdict."

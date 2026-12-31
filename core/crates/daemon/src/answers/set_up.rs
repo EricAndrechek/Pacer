@@ -46,7 +46,7 @@ impl Answers<'_> {
     /// `/v1/settings`: all that was said, and where nothing was, the rule of those of which
     /// there is one.
     pub fn settings(&self) -> StoreResult<Settings> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let said = settings_here(self.store)?.into_iter();
         let mut said: Vec<_> = said.filter(|(_, it)| it.value.is_some()).collect();
         let mut settings = Vec::new();
@@ -69,7 +69,7 @@ impl Answers<'_> {
 
     /// `/v1/settings/<name>/<about>…`
     pub fn one_setting(&self, name: &SettingName) -> StoreResult<OneSetting> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let scope = name.scope(self.store.id());
         let said = self.store.setting(&name.key(), &scope)?;
         Ok(OneSetting {
@@ -163,7 +163,7 @@ impl Answers<'_> {
     /// `/v1/projects`, or only those that are `inside` a folder of this computer, or in one
     /// like that pattern.
     pub fn projects(&self, inside: Option<&str>) -> StoreResult<AllProjects> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let known = self.keep.projects(self.store, None)?;
         let inside: Option<BTreeSet<_>> =
             inside.map(|folder| known.inside(&[folder.to_owned()]).collect());
@@ -270,7 +270,7 @@ impl Answers<'_> {
     }
 
     pub fn collections(&self) -> StoreResult<Collections> {
-        let revision = self.store.revision()?.0;
+        let revision = self.keep.told(self.store)?.0;
         let known = self.keep.projects(self.store, None)?;
         let all = SetUp::read(self.store)?.collections(&known).into_iter();
         let ids = |ids: Vec<ProjectId>| ids.iter().map(ProjectId::to_string).collect();

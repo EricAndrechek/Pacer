@@ -47,18 +47,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use pacer_domain::{AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, UtcMs, Zone, same_cycle};
+use pacer_domain::{
+    AccountId, LIMIT_BUCKET_MS, LimitId, LimitReading, Slot, SlotSpan, UtcMs, Zone, same_cycle,
+};
 use pacer_forecast::{
     Besides, Family, Forecast, Foreign, History, KEPT, Rule, Series, Spend, Spent, Withheld,
 };
-use pacer_platform_native::process::Stopwatch;
+use pacer_platform_native::process::{Stopwatch, make_way_on_this_thread};
 use pacer_ports::{
-    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Grain, Holder, Kind, LiveAsk,
-    LiveNow, Outlook, Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery,
+    Ask, AtReset, Bucket, Clock, Compared, Dim, Filter, Forecasts, Holder, Kind, LiveAsk, LiveNow,
+    Outlook, Readings, Revision, RuleSaid, StoreError, StoreResult, Unsaid, UsageQuery, UsageRow,
     Views,
 };
 
 use crate::live::Live;
+use crate::spend_forecast;
+use crate::turns;
 
 /// A page of the readings of one limit, from all sources, heard in that stretch of time: about
 /// so many, as [`pacer_ports::Views::limit_page`] has them.
@@ -77,35 +81,49 @@ pub fn spend(views: &dyn Views, accounts: &[Option<AccountId>]) -> StoreResult<S
     if known.is_empty() {
         return Ok(Spend::NONE);
     }
-    let query = UsageQuery {
+    let asked = UsageQuery {
         filter: Filter {
             accounts: Some(known.clone()),
             ..Filter::default()
         },
-        grain: Grain::Slot,
         by: vec![Dim::Account, Dim::Model],
         ..UsageQuery::default()
     };
     let mut by: BTreeMap<String, BTreeMap<_, Option<f64>>> = BTreeMap::new();
-    for row in views.usage(&query)?.value {
+    let mut take = |row: UsageRow| {
         let (Bucket::Slot(slot), [Some(account), model]) = (row.bucket, row.by.as_slice()) else {
-            continue;
+            return;
         };
         if model.as_deref() == Some(SYNTHETIC) {
-            continue;
+            return;
         }
         let usage = &row.usage;
         // Nothing was used: what is left of a total that was taken away again.
         if usage.requests == 0 && usage.tokens.all() == 0 {
-            continue;
+            return;
         }
         let family = model.as_deref().map_or(Family::Other, Family::of);
         let priced = usage.requests > 0 && usage.unpriced == 0;
         let dollars = priced.then(|| usage.cost.all().0 as f64 / 1e9);
-        let spent = by.entry(account.clone()).or_default();
+        // No copy of the account's name for a row of one that is there already.
+        if !by.contains_key(account) {
+            by.insert(account.clone(), BTreeMap::new());
+        }
+        let Some(spent) = by.get_mut(account) else {
+            return;
+        };
         let sum = spent.entry((slot, family)).or_insert(Some(0.0));
         *sum = sum.zip(dollars).map(|(sum, more)| sum + more);
-    }
+    };
+    // All of it, a page of days at a time: the rows of every quarter of an hour there ever
+    // was, of each account and model, are tens of megabytes at once, and what is kept of them
+    // is a few numbers each.
+    let read = |query: &UsageQuery| Ok(views.usage(query)?.value);
+    let ever = SlotSpan {
+        from: Slot(i64::MIN),
+        to: Slot(i64::MAX),
+    };
+    spend_forecast::paged(&read, &asked.zone, ever, &asked, &mut take)?;
     let spent = known.into_iter().map(|account| {
         let spent = by.remove(account.as_str()).unwrap_or_default();
         let spent = spent.into_iter().map(|((slot, family), dollars)| Spent {
@@ -227,6 +245,13 @@ struct Shared {
     resting: u32,
     /// [`PAGE`], but in tests.
     most: usize,
+}
+
+impl Shared {
+    /// [`turns::RESTS`], but in tests that have no rest after work.
+    fn rests(&self) -> u32 {
+        if self.resting == 0 { 0 } else { turns::RESTS }
+    }
 }
 
 /// One kind, as far as anybody who asks needs it.
@@ -799,6 +824,7 @@ fn word(name: &str) -> String {
 
 /// Works out what is queued, one kind after the other, until nobody can queue any more.
 fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
+    make_way_on_this_thread();
     let watch = Stopwatch::start();
     let mut waiting: BTreeMap<String, Job> = BTreeMap::new();
     // When each kind may be worked out again.
@@ -826,9 +852,13 @@ fn work_out(shared: &Shared, jobs: &Receiver<Job>) {
         let Some(job) = waiting.remove(&name) else {
             continue;
         };
-        let took = Stopwatch::start();
-        if work_on(shared, &job) {
-            rested.insert(name, watch.time() + took.time() * shared.resting);
+        // In its turn with the live estimates and the forecast of the spend, and never with
+        // them: each reads all of history, and together they took whole cores.
+        let before = turns::worked();
+        let worked = turns::working(shared.rests(), || work_on(shared, &job));
+        if worked {
+            let took = turns::worked().saturating_sub(before);
+            rested.insert(name, watch.time() + took * shared.resting);
         }
     }
 }
@@ -1113,6 +1143,7 @@ fn page_of(
     let mut pages: Vec<Vec<LimitReading>> = Vec::with_capacity(holder.limits.len());
     let (mut until, mut more) = (i64::MAX, false);
     for limit in &holder.limits {
+        turns::breathe();
         let page = (shared.page)(limit, UtcMs(from)..UtcMs(until), shared.most)?;
         if let Some(next) = page.more_from {
             // A minute that is all on the page.

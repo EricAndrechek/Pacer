@@ -166,6 +166,17 @@ fn what_a_switcher_heard_is_its_word() {
         ]
     );
     assert_eq!(readings[0].source.as_str(), "claude-swap");
+    assert!(readings.iter().all(LimitReading::is_asked));
+}
+
+/// What is asked for is the level of its moment, whoever's token asked: a lower one is believed
+/// at once (`pacer_domain::gate::believe`).
+#[test]
+fn what_the_usage_endpoint_answers_was_asked_for() {
+    let readings = from(ANSWER).unwrap();
+    assert!(!readings.is_empty());
+    assert!(readings.iter().all(LimitReading::is_asked));
+    assert!(readings.iter().all(|it| it.session.is_none()));
 }
 
 #[test]

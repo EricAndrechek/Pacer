@@ -35,7 +35,8 @@ const CRATES: &[Crate] = &[
         ..krate("pacer-domain", &[])
     },
     Crate {
-        outside: Some(&["serde_json", "proptest"]),
+        // zeroize: a token is wiped from memory as it is dropped (`Secret`).
+        outside: Some(&["serde_json", "proptest", "zeroize"]),
         ..krate("pacer-ports", &["pacer-domain"])
     },
     krate("pacer-store-sqlite", PLAIN),
@@ -118,6 +119,14 @@ const CRATES: &[Crate] = &[
         own_lints: true,
         ..krate("pacer-statusline", &[])
     },
+    // What agents start for a gate and a status: it asks the daemon at its socket, or runs the
+    // whole program in its place (`core/docs/gate.md`). No standard library, as the statusline
+    // step, so it calls the system itself.
+    Crate {
+        outside: Some(&[]),
+        own_lints: true,
+        ..krate("pacer-gate", &[])
+    },
     // The tray icon and window, of a workspace of its own (`crates/window`): it links Slint,
     // under the GPL, and so may know nothing of the engine but its answers, and nothing of the
     // forecasts. Checked by `cargo xtask check window`.
@@ -163,6 +172,11 @@ const ONLY_IN: &[(&str, &str)] = &[
     ("objc2-foundation", "pacer-platform-native"),
     ("objc2-user-notifications", "pacer-platform-native"),
     ("security-framework", "pacer-platform-native"),
+    // What opens Claude Desktop's logins, which Electron encrypts so.
+    ("aes", "pacer-source-claude"),
+    ("cbc", "pacer-source-claude"),
+    ("pbkdf2", "pacer-source-claude"),
+    ("sha1", "pacer-source-claude"),
     ("zbus", "pacer-platform-native"),
     ("zbus", "pacer-window"), // in its tests, which stand in for a desktop's panel
     ("slint", "pacer-window"),
@@ -321,6 +335,8 @@ mod tests {
             ("pacer-domain", "tokio"),
             ("pacer-domain", "pacer-ports"),
             ("pacer-statusline", "serde"),
+            ("pacer-gate", "pacer-client"),
+            ("pacer-gate", "libc"),
             ("pacer-something-new", "serde"),
             ("pacer-engine", "bytemuck"),
             ("pacer-forecast", "bytemuck"),

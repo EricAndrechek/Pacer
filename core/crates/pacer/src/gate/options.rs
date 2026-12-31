@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use lexopt::prelude::{Long, Short, Value, ValueExt};
 use pacer_domain::gate::Cap;
+use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::words::number;
@@ -58,10 +59,14 @@ pub struct Options {
     /// Ends when the program that started it has ended, which `wait` cannot learn
     /// otherwise: nothing is left to read what it says.
     pub end_with_parent: bool,
+    /// A `gate` judges the pause on file as a wait holds it (T2), for whoever waits it out
+    /// without a wait of its own.
+    pub hold: bool,
 }
 
 /// `--resume-headroom`
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Option<i64>", into = "Option<i64>")]
 pub enum Points {
     #[default]
     Auto,
@@ -77,12 +82,39 @@ impl Points {
     }
 }
 
+impl From<Points> for Option<i64> {
+    fn from(points: Points) -> Self {
+        points.fixed()
+    }
+}
+
+impl From<Option<i64>> for Points {
+    fn from(points: Option<i64>) -> Self {
+        points.map_or(Self::Auto, Self::Fixed)
+    }
+}
+
 /// `--cap`, as it was written: it is told and stored the same way.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
 pub enum CapText {
     #[default]
     Safe,
     At(String, f64),
+}
+
+impl From<CapText> for String {
+    fn from(cap: CapText) -> Self {
+        cap.text().unwrap_or("safe").to_owned()
+    }
+}
+
+impl TryFrom<String> for CapText {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::read(&text).ok_or("no such cap")
+    }
 }
 
 impl CapText {
@@ -173,6 +205,7 @@ impl Options {
             through_next_pause: false,
             until_pause: false,
             end_with_parent: env.get("PACE_END_WITH_PARENT").is_some(),
+            hold: false,
         };
         while let Some(word) = words.next()? {
             let flag = match word {
@@ -192,6 +225,10 @@ impl Options {
                 }
                 Long("until-pause") => {
                     asked.until_pause = true;
+                    continue;
+                }
+                Long("hold") => {
+                    asked.hold = true;
                     continue;
                 }
                 Long(flag) => format!("--{flag}"),
@@ -222,23 +259,7 @@ impl Options {
     }
 
     fn take(&mut self, flag: &str, words: &mut lexopt::Parser) -> Result<(), NotRead> {
-        let known = [
-            "--cap",
-            "--margin",
-            "--eta",
-            "--window",
-            "--model",
-            "--resume-headroom",
-            "--account",
-            "--interval",
-            "--max-wait",
-            "--max-age",
-            "--retries",
-            "--switch-grace",
-            "--state",
-            "--pacing",
-        ];
-        if !known.contains(&flag) {
+        if !VALUED.contains(&flag) {
             return Err(wrong(format!("unknown flag: {flag}")));
         }
         // Whatever comes next is its value, even when it starts like a flag: then what
@@ -270,6 +291,24 @@ impl Options {
         Ok(())
     }
 }
+
+/// The flags that take a value: the next word, or what follows `=`.
+pub(super) const VALUED: [&str; 14] = [
+    "--cap",
+    "--margin",
+    "--eta",
+    "--window",
+    "--model",
+    "--resume-headroom",
+    "--account",
+    "--interval",
+    "--max-wait",
+    "--max-age",
+    "--retries",
+    "--switch-grace",
+    "--state",
+    "--pacing",
+];
 
 fn wrong(text: impl Into<String>) -> NotRead {
     NotRead::Wrong(text.into())
@@ -348,6 +387,25 @@ mod tests {
         assert_eq!(at("250"), Some(("100".to_owned(), 100.0)));
         for wrong in ["", "-1", "nan", "inf", "9O", "%"] {
             assert_eq!(CapText::read(wrong), None, "{wrong}");
+        }
+    }
+
+    /// After an update a wait goes on with the words it was started with, and they are read before
+    /// anything else: a word that is no longer taken would end every wait that runs with it. So
+    /// this list only grows (`core/docs/gate.md`, "A wait and an update").
+    #[test]
+    fn what_a_wait_was_ever_started_with_is_still_read() {
+        for line in [
+            "",
+            "--until-pause",
+            "--through-next-pause --max-wait 100000",
+            "--end-with-parent --no-refresh --hold",
+            "--cap safe --margin 5 --eta 10m --window 5h --model opus --account acme0001-main",
+            "--cap=85% --resume-headroom 5 --interval 60 --max-wait 21600 --max-age 900 --retries 3",
+            "--switch-grace 600 --state state.json --pacing informed",
+        ] {
+            let mut words = lexopt::Parser::from_args(line.split_whitespace());
+            assert!(Options::read(&mut words, &Env::default()).is_ok(), "{line}");
         }
     }
 

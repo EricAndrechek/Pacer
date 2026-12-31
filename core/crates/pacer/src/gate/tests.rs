@@ -1,9 +1,15 @@
 //! Every recorded case of the Mac app's `pacer`, run through the commands.
 
+mod beside;
+mod goes_on;
+mod model;
+mod own;
 mod plain;
 #[path = "../../tests/recorded/said_otherwise.rs"]
 mod said_otherwise;
+mod spare;
 mod truth;
+mod waits;
 mod world;
 
 use std::path::PathBuf;

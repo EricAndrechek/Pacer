@@ -19,6 +19,7 @@ pub struct Wants {
     pub(crate) day_cost: DayCostAlert,
     pub(crate) reset: bool,
     pub(crate) early_reset: bool,
+    pub(crate) login: bool,
     pub(crate) day_summary: DaySummary,
     pub(crate) estimates: bool,
 }
@@ -90,6 +91,7 @@ impl Wants {
             DaySummary::read(&holds(SettingName::AlertDaySummary)).unwrap_or_default();
         wants.reset = is_on(SettingName::AlertReset);
         wants.early_reset = is_on(SettingName::AlertEarlyReset);
+        wants.login = is_on(SettingName::AlertLogin);
         wants.estimates = is_on(SettingName::AlertEstimates);
         wants
     }

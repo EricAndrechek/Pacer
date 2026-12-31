@@ -58,6 +58,8 @@ pub enum Kind {
     Token,
     /// Where other Claude Desktops are.
     Desktops,
+    /// That Claude Desktop's logins are read.
+    Logins,
 }
 
 impl Kind {
@@ -73,6 +75,7 @@ impl Kind {
             SettingName::AlertRule(_) => Self::Rule,
             SettingName::ApiPort => Self::Port,
             SettingName::DesktopFolders => Self::Desktops,
+            SettingName::OnlineDesktop => Self::Logins,
             _ => Self::Alert,
         }
     }
@@ -192,6 +195,7 @@ impl<'a> Wishes<'a> {
         if let Some(preferences) = &old.preferences {
             api::api(preferences, token, &mut wishes);
             desktop::folders(preferences, &old.home, &mut wishes);
+            desktop::logins(preferences, &mut wishes);
         }
         Ok(wishes)
     }

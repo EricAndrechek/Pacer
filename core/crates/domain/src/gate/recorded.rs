@@ -41,6 +41,8 @@ pub struct Recorded {
     /// The default login when it was written.
     pub login: String,
     pub follows_login: bool,
+    /// A pause for want of spare capacity (H1), and of no limit.
+    pub for_spare: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,10 +59,14 @@ pub enum Stale {
     Expired,
     /// A go that has reached its end.
     Spent(UtcMs),
+    /// Whether there is spare capacity for this work is otherwise now (H7): it waited for some
+    /// and need not, or it ran on some that is gone. Only who reads the heartbeat and the
+    /// setting can tell.
+    SpareChanged,
 }
 
 /// Two clocks, or one that is corrected, may differ by this many seconds.
-const CLOCK_SKEW: i64 = 60;
+pub const CLOCK_SKEW: i64 = 60;
 
 impl Recorded {
     /// Pacer may be back in a moment, and an answer it could not give must not hold
@@ -85,15 +91,21 @@ impl Recorded {
         if age < -CLOCK_SKEW {
             return Some(Stale::Future);
         }
-        if age > self.max_age(max_age) {
-            return Some(Stale::Old(age));
-        }
-        let moved = login.filter(|login| self.follows_login && *login != self.login);
+        // A switch ends no wait for spare capacity: where there is some is the switcher's to say.
+        let follows = self.follows_login && !self.for_spare;
+        let moved = login.filter(|login| follows && *login != self.login);
+        // Before its age: a pause of another login is judged as whoever waits it out holds it,
+        // however old it is (S3), and one that is only old by the limit of now.
         if let Some(login) = moved {
             return Some(Stale::LoginMoved(login.to_owned()));
         }
+        if age > self.max_age(max_age) {
+            return Some(Stale::Old(age));
+        }
         match (self.status, self.resets_in, self.go_until) {
-            (Status::Paused, Some(seconds), _) if age >= seconds => Some(Stale::Expired),
+            (Status::Paused, Some(seconds), _) if age >= seconds && !self.for_spare => {
+                Some(Stale::Expired)
+            }
             (Status::Go, _, Some(until)) if now >= until => Some(Stale::Spent(until)),
             _ => None,
         }

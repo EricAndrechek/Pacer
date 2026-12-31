@@ -12,6 +12,7 @@ mod limits;
 mod live;
 mod metrics;
 pub(crate) mod question;
+mod room;
 mod sessions;
 mod set_up;
 mod spend;
@@ -21,7 +22,7 @@ mod usage;
 mod widgets;
 
 use pacer_api::{Snapshot, WindowNames, public_id};
-use pacer_domain::{AccountId, Day, LimitReading, Switcher, UtcMs, Zone};
+use pacer_domain::{AccountId, Day, LimitReading, LoginEnd, Switcher, UtcMs, Zone};
 use pacer_ports::{Store, StoreResult};
 
 use crate::keep::Keep;
@@ -29,6 +30,7 @@ use crate::online::LimitsOnline;
 pub use accounts::Programs;
 pub use early::{Watched, forget_since};
 pub use forecast::Compare;
+pub(crate) use room::Judged;
 pub use widgets::{Filled, Past};
 
 /// What to answer from, at one moment.
@@ -47,6 +49,9 @@ pub struct Answers<'a> {
     pub version: &'a str,
     /// Asks the program that switches between accounts, if there is one.
     pub switcher: &'a dyn Fn() -> Switcher,
+    /// When each account's login ends, as whoever asks for limits said last. `None` while
+    /// nothing is said of them.
+    pub logins: Option<&'a [LoginEnd]>,
 }
 
 /// Whose use to answer about.

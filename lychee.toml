@@ -40,5 +40,7 @@ exclude = [
   # doi.org redirects to publishers (Wiley, Taylor and Francis, AMS) that 403
   # bots; the DOIs themselves are valid.
   '^https://doi\.org/',
+  # nature.com answers automated clients with 503 (#887); the article is there.
+  '^https?://(www\.)?nature\.com/',
 ]
 

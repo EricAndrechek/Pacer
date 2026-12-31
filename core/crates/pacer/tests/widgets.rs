@@ -17,7 +17,7 @@ use std::io::{BufRead, BufReader, Lines, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::history::{history, ms, names, stored, testdata};
 use common::{Daemon, Home, OPUS, PACER, line, wait_for};
@@ -43,6 +43,7 @@ fn drawn_after(times: &[&str]) -> Value {
             said_again: &[],
             version: "0",
             switcher: &Switcher::default,
+            logins: None,
             zone: &Zone::utc(),
             now: ms(time),
         };
@@ -263,4 +264,84 @@ fn two_projects_that_somebody_joins_are_one_in_it() {
     let joined = home.command("projects join old-acme /work/acme").output();
     assert!(joined.unwrap().status.success());
     wait_for("one of them", || projects() == ["acme"]);
+}
+
+/// A reading that says what the last one said, or a part of a percent more, has no widget look
+/// different: the file stays as it is, and nobody is told to draw. Until 2026-12-24 it was
+/// written for each of them, when a limit was read being in it.
+#[test]
+fn what_no_widget_shows_differently_is_not_written_again() {
+    let home = Home::new();
+    let inbox = home.data().join("inbox");
+    fs::create_dir_all(&inbox).unwrap();
+    fs::create_dir(home.path("group")).unwrap();
+    home.transcript("acme/s1.jsonl", &[]);
+    let file = home.path("group/widgets.json");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let now = now.as_millis() as i64;
+    let said = |ago_ms: i64, share: &str| {
+        let at = now - ago_ms;
+        let reading = serde_json::json!({
+            "v": 1, "at": at, "session": "s1", "client": "2.1.330",
+            "account": "0a1b2c3d-0000-4000-8000-000000000001", "model": OPUS, "status": 200,
+            "limits": {
+                "unified-5h-utilization": share,
+                // To the minute, as a widget has it: all three readings below are of one 120th
+                // of the window, from a minute and a half before the last whole minute.
+                "unified-5h-reset": ((now / 60_000 + 61) * 60).to_string(),
+                "unified-5h-status": "allowed",
+            },
+        });
+        fs::write(
+            inbox.join(format!("plugin-s1-{at}.json")),
+            reading.to_string(),
+        )
+        .unwrap();
+    };
+    let taken_in = || {
+        wait_for("an empty inbox", || {
+            let left = fs::read_dir(&inbox).unwrap().flatten();
+            left.filter(|it| it.path().is_file()).count() == 0
+        });
+    };
+    let window = || -> Option<Value> {
+        let file: Value = serde_json::from_slice(&fs::read(&file).ok()?).ok()?;
+        Some(file["accounts"][0]["windows"][0].clone())
+    };
+    let percent = || window().and_then(|window| window["usedPercent"].as_f64());
+
+    said(30_000, "0.25");
+    let daemon = start(&home, &file);
+    wait_for("the first reading", || percent() == Some(25.0));
+    let number = || fs::metadata(&file).unwrap().ino();
+    // What the start still has to say is written by now or soon: the writer looks every 20 ms,
+    // and the file with the first reading in it may be followed by one with what the read-in
+    // finished after it. Not that, but a reading that changes nothing, is what is tested.
+    let (began, mut settled) = (Instant::now(), (number(), Instant::now()));
+    while settled.1.elapsed() < Duration::from_millis(400) {
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the file is never at rest"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+        if number() != settled.0 {
+            settled = (number(), Instant::now());
+        }
+    }
+    let (was, read) = (number(), window().unwrap()["sampledAt"].clone());
+
+    said(20_000, "0.25");
+    said(10_000, "0.253");
+    taken_in();
+    let limits = || daemon.get("/v1/limits");
+    wait_for("the daemon to know it", || limits().contains("25.3"));
+    // Many times what the file is kept by here.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(number(), was);
+    assert_eq!(window().unwrap()["sampledAt"], read);
+
+    said(5_000, "0.31");
+    wait_for("the reading that shows", || percent() == Some(31.0));
+    assert_ne!(number(), was);
+    assert_ne!(window().unwrap()["sampledAt"], read);
 }

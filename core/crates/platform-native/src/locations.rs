@@ -46,6 +46,15 @@ impl Locations {
         Self::with(home.ok_or(Unclear::NoHome)?, variable)
     }
 
+    /// By these variables, in this home: those of another process of this user, which says
+    /// them.
+    pub fn of(home: PathBuf, variable: impl Fn(&str) -> Option<OsString>) -> Result<Self, Unclear> {
+        if home.as_os_str().is_empty() {
+            return Err(Unclear::NoHome);
+        }
+        Self::with(home, variable)
+    }
+
     /// Where the data is when no variable says otherwise. The plugin for Claude Code
     /// looks there too.
     pub fn default_data(home: &Path) -> PathBuf {
