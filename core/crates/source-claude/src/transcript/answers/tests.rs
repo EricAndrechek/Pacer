@@ -518,6 +518,31 @@ fn what_else_a_line_says_is_kept_and_what_people_wrote_is_not() {
 }
 
 #[test]
+fn what_a_helper_asked_is_told_from_what_the_session_asked() {
+    let is_helpers = |part: &Part, line: &str| {
+        let (facts, _) = read(part, &[line]);
+        let extras = &requests(&facts)[0].extras;
+        let has = |(name, value): &Mark| extras.get(&provider(), name) == Some(value);
+        helper_marks().iter().any(has)
+    };
+    let line = &using(r#""output_tokens":9"#);
+    let run = "run-1".to_owned();
+    assert!(is_helpers(&Part::Subagent, line));
+    assert!(is_helpers(&Part::Workflow { run }, line));
+    assert!(!is_helpers(&Part::Session, line));
+    assert!(!is_helpers(&Part::Unknown, line));
+    // Older versions wrote a subagent's lines between those of its session.
+    let aside = |is: &str| {
+        line.replace(
+            r#""sessionId""#,
+            &format!(r#""isSidechain":{is},"sessionId""#),
+        )
+    };
+    assert!(is_helpers(&Part::Session, &aside("true")));
+    assert!(!is_helpers(&Part::Session, &aside("false")));
+}
+
+#[test]
 fn an_odd_field_costs_only_itself() {
     let line = r#"{"type":"assistant","timestamp":"2026-05-06T20:00:00.123Z","requestId":"r1","isSidechain":"yes","agentId":7,"effort":["x"],"gitBranch":{"a":1},"costUSD":"1","cwd":5,"message":{"id":"m1","model":"model-a","stop_reason":"end_turn","diagnostics":5,"usage":{"input_tokens":1,"output_tokens":5,"service_tier":3,"speed":7,"server_tool_use":{"web_search_requests":"three","web_fetch_requests":2},"iterations":"several"}}}"#;
     let (facts, _) = read(&Part::Session, &[line]);

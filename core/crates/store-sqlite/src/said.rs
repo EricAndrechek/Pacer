@@ -55,7 +55,7 @@ impl Lists {
                 rest.insert(name, value);
                 continue;
             }
-            let part = format!("{}:{value}", Value::from(name));
+            let part = field(&name, &value);
             number::push(&mut parts, texts.id(db, &part)?.cast_unsigned());
         }
         let rest = (!rest.is_empty()).then(|| Value::from(rest).to_string());
@@ -82,6 +82,22 @@ impl Lists {
     }
 }
 
+/// A field as a text of the list.
+pub fn field(name: &str, value: &Value) -> String {
+    format!("{}:{value}", Value::from(name))
+}
+
+/// The numbers of the texts in the list.
+pub fn parts(db: &Connection, said: i64) -> Result<Vec<i64>> {
+    let mut list = db.prepare_cached("SELECT parts FROM said WHERE id = ?1")?;
+    let parts: Vec<u8> = list.query_row([said], |row| row.get(0))?;
+    let (mut parts, mut numbers) = (parts.as_slice(), Vec::new());
+    while !parts.is_empty() {
+        numbers.push(number::pull(&mut parts)?.cast_signed());
+    }
+    Ok(numbers)
+}
+
 /// The fact again, from the list it refers to, its `rest` and `more`: fields, each with
 /// a comma in front, for what has a column and cannot be left out.
 pub fn read<T: DeserializeOwned>(
@@ -90,15 +106,12 @@ pub fn read<T: DeserializeOwned>(
     rest: Option<&str>,
     more: &str,
 ) -> Result<T> {
-    let mut list = db.prepare_cached("SELECT parts FROM said WHERE id = ?1")?;
-    let parts: Vec<u8> = list.query_row([said], |row| row.get(0))?;
     let mut json = String::from("{");
-    let mut parts = parts.as_slice();
-    while !parts.is_empty() {
+    for part in parts(db, said)? {
         if json.len() > 1 {
             json.push(',');
         }
-        json.push_str(&texts::read(db, number::pull(&mut parts)?.cast_signed())?);
+        json.push_str(&texts::read(db, part)?);
     }
     if let Some(rest) = rest {
         let fields = rest.strip_prefix('{').and_then(|r| r.strip_suffix('}'));

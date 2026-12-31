@@ -2,6 +2,7 @@
 //! each time. Too slow for real use and too simple to be wrong in an
 //! interesting way, which makes it the answer sheet for the others.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -12,16 +13,16 @@ use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
     LIMIT_BUCKET_MS, LimitId, LimitModel, LimitReading, MachineObservation, ModelId, ProjectId,
     ProviderError, ProviderId, Record, Request, SessionEventKind, SessionId, SettingChange,
-    SettingScope, SourceId, StoreFile, Usage, UtcMs, WriterId, nobody_after, put_back, settle,
-    settle_errors, settle_limits,
+    SettingScope, Slot, SourceId, StoreFile, TRANSCRIPT, Usage, UtcMs, WriterId, nobody_after,
+    put_back, settle, settle_errors, settle_limits,
 };
 
 use super::lock;
 use crate::{
     Answer, Batch, Bucket, ChangeSet, Checkpoint, CountedPage, CountedRequest, Cursor, Deriver,
-    Dim, EndedLimit, Filter, FolderLooks, Gap, Gaps, Grain, Ledger, Missed, Readings, Rederive,
-    Revision, SessionQuery, SessionSummary, Store, StoreError, StoreResult, Topic, UsageQuery,
-    UsageRow, Views, WriterRole,
+    Dim, EndedLimit, Filter, FolderLooks, Gap, Gaps, Grain, Ledger, MOST_OF_HELPERS, Mark, Missed,
+    OwnRequest, Readings, Rederive, Revision, SessionQuery, SessionSummary, Store, StoreError,
+    StoreResult, Topic, UsageQuery, UsageRow, Views, WriterRole,
 };
 
 pub struct MemoryStore {
@@ -804,6 +805,61 @@ impl Views for MemoryStore {
             });
             sessions.truncate(query.limit);
             sessions
+        })
+    }
+
+    fn last_own_request(
+        &self,
+        agent: &ProviderId,
+        session: &SessionId,
+        until: UtcMs,
+        marks: &[Mark],
+    ) -> StoreResult<Answer<OwnRequest>> {
+        self.answer(|state| {
+            let filter = Filter {
+                providers: Some([agent.clone()].into()),
+                sessions: Some([session.clone()].into()),
+                ..Filter::default()
+            };
+            let mut slots: BTreeMap<Reverse<Slot>, Vec<&Request>> = BTreeMap::new();
+            for one in state.matching(&filter, None) {
+                if let (Some(request), Some(_), Some(_)) = (&one.request, &one.project, &one.model)
+                    && one.at.slot() <= until.slot()
+                {
+                    slots
+                        .entry(Reverse(one.at.slot()))
+                        .or_default()
+                        .push(request);
+                }
+            }
+            let mut gone = 0;
+            for requests in slots.values() {
+                gone += requests.len();
+                if gone > MOST_OF_HELPERS {
+                    return OwnRequest::Further;
+                }
+                let answers = requests
+                    .iter()
+                    .filter(|request| request.id.index().is_none());
+                let told = answers.filter_map(|request| {
+                    // As the copy says that is counted, and not what the others know besides.
+                    let key = Fact::Request((*request).clone()).key();
+                    let (_, Fact::Request(copy)) = &state.facts[&key] else {
+                        return None;
+                    };
+                    let is_mark =
+                        |(name, value): &Mark| copy.extras.get(agent, name) == Some(value);
+                    let is_sure = copy.source.as_str() == TRANSCRIPT;
+                    let model = request.model.clone().filter(|_| is_sure);
+                    (!marks.iter().any(is_mark)).then_some((request.at, model))
+                });
+                match told.max() {
+                    Some((at, Some(model))) => return OwnRequest::Last { model, at },
+                    Some(_) => return OwnRequest::Unknown,
+                    None => {}
+                }
+            }
+            OwnRequest::Unknown
         })
     }
 

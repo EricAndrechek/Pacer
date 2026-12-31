@@ -14,6 +14,7 @@ mod logins;
 mod numbered;
 mod refused;
 mod resumed;
+mod runs;
 
 const MINUTE: i64 = 60_000;
 
@@ -119,6 +120,10 @@ impl World {
     }
 
     fn ask<T>(&self, question: impl Fn(Asked) -> StoreResult<T>) -> T {
+        self.ask_knowing(&runs::marks(), question)
+    }
+
+    fn ask_knowing<T>(&self, marks: &[Mark], question: impl Fn(Asked) -> StoreResult<T>) -> T {
         let store = &self.0.store;
         let owners = Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap();
         // Whoever asks only which login the machine is on reads nothing of the limits, and
@@ -130,6 +135,7 @@ impl World {
         question(Asked {
             views: store,
             agent: &agent(),
+            marks,
             here,
             now: UtcMs(NOON),
             switched_to: None,
@@ -536,6 +542,7 @@ fn what_is_not_stored_yet_counts_as_if_it_were() {
         let asked = Asked {
             views: store,
             agent: &agent(),
+            marks: &[],
             here: store.id(),
             now: UtcMs(NOON),
             switched_to: None,
@@ -779,7 +786,7 @@ fn models_are_told_only_when_the_requests_are_up_to_date() {
         used("2", 14, "model-a"),
         used("3", 0, "model-b"),
     ]);
-    assert_eq!(world.session("s1").models, ["model-b", "model-a"]);
+    assert_eq!(world.session("s1").models, ["model-b"]);
     // An answer came since, and the request it was for is not in the store.
     let behind = World::new([day(1, 41.0, "s1").into(), used("3", 5, "model-b")]);
     assert_eq!(behind.session("s1").models, [""; 0]);
