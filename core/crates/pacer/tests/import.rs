@@ -8,7 +8,7 @@ mod common;
 use std::fs;
 use std::path::PathBuf;
 
-use common::{Daemon, Home, OPUS};
+use common::{Daemon, Home, OPUS, wait_for};
 
 /// Where the app has it, on a Mac.
 const PLACE: &str = "Library/Group Containers/YZXWMJ5VBY.com.ericandrechek.pacer/pacer.sqlite";
@@ -437,9 +437,11 @@ fn without_an_old_store_nothing_is_made() {
 fn the_daemon_says_how_an_import_went() {
     let home = home("");
     let daemon = Daemon::start(&home);
-    daemon.wait_until_up_to_date();
+    // It says so a moment after it says of each source that it is up to date.
+    wait_for("all to be read", || {
+        daemon.json("/v1/store")["isRead"] == true
+    });
     let store = daemon.json("/v1/store");
-    assert_eq!(store["isRead"], true);
     // Where it is, for "Show Database in Finder".
     assert_eq!(store["folder"], home.data().to_str().unwrap(), "{store}");
     assert!(store["bytes"].as_u64().unwrap() > 4096, "{store}");
