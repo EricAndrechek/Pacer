@@ -25,6 +25,8 @@ mod programs;
 pub mod services;
 pub mod signals;
 #[cfg(unix)]
+mod successor;
+#[cfg(unix)]
 pub mod systemd;
 #[cfg(unix)]
 pub mod terminal;
@@ -39,5 +41,7 @@ pub use locations::{Locations, SETTINGS_FILE, Unclear};
 pub use notices::{SystemNotifier, hear_presses_during, open_app};
 pub use others::SystemPrograms;
 pub use programs::{ask, version_of};
+#[cfg(unix)]
+pub use successor::go_on_as;
 pub use watch::SystemWatcher;
 pub use zone::{local_zone, zone_is_current};

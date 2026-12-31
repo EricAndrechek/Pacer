@@ -9,7 +9,11 @@ use pacer_domain::gate::{
     watches,
 };
 
+mod goes_on;
 mod told;
+
+pub use goes_on::Along;
+use goes_on::{At, InPause, InRoom};
 
 use super::file::Entry;
 use super::known::{Trouble, unread_word};
@@ -57,7 +61,12 @@ impl Gate<'_> {
         self.go_by_own_model();
         let rules = self.wait_rules();
         if self.asked.until_pause {
-            return self.until_pause(&rules);
+            let at = InRoom {
+                started: self.io.now(),
+                patience: Patience::default(),
+                is_checked: false,
+            };
+            return self.until_pause(at, &rules);
         }
         let held = before.and_then(|entry| self.pause_on_file(&entry));
         // The gate found the window that it paused for, so that is no typo (W5). It can
@@ -71,7 +80,14 @@ impl Gate<'_> {
         if self.answered_before() {
             wait.answered_before();
         }
-        self.until_over(wait, rules.interval, found)
+        let at = InPause {
+            wait,
+            is_held: false,
+            was_held: false,
+            is_checked: found,
+            is_first: true,
+        };
+        self.until_over(at, rules.interval)
     }
 
     /// Whoever started this wait says that Pacer answered for the pause before, when
@@ -83,7 +99,7 @@ impl Gate<'_> {
         at.is_some_and(|at| at > 0 && at <= self.io.now().0 + ANSWER_AHEAD_MS)
     }
 
-    fn wait_rules(&self) -> WaitRules {
+    pub(super) fn wait_rules(&self) -> WaitRules {
         WaitRules {
             bar: self.settings.bar(),
             headroom: self.settings.headroom.fixed(),
@@ -225,30 +241,32 @@ impl Gate<'_> {
             .min_by_key(|entry| entry.recorded().age(now).unwrap_or(i64::MAX))
     }
 
-    fn until_over(&mut self, mut wait: Wait, interval: i64, found: bool) -> Result<Exit, Exit> {
+    /// All that it keeps from one look to the next is in `at`, so that it can go on from there as
+    /// another build ([`Self::goes_on_as_newer`]). But for `last`, what the last look read: that
+    /// is for the words of a look that finds nothing, and the first of the other build has it anew.
+    fn until_over(&mut self, mut at: InPause, interval: i64) -> Result<Exit, Exit> {
         let mut last: Option<Sight> = None;
-        // For spare capacity (H4): at the last look, and at any.
-        let (mut is_held, mut was_held) = (false, false);
-        let mut is_checked = found;
-        let mut is_first = true;
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
             }
-            let first = std::mem::take(&mut is_first);
-            let read = self.read_for(|gate, sight| gate.would_tell(&wait, sight, first));
+            if let Some(end) = self.goes_on_as_newer(|| At::Pause(Box::new(at.clone()))) {
+                return Ok(end);
+            }
+            let first = std::mem::take(&mut at.is_first);
+            let read = self.read_for(|gate, sight| gate.would_tell(&at.wait, sight, first));
             if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
-                if !std::mem::replace(&mut is_held, true) {
+                if !std::mem::replace(&mut at.is_held, true) {
                     self.say_waits(&waits);
                 }
-                was_held = true;
-                self.rest_for_spare(&mut wait, read.ok(), &waits, &mut last, None);
+                at.was_held = true;
+                self.rest_for_spare(&mut at.wait, read.ok(), &waits, &mut last, None);
                 continue;
             }
             let step = match read {
                 Err(trouble) => {
-                    is_held = false;
-                    let step = wait.unread(self.io.now(), trouble.kind);
+                    at.is_held = false;
+                    let step = at.wait.unread(self.io.now(), trouble.kind);
                     self.tell_all(&step, last.as_ref());
                     if let Some(end) = &step.end {
                         reports::pause_ended(end);
@@ -280,10 +298,10 @@ impl Gate<'_> {
                     }
                 }
                 Ok(sight) => {
-                    if !std::mem::replace(&mut is_checked, true) {
+                    if !std::mem::replace(&mut at.is_checked, true) {
                         self.check_window(&sight, true)?;
                     }
-                    wait.saw(&sight.windows);
+                    at.wait.saw(&sight.windows);
                     let sight = self.catch_up_with_login(sight);
                     let ahead = self.login_ahead_of_wait(&sight);
                     // There is spare for the login that the machine moved to, and what is
@@ -291,15 +309,15 @@ impl Gate<'_> {
                     if ahead.is_some()
                         && let Some(waits) = self.waits_for_spare(Some(&sight), true)
                     {
-                        if !std::mem::replace(&mut is_held, true) {
+                        if !std::mem::replace(&mut at.is_held, true) {
                             self.say_waits(&waits);
                         }
-                        was_held = true;
-                        self.rest_for_spare(&mut wait, Some(sight), &waits, &mut last, ahead);
+                        at.was_held = true;
+                        self.rest_for_spare(&mut at.wait, Some(sight), &waits, &mut last, ahead);
                         continue;
                     }
-                    is_held = false;
-                    let mut step = self.look_with(&mut wait, &sight, ahead.as_deref());
+                    at.is_held = false;
+                    let mut step = self.look_with(&mut at.wait, &sight, ahead.as_deref());
                     if let Some(End::TooFar(far)) = &step.end
                         && is_in_doubt(&sight, &far.paused.stop)
                     {
@@ -313,7 +331,7 @@ impl Gate<'_> {
                     if let Some(end) = &step.end {
                         reports::pause_ended(end);
                         // Room, and no limit had to end for it.
-                        if was_held && *end == End::Room {
+                        if at.was_held && *end == End::Room {
                             let why = match self.listed {
                                 Some(true) => "there is spare capacity on another login again",
                                 _ => "work in this folder waits for no spare capacity any more",
@@ -372,13 +390,13 @@ impl Gate<'_> {
     }
 
     /// Exits when a pause begins, so that whoever runs it can stop in time.
-    fn until_pause(&mut self, rules: &WaitRules) -> Result<Exit, Exit> {
-        let started = self.io.now();
-        let mut patience = Patience::default();
-        let mut is_first = true;
+    fn until_pause(&mut self, mut at: InRoom, rules: &WaitRules) -> Result<Exit, Exit> {
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
+            }
+            if let Some(end) = self.goes_on_as_newer(|| At::Room(at.clone())) {
+                return Ok(end);
             }
             let read = self.read_for(Self::is_stopped);
             if let Some(waits) = self.waits_for_spare(read.as_ref().ok(), false) {
@@ -392,14 +410,14 @@ impl Gate<'_> {
             }
             match read {
                 Err(trouble) => {
-                    if !patience.miss(trouble.kind, rules) {
+                    if !at.patience.miss(trouble.kind, rules) {
                         self.tell(&trouble);
                         return Err(exit_of(&trouble));
                     }
                 }
                 Ok(sight) => {
-                    patience.answer();
-                    if std::mem::take(&mut is_first) {
+                    at.patience.answer();
+                    if !std::mem::replace(&mut at.is_checked, true) {
                         self.check_window(&sight, true)?;
                     }
                     let sight = self.catch_up_with_login(sight);
@@ -415,7 +433,7 @@ impl Gate<'_> {
                         self.say_pause(&sight, &stop);
                         return Ok(PAUSE);
                     }
-                    if self.io.now().0 - started.0 >= rules.max_wait * 1000 {
+                    if self.io.now().0 - at.started.0 >= rules.max_wait * 1000 {
                         self.out(&format!(
                             "pace: room through {} of watching, no pause (--max-wait). Re-arm \
                              `pacer wait --until-pause` in the background while the work goes on.",

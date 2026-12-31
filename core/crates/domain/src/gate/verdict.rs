@@ -1,9 +1,12 @@
 //! Stop or go on, and how long that holds (V1 to V3).
 
+use serde::{Deserialize, Serialize};
+
 use super::{Bar, Window};
 
-/// A window that work has to wait for, and why.
-#[derive(Debug, Clone, PartialEq)]
+/// A window that work has to wait for, and why. Written down with a [`Wait`](super::Wait).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Stop {
     pub account: String,
     pub id: String,
@@ -22,7 +25,8 @@ pub struct Stop {
     pub others_undated: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Why {
     /// At or over its limit.
     Limit,

@@ -16,11 +16,15 @@ const LOOK_MS: i64 = 6_000;
 impl Gate<'_> {
     /// From now on, as this is a wait with what it takes over from the gate before.
     pub fn go_by_own_model(&mut self) {
-        self.by_own_model = self.settings.auto && is_any_window(&self.settings.window);
+        self.by_own_model = self.goes_by_own_model();
         if self.by_own_model {
             let session = self.find_session();
             self.find_own_model(&session);
         }
+    }
+
+    pub fn goes_by_own_model(&self) -> bool {
+        self.settings.auto && is_any_window(&self.settings.window)
     }
 
     pub fn find_own_model(&mut self, session: &Session) {

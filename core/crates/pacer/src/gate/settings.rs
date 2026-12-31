@@ -1,6 +1,7 @@
 //! What a verdict is made by, after what was said and what is on file.
 
 use pacer_domain::gate::{Bar, Model};
+use serde::{Deserialize, Serialize};
 
 use super::Env;
 use super::file::Entry;
@@ -8,8 +9,10 @@ use super::options::{CapText, Options, Points};
 use super::words::human;
 
 /// What a verdict is made by: what was asked, and for a `wait` or a `status` that
-/// gates again, what the gate before them was asked.
-#[derive(Debug, Clone, PartialEq)]
+/// gates again, what the gate before them was asked. A wait that goes on as another build takes
+/// them along (`wait/goes_on.rs`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settings {
     pub cap: CapText,
     pub margin: i64,

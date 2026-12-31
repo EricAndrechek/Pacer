@@ -22,15 +22,22 @@ impl Program {
     /// [`io::ErrorKind::NotFound`] when it was replaced since it was started.
     pub fn running() -> io::Result<Self> {
         let program = Self::at(fs::canonicalize(env::current_exe()?)?)?;
-        // A service names the whole path. One word says only that a shell found it.
+        // A service names the whole path. One word says only that a shell found it, and then a Mac
+        // says by which path: the link, where it was one.
         let named = env::args_os().next().map(PathBuf::from);
         let named = named.filter(|named| named.components().count() > 1);
+        let named = named.or_else(|| env::current_exe().ok());
         Ok(
             match named.and_then(|named| std::path::absolute(named).ok()) {
                 Some(named) => program.started_as(named),
                 None => program,
             },
         )
+    }
+
+    /// As [`Self::running`] is for a program that was started by `path`, for a test.
+    pub fn started_from(path: &Path) -> io::Result<Self> {
+        Ok(Self::at(fs::canonicalize(path)?)?.started_as(path.to_owned()))
     }
 
     pub(crate) fn at(path: PathBuf) -> io::Result<Self> {
@@ -69,6 +76,18 @@ impl Program {
             fs::canonicalize(link).is_ok_and(|file| file != self.path)
         };
         id(&self.path).ok() != Some(self.file) || self.link.as_ref().is_some_and(leads_elsewhere)
+    }
+
+    /// The files that lie now where this one was started from, where they are others: by the link
+    /// first, which is what an update changes where each version has a folder of its own. There
+    /// they are, no more: one that is being copied is among them.
+    pub fn successors(&self) -> impl Iterator<Item = (&Path, (u64, u64))> {
+        let paths = [self.link.as_deref(), Some(self.path())];
+        let found = paths.into_iter().flatten().filter_map(|path| {
+            let real = fs::canonicalize(path).ok()?;
+            Some((path, id(&real).ok()?))
+        });
+        found.filter(|(_, file)| *file != self.file)
     }
 }
 

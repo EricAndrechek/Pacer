@@ -1,11 +1,15 @@
 //! What a wait holds to, and what lets it go (T2, T3).
 
+use serde::{Deserialize, Serialize};
+
 use super::{SECOND_MS, Stop, Why, Window};
 use crate::{UtcMs, same_cycle};
 
 /// The window that paused work, at the limit it had then. Kept for the whole wait: a
-/// safe limit rises as soon as everyone stops, and that is no room.
-#[derive(Debug, Clone, PartialEq)]
+/// safe limit rises as soon as everyone stops, and that is no room. Written down with a
+/// [`Wait`](super::Wait).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub stop: Stop,
     pub resets: Option<UtcMs>,

@@ -568,6 +568,43 @@ suite fails on any difference.
   (`a_daemon_too_busy_to_say_whether_there_is_news_has_told_of_none`). The inbox tells too,
   where what is told waits while that daemon stores nothing: anything left there since its last
   look is news, as where no daemon runs (`a_wait_sees_what_is_told_while_the_daemon_does_not_say`).
+- **A wait and an update** (no vector): the daemon ends when its file is replaced, and the service
+  starts the new one, from which a wait that has been running since before takes nothing (above).
+  So the wait goes on as the new program: in the same process, with the same words, variables and
+  output, and nothing is printed at the change. It does that only where another file lies at the
+  place it was started from, **and** the daemon that keeps its store runs that very file. That a
+  file changed proves nothing: it can be half a copy, or one that this computer refuses to start.
+  That the daemon runs it proves that it starts. The place is the one that it was called by, so
+  that a link is followed to where the update pointed it, or else the file that this led to at its
+  start. It asks before each look; those between the end of the old daemon and the first answer of
+  the new one are read from the store. Each file is tried once: where the system refuses it, the
+  wait goes on as it was, and reads the store. So does one that was started by a path in a folder
+  of that version alone, where no other file ever comes. `gate` and `status` are over in a moment and
+  do none of this.
+
+  What it knows and its words do not say goes along in one variable, `PACE_WAIT_GOES_ON`, as JSON
+  with a version. It has no path and no secret in it, and only the process that it names takes it,
+  not one that this starts:
+
+  | | |
+  | --- | --- |
+  | What it was asked | Every setting as it began by it, with what it took over from the gate before it (T1): the limit, the margin, the window, the login, the points of `--resume-headroom`, the model and how that was found; `gate` or `informed`; who started it (`--end-with-parent`); whether its work was in a named folder at the last look (H1). |
+  | Until a pause comes | When it began, from which `--max-wait` counts; whether Pacer ever answered, and how many answers in a row did not come (T6); that the named window was found (W5). |
+  | Out of a pause | Whether the pause of `--through-next-pause` has come (T7). The pause: its window, login and level, the limit it began at (T2) and its reset, or since when it stands with none (T5). A full window that resets sooner, and since when it holds for that (T5). What else was full at the last look (T4, A2), when that was, and since when nobody answers (T6). The last burn of each window of each login (A2). The model it judged by (W4). Of the switcher the last fresh heartbeat, and since when it waits for a switch, for its next room or for its answer (R1 to R4). Whether it waits for spare capacity, or did (H4). |
+  | What it has said | The pause, a limit that rose, a login that moved, a next room, a switcher with no answer: none of it is said again. |
+
+  Everything else each look finds out anew. What the last look read stays behind: where Pacer is
+  silent from the update until the pause is over, the verdict written then names no login, as that
+  of a wait that began in the silence. The words that a wait was started with are read first, so
+  **no word of `wait` is ever taken away or made stricter**: that would end every wait that runs
+  with it (`what_a_wait_was_ever_started_with_is_still_read`). **What one version wrote, every later
+  one reads**: a field keeps its name and what it means, one that is added has a usual value, and
+  one that is not known is passed over (`what_the_first_version_left_is_read_for_good`). A program
+  that cannot read it, as a build from before there was any of this, begins as a new wait does, by
+  the verdict on file: it may say the pause once more, and counts `--max-wait` from then. Every
+  recorded case with a wait in it is run once more with an update before each look, and comes out
+  the same to the letter; the random ones of `pacer-domain` lose nothing on the way; and the real
+  programs do it in `tests/goes_on.rs`.
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a
