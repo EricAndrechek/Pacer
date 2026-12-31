@@ -35,6 +35,7 @@ use pacer_domain::{SourceId, TRANSCRIPT, WriterId};
 use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake};
 
 pub(crate) use answers::NO_MODEL;
+pub use answers::helper_marks;
 pub use desktop::has_sessions as is_of_desktop;
 use desktop::{Desktop, Records};
 use places::Root;

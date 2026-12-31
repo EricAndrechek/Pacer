@@ -76,7 +76,7 @@ impl Settings {
             return;
         }
         self.auto = true;
-        self.go_by(runs, false);
+        self.go_by(runs);
     }
 
     /// Whether the model was looked up, and nobody could say.
@@ -84,40 +84,34 @@ impl Settings {
         self.auto && self.model.is_empty()
     }
 
-    /// Goes by what the session runs, or by what it ran when it was last seen (`is_last`).
-    pub fn go_by(&mut self, runs: &[String], is_last: bool) {
-        self.is_last = is_last;
+    /// Goes by the model that the session was last seen on.
+    pub fn go_by_the_last(&mut self, model: &str) {
+        self.is_last = true;
+        self.model = model.to_owned();
+        self.model_note = format!("model {model}, the last one this session was seen on");
+    }
+
+    pub fn go_by(&mut self, runs: &[String]) {
+        self.is_last = false;
         (self.model, self.model_note) = match runs {
             [] => (
                 String::new(),
                 "model not known, so every limit counts".to_owned(),
             ),
-            [model] => {
-                let how = match is_last {
-                    false => "found from the session",
-                    true => "the last one this session was seen on",
-                };
-                (model.clone(), format!("model {model}, {how}"))
-            }
+            [model] => (
+                model.clone(),
+                format!("model {model}, found from the session"),
+            ),
             // A parent and its subagents at once, and nothing here says which one asks.
             several => (
                 UNCLEAR.to_owned(),
                 format!(
-                    "{}, so only limits that cover every model count; pass --model to name yours",
-                    are_running(several, is_last)
+                    "several models are running ({}), so only limits that cover every model \
+                     count; pass --model to name yours",
+                    several.join(", ")
                 ),
             ),
         };
-    }
-
-    /// The same for several of which one is at its own limit: that one can be who asks.
-    pub fn go_by_none_of(&mut self, several: &[String], is_last: bool) {
-        self.is_last = is_last;
-        self.model.clear();
-        self.model_note = format!(
-            "{}, and one of them is at its limit, so every limit counts; pass --model to name yours",
-            are_running(several, is_last)
-        );
     }
 
     /// Takes over what the gate before was asked, but for what `asked` says itself.
@@ -192,12 +186,4 @@ impl Settings {
         (self.auto, self.is_last) = (false, false);
         self.model_note.clear();
     }
-}
-
-fn are_running(several: &[String], is_last: bool) -> String {
-    let when = match is_last {
-        false => "are running",
-        true => "were running when this session was last seen",
-    };
-    format!("several models {when} ({})", several.join(", "))
 }

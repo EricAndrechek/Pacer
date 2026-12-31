@@ -17,7 +17,7 @@ use pacer_domain::{
     AccountId, AccountLink, LimitReading, ProviderId, SLOT_MS, SessionId, Slot, SlotSpan,
     UNDER_WAY_MS, UtcMs, WriterId,
 };
-use pacer_ports::{Dim, Filter, Grain, StoreResult, UsageQuery, Views};
+use pacer_ports::{Dim, Filter, Grain, Mark, OwnRequest, StoreResult, UsageQuery, Views};
 
 use crate::sessions::accounts_since;
 pub use elsewhere::{Levels, levels_elsewhere};
@@ -27,12 +27,14 @@ pub use windows::{Believed, LimitNow, heard_after, levels, levels_after};
 
 /// Whoever worked within this time is taken to be at it still.
 const LATELY_MS: i64 = SLOT_MS;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// The question, and what is known besides the store.
 pub struct Asked<'a> {
     pub views: &'a dyn Views,
     pub agent: &'a ProviderId,
+    /// What tells the requests that helpers of a session made from its own. Empty where nobody
+    /// knows that of the agent.
+    pub marks: &'a [Mark],
     /// This machine, as its store is called.
     pub here: &'a WriterId,
     pub now: UtcMs,
@@ -85,11 +87,11 @@ pub struct Session {
     /// Since when the machine has been on that login. `None` for a session with a
     /// login of its own, which no switch moves.
     pub since: Option<UtcMs>,
-    /// The models it runs now, the latest first.
+    /// The model it runs now: the one that its own thread asked last, whatever its helpers run.
+    /// Where nobody can say which that is, all that were asked lately, the latest first.
     pub models: Vec<String>,
-    /// Where no request tells those: the ones that it ran when it was last seen at work, the
-    /// latest first.
-    pub last_models: Vec<String>,
+    /// Where no request of now tells that model: the one its own thread was last seen on.
+    pub last_model: Option<String>,
     /// Logins it may still use, having begun before the last one changed.
     pub may_still_bill: Vec<String>,
     /// When that one changed. Without any of them it is `account` that the machine has left, and
@@ -218,14 +220,14 @@ impl Asked<'_> {
         let id = SessionId::new(id);
         let owners = self.owners;
         let told = owners.told_by(&id);
-        let [models, last_models] = self.models_of(&id, owners.last_heard_of(&id))?;
+        let (models, last_model) = self.models_of(&id, owners.last_heard_of(&id))?;
         let mut session = Session {
             models,
-            last_models,
+            last_model,
             ..Session::default()
         };
         let Some((mut account, mut at)) = told else {
-            let was_seen = !session.models.is_empty() || !session.last_models.is_empty();
+            let was_seen = !session.models.is_empty() || session.last_model.is_some();
             return Ok(was_seen.then_some(session));
         };
         if let Some(began) = self.began.filter(|began| at < began.at) {
@@ -284,39 +286,69 @@ impl Asked<'_> {
         Ok(windows.any(|window| window.account == account && !window.is_due()))
     }
 
-    /// The models a session asked lately, the latest first, and where that is not known those that
-    /// it was last seen at work with. It is known only if the store has its requests up to now, as
-    /// far as anyone can tell: they are in the transcripts, which nobody reads for a question about
-    /// limits.
-    fn models_of(&self, id: &SessionId, heard: Option<UtcMs>) -> StoreResult<[Vec<String>; 2]> {
+    /// [`Session::models`] and [`Session::last_model`]. The model of now is known only if the store
+    /// has the session's requests up to now, as far as anyone can tell: they are in the
+    /// transcripts, which nobody reads for a question about limits.
+    fn models_of(
+        &self,
+        id: &SessionId,
+        heard: Option<UtcMs>,
+    ) -> StoreResult<(Vec<String>, Option<String>)> {
         /// A limit that does not move is told of a minute late, and a request is stored
         /// when it is done.
         const APART_MS: i64 = 90_000;
-        let names = |used: Vec<(String, UtcMs)>| used.into_iter().map(|(model, _)| model).collect();
         let lately = self.lately();
+        let is_now = |last: UtcMs| {
+            lately.contains(last.slot()) && last.0 >= heard.unwrap_or(self.now).0 - APART_MS
+        };
+        let own = match self.marks {
+            [] => OwnRequest::Unknown,
+            marks => {
+                let own = self.views.last_own_request(self.agent, id, self.now, marks);
+                own?.value
+            }
+        };
+        if let OwnRequest::Last { model, at } = &own
+            && is_now(*at)
+        {
+            return Ok((vec![model.to_string()], None));
+        }
+        let names = |used: Vec<(String, UtcMs)>| used.into_iter().map(|(model, _)| model).collect();
         let used = self.asked_in(id, lately)?;
-        let up_to = heard.unwrap_or(self.now).0 - APART_MS;
-        if used.first().is_some_and(|(_, last)| last.0 >= up_to) {
-            return Ok([names(used), vec![]]);
-        }
-        // Its last request is nearly always of today, and reading months of a long session takes
-        // that much longer. One in the first quarter of an hour of that day has the one before it
-        // outside.
-        let from = UtcMs(self.now.0 - DAY_MS).slot();
-        let mut used = self.asked_in(id, SlotSpan { from, ..lately })?;
-        if used.first().is_none_or(|(_, last)| last.slot() == from) {
-            let from = Slot(i64::MIN);
-            used = self.asked_in(id, SlotSpan { from, ..lately })?;
-        }
-        // By the same rule as now: the quarter of an hour of that request and the one before.
+        let models = match used.first() {
+            Some((_, last)) if is_now(*last) => names(used),
+            _ => vec![],
+        };
+        let last_model = match own {
+            OwnRequest::Last { model, .. } => Some(model.to_string()),
+            OwnRequest::Unknown if models.is_empty() => self.only_one_seen(id)?,
+            OwnRequest::Unknown | OwnRequest::Further => None,
+        };
+        Ok((models, last_model))
+    }
+
+    /// The model that a session was last seen on, whoever asked: in the quarter of an hour of its
+    /// last request and the one before. Of several nobody knows which its own thread has.
+    fn only_one_seen(&self, id: &SessionId) -> StoreResult<Option<String>> {
+        let from = Slot(i64::MIN);
+        let mut used = self.asked_in(
+            id,
+            SlotSpan {
+                from,
+                ..self.lately()
+            },
+        )?;
         if let Some(from) = used.first().map(|(_, last)| Slot(last.slot().0 - 1)) {
             used.retain(|(_, last)| last.slot() >= from);
         }
-        Ok([vec![], names(used)])
+        Ok(match &used[..] {
+            [(model, _)] => Some(model.clone()),
+            _ => None,
+        })
     }
 
-    /// The models that a session asked in `span` for its own work, and when each last, the latest
-    /// first.
+    /// The models that a session and its helpers asked in `span` for their work, and when each last,
+    /// the latest first.
     fn asked_in(&self, id: &SessionId, span: SlotSpan) -> StoreResult<Vec<(String, UtcMs)>> {
         let used = self.views.usage(&UsageQuery {
             filter: Filter {

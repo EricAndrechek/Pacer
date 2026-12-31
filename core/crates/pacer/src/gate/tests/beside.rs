@@ -1,11 +1,11 @@
-//! Random days of a session with a parent and up to two subagents of other models, who all ask
-//! `gate` with no `--model`. Whoever is let go works on, and whoever is paused stops asking for a
-//! while. What the session runs is told by the engine from the requests that are stored, a few
-//! seconds late.
+//! Random days of a session and up to two subagents of other models, who all ask `gate` with no
+//! `--model`. Whoever is let go works on, and whoever is paused stops asking for a while. What the
+//! session runs is told by the engine from the requests that are stored, a few seconds late.
 //!
-//! What has to hold is told from the history alone, by who asked and what that one runs: nobody is
-//! let go at the own limit of its model whom the rule of before would have stopped, which had every
-//! limit count where nothing tells the model.
+//! What has to hold is told from the history alone, by who asked and what that one runs: the
+//! session's own thread is never let go at the own limit of its model once its request is stored, and
+//! before that only where it was by the rule that this one replaced. A subagent is judged by that
+//! model too, as nobody can tell that it is one that asks: it has to name its own (`SKILL.md`).
 
 use std::cell::RefCell;
 use std::fs;
@@ -16,14 +16,14 @@ use std::thread;
 use pacer_domain::gate::{Counts, Window};
 use pacer_domain::{
     AccountId, Amount, Extras, Fact, LimitReading, LimitScope, ModelId, ProviderId, Request,
-    RequestId, SLOT_MS, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, Zone,
+    RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, Zone,
 };
 use pacer_engine::limits::{Asked, Owners};
 use pacer_ports::testing::{FlatRules, MemoryStore};
-use pacer_ports::{Batch, Store, WriterRole};
+use pacer_ports::{Batch, Mark, Store, WriterRole};
 
 use super::super::known::{DefaultLogin, Io, Known, Limits, Login, Session, SpareFolders, Trouble};
-use super::super::{Env, Exit, GO, PAUSE, Task, answer};
+use super::super::{Env, Exit, GO, Task, answer};
 use super::plain::{long_limit, short_limit};
 
 /// How many days a usual run makes up. `PACER_SEEDS=1000..9000` is for others.
@@ -85,6 +85,7 @@ struct Turn {
     gates: i64,
 }
 
+/// The first is the session's own thread.
 struct Actor {
     model: usize,
     /// When it asks something again.
@@ -100,8 +101,6 @@ struct Day {
     store: MemoryStore,
     /// What is made and not stored yet.
     late: Vec<(i64, Fact)>,
-    /// When the last request was made that is stored.
-    last: i64,
     made: u32,
     /// Something tells Pacer of the limits with each request of the session.
     is_heard: bool,
@@ -124,13 +123,17 @@ impl Day {
         let parent = dice.pick(&[0, 1, 2]);
         let mut others: Vec<_> = (0..MODELS.len()).filter(|model| *model != parent).collect();
         others.truncate(dice.roll(3) as usize);
-        let actors = [parent].into_iter().chain(others);
-        let actors = actors.map(|model| Actor {
+        let mut begins = |model, from| Actor {
             model,
-            next: dice.between(0, 20 * MINUTE),
+            next: from + dice.between(0, 20 * MINUTE),
             turn: None,
-        });
-        let actors = actors.collect();
+        };
+        let parent = begins(parent, 0);
+        // It is its request that starts the others.
+        let started = parent.next + LATE;
+        let others = others.into_iter().map(|model| begins(model, started));
+        let others: Vec<_> = others.collect();
+        let actors = [parent].into_iter().chain(others).collect();
         let is_heard = dice.is(70);
         Self {
             now: 0,
@@ -139,7 +142,6 @@ impl Day {
             full,
             store: MemoryStore::default(),
             late: vec![],
-            last: i64::MIN,
             made: 0,
             is_heard,
         }
@@ -162,11 +164,6 @@ impl Day {
         let due: Vec<(i64, Fact)> = due;
         if due.is_empty() {
             return;
-        }
-        for (_, fact) in &due {
-            if let Fact::Request(request) = fact {
-                self.last = self.last.max(request.at.0 - NINE);
-            }
         }
         let batch = Batch {
             facts: due.into_iter().map(|(_, fact)| fact).collect(),
@@ -194,7 +191,11 @@ impl Day {
         ]);
         let gates = at + self.dice.between(0, took);
         self.made += 1;
-        let request = self.request(at, MODELS[self.actors[nth].model]);
+        let mut request = self.request(at, MODELS[self.actors[nth].model]);
+        if nth > 0 {
+            let (name, value) = mark();
+            request.extras.set(&agent(), name, value);
+        }
         self.late.push((stored, request.into()));
         if self.is_heard {
             // That goes another way, which is quicker.
@@ -306,7 +307,13 @@ fn agent() -> ProviderId {
     ProviderId::new("agent-a")
 }
 
-/// Pacer with a daemon. `is_before`: as it was when nobody said what a session was last seen on.
+/// What it says of a request that a subagent made.
+fn mark() -> Mark {
+    ("aside", true.into())
+}
+
+/// Pacer with a daemon. `is_before`: as it was when nobody told a session from its subagents, nor
+/// what it was last seen on.
 struct Pacer {
     day: Shared,
     is_before: bool,
@@ -327,9 +334,11 @@ impl Known for Pacer {
     fn session(&mut self, id: &str, now: UtcMs) -> Option<Session> {
         let day = self.day.borrow();
         let owners = Owners::read(&day.store, &[], &agent(), now).unwrap();
+        let marks = [mark()];
         let asked = Asked {
             views: &day.store,
             agent: &agent(),
+            marks: if self.is_before { &[] } else { &marks },
             here: day.store.id(),
             now,
             switched_to: None,
@@ -339,7 +348,7 @@ impl Known for Pacer {
         };
         let mut session = asked.session(id).unwrap()?;
         if self.is_before {
-            session.last_models.clear();
+            session.last_model = None;
         }
         Some(session)
     }
@@ -393,31 +402,26 @@ impl Io for Screen {
 #[derive(Debug, Default, Clone, Copy)]
 struct Done {
     gates: u32,
-    /// Let go at the full limit of its own model, with its request stored, and how often the rule
-    /// of before does that: another model asked lately, and nobody knows which one gates.
+    /// Let go at the full limit of its own model, with its request stored.
     at_its_limit: u32,
-    at_its_limit_before: u32,
-    /// The same, where another one asked more than a quarter of an hour after that request, and
-    /// nobody since: it is what the session was last seen on, and nothing says whose it is (#908).
-    hidden: u32,
-    /// The same, where its request was not stored by the end of the look.
+    /// The same, where that was not stored yet, so that nothing tells of a model chosen since.
     not_told: u32,
     /// Paused with room in every limit of its own.
     for_nothing: u32,
-    for_nothing_before: u32,
 }
 
 impl Done {
     fn add(&mut self, more: Self) {
         self.gates += more.gates;
         self.at_its_limit += more.at_its_limit;
-        self.at_its_limit_before += more.at_its_limit_before;
-        self.hidden += more.hidden;
         self.not_told += more.not_told;
         self.for_nothing += more.for_nothing;
-        self.for_nothing_before += more.for_nothing_before;
     }
 }
+
+/// Those of the session's own thread and those of its subagents, each by this rule and by the one
+/// before.
+type Came = [[Done; 2]; 2];
 
 /// Runs `gate`. The rule of before looks for nothing, so no time passes for it.
 fn gate(day: &Shared, home: &str, is_before: bool) -> (Exit, String) {
@@ -444,7 +448,7 @@ fn gate(day: &Shared, home: &str, is_before: bool) -> (Exit, String) {
     (exit, io.out)
 }
 
-fn play(seed: u64) -> Result<Done, String> {
+fn play(seed: u64) -> Result<Came, String> {
     let homes = ["now", "before"].map(|which| {
         let name = format!("pacer-beside-{}-{seed}-{which}", std::process::id());
         std::env::temp_dir().join(name)
@@ -459,10 +463,10 @@ fn play(seed: u64) -> Result<Done, String> {
     came
 }
 
-fn play_in(seed: u64, homes: &[PathBuf; 2]) -> Result<Done, String> {
+fn play_in(seed: u64, homes: &[PathBuf; 2]) -> Result<Came, String> {
     let day: Shared = Rc::new(RefCell::new(Day::new(seed)));
     let [home, home_before] = homes.each_ref().map(|home| home.to_str().unwrap());
-    let mut done = Done::default();
+    let mut done = Came::default();
     loop {
         // Whoever gates next, once whoever asks before that has asked.
         let (nth, turn) = {
@@ -495,34 +499,29 @@ fn play_in(seed: u64, homes: &[PathBuf; 2]) -> Result<Done, String> {
         let (exit, said) = gate(&day, home, false);
         let mut day = day.borrow_mut();
         let ended = day.now;
-        done.gates += 1;
 
-        let of_all = |at| day.is_full(None, at);
-        let own = |at| day.is_full(Some(model), at);
-        if own(began) && own(ended) {
-            let is_told = turn.stored <= ended;
-            done.at_its_limit += u32::from(is_told && exit == GO);
-            done.at_its_limit_before += u32::from(is_told && exit_before == GO);
-            // Those of a quarter of an hour and of the one before are looked at together.
-            let slot = |at: i64| (NINE + at).div_euclid(SLOT_MS);
-            let is_hidden = slot(day.last) > slot(turn.made) + 1;
-            match exit == GO && exit_before != GO {
-                false => {}
-                true if is_hidden => done.hidden += 1,
-                true if !is_told => done.not_told += 1,
-                true => {
-                    let (model, late) = (MODELS[model], turn.stored - turn.made);
-                    return Err(format!(
-                        "seed {seed}: {model} asked at {}+{late} and is let go at \
-                         {began}..{ended}\n  {said}",
-                        turn.made
-                    ));
-                }
-            }
+        let is_full = |of| [began, ended].map(|at| day.is_full(of, at));
+        let [own, all] = [is_full(Some(model)), is_full(None)];
+        let is_told = turn.stored <= ended;
+        let into_it = [exit, exit_before].map(|exit| exit == GO && own == [true; 2]);
+        let has_room = [own, all].concat().iter().all(|is_full| !is_full);
+        let exits = [exit, exit_before].into_iter().zip(into_it);
+        for ((exit, into_it), done) in exits.zip(&mut done[nth.min(1)]) {
+            done.add(Done {
+                gates: 1,
+                at_its_limit: u32::from(into_it && is_told),
+                not_told: u32::from(into_it && !is_told),
+                for_nothing: u32::from(exit != GO && has_room),
+            });
         }
-        let has_room = [began, ended].iter().all(|at| !of_all(*at) && !own(*at));
-        done.for_nothing += u32::from(has_room && exit == PAUSE);
-        done.for_nothing_before += u32::from(has_room && exit_before == PAUSE);
+        let [into_it, into_it_before] = into_it;
+        if nth == 0 && into_it && (is_told || !into_it_before) {
+            let (model, late) = (MODELS[model], turn.stored - turn.made);
+            return Err(format!(
+                "seed {seed}: {model} asked at {}+{late} and is let go at {began}..{ended}\n  {said}",
+                turn.made
+            ));
+        }
 
         // Works on, or is quiet for long. Whoever is paused stops asking.
         let rest = match exit == GO && day.dice.is(80) {
@@ -538,7 +537,7 @@ fn play_in(seed: u64, homes: &[PathBuf; 2]) -> Result<Done, String> {
 }
 
 #[test]
-fn nobody_is_let_go_at_its_own_limit_who_was_stopped_there_before() {
+fn no_session_is_let_go_at_the_own_limit_of_its_model() {
     let given = std::env::var("PACER_SEEDS").ok();
     let given = given.map(|seeds| {
         let (from, to) = seeds.split_once("..").unwrap();
@@ -567,11 +566,18 @@ fn nobody_is_let_go_at_its_own_limit_who_was_stopped_there_before() {
         some.join("\n")
     );
 
-    let mut all = Done::default();
-    days.iter().flatten().for_each(|day| all.add(*day));
-    println!("{} days: {all:?}", days.len());
-    // Another one's request can be stored first, and ends the look.
-    assert!(all.not_told * 1000 < all.gates, "{all:?}");
+    let mut all = Came::default();
+    for day in days.iter().flatten() {
+        let each = all.as_flattened_mut().iter_mut().zip(day.as_flattened());
+        each.for_each(|(all, day)| all.add(*day));
+    }
+    let [[session, session_before], [subagents, subagents_before]] = all;
+    println!(
+        "{} days\nthe session: {session:?}\nbefore: {session_before:?}",
+        days.len()
+    );
+    println!("its subagents: {subagents:?}\nbefore: {subagents_before:?}");
     // Or it would be about nothing.
-    assert!(all.for_nothing_before > 2 * all.for_nothing, "{all:?}");
+    assert!(session_before.at_its_limit > 0);
+    assert!(session_before.for_nothing > 2 * session.for_nothing);
 }

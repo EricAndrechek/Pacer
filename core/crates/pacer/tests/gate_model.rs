@@ -31,9 +31,15 @@ fn full() -> World {
 
 /// `s1` asked `model` at this time of the day.
 fn asks(world: &World, time: &str, model: &str) {
+    asks_in(world, "acme/s1.jsonl", time, model);
+}
+
+/// The same for whoever writes to this transcript, in the name of `s1`.
+fn asks_in(world: &World, file: &str, time: &str, model: &str) {
     let time = format!("2026-01-14T{time}.000");
-    let request = line(&time, time.as_str(), model, "/work/acme");
-    world.home.transcript("acme/s1.jsonl", &[request]);
+    let id = format!("{time} {file}");
+    let request = line(&time, &id, model, "/work/acme");
+    world.home.transcript(file, &[request]);
 }
 
 /// A daemon that goes by the clock of the test, and has read what there is.
@@ -116,4 +122,40 @@ fn nobody_is_let_go_into_the_limit_of_a_model_that_was_chosen_since() {
     let (exit, out) = said(gate);
     let why = format!("(model {OPUS}, found from the session)\n");
     assert!(exit == Some(10) && out.ends_with(&why), "{out}");
+}
+
+/// Issue 908: for a quarter of an hour it was said to run both, and then no model's own limit
+/// counted, so it was let go into the one of the model that it had just chosen.
+#[test]
+fn nobody_is_let_go_into_the_limit_of_a_model_that_was_just_chosen() {
+    let mut world = full();
+    asks(&world, "08:55:00", HAIKU);
+    asks(&world, "09:00:00", OPUS);
+    let _daemon = daemon(&world);
+    is_stored(&world, 2);
+    let (exit, out, took) = takes(&mut world, "gate");
+    let why = format!("(model {OPUS}, found from the session)\n");
+    assert!(exit == Some(10) && out.ends_with(&why), "{out}");
+    assert_eq!(took, 0);
+}
+
+/// Its subagents and workflows ask in its name and later than it does, each in a file of its own.
+#[test]
+fn what_subagents_run_does_not_count_as_what_the_session_runs() {
+    for file in [
+        "acme/s1/subagents/agent-a1.jsonl",
+        "acme/s1/subagents/workflows/run-1/agent-a1.jsonl",
+    ] {
+        for (own, helpers, expected) in [(HAIKU, OPUS, 0), (OPUS, HAIKU, 10)] {
+            let mut world = full();
+            asks(&world, "08:59:00", own);
+            asks_in(&world, file, "08:59:30", helpers);
+            let _daemon = daemon(&world);
+            is_stored(&world, 2);
+            let (exit, out, took) = takes(&mut world, "gate");
+            let why = format!("(model {own}, found from the session)\n");
+            assert!(exit == Some(expected) && out.ends_with(&why), "{out}");
+            assert_eq!(took, 0);
+        }
+    }
 }

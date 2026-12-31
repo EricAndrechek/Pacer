@@ -110,7 +110,7 @@ changed).
 | Through `pacer-gate`: the daemon's for it | 770 | 25,761 | 1,570 / 520,000 |
 | `pacer status` through `pacer-gate`: the daemon's for it | 9 | 48 | 12 / 470,000 |
 | All who wait at rest, 6 s while requests are stored: the daemon's for them | 16 | | 32 |
-| 10 waits told of a limit: the daemon's for all of them | 1,146–1,156 | 25,104–25,346 | 1,900 / 46,000 |
+| 10 waits told of a limit: the daemon's for all of them | 810–1,126 | 20,894–30,522 | 1,900 / 46,000 |
 
 Beside a daemon a gate, a status and a wait ask it one question
 ([`/v1/look`](api.md#v1looknowsessionbeganswitchedfolderonlysincefor)) and open no store; where
@@ -126,14 +126,16 @@ windows are open is found from one window to the next in the index (40 more stat
 on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each look):
 `the_open_limits_are_found_however_many_readings_tell_of_them` in the store's tests holds that.
 
-What a session runs (W4 of [`gate.md`](gate.md#the-rules)) is a part of each look for one: 17
-statements and 365 steps while it is at work (61 and 1,203 until 2026-12-30, in three questions).
-Of one that is quiet the last request is looked for, first a day back and then through all of that
-session's history, by the index of what each session used and no other's. For one of this store
-that is 27 statements and 319 steps after two months. For the longest that anyone could have
-(23,040 requests, in every quarter of an hour of two months) it is 25 and 6,283 after an hour, and
-33 and 369,065 after ten days (`what_finding_the_models_of_a_session_costs`). A gate that looks for
-the request that asks makes up to twelve looks more, in six seconds.
+What a session runs (W4 of [`gate.md`](gate.md#the-rules)) is a part of each look for one: 16
+statements and some 470 steps while it is at work (61 and 1,203 until 2026-12-30, in three
+questions). The last request of its own thread is looked for in the quarter hour in which the
+session asked last, by the index of what each session used, and then in those before, a day read
+at a time. So for one that is quiet it is 24 statements and at most a thousand steps, after an hour
+as after two months, also with 23,040 requests. Where its subagents asked since, theirs are gone
+through: 6,000 of 240 subagents take 280 statements and 121,900 steps, about 2.3 ms in a test build,
+and after 8,192 it is given up and goes as if nobody could tell
+(`what_finding_the_models_of_a_session_costs`). A gate that looks for the request that asks makes up
+to twelve looks more, in six seconds.
 
 A wait asks for its look and then once more, and that is answered when there is news of the
 limits or the logins, or when its rest is over. Until then it does nothing. One thread of the
@@ -141,9 +143,9 @@ daemon keeps all of them: it looks for the newest reading and the newest link to
 at the ends of their two tables, every 2 s and after each thing that was stored, 16 statements
 in 6 s however many wait (one wait asked its own store 12, thirty of them 360). News of a limit answers all of them, one after the
 other, about one instant: what a look says to everybody is read once, and each one's session for
-it, 1,083 statements for thirty where a whole look for each was 7,656, and 1,146 to 1,156 for the
-ten that `news_of_a_limit_is_worked_out_once_for_all_who_wait` starts (about 870 for all of
-them, and 28 for each: 19 of those find what a quiet session ran last, since 2026-12-30). An answer is its wait's next look when
+it, 1,083 statements for thirty where a whole look for each was 7,656, and 810 to 1,126 for the
+ten that `news_of_a_limit_is_worked_out_once_for_all_who_wait` starts (most of them for all, and
+some 25 for each, more than half of those to find what a session ran last that is quiet). An answer is its wait's next look when
 it is less than a second old; on a machine too busy for that the wait asks for a look of its own.
 
 A wait at rest keeps 880 kB of memory of its own on Linux over this test's store (glibc, as CI

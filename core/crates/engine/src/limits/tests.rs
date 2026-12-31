@@ -14,6 +14,7 @@ mod logins;
 mod numbered;
 mod refused;
 mod resumed;
+mod runs;
 
 const MINUTE: i64 = 60_000;
 
@@ -119,6 +120,10 @@ impl World {
     }
 
     fn ask<T>(&self, question: impl Fn(Asked) -> StoreResult<T>) -> T {
+        self.ask_knowing(&runs::marks(), question)
+    }
+
+    fn ask_knowing<T>(&self, marks: &[Mark], question: impl Fn(Asked) -> StoreResult<T>) -> T {
         let store = &self.0.store;
         let owners = Owners::read(store, &[], &agent(), UtcMs(NOON)).unwrap();
         // Whoever asks only which login the machine is on reads nothing of the limits, and
@@ -130,6 +135,7 @@ impl World {
         question(Asked {
             views: store,
             agent: &agent(),
+            marks,
             here,
             now: UtcMs(NOON),
             switched_to: None,
@@ -536,6 +542,7 @@ fn what_is_not_stored_yet_counts_as_if_it_were() {
         let asked = Asked {
             views: store,
             agent: &agent(),
+            marks: &[],
             here: store.id(),
             now: UtcMs(NOON),
             switched_to: None,
@@ -779,7 +786,7 @@ fn models_are_told_only_when_the_requests_are_up_to_date() {
         used("2", 14, "model-a"),
         used("3", 0, "model-b"),
     ]);
-    assert_eq!(world.session("s1").models, ["model-b", "model-a"]);
+    assert_eq!(world.session("s1").models, ["model-b"]);
     // An answer came since, and the request it was for is not in the store.
     let behind = World::new([day(1, 41.0, "s1").into(), used("3", 5, "model-b")]);
     assert_eq!(behind.session("s1").models, [""; 0]);
@@ -805,72 +812,6 @@ fn the_model_of_a_title_is_not_what_a_session_runs() {
     old.session = Some(SessionId::new("s1"));
     let behind = World::new([day(0, 40.0, "s1").into(), title, old.into()]);
     assert_eq!(behind.session("s1").models, [""; 0]);
-}
-
-/// Until a request of now tells what it runs: it was quiet, and the one that asks is stored
-/// seconds later. The store has it before any transcript is read again, as when the daemon begins.
-#[test]
-fn a_session_that_was_quiet_ran_these_when_it_was_last_at_work() {
-    let used = |id: &str, ago: i64, model: &str| {
-        request(id, NOON - ago * MINUTE, model, "/work/acme").into()
-    };
-    let last = |facts: Vec<Fact>| {
-        let its = World::new(facts).session("s1");
-        assert_eq!(its.models, [""; 0]);
-        its.last_models
-    };
-    // An hour of quiet, and then ten days.
-    let before = || used("1", 200, "model-a");
-    assert_eq!(last(vec![before(), used("2", 65, "model-b")]), ["model-b"]);
-    let long_ago = 10 * 24 * 60;
-    assert_eq!(last(vec![used("1", long_ago, "model-a")]), ["model-a"]);
-    // It was told of limits just now, and its last request that is stored is older.
-    let told = || day(0, 40.0, "s1").into();
-    let behind = vec![told(), before(), used("2", 5, "model-b")];
-    assert_eq!(last(behind), ["model-b"]);
-    // So it is with what it ran a quarter of an hour before that.
-    let behind = vec![told(), used("1", 29, "model-a"), used("2", 16, "model-b")];
-    assert_eq!(last(behind), ["model-b", "model-a"]);
-    // Several at once stay several: nothing says which one asks now.
-    let several = vec![
-        used("1", 200, "model-z"),
-        used("2", 74, "model-a"),
-        used("3", 65, "model-b"),
-        used("4", 64, "model-a"),
-    ];
-    assert_eq!(last(several), ["model-a", "model-b"]);
-    // So they do where that quarter of an hour is a day ago.
-    let a_day_ago = vec![
-        used("1", 24 * 60 + 5, "model-a"),
-        used("2", 24 * 60, "model-b"),
-    ];
-    assert_eq!(last(a_day_ago), ["model-b", "model-a"]);
-    // Nobody asks what it ran where its requests tell what it runs.
-    let at_work = World::new([before(), used("2", 0, "model-b")]).session("s1");
-    assert_eq!(at_work.models, ["model-b"]);
-    assert_eq!(at_work.last_models, [""; 0]);
-}
-
-#[test]
-fn what_a_session_ran_last_is_its_own_work() {
-    // The title of a session, which telemetry tells of first.
-    let title = |ago: i64| {
-        let mut title = request("1", NOON - ago * MINUTE, "small", "");
-        title.folder = None;
-        Fact::from(title)
-    };
-    let told = || Fact::from(day(0, 40.0, "s1"));
-    let begun = World::new([told(), title(0)]).session("s1");
-    assert_eq!((begun.models, begun.last_models), (vec![], vec![]));
-    let work = request("2", NOON - 90 * MINUTE, "large", "/work/acme");
-    let quiet = World::new([told(), work.clone().into(), title(60)]).session("s1");
-    assert_eq!(quiet.last_models, ["large"]);
-    // Nor is it another session's.
-    let mut other = work;
-    other.session = Some(SessionId::new("s2"));
-    let world = World::new([told(), other.into()]);
-    assert_eq!(world.session("s1").last_models, [""; 0]);
-    assert_eq!(world.ask(|asked| asked.session("s3")), None);
 }
 
 #[test]

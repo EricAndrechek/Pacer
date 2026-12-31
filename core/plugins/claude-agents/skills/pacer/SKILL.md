@@ -142,10 +142,9 @@ open for hours.
 
 **Put the model that you gave that subagent in place of `<MODEL>`** (`sonnet`,
 `opus`, `haiku`, `fable`). Some limits are of one model only, and stop only work
-with that model. A subagent's turns are written down under its parent's session,
-so nobody can tell which model is its own. An orchestrator passes `--model` too.
-Without one, `pacer` takes the model that the session runs, and with several at
-once only the limits of the whole login, and says so.
+with that model. A subagent asks in the name of its parent's session, so without
+`--model` it is judged by the model of its parent. An orchestrator passes `--model`
+too. Without one, `pacer` takes the model that the session's main thread asked last.
 
 A verdict belongs to the model it was asked for: gate once per model that the
 wave uses. The file keeps each one's, so `status --model sonnet` answers from

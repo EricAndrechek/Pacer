@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use pacer_domain::UtcMs;
 use pacer_domain::gate::{
-    self, Counts, Heartbeat, Look, Model, Unread, Window, judge_logins, pause, watches,
+    self, Counts, Heartbeat, Look, Unread, Window, judge_logins, pause, watches,
 };
 
 use super::known::{Limits, Login, Session, Trouble};
@@ -311,10 +311,13 @@ impl Gate<'_> {
     /// of now told it. Not for a window that somebody named: that can be of another model, and
     /// nothing would be left to judge. Nor for `--hold`, which judges as a wait does.
     pub fn can_go_by_the_last(&self, sight: &Sight) -> bool {
-        let session = &sight.session;
-        let is_known = !session.models.is_empty() || !session.last_models.is_empty();
+        let Session {
+            models, last_model, ..
+        } = &sight.session;
+        // Its own request can have been stored since the model was looked up.
+        let is_told = self.settings.is_unknown() && !models.is_empty();
         let is_any_window = matches!(self.settings.window.as_str(), "" | "all");
-        self.settings.is_unknown() && is_known && is_any_window && !self.asked.hold
+        self.settings.auto && (last_model.is_some() || is_told) && is_any_window && !self.asked.hold
     }
 
     /// Goes by that model. It can be another one by now, and the request that asks tells: where
@@ -339,28 +342,16 @@ impl Gate<'_> {
         sight
     }
 
-    /// What the session runs by now, or else what it was last seen on. Where nobody can say either
-    /// any more, as without a daemon, that stays as it was.
-    ///
-    /// Of several nobody knows which one asks. Where one of them is at its own limit this lets
-    /// nobody go whom it would have stopped before it looked.
+    /// What its own thread was last seen on goes before what its helpers run now. Where nobody can
+    /// say either any more, as without a daemon, the model stays as it was.
     fn find_model_in(&mut self, sight: &mut Sight) {
-        let Session {
-            models,
-            last_models,
-            ..
-        } = &sight.session;
-        let is_last = models.is_empty();
-        let runs = if is_last { last_models } else { models };
-        let named: Vec<_> = runs.iter().cloned().map(Model::Named).collect();
-        let is_one_full = named.len() > 1
-            && self.is_full(sight, |counts| {
-                *counts != Counts::Everything && named.iter().any(|model| model.is_bound_by(counts))
-            });
-        if is_one_full {
-            self.settings.go_by_none_of(runs, is_last);
-        } else if !runs.is_empty() {
-            self.settings.go_by(runs, is_last);
+        match &sight.session {
+            Session {
+                last_model: Some(model),
+                ..
+            } => self.settings.go_by_the_last(model),
+            Session { models, .. } if !models.is_empty() => self.settings.go_by(models),
+            _ => {}
         }
         sight.binding = self.binding(&sight.windows);
     }
@@ -369,8 +360,7 @@ impl Gate<'_> {
     /// none that stops every model. Whoever else reads what a `status` finds out waits for three
     /// seconds (S5), so that looks for none. Without a daemon nobody would store it.
     fn awaits_request(&self, sight: &Sight) -> bool {
-        let is_untold = self.settings.is_last && !sight.session.last_models.is_empty();
-        is_untold
+        sight.session.last_model.is_some()
             && !self.has_lock
             && self.is_full(sight, |counts| matches!(counts, Counts::Models(_)))
             && !self.is_full(sight, |counts| *counts == Counts::Everything)

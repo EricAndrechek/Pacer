@@ -1431,30 +1431,63 @@ fn what_a_gate_costs() {
 /// A session of two months that never rested, 23,040 requests: one of each model in every quarter
 /// of an hour. A heavy user's has some hundreds.
 const LONG: &str = "0b0e0000-0000-4000-8000-000000000002";
+/// Its own thread waits, and its subagents have asked 1,500 times in every quarter of an hour
+/// since: for an hour, and for three, which is more than anybody goes through.
+const HELPED: &str = "0b0e0000-0000-4000-8000-000000000004";
+const HELPED_FOR_LONG: &str = "0b0e0000-0000-4000-8000-000000000005";
 /// The other one of [`FOUND`] that is quiet is of the store's own.
 const ORDINARY: &str = "";
 
 /// To find what a session runs, as each look of a gate or a wait in it does: by which session,
-/// how long after its last request. Where that is too long ago for its models of now to be known,
-/// its last ones are looked for, a day back and then through all of its history and no other's.
+/// how long after its last request, and what is found: whether what it runs now, and what its own
+/// thread was last seen on.
 ///
-/// On 2026-12-30, when that came, a session at work took 17 statements and 365 steps (61 and 1,203
-/// before, in three questions), and the others 25 and 6,283, 33 and 369,065, 27 and 319, 21 and
-/// 129 (8 and 94 at most before, for no answer).
-const FOUND: [(&str, &str, i64, Budget); 5] = [
-    ("at work", LONG, 0, budget(34, 730)),
-    ("quiet for an hour", LONG, HOUR, budget(50, 12_600)),
-    ("quiet for ten days", LONG, 10 * DAY, budget(66, 740_000)),
+/// On 2026-12-30, when that came, a session at work took 16 statements and 472 steps (61 and 1,203
+/// before, in three questions), a quiet one 24 and 391 to 991, and those with a wave of subagents
+/// 280 and 121,900, 335 and 150,389, to go through 6,000 requests and 8,192: some 3 ms of a test
+/// build.
+const FOUND: [(&str, &str, i64, [bool; 2], Budget); 7] = [
+    ("at work", LONG, 0, [true, false], budget(34, 950)),
+    (
+        "quiet for an hour",
+        LONG,
+        HOUR,
+        [false, true],
+        budget(48, 1_150),
+    ),
+    (
+        "quiet for ten days",
+        LONG,
+        10 * DAY,
+        [false, true],
+        budget(48, 1_150),
+    ),
     (
         "quiet for two months",
         ORDINARY,
         60 * DAY,
-        budget(54, 1_300),
+        [false, true],
+        budget(48, 2_000),
+    ),
+    (
+        "beside its subagents",
+        HELPED,
+        0,
+        [true, true],
+        budget(560, 244_000),
+    ),
+    (
+        "beside its subagents for long",
+        HELPED_FOR_LONG,
+        0,
+        [true, false],
+        budget(670, 301_000),
     ),
     (
         "never seen",
         "0b0e0000-0000-4000-8000-000000000003",
         0,
+        [false, false],
         budget(42, 260),
     ),
 ];
@@ -1469,7 +1502,12 @@ fn what_finding_the_models_of_a_session_costs() {
     let made = fresh(HEAVY, &home);
     let meter = Meter::on(&home.data());
     let store = SqliteStore::open(&home.data()).unwrap();
-    let facts = long_session(made, store.id());
+    let facts = [
+        long_session(made, store.id()),
+        helped(made, store.id(), HELPED, 4),
+        helped(made, store.id(), HELPED_FOR_LONG, 12),
+    ];
+    let facts = facts.concat();
     let mut ledger = store.writer(WriterRole::Command).unwrap();
     for facts in facts.chunks(BATCH) {
         let batch = Batch {
@@ -1482,7 +1520,7 @@ fn what_finding_the_models_of_a_session_costs() {
 
     let agent = pacer_source_claude::provider();
     let links = store.account_links().unwrap().value;
-    for (what, id, later, most) in FOUND {
+    for (what, id, later, expected, most) in FOUND {
         let id = match id {
             ORDINARY => made.sessions[3].id.as_str(),
             id => id,
@@ -1492,6 +1530,7 @@ fn what_finding_the_models_of_a_session_costs() {
         let asked = Asked {
             views: &store,
             agent: &agent,
+            marks: &pacer_source_claude::helper_marks(),
             here: store.id(),
             now,
             switched_to: None,
@@ -1502,8 +1541,7 @@ fn what_finding_the_models_of_a_session_costs() {
         meter.take();
         let found = asked.session(id).unwrap().unwrap_or_default();
         let counts = meter.take();
-        let told = [!found.models.is_empty(), !found.last_models.is_empty()];
-        let expected = [what == "at work", what.starts_with("quiet")];
+        let told = [!found.models.is_empty(), found.last_model.is_some()];
         assert_eq!(told, expected, "{what}: {found:?}");
         let why = || counts.dearest(4);
         let what = format!("the models of a session {what}");
@@ -1533,6 +1571,34 @@ fn long_session(made: &Made, writer: &WriterId) -> Vec<Fact> {
             request.id = RequestId::new(format!("req_long{n}-{nth}"), None);
             facts.push(Fact::Request(request));
         }
+    }
+    facts
+}
+
+/// A session that asked last before `quarters` of an hour in which its subagents did, up to the end
+/// of the history.
+fn helped(made: &Made, writer: &WriterId, session: &str, quarters: i64) -> Vec<Fact> {
+    let Some(Fact::Request(one)) = next_request(made, writer).pop() else {
+        return vec![];
+    };
+    let mut facts = vec![];
+    for n in 0..=quarters * 1_500 {
+        let mut request = one.clone();
+        request.at = UtcMs(made.end - n * 600);
+        request.session = Some(SessionId::new(session));
+        // One subagent makes a few dozen, and what is said of each is kept once.
+        let by = n / 25;
+        request.model = Some(ModelId::new(MODELS[(by % 2) as usize].0));
+        request.id = RequestId::new(format!("req_{session}-{n}"), None);
+        if n < quarters * 1_500 {
+            let [(name, value), ..] = pacer_source_claude::helper_marks();
+            let agent = pacer_source_claude::provider();
+            request.extras.set(&agent, name, value);
+            request
+                .extras
+                .set(&agent, "agent_id", format!("a{by}").into());
+        }
+        facts.push(Fact::Request(request));
     }
     facts
 }
@@ -1826,8 +1892,8 @@ const WAITS: u64 = 10;
 /// session. 899 to 931 statements and 22,342 to 22,766 steps on 2026-12-24, about 820 of the
 /// statements for all of them and 9 for each; a whole look for each is about 255. Thirty were
 /// 1,083 to 1,098 and 24,140 steps, where a whole look for each was 7,656 statements: ten tell
-/// the same, in a third of the processes. Since 2026-12-30 each takes 19 more to find what its
-/// session ran last, as none of them is at work: 1,146 to 1,156 and 25,104 to 25,346 steps.
+/// the same, in a third of the processes. Since 2026-12-30 each takes some 20 more to find what
+/// its session ran last, as none of them is at work: 810 to 1,126 and 20,894 to 30,522 steps.
 const NEWS_FOR_ALL: Budget = Budget {
     statements: 1_900,
     steps: 46_000,
