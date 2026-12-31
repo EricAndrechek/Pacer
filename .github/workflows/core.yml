@@ -120,6 +120,15 @@ jobs:
       - name: Tests
         run: cargo test --workspace --all-features --locked
 
+      # The Linux release is built with musl, and copies with a routine of its own there
+      # (crates/platform-native/src/copies.rs): that the linker takes it, and that it copies.
+      # A filter that finds no test passes, so they are counted.
+      - name: The copy routine of the Linux release
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo test --package pacer-platform-native --lib --target x86_64-unknown-linux-musl --locked copies | tee /tmp/copies
+          grep -q '^test result: ok. 3 passed' /tmp/copies
+
       # All features is how we release it. Everybody else builds it as it comes, without the
       # updater, and it must say who updates it. Without `online` either it must have no
       # network code at all (xtask), and do everything else.
