@@ -1826,7 +1826,8 @@ const WAITS: u64 = 10;
 /// session. 899 to 931 statements and 22,342 to 22,766 steps on 2026-12-24, about 820 of the
 /// statements for all of them and 9 for each; a whole look for each is about 255. Thirty were
 /// 1,083 to 1,098 and 24,140 steps, where a whole look for each was 7,656 statements: ten tell
-/// the same, in a third of the processes.
+/// the same, in a third of the processes. Since 2026-12-30 each takes 19 more to find what its
+/// session ran last, as none of them is at work: 1,146 to 1,156 and 25,104 to 25,346 steps.
 const NEWS_FOR_ALL: Budget = Budget {
     statements: 1_900,
     steps: 46_000,
