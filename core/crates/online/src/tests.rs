@@ -144,7 +144,7 @@ fn nobody_is_asked_without_tls_or_with_a_certificate_nobody_knows() {
 
     let server = Server::new(|_| Answer::Sends(vec![]));
     let stranger = Https {
-        trusted: Some(RootCerts::WebPki),
+        trusted: Arc::new(Trusted::by(|| RootCerts::WebPki)),
         ..Https::new("Pacer/1")
     };
     let error = stranger.ask(&about(&server.url)).unwrap_err();
