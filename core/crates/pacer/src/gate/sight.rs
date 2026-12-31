@@ -332,15 +332,14 @@ impl Gate<'_> {
     /// Whether another model could make it a go, or a pause: a model's own limit is full, or held to
     /// (`held`), and none of the whole login's.
     fn hangs_on_the_model(&self, sight: &Sight, held: Option<&Stop>) -> bool {
-        let settings = &self.settings;
-        let is_full = |of_all: bool| {
-            let windows = sight.windows.iter();
-            let windows = windows.filter(|it| (it.counts == Counts::Everything) == of_all);
-            let watched = windows.filter(|it| watches(&settings.window, &it.label, &it.id));
-            pause(&watched.cloned().collect::<Vec<_>>(), settings.bar()).is_some()
-        };
+        let wanted = &self.settings.window;
+        let windows = sight.windows.iter().cloned();
+        let watched = windows.filter(|it| watches(wanted, &it.label, &it.id));
+        let (of_all, own): (Vec<_>, Vec<_>) =
+            watched.partition(|it| it.counts == Counts::Everything);
+        let is_full = |windows: &[Window]| pause(windows, self.settings.bar()).is_some();
         let is_own = held.map(|held| held.counts != Counts::Everything);
-        !is_full(true) && is_own.unwrap_or_else(|| is_full(false))
+        !is_full(&of_all) && is_own.unwrap_or_else(|| is_full(&own))
     }
 
     /// The login the machine moved to after `since`, when `sight` is not of it.

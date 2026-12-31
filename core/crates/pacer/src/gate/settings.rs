@@ -74,16 +74,17 @@ impl Settings {
     }
 
     /// Puts what the session runs now in place of `auto`, and of what it ran at the look before:
-    /// where no request of now tells that, what it was last seen on.
+    /// where no request of now tells that, what it was last seen on. Where nobody can say that
+    /// either, as without a daemon, it is what an earlier look of this run saw.
     pub fn find_model(&mut self, session: &Session) {
         if self.model != "auto" && !self.auto {
             return;
         }
         (self.auto, self.is_untold) = (true, session.models.is_empty());
-        self.runs.clone_from(match self.is_untold {
-            false => &session.models,
-            true => &session.last_models,
-        });
+        let known = [&session.models, &session.last_models];
+        if let Some(runs) = known.into_iter().find(|runs| !runs.is_empty()) {
+            self.runs.clone_from(runs);
+        }
         (self.model, self.model_note) = match (&self.runs[..], self.is_untold) {
             ([], _) => (
                 String::new(),

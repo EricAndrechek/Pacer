@@ -426,7 +426,8 @@ suite fails on any difference.
   minute, and a pause at the next look of its wait. The title of a session and a request of an
   unknown place say nothing of what it runs. Without a daemon nobody stores what a session asks:
   the last model seen can be of any time and nothing would tell in a moment, so every limit counts
-  there, as on the Mac. An agent that names its model waits for none of this.
+  there, as on the Mac, but in a wait that saw the session at work itself. An agent that names its
+  model waits for none of this.
 - **Whose a reading is** (no vector) The Mac asks with a login's own token. Here a statusline
   names no account, and the plugin none where the answers are kept from it. Such a reading is of
   the account its session was last heard on, until something speaks against it: its windows reset

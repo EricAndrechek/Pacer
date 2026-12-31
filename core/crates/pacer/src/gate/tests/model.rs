@@ -417,3 +417,24 @@ fn a_pause_by_the_model_seen_last_waits_for_the_request_that_can_tell_otherwise(
     let steps = json!([{"args": wait, "expect": {"exit": 20, "took": 6}}]);
     is_as_told("back-on-the-same", 99, quiet(&[FABLE]), json!([]), steps);
 }
+
+/// Where no daemon stores its requests nobody can say what a session was last seen on. A wait goes
+/// by what it saw itself then: its pause is over at the reset, whatever else is full.
+#[test]
+fn a_wait_goes_by_what_it_saw_itself_where_nobody_can_say_more() {
+    let case = json!({
+        "name": "saw-itself",
+        "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
+        "world": {"readings": full(ACME, 99, 99), "session": runs(&[OPUS])},
+        "changes": [
+            change(1800, json!({"session": session(json!({}))})),
+            change(9000, json!({"readings": full(ACME, 5, 99)})),
+        ],
+        "steps": [
+            {"args": ["gate"], "expect": {"exit": 10}},
+            {"args": ["wait"], "expect": {"exit": 0, "took": 9006}},
+        ],
+    });
+    let wrong = exact_differences(&case);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
