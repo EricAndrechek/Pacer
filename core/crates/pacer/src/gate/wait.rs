@@ -11,7 +11,7 @@ use pacer_domain::gate::{
 
 mod told;
 
-use super::file::Entry;
+use super::file::{Entry, key};
 use super::known::{Trouble, unread_word};
 use super::pacing::Pacing;
 use super::say::{Prospect, answer_wait};
@@ -219,10 +219,8 @@ impl Gate<'_> {
         // For spare capacity (H4): at the last look, and at any.
         let (mut is_held, mut was_held) = (false, false);
         let mut is_checked = found;
-        // What this work runs, as at the look before. And whether a request told since that the
-        // limit it waited for is none of its own (W4).
-        let mut model = self.settings.model();
-        let mut was_none = false;
+        // How often in a row it looked again for the request that tells its model (W4).
+        let mut looks = 0;
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
@@ -275,12 +273,7 @@ impl Gate<'_> {
                         self.check_window(&sight, true)?;
                     }
                     wait.saw(&sight.windows);
-                    let sight = self.catch_up_with_login(sight);
-                    // One that is armed lets nobody go, and looks again.
-                    let sight = match self.asked.through_next_pause {
-                        true => sight,
-                        false => self.catch_up_with_model(sight),
-                    };
+                    let sight = self.catch_up(sight, false);
                     let ahead = self.login_ahead_of_wait(&sight);
                     // There is spare for the login that the machine moved to, and what is
                     // read is still of the one before (A3).
@@ -295,14 +288,9 @@ impl Gate<'_> {
                         continue;
                     }
                     is_held = false;
-                    let runs = self.settings.model();
-                    let is_other = std::mem::replace(&mut model, runs) != self.settings.model();
-                    let is_none = is_other && wait.held().is_some_and(|it| !self.stops(it, &sight));
-                    if is_none {
-                        was_none = true;
-                        wait = Wait::new(self.wait_rules(), None);
-                        wait.answered_before();
-                    } else if ahead.is_none() {
+                    let before = wait.clone();
+                    if ahead.is_none() {
+                        was_held |= self.take_on(&mut wait, &sight);
                         self.look_back(&mut wait, &sight);
                     }
                     let mut step = wait.look(&sight.look(ahead.as_deref()));
@@ -311,6 +299,13 @@ impl Gate<'_> {
                     {
                         step.record = Some(far.paused.clone());
                         step.end = None;
+                    }
+                    let held = wait.held().map(|held| &held.stop);
+                    let is_news = step.end.is_some() || held.is_some() && before.held().is_none();
+                    if is_news && self.awaits_request(&sight, held, &mut looks) {
+                        wait = before;
+                        wait.answered_before();
+                        continue;
                     }
                     self.tell_all(&step, Some(&sight));
                     if let Some(paused) = &step.record {
@@ -325,18 +320,8 @@ impl Gate<'_> {
                                 _ => "work in this folder waits for no spare capacity any more",
                             };
                             self.out(&format!("pace: {why}. Resume.{}", self.rearm()));
-                        } else if was_none && *end == End::Room {
-                            let why = self.told(&sight).model_note();
-                            self.out(&format!(
-                                "pace: the limit that this wait was for does not count for this \
-                                 work{why}. Resume."
-                            ));
                         }
                         return Ok(self.ended(&sight, end));
-                    }
-                    // One that is armed goes on, and what is on file is no pause any more.
-                    if is_none && step.record.is_none() && ahead.is_none() {
-                        self.record_go(&sight, None);
                     }
                     last = Some(sight);
                     step
@@ -354,6 +339,33 @@ impl Gate<'_> {
             });
             self.rest(interval, reset);
         }
+    }
+
+    /// One that is armed takes on the pause that a gate wrote down before this look, also where it
+    /// found none itself: whoever obeyed that gate stopped, and nothing else may wake them. Whether
+    /// that one was for spare capacity.
+    fn take_on(&self, wait: &mut Wait, sight: &Sight) -> bool {
+        if !wait.is_armed() {
+            return false;
+        }
+        let settings = &self.settings;
+        let mine = key(&settings.model, settings.auto, &settings.account);
+        let entries = self.file.read().map(|contents| contents.entries());
+        let mut entries = entries.into_iter().flatten();
+        let entry = entries
+            .find(|(key, _)| *key == mine)
+            .map(|(_, entry)| entry);
+        // To the second: one of this second can be newer than what this look read.
+        let is_before = |entry: &Entry| entry.recorded().age(sight.now).is_some_and(|age| age > 0);
+        let Some(entry) = entry.filter(is_before) else {
+            return false;
+        };
+        let held = self.pause_on_file(&entry);
+        let for_spare = entry.waits_for_spare();
+        if held.is_some() || for_spare {
+            wait.take_on(held);
+        }
+        for_spare
     }
 
     fn say_waits(&mut self, waits: &Held) {
@@ -390,7 +402,7 @@ impl Gate<'_> {
     fn until_pause(&mut self, rules: &WaitRules) -> Result<Exit, Exit> {
         let started = self.io.now();
         let mut patience = Patience::default();
-        let mut is_first = true;
+        let (mut is_first, mut looks) = (true, 0);
         loop {
             if self.is_orphaned() {
                 return Err(self.orphaned());
@@ -417,7 +429,7 @@ impl Gate<'_> {
                     if std::mem::take(&mut is_first) {
                         self.check_window(&sight, true)?;
                     }
-                    let sight = self.catch_up_with_login(sight);
+                    let sight = self.catch_up(sight, false);
                     // The pause of a login just left is not this session's, and nobody has
                     // read the new one yet.
                     let ahead = self.login_ahead_of_wait(&sight).is_some();
@@ -427,6 +439,9 @@ impl Gate<'_> {
                     }
                     let stop = pause(&sight.binding, rules.bar).filter(|_| !ahead);
                     if let Some(stop) = stop {
+                        if self.awaits_request(&sight, Some(&stop), &mut looks) {
+                            continue;
+                        }
                         self.say_pause(&sight, &stop);
                         return Ok(PAUSE);
                     }
@@ -462,16 +477,6 @@ impl Gate<'_> {
             self.out("pace: cannot gate; proceeding ungated.");
         }
         exit_of(trouble)
-    }
-
-    /// Whether the window of a pause that is held stops this work, by what it runs.
-    fn stops(&self, held: &Anchor, sight: &Sight) -> bool {
-        let Stop { account, id, .. } = &held.stop;
-        let mut windows = sight.all.windows.iter();
-        let window = windows.find(|window| window.is(account, id));
-        let counts = window.map(|window| window.counts.clone());
-        let counts = counts.unwrap_or_else(|| Counts::of(model_of(id)));
-        self.settings.model().is_bound_by(&counts)
     }
 
     /// The pause a gate wrote down, if this wait would judge it the same way (T2).
@@ -516,10 +521,10 @@ impl Gate<'_> {
             return None;
         }
         // The gate that wrote it knew whom the window binds, also when its id has no more than
-        // a number.
-        let binds = entry.text("model") == settings.model
-            || settings.model().is_bound_by(&Counts::of(model_of(id)));
-        if !watches(&settings.window, label, id) || !binds {
+        // a number. Where the model is looked up each look says whether it still does (W4).
+        let counts = Counts::of(model_of(id));
+        let binds = entry.text("model") == settings.model || settings.model().is_bound_by(&counts);
+        if !watches(&settings.window, label, id) || !(binds || settings.auto) {
             return None;
         }
         let why = if used >= limit {
@@ -537,6 +542,7 @@ impl Gate<'_> {
                 account: account.to_owned(),
                 id: id.to_owned(),
                 label: label.to_owned(),
+                counts,
                 percent: used,
                 resets_in: None,
                 why,
@@ -705,6 +711,13 @@ impl Gate<'_> {
                     } else {
                         format!("usage fell — {label} at {}%, {fell}", at(percent))
                     },
+                )
+            }
+            Resumed::NotOurs { label } => {
+                let why = self.told(sight).model_note();
+                (
+                    format!("{label} does not count for this work ({summary})"),
+                    format!("the limit that this wait was for does not count for this work{why}"),
                 )
             }
             Resumed::Accepted { label, percent } => {

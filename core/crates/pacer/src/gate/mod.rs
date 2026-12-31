@@ -264,13 +264,10 @@ impl Gate<'_> {
                 return Err(exit_of(&trouble));
             }
         };
+        // Whoever else reads what a `status` finds out waits three seconds for it (S5).
+        let for_request = !self.has_lock;
         if let Some(held) = held {
-            // Nobody asks again in a moment, as whoever waits does.
-            let sight = match self.asked.hold {
-                true => sight,
-                false => self.catch_up_with_login(sight),
-            };
-            let sight = self.catch_up_with_model(sight);
+            let sight = self.catch_up(sight, for_request);
             return self.hold(held, &sight);
         }
         self.check_window(&sight, true)?;
@@ -278,17 +275,13 @@ impl Gate<'_> {
         let mut waits = self.waits_for_spare(Some(&sight), false);
         let sight = match waits {
             Some(_) => sight,
-            None => {
-                let sight = self.catch_up_with_login(sight);
-                self.catch_up_with_model(sight)
-            }
+            None => self.catch_up(sight, for_request),
         };
-        // For longer than others, who are judged by the login before after a minute.
-        if waits.is_none()
-            && self.listed == Some(true)
-            && self.login_ahead_of_wait(&sight).is_some()
-        {
-            waits = self.waits_for_spare(Some(&sight), true);
+        // As it is by now. The login before counts for longer than for others, who are judged by it
+        // after a minute.
+        if waits.is_none() && self.listed == Some(true) {
+            let is_ahead = self.login_ahead_of_wait(&sight).is_some();
+            waits = self.waits_for_spare(Some(&sight), is_ahead);
         }
         let stop = pause(&sight.binding, self.settings.bar());
         if let Some(waits) = waits {
@@ -375,9 +368,9 @@ impl Gate<'_> {
     fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
         let end = go_end(&sight.binding, self.settings.bar());
         let mut life = go_life(end.as_ref(), self.asked.max_age);
-        // Until the limits follow the login; until a request tells what the session runs (W4); and
-        // spare capacity can be gone in a moment (H5).
         if sight.ahead.is_some() || self.settings.goes_by_the_last() || self.listed == Some(true) {
+            // Until the limits follow the login; until a request tells the model (W4); and spare
+            // capacity can be gone in a moment (H5).
             life = life.min(60.0);
         }
         let until = UtcMs(self.io.now().0 + (life * 1000.0) as i64);

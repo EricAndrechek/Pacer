@@ -118,10 +118,10 @@ const HEAD_MS: u64 = 400;
 /// For all of it, from the same moment: in that time the daemon runs the command, once it said
 /// it would. A gate can wait for some seconds of its own: for the lock of its file (a second),
 /// for limits that are not there yet (three, unless more tries are asked for, and the daemon
-/// does not run one that could wait for more than 20), for those of a login just switched to
-/// (five), and for the request that tells what a session runs that was quiet (six). Run again, it
-/// would wait as long once more, so this waits for it; one that has not ended by then is run by the
-/// whole program, and the daemon writes nothing of its own after that (`gate/file.rs`).
+/// does not run one that could wait for more than 20), and for those of a login just switched to
+/// or the request that tells what a session runs that was quiet (six for both). Run again, it would
+/// wait as long once more, so this waits for it; one that has not ended by then is run by the whole
+/// program, and the daemon writes nothing of its own after that (`gate/file.rs`).
 const RUN_MS: u64 = 30_000;
 
 /// Set for the whole program where it is looked for in `PATH`, as this one cannot tell where

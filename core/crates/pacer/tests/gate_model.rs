@@ -98,7 +98,7 @@ fn a_quiet_session_is_paused_by_the_own_limit_of_the_model_that_it_was_last_seen
     let (exit, out, took) = takes(&mut world, "gate");
     let why = format!("(model {OPUS}, the last one this session was seen on)\n");
     assert!(exit == Some(10) && out.ends_with(&why), "{out}");
-    assert_eq!(took, 0);
+    assert_eq!(took, 6_000);
 }
 
 /// Somebody chose another model while it was quiet: the request that asks says so.
@@ -135,24 +135,18 @@ fn waits(line: &str) -> (World, Daemon, Child) {
     (world, daemon, wait)
 }
 
+/// Whoever stopped for that pause has nothing else to wake it, so the armed one ends too.
 #[test]
 fn a_wait_ends_when_the_limit_is_not_of_what_the_session_runs() {
-    let (_world, _daemon, wait) = waits("wait");
-    let (exit, out) = said(wait);
-    let over = format!(
-        "pace: the limit that this wait was for does not count for this work (model {HAIKU}, found \
-         from the session). Resume.\n"
-    );
-    assert!(exit == Some(0) && out.ends_with(&over), "{out}");
-}
-
-/// One that was started with the session says nothing of it, and waits for the next pause. What is
-/// on file is none any more.
-#[test]
-fn a_wait_that_is_armed_goes_on_when_the_limit_is_not_of_what_the_session_runs() {
-    let (world, _daemon, mut wait) = waits("wait --through-next-pause");
-    assert!(world.asleep(&mut wait), "{:?}", said(wait));
-    assert_eq!(world.verdict("state-session-s1")["status"], "go");
-    wait.kill().unwrap();
-    assert_eq!(wait.wait_with_output().unwrap().stdout, b"");
+    let rearm = " Re-arm `pacer wait --through-next-pause` in the background.";
+    for (line, more) in [("wait", ""), ("wait --through-next-pause", rearm)] {
+        let (world, _daemon, wait) = waits(line);
+        let (exit, out) = said(wait);
+        let over = format!(
+            "pace: the limit that this wait was for does not count for this work (model {HAIKU}, \
+             found from the session). Resume.{more}\n"
+        );
+        assert!(exit == Some(0) && out.ends_with(&over), "{out}");
+        assert_eq!(world.verdict("state-session-s1")["status"], "go");
+    }
 }

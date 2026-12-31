@@ -31,6 +31,8 @@ struct World {
     lock: Option<Lock>,
     reads: u64,
     sleeps: usize,
+    /// When it slept, and what its file said then that a pause is of.
+    rests: Vec<(f64, Value)>,
     /// When the program that started the command ends, in seconds.
     parent_ends_at: f64,
     out: String,
@@ -106,6 +108,7 @@ fn play(case: &Value, each: &mut Each<'_>) {
         lock: None,
         reads: 0,
         sleeps: 0,
+        rests: vec![],
         parent_ends_at: case["parent_ends_at"].as_f64().unwrap_or(f64::INFINITY),
         out: String::new(),
         err: String::new(),
@@ -122,6 +125,9 @@ fn play(case: &Value, each: &mut Each<'_>) {
         if let Some(at) = step["at"].as_f64() {
             advance(&world, at);
         }
+        if world.borrow().now >= world.borrow().parent_ends_at {
+            break; // Nobody is left to start it.
+        }
         let last = nth + 1 == steps.len();
         each(nth, step, take(&world, case, step, last));
     }
@@ -137,6 +143,7 @@ fn take(world: &Shared, case: &Value, step: &Value, last: bool) -> Map<String, V
         (world.reads, world.sleeps) = (0, 0);
         world.out.clear();
         world.err.clear();
+        world.rests.clear();
         world.now
     };
     let args = texts(&step["args"]);
@@ -148,6 +155,8 @@ fn take(world: &Shared, case: &Value, step: &Value, last: bool) -> Map<String, V
     let took = ((world.now - began) * 10.0).round() / 10.0;
     let mut came = Map::new();
     came.insert("exit".into(), json!(exit));
+    came.insert("ended".into(), json!(world.now));
+    came.insert("rests".into(), json!(world.rests));
     came.insert("out".into(), json!(world.lines(&world.out)));
     if took > 0.0 {
         let whole = took.fract() == 0.0;
@@ -551,9 +560,13 @@ impl Io for Screen {
         if self.frozen {
             return;
         }
+        let path = state_path(&self.world, &[]);
+        let paused_by = path.exists().then(|| verdict(&path)["window"].clone());
         let to = {
             let mut world = self.world.borrow_mut();
             world.sleeps += 1;
+            let now = world.now;
+            world.rests.push((now, paused_by.unwrap_or_default()));
             assert!(world.sleeps < 50_000, "a wait that never ends");
             world.now + seconds
         };

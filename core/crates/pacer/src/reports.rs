@@ -121,8 +121,8 @@ pub fn handed_on(word: &str, code: u8, ms: u64, variable: &dyn Fn(&str) -> Optio
 /// Somebody who waited out a pause goes on, or not.
 pub fn pause_ended(end: &End) {
     let word = match end {
-        // There was none.
-        End::Room => return,
+        // There was none, or none of this work.
+        End::Room | End::Resumed(Resumed::NotOurs { .. }) => return,
         End::Resumed(Resumed::Reset { .. }) => "reset",
         End::Resumed(Resumed::Fell { .. }) => "fell",
         End::Resumed(Resumed::Accepted { .. }) => "accepted",

@@ -22,8 +22,9 @@ pub struct Settings {
     pub model: String,
     /// The model was looked up.
     pub auto: bool,
-    /// No request told it yet: it is the one that the session was last seen on, or not known. It is
-    /// looked up again at each look until one does.
+    /// Then what the session runs: several at once, or none where nobody knows.
+    pub runs: Vec<String>,
+    /// And whether no request of now told that: it was last seen on those.
     pub is_untold: bool,
     /// How that went, for the user.
     pub model_note: String,
@@ -44,6 +45,7 @@ impl Settings {
             account: asked.account.clone(),
             model: asked.model.clone().unwrap_or_default(),
             auto: false,
+            runs: vec![],
             is_untold: false,
             model_note: String::new(),
         }
@@ -71,61 +73,50 @@ impl Settings {
         }
     }
 
-    /// Puts what the session runs in place of `auto`.
+    /// Puts what the session runs now in place of `auto`, and of what it ran at the look before:
+    /// where no request of now tells that, what it was last seen on.
     pub fn find_model(&mut self, session: &Session) {
-        if self.model == "auto" {
-            self.go_by(&session.models, &session.last_models);
+        if self.model != "auto" && !self.auto {
+            return;
         }
-    }
-
-    /// At a later look, while no request told what the session runs: one may have by now.
-    pub fn find_model_again(&mut self, session: &Session) {
-        let (runs, last) = (&session.models, &session.last_models);
-        if self.is_untold && !(runs.is_empty() && last.is_empty()) {
-            self.go_by(runs, last);
-        }
-    }
-
-    fn go_by(&mut self, runs: &[String], last: &[String]) {
-        self.auto = true;
-        self.is_untold = runs.is_empty();
-        (self.model, self.model_note) = match (runs, last) {
-            ([], []) => (
+        (self.auto, self.is_untold) = (true, session.models.is_empty());
+        self.runs.clone_from(match self.is_untold {
+            false => &session.models,
+            true => &session.last_models,
+        });
+        (self.model, self.model_note) = match (&self.runs[..], self.is_untold) {
+            ([], _) => (
                 String::new(),
                 "model not known, so every limit counts".to_owned(),
             ),
-            ([], [model]) => (
-                model.clone(),
-                format!("model {model}, the last one this session was seen on"),
-            ),
-            ([model], _) => (
+            ([model], false) => (
                 model.clone(),
                 format!("model {model}, found from the session"),
             ),
+            ([model], true) => (
+                model.clone(),
+                format!("model {model}, the last one this session was seen on"),
+            ),
             // A parent and its subagents at once, and nothing here says which one asks.
-            ([], several) => (
-                UNCLEAR.to_owned(),
-                format!(
-                    "several models were running when this session was last seen ({}), so only \
-                     limits that cover every model count; pass --model to name yours",
-                    several.join(", ")
-                ),
-            ),
-            (several, _) => (
-                UNCLEAR.to_owned(),
-                format!(
-                    "several models are running ({}), so only limits that cover every model \
-                     count; pass --model to name yours",
-                    several.join(", ")
-                ),
-            ),
+            (several, _) => {
+                let when = match self.is_untold {
+                    false => "are running",
+                    true => "were running when this session was last seen",
+                };
+                let several = several.join(", ");
+                let note = format!(
+                    "several models {when} ({several}), so only limits that cover every model \
+                     count; pass --model to name yours"
+                );
+                (UNCLEAR.to_owned(), note)
+            }
         };
     }
 
-    /// Whether the model is the one that the session was last seen on, and no request of now told
-    /// it. That can be wrong for a moment: somebody chose another since.
+    /// Whether the model is only the one that the session was last seen on. That can be wrong for a
+    /// moment: somebody chose another since.
     pub fn goes_by_the_last(&self) -> bool {
-        self.is_untold && !self.model.is_empty()
+        self.is_untold && !self.runs.is_empty()
     }
 
     /// Takes over what the gate before was asked, but for what `asked` says itself.
@@ -198,6 +189,7 @@ impl Settings {
     fn ask_for_model(&mut self, model: &str) {
         self.model = model.to_owned();
         (self.auto, self.is_untold) = (false, false);
+        self.runs.clear();
         self.model_note.clear();
     }
 }

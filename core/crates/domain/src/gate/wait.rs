@@ -14,8 +14,8 @@ use super::hold::{Anchor, after};
 use super::logins::headroom;
 use super::verdict::stop;
 use super::{
-    Bar, Heartbeat, Login, NextRoom, Outlook, Release, SECOND_MS, State, Stop, Why, Window, full,
-    named,
+    Bar, Heartbeat, Login, Model, NextRoom, Outlook, Release, SECOND_MS, State, Stop, Why, Window,
+    full, named,
 };
 use crate::UtcMs;
 
@@ -52,6 +52,9 @@ pub struct Look<'a> {
     pub windows: &'a [Window],
     /// Those of them that stop this work.
     pub binding: &'a [Window],
+    /// The models that this work runs now, where that is looked up at each look: they can be
+    /// others than when a pause began (W4). None in it is that nobody knows them.
+    pub runs: Option<&'a [String]>,
     /// The logins that are not judged.
     pub others: &'a [Login],
     /// This work bills whatever login the machine is on.
@@ -71,6 +74,18 @@ impl Look<'_> {
             }
         }
         accounts
+    }
+
+    /// Why `held` holds no more: by itself, or because its limit stops none of the models that this
+    /// work runs by now. One that stops one of several stands.
+    fn release(&self, held: &Anchor) -> Option<Release> {
+        let window = find(self.windows, &held.stop);
+        let counts = window.map_or(&held.stop.counts, |window| &window.counts);
+        let is_stopped = |model: &String| Model::Named(model.clone()).is_bound_by(counts);
+        let runs = self.runs.unwrap_or_default();
+        let is_ours = runs.is_empty() || runs.iter().any(is_stopped);
+        let release = held.release(self.windows, self.now);
+        release.or((!is_ours).then_some(Release::NotOurs))
     }
 }
 
@@ -158,6 +173,18 @@ impl Wait {
     /// reset is then a miss as any other, not room (T4).
     pub fn answered_before(&mut self) {
         self.patience.answer();
+    }
+
+    /// It was begun before there is a pause, and knows of none yet (T7).
+    pub fn is_armed(&self) -> bool {
+        self.rules.armed && self.held.is_none()
+    }
+
+    /// A pause that somebody else found, with its limit where it is one of a limit: that is what a
+    /// wait is armed for.
+    pub fn take_on(&mut self, held: Option<Anchor>) {
+        self.rules.armed = false;
+        self.held = held;
     }
 
     /// The pause that it took on, while it has found out nothing itself of what is full: then
@@ -310,7 +337,7 @@ impl Wait {
             matches!(&accounts[..], [to] if !to.is_empty() && !from.is_empty() && to != from)
         };
         let before = self.held.take();
-        let before = before.filter(|held| held.release(look.windows, look.now).is_none());
+        let before = before.filter(|held| look.release(held).is_none());
         self.held = match (before, named(&full_now)) {
             // Its login was left, and the one in use has a pause of its own.
             (Some(held), Some(stop)) if is_left(&held) => Some(Anchor::new(stop, look.now)),
@@ -348,7 +375,7 @@ impl Wait {
             [to] if !to.is_empty() && !from.is_empty() && *to != from => Some(to.clone()),
             _ => None,
         };
-        let release = held.release(look.windows, look.now);
+        let release = look.release(&held);
         if moved.is_some() {
             // The switch came, so whatever comes now is a pause of its own.
             self.switching.begin_again();
@@ -487,6 +514,7 @@ impl Wait {
         if pause.is_none()
             && !self.rise_said
             && let Some(window) = find(look.windows, &held.stop)
+            && full(std::slice::from_ref(window), self.rules.bar).is_empty()
         {
             self.rise_said = true;
             step.says.push(Say::LimitRose {
@@ -508,6 +536,7 @@ fn find<'a>(windows: &'a [Window], stop: &Stop) -> Option<&'a Window> {
 fn resumed(stop: Stop, release: Option<Release>, windows: &[Window]) -> Resumed {
     let percent = find(windows, &stop).map(|window| window.percent);
     match (release, stop.why) {
+        (Some(Release::NotOurs), _) => Resumed::NotOurs { label: stop.label },
         (Some(Release::Fell), Why::Room(points)) => Resumed::RoomOnNew {
             account: stop.account,
             label: stop.label,

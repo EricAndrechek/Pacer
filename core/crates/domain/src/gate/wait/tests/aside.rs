@@ -20,6 +20,7 @@ fn seen<'a>(at: i64, windows: &'a [Window], login_ahead: Option<&'a str>) -> Loo
         now: after(at),
         windows,
         binding: windows,
+        runs: None,
         others: &[],
         follows_login: true,
         heartbeat: None,

@@ -300,12 +300,13 @@ impl Asked<'_> {
             return Ok([names(used), vec![]]);
         }
         // Its last request is nearly always of today, and reading months of a long session takes
-        // that much longer.
-        let mut used = vec![];
-        for from in [UtcMs(self.now.0 - DAY_MS).slot(), Slot(i64::MIN)] {
-            if used.is_empty() {
-                used = self.asked_in(id, SlotSpan { from, ..lately })?;
-            }
+        // that much longer. One in the first quarter of an hour of that day has the one before it
+        // outside.
+        let from = UtcMs(self.now.0 - DAY_MS).slot();
+        let mut used = self.asked_in(id, SlotSpan { from, ..lately })?;
+        if used.first().is_none_or(|(_, last)| last.slot() == from) {
+            let from = Slot(i64::MIN);
+            used = self.asked_in(id, SlotSpan { from, ..lately })?;
         }
         // By the same rule as now: the quarter of an hour of that request and the one before.
         if let Some(from) = used.first().map(|(_, last)| Slot(last.slot().0 - 1)) {

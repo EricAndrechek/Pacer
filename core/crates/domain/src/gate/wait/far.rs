@@ -323,7 +323,7 @@ impl Wait {
     fn hold_for_sooner(&mut self, far: &Far, look: &Look, step: &mut Step) -> bool {
         let now = look.now;
         let over = |held: &Anchor| {
-            !far.accounts.contains(&held.stop.account) || held.release(look.windows, now).is_some()
+            !far.accounts.contains(&held.stop.account) || look.release(held).is_some()
         };
         self.sooner = self.sooner.take().filter(|held| !over(held));
         if self.sooner.is_none() {

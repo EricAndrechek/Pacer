@@ -839,6 +839,12 @@ fn a_session_that_was_quiet_ran_these_when_it_was_last_at_work() {
         used("4", 64, "model-a"),
     ];
     assert_eq!(last(several), ["model-a", "model-b"]);
+    // So they do where that quarter of an hour is a day ago.
+    let a_day_ago = vec![
+        used("1", 24 * 60 + 5, "model-a"),
+        used("2", 24 * 60, "model-b"),
+    ];
+    assert_eq!(last(a_day_ago), ["model-b", "model-a"]);
     // Nobody asks what it ran where its requests tell what it runs.
     let at_work = World::new([before(), used("2", 0, "model-b")]).session("s1");
     assert_eq!(at_work.models, ["model-b"]);
