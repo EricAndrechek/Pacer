@@ -28,8 +28,8 @@ const MOST: usize = 10_000;
 /// Where the tables end that the limits are read from. While that stays, so does all that is
 /// read of them. A reading that is stored, or a better copy of one, is a new row, and one
 /// becomes another account's by a link, which is a new row too, or with a reading. Only what a
-/// clock that was ahead dated is put right where it is (clock.rs), and that is what was latest:
-/// so when that was belongs to it. Whoever puts it right says so besides ([`Again::forget`]).
+/// clock that was ahead dated is put right where it is (clock.rs), by whatever program of this
+/// computer: all that this one said since, and so the latest of it too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Ends {
     /// The number of the newest reading, and of the newest link to an account.
@@ -38,6 +38,9 @@ pub struct Ends {
     /// When the latest of each was.
     pub last_reading: i64,
     pub last_link: i64,
+    /// The store's last change, where another computer said what is latest: that is not put
+    /// right here, and would hide that something was. Then nothing outlasts a change.
+    pub hidden: Option<i64>,
 }
 
 type Found = Arc<Vec<LimitReading>>;

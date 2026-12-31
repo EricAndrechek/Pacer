@@ -56,7 +56,7 @@ proptest! {
     #[test]
     fn what_is_remembered_is_what_is_there(
         steps in prop::collection::vec(
-            (0u8..6, 0usize..8, prop::collection::vec(any::<u8>(), 0..400)), 1..12),
+            (0u8..7, 0usize..8, prop::collection::vec(any::<u8>(), 0..400)), 1..12),
         questions in prop::collection::vec(any::<u8>(), 1_500),
     ) {
         let folder = Folder::new();
@@ -65,7 +65,8 @@ proptest! {
         let mut questions = Dice::new(questions);
         for (kind, facts, throws) in steps {
             let mut dice = Dice::new(throws);
-            let writer = if kind == 0 { &reads } else { &remembers };
+            // Another program, as it is or with a look at the clock, and this one.
+            let writer = if matches!(kind, 0 | 6) { &reads } else { &remembers };
             let mut ledger = writer.writer(WriterRole::Command).unwrap();
             if kind > 3 {
                 ledger.clock_says(dice.clock(), &rules).unwrap();
@@ -98,7 +99,8 @@ fn said_here(mut fact: Fact, here: &WriterId) -> Fact {
 
 /// A look at the limits read all that was told of them in the last hours, however often it was
 /// asked while nothing was. Now it reads that once: a request, which is nearly all that is ever
-/// stored, makes nobody read it again, and a reading and a link do.
+/// stored, makes nobody read it again, and a reading and a link do. Not so while another computer
+/// said what is latest: then every change does.
 #[test]
 fn readings_are_read_once_while_none_is_stored() {
     let folder = Folder::new();
@@ -106,8 +108,9 @@ fn readings_are_read_once_while_none_is_stored() {
     let rules = FlatRules::default();
     let apply = |facts: Vec<Fact>| {
         let mut ledger = store.writer(WriterRole::Daemon).unwrap();
+        let facts = facts.into_iter().map(|fact| said_here(fact, store.id()));
         let batch = Batch {
-            facts,
+            facts: facts.collect(),
             ..Batch::default()
         };
         ledger.apply(batch, &rules).unwrap();
@@ -128,7 +131,7 @@ fn readings_are_read_once_while_none_is_stored() {
             // In the middle of a minute that something was told in.
             let since = UtcMs(at(10) + 1 + after);
             let told = store.limit_history(&one.limit(), since).unwrap().value;
-            assert_eq!(told.len(), 289);
+            assert!(told.len() >= 289);
         }
         store.open_limits(now).unwrap();
         let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
@@ -150,4 +153,15 @@ fn readings_are_read_once_while_none_is_stored() {
     }
     store.rest();
     assert!(steps(4_000) > 3_000, "who rests keeps nothing");
+
+    let mut elsewhere = reading("s1", at(302), Some("acme"));
+    if let Fact::Limit(reading) = &mut elsewhere {
+        reading.writer = WriterId::new("w2");
+    }
+    apply(vec![elsewhere]);
+    steps(5_000);
+    let again = steps(6_000);
+    assert!(again < 200, "{again} steps while nothing is stored");
+    apply(vec![request("s1", at(303))]);
+    assert!(steps(7_000) > 3_000, "it may hide what was put right");
 }

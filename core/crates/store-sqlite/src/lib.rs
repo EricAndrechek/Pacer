@@ -301,12 +301,20 @@ impl SqliteStore {
     ) -> StoreResult<Answer<T>> {
         self.answer_with("reading limits", |db, readings, change| {
             let again = self.again.get();
-            let seen = again.map(|again| again.at(change, || self.limits_end(db)));
+            let seen = again.map(|again| {
+                let ends = || self.limits_end(db, &mut *readings, change);
+                again.at(change, ends)
+            });
             work(db, readings, seen.transpose()?.as_ref())
         })
     }
 
-    fn limits_end(&self, db: &Connection) -> Result<Ends> {
+    fn limits_end(
+        &self,
+        db: &Connection,
+        readings: &mut limits::Readings,
+        change: i64,
+    ) -> Result<Ends> {
         let sql = "SELECT coalesce((SELECT max(n) FROM reading), 0), \
                    coalesce((SELECT max(n) FROM record), 0), \
                    coalesce((SELECT max(at) FROM reading), 0), \
@@ -318,11 +326,24 @@ impl SqliteStore {
                 links: 0,
                 last_reading: row.get(2)?,
                 last_link: row.get(3)?,
+                hidden: None,
             };
             Ok((row.get(1)?, ends))
         })?;
         let links = self.newest_link(db, records)?;
-        Ok(Ends { links, ..ends })
+        // As clock.rs knows what is this computer's.
+        let latest = readings.all(db, limits::select!("at = ?1"), &[&ends.last_reading])?;
+        let mut is_ours = latest
+            .iter()
+            .all(|one| one.reading.writers().eq([&self.id]));
+        for link in records::of_kind::<AccountLink>(db, "account", ends.last_link)? {
+            is_ours &= link.fact.writer == self.id;
+        }
+        Ok(Ends {
+            links,
+            hidden: (!is_ours).then_some(change),
+            ..ends
+        })
     }
 
     /// `work` is told the number of the last change that it sees.
@@ -382,8 +403,7 @@ impl Store for SqliteStore {
             let has_no_room = || file::has_no_room(&self.folder);
             error.while_opening("opening the store to write", has_no_room)
         })?;
-        let ledger = ledger::SqliteLedger::new(db, lock);
-        Ok(Box::new(ledger.with(self.again.get().cloned())))
+        Ok(Box::new(ledger::SqliteLedger::new(db, lock)))
     }
 }
 
