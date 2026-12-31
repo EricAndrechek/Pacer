@@ -2,6 +2,8 @@
 
 use std::cmp::Reverse;
 
+use serde::{Deserialize, Serialize};
+
 use super::super::hold::Anchor;
 use super::super::switcher::{FRESH_MS, ROOM_GRACE_MS};
 use super::super::{Heartbeat, MINUTE_MS, NextRoom, Outlook, SECOND_MS, State, Stop};
@@ -11,8 +13,9 @@ use super::{
 };
 use crate::UtcMs;
 
-/// What this wait knows of a switcher, from look to look.
-#[derive(Debug, Clone, Default)]
+/// What this wait knows of a switcher, from look to look. Written down with it ([`Wait`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Switching {
     /// Since when a switch is expected at any moment.
     grace_since: Option<UtcMs>,

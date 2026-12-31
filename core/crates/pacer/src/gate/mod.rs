@@ -13,6 +13,7 @@ mod help;
 mod known;
 mod look;
 mod mode;
+mod newer;
 mod options;
 mod others;
 mod own;
@@ -42,6 +43,7 @@ use pacing::Pacing;
 use say::{Prospect, Told};
 use settings::Settings;
 use sight::Sight;
+use wait::Along;
 use words::{Clock, human, number};
 
 pub use feedback::Passed;
@@ -167,8 +169,10 @@ fn answer(
             return MISUSED;
         }
     };
+    // From the build before this one, which said all that there is to say of the beginning.
+    let along = (task == Task::Wait).then(|| Along::left_in(env)).flatten();
     // On stderr, so that a verdict on stdout reads as it always does.
-    for warning in warnings {
+    for warning in warnings.iter().filter(|_| along.is_none()) {
         io.err(&format!("pace: {warning}.\n"));
     }
     let parent = asked.end_with_parent.then(|| io.parent()).flatten();
@@ -194,6 +198,9 @@ fn answer(
         by_own_model: false,
         began,
     };
+    if let Some(along) = along {
+        return gate.goes_on(along).unwrap_or_else(|exit| exit);
+    }
     // Those that read the limits know whose they are first. `status` reads a file.
     if task != Task::Status {
         gate.settings.default_model(&gate.asked, gate.env);

@@ -1,11 +1,14 @@
 //! A program that moves the login of this machine from one account to another, as far
 //! as its heartbeat tells (R1 to R4).
 
+use serde::{Deserialize, Serialize};
+
 use super::{MINUTE_MS, SECOND_MS};
 use crate::UtcMs;
 
-/// What the switcher last wrote down.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What the switcher last wrote down. This program writes it down with a [`Wait`](super::Wait).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Heartbeat {
     pub updated: UtcMs,
     /// The login it is on.

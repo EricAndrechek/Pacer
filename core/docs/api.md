@@ -785,6 +785,11 @@ before an update, may read the store otherwise. In Pacer.app `pacer` is a link t
 one without this route (404), and from one that does not answer within 400 ms, it reads the store
 as before.
 
+A `wait` that has been running since before an update asks the new daemon one thing all the same:
+`only=mark`, of whose answer it reads `program` and `file` and nothing else, to go on as that
+program ([gate](gate.md#where-the-core-differs), "A wait and an update"). It is an older build that
+asks this of every later one, so the question and those two fields stay what they are.
+
 | Asked with | |
 | --- | --- |
 | `now` | The moment the command means, in milliseconds: its own clock's, taken where it is within 2 s of the daemon's. Everything in the answer is about that moment, as if the command had read the store then. |

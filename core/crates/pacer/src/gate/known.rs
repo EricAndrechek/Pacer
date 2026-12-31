@@ -1,9 +1,13 @@
 //! What the commands ask of the world: what Pacer knows, the time, and somewhere to
 //! write. A recorded case stands in for all of it in the tests.
 
+use std::path::{Path, PathBuf};
+
 use pacer_domain::UtcMs;
 use pacer_domain::gate::Unread;
 pub use pacer_engine::limits::{DefaultLogin, Limits, Login, Session};
+
+use super::Exit;
 
 /// The folders whose work waits for spare capacity on another login (`spare.folders`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -51,6 +55,13 @@ pub trait Known {
     /// Nothing is asked for a while, as between two looks of a wait: what was kept to answer
     /// the questions of one moment can go.
     fn let_go(&mut self) {}
+
+    /// The build of Pacer that runs here by now, where another one took the place of this one: for
+    /// a wait, which goes on as that ([`Io::go_on_as`]). Told once of each, and then nothing is
+    /// open any more.
+    fn newer(&mut self) -> Option<PathBuf> {
+        None
+    }
 
     /// Something went wrong that makes an answer less sure. Told once.
     fn complaint(&mut self) -> Option<String> {
@@ -120,6 +131,13 @@ pub trait Io {
     fn rest(&mut self, seconds: i64, or_at: Option<UtcMs>, known: &mut dyn Known) {
         let _ = (or_at, known);
         self.sleep(seconds as f64);
+    }
+    /// Goes on as `program` in this same process, with the words and the variables it was started
+    /// with and one more. It comes back only where that cannot be done, with nothing, or in a
+    /// test, with how the wait is to end here.
+    fn go_on_as(&mut self, program: &Path, variable: (&str, &str)) -> Option<Exit> {
+        let _ = (program, variable);
+        None
     }
     /// The folder that this one was started in, where that is known.
     fn folder(&self) -> Option<String> {
