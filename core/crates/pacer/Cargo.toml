@@ -41,10 +41,6 @@ serde_json.workspace = true
 toml_edit.workspace = true
 zeroize.workspace = true
 
-# The Linux release (`install/build.sh`), and nothing else: see `src/main.rs`.
-[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
-mimalloc.workspace = true
-
 [dev-dependencies]
 pacer-import-mac = { workspace = true, features = ["testing"] }
 pacer-online = { workspace = true, features = ["testing"] }

@@ -5,7 +5,6 @@
 //! that makes no sense, 2 that Pacer could not answer. Errors go to stderr, in one
 //! sentence.
 
-mod allocator;
 mod args;
 mod clock;
 mod config;
@@ -91,7 +90,6 @@ impl Failure {
 }
 
 fn main() -> ExitCode {
-    allocator::prepare();
     reports::begin();
     let done = args::read(lexopt::Parser::from_env()).and_then(run);
     let code = done.unwrap_or_else(|failure| {

@@ -1,13 +1,11 @@
 //! `memcpy` and `memmove` of the Linux release on x86-64, which is built with musl.
 //!
 //! musl's own there move single bytes up to the next eighth and then `rep movsq`, which takes
-//! the same tens of cycles to begin for three bytes as for three thousand. A daemon that answers
-//! copies some hundred thousand times a second, three times in four less than 64 bytes (a cell
-//! or a column of SQLite's, a string of JSON, a value moved), and spent a quarter of its time
-//! in there, 5% with these (#850): what glibc does in a few moves without a loop. So do
-//! these, with SSE2, which every x86-64 has. On aarch64 musl's own stay: its `memcpy` is ARM's,
-//! in assembly, and under one soak it has 10% of the daemon's time there where this one has 12%
-//! on x86-64, and `memmove` 0.01% (#860).
+//! the same tens of cycles to begin for three bytes as for three thousand. Three in four of a
+//! daemon's copies are of less than 64 bytes (a cell or a column of SQLite's, a string of JSON,
+//! a value moved): what glibc does in a few moves without a loop. So do these, with SSE2, which
+//! every x86-64 has. What they save is in `core/docs/cost.md` ("The Linux release"). On aarch64
+//! musl's own stay: its `memcpy` is ARM's, in assembly.
 //!
 //! One routine for both names: all of a copy of up to 64 bytes is read before any of it is
 //! written, and a longer one goes from the end that the two ranges do not share. The linker
@@ -140,7 +138,7 @@ macro_rules! copy {
 }
 
 // And under one of Pacer's own, which stays in the release (`install/names.sh`): a crash report
-// says it, and a test finds the other two at the same place (`pacer`'s `tests/cost.rs`).
+// says it, and `install/build.sh` and a test here find the other two at the same place.
 #[cfg(target_env = "musl")]
 copy!("memcpy", "memmove", "pacer_copy");
 
