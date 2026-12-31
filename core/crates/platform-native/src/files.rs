@@ -247,6 +247,17 @@ pub fn touch(path: &Path) -> io::Result<()> {
     file.set_modified(std::time::SystemTime::now())
 }
 
+/// Whether a file was written, or [`touch`]ed, within this time. Also where its time cannot be
+/// told or is to come, as after a clock was set back; not where it is not there.
+#[allow(clippy::disallowed_methods)] // the time a file has, which is the system's own
+pub fn is_written_within(path: &Path, time: std::time::Duration) -> bool {
+    path.metadata().is_ok_and(|file| {
+        let written = file.modified().ok();
+        let ago = written.and_then(|at| at.elapsed().ok());
+        ago.is_none_or(|ago| ago < time)
+    })
+}
+
 /// Makes a folder and those above it, for the person alone.
 pub fn make_folder(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
