@@ -425,7 +425,9 @@ suite fails on any difference.
   daemon the last model seen can be of any time, and nothing would tell in a moment.
   A wait does not go by the last model: one that began before the request was stored counts every
   limit to its end and writes that into the session's file, so a `status` can say paused after a
-  gate said go. Such a wait did that before, too, once the request was stored.
+  gate said go. Such a wait did that before, too, once the request was stored. One that begins
+  while only subagents asked in the last 90 s goes by their model, as before, and can end at once
+  after a pause that the gate gave by the session's own.
 - **Whose request it is** (no vector) To the Mac a session runs whatever anybody asked in it in the
   last quarter of an hour. So with a subagent of another model at work, and for a quarter of an hour
   after `/model`, no model's own limit counted, and a gate said go at the one of the asker's own
