@@ -34,6 +34,16 @@ pub struct SessionNow {
     pub project: Option<ProjectId>,
 }
 
+impl SessionNow {
+    pub fn used(&self) -> SessionUsed {
+        SessionUsed {
+            session: self.session.clone(),
+            last: self.last,
+            account: self.account.clone(),
+        }
+    }
+}
+
 /// The sessions used since `since`, the last one first, at most `most`.
 pub fn sessions_now(store: &dyn Store, since: UtcMs, most: usize) -> StoreResult<Vec<SessionNow>> {
     let span = SlotSpan {
@@ -43,6 +53,58 @@ pub fn sessions_now(store: &dyn Store, since: UtcMs, most: usize) -> StoreResult
     let found = find(store, Filter::default(), Some(span), most)?.into_iter();
     let found = found.filter(|it| it.last >= since).collect();
     with_details(store, found)
+}
+
+/// When a session was used last, and what account that is counted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionUsed {
+    pub session: SessionId,
+    pub last: UtcMs,
+    pub account: Option<AccountId>,
+}
+
+/// Every session used since `since`, by its name, with what [`sessions_now`] says of these: from
+/// the sums of that time alone, where all that the others need is read of everything that each
+/// session ever did. A session goes on for weeks, and which accounts are in use is asked after
+/// every few requests of any.
+pub fn sessions_used(views: &dyn Views, since: UtcMs) -> StoreResult<Vec<SessionUsed>> {
+    let span = SlotSpan {
+        from: since.slot(),
+        to: Slot(i64::MAX),
+    };
+    let used = last_of_each(views, Filter::default(), span, since)?;
+    let used = used.map(|(session, last, account)| SessionUsed {
+        session,
+        last,
+        account,
+    });
+    Ok(used.collect())
+}
+
+/// Of every session that something was used in since `since`, when it was last and whose that
+/// is, from the sums of `span`.
+fn last_of_each(
+    views: &dyn Views,
+    filter: Filter,
+    span: SlotSpan,
+    since: UtcMs,
+) -> StoreResult<impl Iterator<Item = (SessionId, UtcMs, Option<AccountId>)>> {
+    let used = views.usage(&UsageQuery {
+        filter,
+        span: Some(span),
+        by: vec![Dim::Session, Dim::Account],
+        ..UsageQuery::default()
+    })?;
+    let mut sessions: BTreeMap<String, Last<Option<String>>> = BTreeMap::new();
+    for row in used.value.into_iter().filter(|row| row.last >= since) {
+        if let Ok([Some(session), account]) = <[_; 2]>::try_from(row.by) {
+            sessions.entry(session).or_default().see(row.last, account);
+        }
+    }
+    Ok(sessions.into_iter().filter_map(|(session, last)| {
+        let (at, account) = last.0?;
+        Some((SessionId::new(session), at, account.map(AccountId::new)))
+    }))
 }
 
 /// The session used last, whenever that was.
@@ -132,29 +194,17 @@ pub(crate) fn accounts_since(
     since: UtcMs,
     now: UtcMs,
 ) -> StoreResult<BTreeMap<SessionId, (UtcMs, Option<AccountId>)>> {
-    let used = views.usage(&UsageQuery {
-        filter: Filter {
-            providers: Some([agent.clone()].into()),
-            ..Filter::default()
-        },
-        span: Some(SlotSpan {
-            from: since.slot(),
-            to: Slot(now.slot().0 + 1),
-        }),
-        by: vec![Dim::Session, Dim::Account],
-        ..UsageQuery::default()
-    })?;
-    let mut sessions: BTreeMap<String, Last<Option<String>>> = BTreeMap::new();
-    for row in used.value.into_iter().filter(|row| row.last >= since) {
-        if let Ok([Some(session), account]) = <[_; 2]>::try_from(row.by) {
-            sessions.entry(session).or_default().see(row.last, account);
-        }
-    }
-    let sessions = sessions.into_iter().filter_map(|(session, last)| {
-        let (at, account) = last.0?;
-        Some((SessionId::new(session), (at, account.map(AccountId::new))))
-    });
-    Ok(sessions.collect())
+    let filter = Filter {
+        providers: Some([agent.clone()].into()),
+        ..Filter::default()
+    };
+    let span = SlotSpan {
+        from: since.slot(),
+        to: Slot(now.slot().0 + 1),
+    };
+    let used = last_of_each(views, filter, span, since)?;
+    let used = used.map(|(session, last, account)| (session, (last, account)));
+    Ok(used.collect())
 }
 
 fn only(session: &SessionId) -> Filter {
@@ -275,7 +325,7 @@ fn with_details(store: &dyn Store, found: Vec<SessionSummary>) -> StoreResult<Ve
 
 #[cfg(test)]
 mod tests {
-    use pacer_domain::{Request, SourceId};
+    use pacer_domain::{AccountLink, Evidence, Extras, Request, SourceId};
     use pacer_ports::Batch;
 
     use super::*;
@@ -335,6 +385,66 @@ mod tests {
         assert_eq!(one.unwrap().last, UtcMs(NOON - 50 * HOUR));
         let none = session_now(&machine.store, &SessionId::new("s4")).unwrap();
         assert_eq!(none, None);
+    }
+
+    /// Whose a session is now, and not whose it was: of those used since, whenever they began.
+    #[test]
+    fn who_was_used_is_what_all_of_a_session_says() {
+        let hours = [
+            ("a1", 50, "s1"),
+            ("a2", 2, "s1"),
+            ("b1", 30, "s2"),
+            ("c1", 3, "s3"),
+            ("c2", 1, "s3"),
+            ("d1", 1, "s4"),
+        ];
+        let requests = hours.map(|(id, hour, session)| (id, hour, session, "m", "/w/acme", 1));
+        let mut machine = machine(&requests);
+        let link = |session: &str, account: &str, hour: i64| AccountLink {
+            provider: machine.agents[0].id.clone(),
+            writer: machine.store.id().clone(),
+            at: UtcMs(NOON - hour * HOUR),
+            account: Some(AccountId::new(account)),
+            session: Some(SessionId::new(session)),
+            login: None,
+            evidence: Evidence::Response,
+            plan: None,
+            name: None,
+            extras: Extras::default(),
+        };
+        let links = [
+            link("s1", "acme", 60),
+            link("s1", "globex", 3),
+            link("s2", "acme", 60),
+            link("s3", "globex", 60),
+            link("s3", "acme", 2),
+        ];
+        let pushed = Batch {
+            facts: links.map(Into::into).into(),
+            ..Batch::default()
+        };
+        machine.agents.clear();
+        let work = Work {
+            pushed: &[pushed],
+            ..machine.work()
+        };
+        machine.engine().catch_up(&work, &mut |_| {});
+        for hours in [0, 1, 2, 3, 40, 100] {
+            for since in [NOON - hours * HOUR, NOON - hours * HOUR + 1] {
+                let all = sessions_now(&machine.store, UtcMs(since), 10_000).unwrap();
+                let mut all: Vec<_> = all.iter().map(SessionNow::used).collect();
+                all.sort_by(|a, b| a.session.cmp(&b.session));
+                let used = sessions_used(&machine.store, UtcMs(since)).unwrap();
+                assert_eq!(used, all, "since {hours} h");
+            }
+        }
+        let used = sessions_used(&machine.store, UtcMs(NOON - 2 * HOUR)).unwrap();
+        let used = used.iter().map(|it| {
+            let account = it.account.as_ref().map(AccountId::as_str);
+            (it.session.as_str(), account)
+        });
+        let now = [("s1", Some("globex")), ("s3", Some("acme")), ("s4", None)];
+        assert_eq!(used.collect::<Vec<_>>(), now);
     }
 
     #[test]
