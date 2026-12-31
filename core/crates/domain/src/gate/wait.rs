@@ -10,6 +10,8 @@ mod say;
 use std::collections::BTreeMap;
 use std::mem;
 
+use serde::{Deserialize, Serialize};
+
 use super::hold::{Anchor, after};
 use super::logins::headroom;
 use super::verdict::stop;
@@ -27,7 +29,7 @@ pub use say::{End, Note, Paused, Resumed, RoomEnded, RoomGone, Say, Step, TooFar
 const RESETS_SOON: i64 = 6 * 3600;
 
 /// How to wait. Times are in seconds.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct WaitRules {
     pub bar: Bar,
     /// `--resume-headroom`, when it is a number.
@@ -74,9 +76,17 @@ impl Look<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
+/// All that it knows can be written down and read again, for the wait that goes on from it in
+/// another build of this program ([`Self::going_by`]). So a field keeps its name and what it means,
+/// and one that is added gets a `#[serde(default)]`: what an older build wrote has none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Wait {
+    /// Not written down: whoever goes on was asked the same, and works them out as before.
+    #[serde(skip)]
     rules: WaitRules,
+    /// Begun before there is a pause, and none has come yet (T7).
+    armed: bool,
     held: Option<Anchor>,
     /// The model that the last look was judged by, and whether the pause held to stops only
     /// others than the one of now.
@@ -99,6 +109,7 @@ pub struct Wait {
     knows_full: bool,
     /// The last burn of each window of each login that was seen, for when the work
     /// moves away from it.
+    #[serde(with = "burns")]
     burns: BTreeMap<(String, String), f64>,
     last_look: Option<UtcMs>,
     switching: Switching,
@@ -109,7 +120,8 @@ pub struct Wait {
 }
 
 /// How long to go on asking when there is no answer.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Patience {
     answered: bool,
     missed: i64,
@@ -139,6 +151,7 @@ impl Wait {
     pub fn new(rules: WaitRules, held: Option<Anchor>) -> Self {
         Self {
             rules,
+            armed: rules.armed,
             held,
             model: None,
             is_of_others: false,
@@ -156,6 +169,12 @@ impl Wait {
             sooner: None,
             sooner_since: None,
         }
+    }
+
+    /// The wait that was written down, as it goes on by `rules`: the same that it began with.
+    #[must_use]
+    pub fn going_by(self, rules: WaitRules) -> Self {
+        Self { rules, ..self }
     }
 
     /// Pacer answered for this pause before the wait began: it takes on a pause that was waited
@@ -287,7 +306,7 @@ impl Wait {
             (Some(held), _) => held,
             (None, Some(stop)) => Anchor::new(stop.clone(), look.now),
             (None, None) => {
-                step.end = (!self.rules.armed).then_some(End::Room);
+                step.end = (!self.armed).then_some(End::Room);
                 return step;
             }
         };
@@ -309,7 +328,7 @@ impl Wait {
         self.silent_since = None;
         self.saw(look.windows);
         // A pause has come, which is what an armed wait is for (T7).
-        self.rules.armed = false;
+        self.armed = false;
         // Whatever the wait said or held for before is over: it says what it finds after.
         self.switching.begin_again();
         self.last_look = Some(look.now);
@@ -519,6 +538,28 @@ impl Wait {
                 held: held.stop.limit,
             });
         }
+    }
+}
+
+/// The burns, written down: a key of two parts is no name of a field.
+mod burns {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    type Burns = BTreeMap<(String, String), f64>;
+
+    pub(super) fn serialize<S: Serializer>(burns: &Burns, to: S) -> Result<S::Ok, S::Error> {
+        // One that is no number would leave nothing to read, and says nothing.
+        let burns = burns.iter().filter(|(_, burn)| burn.is_finite());
+        to.collect_seq(burns.map(|((account, window), burn)| (account, window, burn)))
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Burns, D::Error> {
+        let burns = Vec::<(String, String, f64)>::deserialize(from)?.into_iter();
+        Ok(burns
+            .map(|(account, window, burn)| ((account, window), burn))
+            .collect())
     }
 }
 

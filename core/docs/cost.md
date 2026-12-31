@@ -184,6 +184,20 @@ the waits at 0.92% and 0.68% of a core (sampled for 90 s). What is left of news 
 every limit as the daemon tells it, and whose the limits are, which is read again whenever
 anything was stored.
 
+**Across an update** a wait goes on as the new program ([gate](gate.md#where-the-core-differs), "A
+wait and an update"). Before, each that was running read the store itself until it ended: on a real
+store of 486 MB, among real sessions, 16 to 19 MB and 0.22% of a core each (#917). Ten waits in one
+pause on a Mac on 2026-12-31, release builds, side by side with `main`, over a made-up store of
+1,000,000 requests and 8,000 answers (108 MB), with a request every 2 s and an answer that tells of
+the limits every 20 s; 3 minutes before the update and 7 after it:
+
+| 10 waits | `main`, before | `main`, after | Now, before | Now, after |
+| --- | --- | --- | --- | --- |
+| Of a core, together | 0.06% | 0.21% | 0.06% | 0.05% |
+| Footprint, each | 3.3 MB | 6.9 MB | 3.2 MB | 3.0 MB |
+| Resident, each | 6.9 MB | 13.5 MB | 6.9 MB | 6.9 MB |
+| Instructions an hour, each | 1,427 M | 6,815 M | 1,373 M | 1,258 M |
+
 One command, by `/usr/bin/time -l` against the same two daemons (five runs each):
 
 | | `main` | Now |

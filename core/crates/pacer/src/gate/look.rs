@@ -380,6 +380,28 @@ pub(super) fn this_program() -> Option<(u64, u64)> {
     Program::running().ok().map(|program| program.file())
 }
 
+/// Whether a daemon is asked at all: a test can have the store read beside one.
+pub(super) fn may_ask() -> bool {
+    trial("LOOK").as_deref() != Some("off")
+}
+
+/// The file of the program that the daemon in `data` runs, whichever build that is
+/// ([`Said::program`]): what a wait goes on as after an update. An older program asks this of a
+/// newer one, so the question and these two fields stay as they are (`core/docs/api.md`).
+pub(super) fn program_in(data: &Path) -> Option<(u64, u64)> {
+    #[derive(Deserialize)]
+    struct Runs {
+        program: Option<(u64, u64)>,
+        file: Option<(u64, u64)>,
+    }
+    if !data.join(SOCKET).exists() {
+        return None;
+    }
+    let said = pacer_client::look(data, &format!("only={MARK}"), patience())?;
+    let Runs { program, file } = serde_json::from_str(&said).ok()?;
+    program.filter(|_| file.is_some() && file == file_in(data))
+}
+
 /// The daemon's side: answers each look from the store that it has open.
 pub struct Answerer {
     store: Arc<SqliteStore>,
@@ -751,7 +773,7 @@ impl<'a> FromDaemon<'a> {
         asks: Asks<'a>,
     ) -> Option<Self> {
         let asks_whose = env.get("PACE_BEGAN").is_some() && env.get("PACE_OWN_LOGIN").is_none();
-        if asks_whose || trial("LOOK").as_deref() == Some("off") {
+        if asks_whose || !may_ask() {
             return None;
         }
         let by = format!("{}-{}", super::process_id(), clock.now().0);
