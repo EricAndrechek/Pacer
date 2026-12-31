@@ -16,7 +16,8 @@ use std::thread;
 use pacer_domain::gate::{Counts, Window};
 use pacer_domain::{
     AccountId, Amount, Extras, Fact, LimitReading, LimitScope, ModelId, ProviderId, Request,
-    RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, Zone,
+    RequestId, SessionId, SourceId, TRANSCRIPT, Tokens, UtcMs, WindowId, WindowKind, WriterId,
+    Zone,
 };
 use pacer_engine::limits::{Asked, Owners};
 use pacer_ports::testing::{FlatRules, MemoryStore};
@@ -40,15 +41,15 @@ const NINE: i64 = 1_768_381_200_000;
 const LATE: i64 = 5 * SECOND;
 
 const ACME: &str = "acme";
-const SESSION: &str = "s1";
+pub(super) const SESSION: &str = "s1";
 /// The last has no limit of its own.
-const MODELS: [&str; 3] = ["claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5"];
-const OWN: [&str; 2] = ["Opus", "Fable"];
+pub(super) const MODELS: [&str; 3] = ["claude-opus-5-5", "claude-fable-5-1", "claude-haiku-5-5"];
+pub(super) const OWN: [&str; 2] = ["Opus", "Fable"];
 
-struct Dice(u64);
+pub(super) struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
+    pub fn roll(&mut self, sides: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -56,15 +57,15 @@ impl Dice {
         (z ^ (z >> 31)) % sides
     }
 
-    fn between(&mut self, from: i64, to: i64) -> i64 {
+    pub fn between(&mut self, from: i64, to: i64) -> i64 {
         from + self.roll((to - from) as u64) as i64
     }
 
-    fn is(&mut self, percent: u64) -> bool {
+    pub fn is(&mut self, percent: u64) -> bool {
         self.roll(100) < percent
     }
 
-    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+    pub fn pick<T: Copy>(&mut self, of: &[T]) -> T {
         of[self.roll(of.len() as u64) as usize]
     }
 }
@@ -191,15 +192,12 @@ impl Day {
         ]);
         let gates = at + self.dice.between(0, took);
         self.made += 1;
-        let mut request = self.request(at, MODELS[self.actors[nth].model]);
-        if nth > 0 {
-            let (name, value) = mark();
-            request.extras.set(&agent(), name, value);
-        }
+        let model = MODELS[self.actors[nth].model];
+        let request = request(self.store.id(), self.made, NINE + at, model, nth > 0);
         self.late.push((stored, request.into()));
         if self.is_heard {
             // That goes another way, which is quicker.
-            let told = self.reading(at);
+            let told = reading(self.store.id(), NINE + at);
             self.late.push((at, told.into()));
         }
         let turn = Turn {
@@ -208,69 +206,6 @@ impl Day {
             gates,
         };
         self.actors[nth].turn = Some(turn);
-    }
-
-    fn request(&self, at: i64, model: &str) -> Request {
-        Request {
-            provider: agent(),
-            writer: self.store.id().clone(),
-            other_writers: vec![],
-            source: SourceId::new(TRANSCRIPT),
-            reader: 1,
-            at: UtcMs(NINE + at),
-            id: RequestId::new(format!("r{}", self.made), None),
-            session: Some(SessionId::new(SESSION)),
-            other_sessions: vec![],
-            turn: None,
-            model: Some(ModelId::new(model)),
-            folder: Some("/w/acme".into()),
-            other_folders: vec![],
-            login: None,
-            client: None,
-            finished: true,
-            tokens: Tokens {
-                output: Some(5),
-                ..Tokens::default()
-            },
-            speed: None,
-            region: None,
-            cost: None,
-            extras: Extras::default(),
-        }
-    }
-
-    /// Only that the session was heard, and when: the levels are [`Known::limits`].
-    fn reading(&self, at: i64) -> LimitReading {
-        LimitReading {
-            provider: agent(),
-            writer: self.store.id().clone(),
-            other_writers: vec![],
-            at: UtcMs(NINE + at),
-            undated: false,
-            source: SourceId::new("plugin"),
-            account: Some(AccountId::in_realm("acme.com", ACME)),
-            linked: false,
-            session: Some(SessionId::new(SESSION)),
-            unheard: false,
-            login: None,
-            window: WindowId::new("day"),
-            label: Some("d".into()),
-            kind: WindowKind::Rolling,
-            length_ms: Some(LONG),
-            scope: LimitScope::Account,
-            scope_of: None,
-            scope_is_number: false,
-            amount: Amount::share(0.2),
-            step: Some(0.01),
-            low_by: Some(0.01),
-            starts: None,
-            resets: Some(UtcMs(NINE + 2 * LONG)),
-            at_end: vec![],
-            refusing: Some(false),
-            binding: None,
-            severity: None,
-            extras: Extras::default(),
-        }
     }
 
     fn windows(&self) -> Vec<Window> {
@@ -303,12 +238,87 @@ impl Day {
     }
 }
 
-fn agent() -> ProviderId {
+/// The request `nth` of the session, by its own thread or by a subagent (`is_aside`).
+pub(super) fn request(
+    writer: &WriterId,
+    nth: u32,
+    at: i64,
+    model: &str,
+    is_aside: bool,
+) -> Request {
+    let mut extras = Extras::default();
+    if is_aside {
+        let (name, value) = mark();
+        extras.set(&agent(), name, value);
+    }
+    Request {
+        provider: agent(),
+        writer: writer.clone(),
+        other_writers: vec![],
+        source: SourceId::new(TRANSCRIPT),
+        reader: 1,
+        at: UtcMs(at),
+        id: RequestId::new(format!("r{nth}"), None),
+        session: Some(SessionId::new(SESSION)),
+        other_sessions: vec![],
+        turn: None,
+        model: Some(ModelId::new(model)),
+        folder: Some("/w/acme".into()),
+        other_folders: vec![],
+        login: None,
+        client: None,
+        finished: true,
+        tokens: Tokens {
+            output: Some(5),
+            ..Tokens::default()
+        },
+        speed: None,
+        region: None,
+        cost: None,
+        extras,
+    }
+}
+
+/// Only that the session was heard, and when: the levels are [`Known::limits`].
+pub(super) fn reading(writer: &WriterId, at: i64) -> LimitReading {
+    LimitReading {
+        provider: agent(),
+        writer: writer.clone(),
+        other_writers: vec![],
+        at: UtcMs(at),
+        undated: false,
+        source: SourceId::new("plugin"),
+        account: Some(AccountId::in_realm("acme.com", ACME)),
+        linked: false,
+        session: Some(SessionId::new(SESSION)),
+        unheard: false,
+        login: None,
+        window: WindowId::new("day"),
+        label: Some("d".into()),
+        kind: WindowKind::Rolling,
+        length_ms: Some(LONG),
+        scope: LimitScope::Account,
+        scope_of: None,
+        scope_is_number: false,
+        amount: Amount::share(0.2),
+        step: Some(0.01),
+        low_by: Some(0.01),
+        starts: None,
+        resets: Some(UtcMs(NINE + 2 * LONG)),
+        at_end: vec![],
+        refusing: Some(false),
+        binding: None,
+        severity: None,
+        extras: Extras::default(),
+    }
+}
+
+pub(super) fn agent() -> ProviderId {
     ProviderId::new("agent-a")
 }
 
 /// What it says of a request that a subagent made.
-fn mark() -> Mark {
+pub(super) fn mark() -> Mark {
     ("aside", true.into())
 }
 

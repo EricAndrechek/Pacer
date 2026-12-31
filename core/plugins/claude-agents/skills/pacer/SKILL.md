@@ -90,7 +90,8 @@ reader looks again for all of them, so a hundred lanes cost one look.
 3. **Wait without using turns:** run `${CLAUDE_SKILL_DIR}/pacer wait` with
    `run_in_background: true`, even if the wait of step 0 still runs. It judges as
    the gate did and **ends when there is room again, which starts you again**:
-   `… Resume.` A switch to a login with room ends it within seconds. Then read
+   `… Resume.` A switch to a login with room ends it within seconds. Without
+   `--model` it follows your main thread's model, also after `/model`. Then read
    what you wrote down, start what was in flight and what was left, arm step 0
    again, and go on.
    - Not another `--through-next-pause`: one that is started after the pause and

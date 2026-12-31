@@ -147,6 +147,8 @@ it, 1,083 statements for thirty where a whole look for each was 7,656, and 810 t
 ten that `news_of_a_limit_is_worked_out_once_for_all_who_wait` starts (most of them for all, and
 some 25 for each, more than half of those to find what a session ran last that is quiet). An answer is its wait's next look when
 it is less than a second old; on a machine too busy for that the wait asks for a look of its own.
+What the session's own thread asked last is in each look, so going by it (W4) asks nothing more.
+One look more, 6 s later, is made before a pause is told that hangs on a model's own limit.
 
 A wait at rest keeps 880 kB of memory of its own on Linux over this test's store (glibc, as CI
 builds it, three runs: 864 to 888; 176 with musl; the budget is 1,800). It was 2,300 while it

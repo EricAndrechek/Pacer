@@ -78,6 +78,10 @@ impl Look<'_> {
 pub struct Wait {
     rules: WaitRules,
     held: Option<Anchor>,
+    /// The model that the last look was judged by, and whether the pause held to stops only
+    /// others than the one of now.
+    model: Option<String>,
+    is_of_others: bool,
     /// When a pause that says no time for its end began.
     undated_since: Option<UtcMs>,
     /// The pause held to was told of.
@@ -136,6 +140,8 @@ impl Wait {
         Self {
             rules,
             held,
+            model: None,
+            is_of_others: false,
             undated_since: None,
             announced: false,
             rise_said: false,
@@ -174,6 +180,15 @@ impl Wait {
     pub fn seed_full(&mut self, binding: &[Window]) {
         self.full = full(binding, self.rules.bar);
         self.knows_full = true;
+    }
+
+    /// The model that the next look is judged by. Where that is another one than before, the work
+    /// has changed it: a pause that does not stop it, as `binds` says, is over at that look.
+    pub fn judges_by(&mut self, model: &str, binds: impl Fn(&Stop) -> bool) {
+        let before = self.model.replace(model.to_owned());
+        if before.is_some_and(|before| before != model) {
+            self.is_of_others = self.held.as_ref().is_some_and(|held| !binds(&held.stop));
+        }
     }
 
     /// Limits that were read but are not judged: those of a login that was just left.
@@ -310,7 +325,9 @@ impl Wait {
             matches!(&accounts[..], [to] if !to.is_empty() && !from.is_empty() && to != from)
         };
         let before = self.held.take();
-        let before = before.filter(|held| held.release(look.windows, look.now).is_none());
+        let is_of_others = mem::take(&mut self.is_of_others);
+        let before =
+            before.filter(|held| !is_of_others && held.release(look.windows, look.now).is_none());
         self.held = match (before, named(&full_now)) {
             // Its login was left, and the one in use has a pause of its own.
             (Some(held), Some(stop)) if is_left(&held) => Some(Anchor::new(stop, look.now)),
@@ -349,8 +366,10 @@ impl Wait {
             _ => None,
         };
         let release = held.release(look.windows, look.now);
-        if moved.is_some() {
-            // The switch came, so whatever comes now is a pause of its own.
+        let is_of_others = mem::take(&mut self.is_of_others);
+        if moved.is_some() || is_of_others {
+            // The switch came, or the work took another model: whatever comes now is a pause of its
+            // own.
             self.switching.begin_again();
             self.sooner = None;
             self.sooner_since = None;
@@ -370,7 +389,11 @@ impl Wait {
             return Some(Anchor::new(pause.clone(), look.now));
         }
         let Some(to) = moved else {
-            step.end = Some(End::Resumed(resumed(held.stop, release, look.windows)));
+            let label = held.stop.label.clone();
+            step.end = Some(End::Resumed(match release {
+                None => Resumed::OtherModel { label },
+                release => resumed(held.stop, release, look.windows),
+            }));
             return None;
         };
         let Some((stop, needed)) = self.short_of_room(&to, &held, full_before, look) else {

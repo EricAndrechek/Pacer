@@ -1,5 +1,6 @@
 mod answer;
 mod aside;
+mod model;
 
 use proptest::prelude::*;
 

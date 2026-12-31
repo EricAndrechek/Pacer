@@ -612,6 +612,7 @@ impl Known for Mac {
                 models => texts(models),
             },
             last_model: text("last_model"),
+            own_model: text("own_model"),
             may_still_bill: texts(&session["may_still_bill"]),
             may_still_bill_since: since("may_still_bill_since_ago"),
             refused: since("refused_ago"),
@@ -626,6 +627,10 @@ impl Known for Mac {
             account: login["account"].as_str()?.to_owned(),
             changed: world.at("default_login", -login["changed_ago"].as_f64()?),
         })
+    }
+
+    fn stores_requests(&self) -> bool {
+        *self.0.borrow().part("stores_requests") == json!(true)
     }
 
     /// `"spare": {"folders": […], "began_in": …, "by_file": …}`, and `null` once nobody can say.
