@@ -142,10 +142,6 @@ pub enum Resumed {
         label: String,
         percent: Option<f64>,
     },
-    /// It stops none of the models that this work runs by now (W4).
-    NotOurs {
-        label: String,
-    },
     Switched {
         from: String,
         to: String,

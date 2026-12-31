@@ -204,7 +204,6 @@ impl Rooms {
                     account: line.account.clone(),
                     id: held.window.clone(),
                     label: held.label.clone(),
-                    counts: held.models.counts(),
                     percent: held.limit,
                     resets_in: resets.map(|resets| (resets.0 - now.0).div_euclid(1000)),
                     why: Why::Limit,

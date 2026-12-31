@@ -132,7 +132,8 @@ Of one that is quiet the last request is looked for, first a day back and then t
 session's history, by the index of what each session used and no other's. For one of this store
 that is 27 statements and 319 steps after two months. For the longest that anyone could have
 (23,040 requests, in every quarter of an hour of two months) it is 25 and 6,283 after an hour, and
-33 and 369,065 after ten days (`what_finding_the_models_of_a_session_costs`).
+33 and 369,065 after ten days (`what_finding_the_models_of_a_session_costs`). A gate that looks for
+the request that asks makes up to twelve looks more, in six seconds.
 
 A wait asks for its look and then once more, and that is answered when there is news of the
 limits or the logins, or when its rest is over. Until then it does nothing. One thread of the

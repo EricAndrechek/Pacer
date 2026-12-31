@@ -7,10 +7,6 @@ use super::{object, texts};
 /// How far apart two looks of a wait are, if it was not told, and at least.
 const INTERVAL: f64 = 15.0;
 const SHORTEST: f64 = 5.0;
-/// A request says what its session runs for this long at least. A case says it all the time, and
-/// here only a step that begins makes one: after that a go is by the last model seen, and for a
-/// minute (W4). `src/gate/tests.rs` compares until when, in every case.
-const TELLS_FOR: f64 = 90.0;
 
 pub fn differences(
     step: &Value,
@@ -25,12 +21,6 @@ pub fn differences(
     // This one wakes at a reset and at a new reading, not at the next look.
     let sooner = get(recorded) - get(came);
     let is_sooner = args[0] == "wait" && sooner > 0.0 && sooner < interval;
-    let is_untold = get(recorded) >= TELLS_FOR;
-    let verdict_of = |of: &Value| {
-        let mut verdict = verdict(of, is_sooner);
-        verdict.retain(|key, _| !is_untold || key != "go_until");
-        verdict
-    };
 
     let mut wrong = vec![];
     for (what, recorded) in recorded {
@@ -40,7 +30,7 @@ pub fn differences(
             // How often the Mac app's API was asked.
             "reads" => true,
             "took" => is_sooner || came == recorded,
-            "verdict" => verdict_of(came) == verdict_of(recorded),
+            "verdict" => verdict(came, is_sooner) == verdict(recorded, is_sooner),
             "out" => lines(came) == lines(recorded),
             _ => came == recorded,
         };

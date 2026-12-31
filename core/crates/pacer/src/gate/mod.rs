@@ -264,24 +264,30 @@ impl Gate<'_> {
                 return Err(exit_of(&trouble));
             }
         };
-        // Whoever else reads what a `status` finds out waits three seconds for it (S5).
-        let for_request = !self.has_lock;
         if let Some(held) = held {
-            let sight = self.catch_up(sight, for_request);
+            // Nobody asks again in a moment, as whoever waits does.
+            let sight = match self.asked.hold {
+                true => sight,
+                false => self.catch_up_with_login(sight),
+            };
             return self.hold(held, &sight);
         }
         self.check_window(&sight, true)?;
         // Before a look that waits for the limits to follow a switch, which is no use here.
         let mut waits = self.waits_for_spare(Some(&sight), false);
+        let by_last = waits.is_none() && self.can_go_by_the_last(&sight);
         let sight = match waits {
             Some(_) => sight,
-            None => self.catch_up(sight, for_request),
+            None if by_last => self.go_by_the_last(sight),
+            None => self.catch_up_with_login(sight),
         };
-        // As it is by now. The login before counts for longer than for others, who are judged by it
-        // after a minute.
         if waits.is_none() && self.listed == Some(true) {
+            // For longer than others, who are judged by the login before after a minute.
             let is_ahead = self.login_ahead_of_wait(&sight).is_some();
-            waits = self.waits_for_spare(Some(&sight), is_ahead);
+            // And what was spare can be gone since it looked for a request.
+            if is_ahead || by_last {
+                waits = self.waits_for_spare(Some(&sight), is_ahead);
+            }
         }
         let stop = pause(&sight.binding, self.settings.bar());
         if let Some(waits) = waits {
@@ -337,7 +343,7 @@ impl Gate<'_> {
     fn find_model(&mut self) {
         if self.settings.model == "auto" {
             let session = self.find_session();
-            self.settings.find_model(&session);
+            self.settings.find_model(&session.models);
         }
     }
 
@@ -368,8 +374,8 @@ impl Gate<'_> {
     fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
         let end = go_end(&sight.binding, self.settings.bar());
         let mut life = go_life(end.as_ref(), self.asked.max_age);
-        if sight.ahead.is_some() || self.settings.goes_by_the_last() || self.listed == Some(true) {
-            // Until the limits follow the login; until a request tells the model (W4); and spare
+        if sight.ahead.is_some() || self.settings.is_last || self.listed == Some(true) {
+            // Until the limits follow the login, or a request tells the model (W4); and spare
             // capacity can be gone in a moment (H5).
             life = life.min(60.0);
         }

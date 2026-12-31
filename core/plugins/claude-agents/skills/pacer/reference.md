@@ -87,7 +87,10 @@ to go by it is 98%, and it is never under 50%. `pacer safecap` prints it for eac
 - `--model NAME|auto|all` (`PACE_MODEL`): which limits count. A name may be short:
   `opus` is `claude-opus-5-5`. `auto`, what holds in a session, is the model that the
   session runs. With several at once only limits of the whole login count, and the
-  line says so. `all` is every limit.
+  line says so. After a quiet spell a gate goes by the model that the session was last
+  seen on, and says so. Where a limit of one model is full, it first looks up to 6 s
+  for your latest request, and such a go is for one minute. A wait and `gate --hold`
+  count every limit until a request tells the model. `all` is every limit.
 - `--window TEXT`: only the limits with this in their name, such as `5h`. One that
   matches nothing is a wrong option (exit 1), as it would say go forever.
 - `--account ID|all` (`PACE_ACCOUNT`): whose limits.

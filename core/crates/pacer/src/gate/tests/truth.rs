@@ -8,7 +8,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
-use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -30,7 +29,7 @@ use crate::open::Pacer;
 use crate::prices;
 
 /// How many days a usual run of the tests makes up. `PACER_SEEDS=1000..9000` is for others.
-const SEEDS: Range<u64> = 0..48;
+const SEEDS: std::ops::Range<u64> = 0..48;
 const STEPS: u64 = 60;
 const THREADS: u64 = 4;
 
@@ -65,11 +64,11 @@ fn windows() -> [(Which, String); 2] {
 }
 
 /// The same throws each time.
-pub(super) struct Dice(pub(super) u64);
+struct Dice(u64);
 
 impl Dice {
     /// From 0 up to what is under `sides`.
-    pub(super) fn roll(&mut self, sides: u64) -> u64 {
+    fn roll(&mut self, sides: u64) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -77,15 +76,15 @@ impl Dice {
         (z ^ (z >> 31)) % sides
     }
 
-    pub(super) fn between(&mut self, from: i64, to: i64) -> i64 {
+    fn between(&mut self, from: i64, to: i64) -> i64 {
         from + self.roll((to - from) as u64) as i64
     }
 
-    pub(super) fn is(&mut self, percent: u64) -> bool {
+    fn is(&mut self, percent: u64) -> bool {
         self.roll(100) < percent
     }
 
-    pub(super) fn pick(&mut self, len: usize) -> usize {
+    fn pick(&mut self, len: usize) -> usize {
         self.roll(len as u64) as usize
     }
 }
@@ -611,29 +610,24 @@ fn day(seed: u64) -> Result<Done, String> {
     Ok(world.done)
 }
 
-/// What `each` makes of every seed: of `usual`, or of those that somebody asked for.
-pub(super) fn of_seeds<T: Send>(usual: Range<u64>, each: fn(u64) -> T) -> Vec<T> {
+#[test]
+fn nobody_is_let_go_at_a_full_limit() {
     let given = std::env::var("PACER_SEEDS").ok();
     let given = given.and_then(|text| {
         let (from, to) = text.split_once("..")?;
         Some(from.parse().ok()?..to.parse().ok()?)
     });
-    let seeds = given.unwrap_or(usual);
-    thread::scope(|scope| {
+    let seeds = given.unwrap_or(SEEDS);
+    let count = seeds.end - seeds.start;
+    let days: Vec<_> = thread::scope(|scope| {
         let parts = (0..THREADS).map(|part| {
             let mine = seeds.clone().filter(move |seed| seed % THREADS == part);
-            scope.spawn(move || mine.map(each).collect::<Vec<_>>())
+            scope.spawn(|| mine.map(day).collect::<Vec<_>>())
         });
         let parts: Vec<_> = parts.collect();
         let parts = parts.into_iter().flat_map(|it| it.join().unwrap());
         parts.collect()
-    })
-}
-
-#[test]
-fn nobody_is_let_go_at_a_full_limit() {
-    let days = of_seeds(SEEDS, day);
-    let count = days.len();
+    });
     let wrong: Vec<_> = days.iter().filter_map(|day| day.as_ref().err()).collect();
     // Those let go first, then the shortest.
     if let Some(first) = wrong

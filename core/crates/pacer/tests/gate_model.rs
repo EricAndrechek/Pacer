@@ -1,13 +1,13 @@
-//! What a session runs, asked beside a daemon in the first seconds of a turn: the request that asks
-//! is not stored yet, and the one before it is an hour old (#902). The daemon reads the transcripts,
-//! so what a session was last seen on is in its store from before, also when it has just begun.
+//! What a session runs, asked by a gate beside a daemon in the first seconds of a turn: the request
+//! that asks is not stored yet, and the one before it is an hour old (#902). The daemon reads the
+//! transcripts, so what a session was last seen on is in its store from before, also when it has
+//! just begun.
 
 #![allow(clippy::unwrap_used, clippy::disallowed_methods)]
 
 mod common;
 
 use std::fs;
-use std::process::Child;
 
 use common::limits::{HOUR, NINE, World, said};
 use common::{Daemon, line, wait_for};
@@ -116,37 +116,4 @@ fn nobody_is_let_go_into_the_limit_of_a_model_that_was_chosen_since() {
     let (exit, out) = said(gate);
     let why = format!("(model {OPUS}, found from the session)\n");
     assert!(exit == Some(10) && out.ends_with(&why), "{out}");
-}
-
-/// The first gate of a session comes before its first request is stored, so every limit counts.
-/// `line` waits for that, and hears then of the request.
-fn waits(line: &str) -> (World, Daemon, Child) {
-    let mut world = full();
-    let daemon = daemon(&world);
-    let (exit, out, _) = takes(&mut world, "gate");
-    let why = "(model not known, so every limit counts)\n";
-    assert!(exit == Some(10) && out.ends_with(why), "{out}");
-    let mut wait = world.start(line, "s1");
-    assert!(world.asleep(&mut wait), "{:?}", said(wait));
-    assert_eq!(world.verdict("state-session-s1")["status"], "paused");
-    asks(&world, "09:00:00", HAIKU);
-    is_stored(&world, 1);
-    world.pass(15_000);
-    (world, daemon, wait)
-}
-
-/// Whoever stopped for that pause has nothing else to wake it, so the armed one ends too.
-#[test]
-fn a_wait_ends_when_the_limit_is_not_of_what_the_session_runs() {
-    let rearm = " Re-arm `pacer wait --through-next-pause` in the background.";
-    for (line, more) in [("wait", ""), ("wait --through-next-pause", rearm)] {
-        let (world, _daemon, wait) = waits(line);
-        let (exit, out) = said(wait);
-        let over = format!(
-            "pace: the limit that this wait was for does not count for this work (model {HAIKU}, \
-             found from the session). Resume.{more}\n"
-        );
-        assert!(exit == Some(0) && out.ends_with(&over), "{out}");
-        assert_eq!(world.verdict("state-session-s1")["status"], "go");
-    }
 }

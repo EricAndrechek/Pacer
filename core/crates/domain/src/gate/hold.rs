@@ -17,8 +17,6 @@ pub enum Release {
     Reset,
     /// It is used less than where it paused.
     Fell,
-    /// It stops nothing that this work runs by now (W4).
-    NotOurs,
 }
 
 impl Anchor {

@@ -1,6 +1,6 @@
 //! Stop or go on, and how long that holds (V1 to V3).
 
-use super::{Bar, Counts, Window};
+use super::{Bar, Window};
 
 /// A window that work has to wait for, and why.
 #[derive(Debug, Clone, PartialEq)]
@@ -8,8 +8,6 @@ pub struct Stop {
     pub account: String,
     pub id: String,
     pub label: String,
-    /// Whom it stops.
-    pub counts: Counts,
     pub percent: f64,
     pub resets_in: Option<i64>,
     pub why: Why,
@@ -70,7 +68,6 @@ pub(super) fn stop(window: &Window, why: Why, limit: f64, bar: Bar) -> Stop {
         account: window.account.clone(),
         id: window.id.clone(),
         label: window.label.clone(),
-        counts: window.counts.clone(),
         percent: window.percent,
         resets_in: window.resets_in,
         why,

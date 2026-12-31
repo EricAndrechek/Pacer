@@ -1,22 +1,23 @@
-//! What a session runs, asked while no request of now tells it (W4): it was quiet, or the daemon
-//! has just begun, and the request that asks is stored seconds later.
+//! What a gate goes by while no request of now tells what the session runs (W4): it was quiet, or
+//! the daemon has just begun, and the request that asks is stored seconds later.
 
 use serde_json::{Value, json};
 
 use super::plain::{long_limit, reading, short_limit};
-use super::world::exact_differences;
+use super::world::{came_of, exact_differences};
 
 const ACME: &str = "acme0001-main";
+const GLOBEX: &str = "glob0002-side";
 const OPUS: &str = "claude-opus-5-5";
 const FABLE: &str = "claude-fable-5-1";
 const HAIKU: &str = "claude-haiku-5-5";
 
-/// The limits of the login, with Fable's own at `fable`.
-fn limits(fable: i64) -> Value {
+/// The limits of `account`: how full its short one and Fable's own are.
+fn limits(account: &str, short: i64, fable: i64) -> Value {
     json!([
-        reading(ACME, &short_limit(), 40, 6000, json!({})),
-        reading(ACME, &long_limit(), 32, 320_000, json!({})),
-        reading(ACME, "weekly_scoped|Fable|", fable, 14_000, json!({})),
+        reading(account, &short_limit(), short, 6000, json!({})),
+        reading(account, &long_limit(), 32, 320_000, json!({})),
+        reading(account, "weekly_scoped|Fable|", fable, 14_000, json!({})),
     ])
 }
 
@@ -37,404 +38,421 @@ fn runs(models: &[&str]) -> Value {
     session(json!({"models": models}))
 }
 
-/// So many seconds from the start.
-fn at(seconds: i64, session: Value) -> Value {
-    json!([{"at": seconds, "world": {"session": session}}])
-}
-
-fn is_as_told(name: &str, fable: i64, of: Value, changes: Value, steps: Value) {
-    let case = json!({
-        "name": name,
-        "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
-        "world": {"readings": limits(fable), "session": of},
-        "changes": changes,
-        "steps": steps,
-    });
-    let wrong = exact_differences(&case);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-const PAUSED: &str = "pace: PAUSE — this login is at its limit until Wed 12:53 PM. Checkpoint, then \
-                      run `pacer wait` in the background: it resumes then.";
-/// What a wait says when a request told that its pause is none.
-const NOT_ITS_OWN: &str = "pace: the limit that this wait was for does not count for this work \
-                           (model claude-opus-5-5, found from the session). Resume.";
-
-/// Its own limit has room, and Fable's is no business of its. A moment is waited for the request
-/// that asks, as that can be of another model by now, and the go is good for a minute.
-#[test]
-fn a_quiet_session_goes_by_the_model_that_it_was_last_seen_on() {
-    let go = "pace: GO. (model claude-opus-5-5, the last one this session was seen on)";
-    let steps = json!([
-        {"args": ["gate"], "expect": {
-            "exit": 0, "out": [go], "took": 6,
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:06Z"}
-        }},
-        {"args": ["status"], "expect": {"exit": 0, "out": ["go (until 09:01Z)"]}},
-    ]);
-    is_as_told("last-seen-on-another", 99, quiet(&[OPUS]), json!([]), steps);
-    // Where no answer hangs on the model, nobody waits to hear it.
-    let steps = json!([{"args": ["gate"], "expect": {
-        "exit": 0, "out": [go], "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"}
-    }}]);
-    is_as_told("last-seen-with-room", 50, quiet(&[OPUS]), json!([]), steps);
-}
-
-#[test]
-fn a_quiet_session_is_paused_by_the_own_limit_of_the_model_that_it_was_last_seen_on() {
-    let line = format!("{PAUSED} (model claude-fable-5-1, the last one this session was seen on)");
-    let steps = json!([{"args": ["gate"], "expect": {"exit": 10, "out": [line], "took": 6}}]);
-    is_as_told("last-seen-on-it", 99, quiet(&[FABLE]), json!([]), steps);
-}
-
-/// Somebody chose another model while it was quiet. The request that asks tells, three seconds
-/// later, and nobody is let go into the limit of that one.
-#[test]
-fn a_model_that_was_changed_while_it_was_quiet_is_found_before_anyone_is_let_go() {
-    let line = format!("{PAUSED} (model claude-fable-5-1, found from the session)");
-    let steps = json!([{"args": ["gate"], "expect": {"exit": 10, "out": [line], "took": 3}}]);
-    let changed = at(3, runs(&[FABLE]));
-    is_as_told("changed-to-it", 99, quiet(&[OPUS]), changed.clone(), steps);
-    // Nor by a wait, which would end at once where there is no pause.
-    let steps =
-        json!([{"args": ["wait", "--max-wait", "3600"], "expect": {"exit": 20, "took": 3}}]);
-    is_as_told("changed-before-a-wait", 99, quiet(&[OPUS]), changed, steps);
-    // The other way round, where it is told too late for the gate, the pause is over at the first
-    // look of the wait.
-    let line = format!("{PAUSED} (model claude-fable-5-1, the last one this session was seen on)");
-    let steps = json!([
-        {"args": ["gate"], "expect": {"exit": 10, "out": [line], "took": 6}},
-        {"at": 9, "args": ["wait"], "expect": {
-            "exit": 0, "verdict": {"status": "go", "go_until": "2026-01-14T09:15:09Z"},
-            "out": ["pace: waiting by the gate's settings (--model auto).", NOT_ITS_OWN],
-        }},
-    ]);
-    let changed = at(8, runs(&[OPUS]));
-    is_as_told("changed-from-it", 99, quiet(&[FABLE]), changed, steps);
-}
-
-/// Several at once stay several (W4): only what covers all of them counts, and nobody knows which
-/// one asks.
-#[test]
-fn a_quiet_session_that_ran_several_models_goes_by_what_covers_all_of_them() {
-    let line = "pace: GO. (several models were running when this session was last seen \
-                (claude-opus-5-5, claude-haiku-5-5), so only limits that cover every model count; \
-                pass --model to name yours)";
-    let steps = json!([{"args": ["gate"], "expect": {"exit": 0, "out": [line], "took": 6}}]);
-    let several = quiet(&[OPUS, HAIKU]);
-    is_as_told("last-seen-on-several", 99, several, json!([]), steps);
-}
-
-/// Who names a model is asked nothing of the session, as the agents' plugin does.
-#[test]
-fn a_model_that_is_named_is_not_looked_for() {
-    let until = "2026-01-14T09:15:00Z";
-    let steps = json!([
-        {"args": ["gate", "--model", "opus"], "expect": {
-            "exit": 0, "out": ["pace: GO."], "verdict": {"status": "go", "go_until": until}
-        }},
-        {"args": ["gate", "--model", "fable"], "expect": {"exit": 10, "out": [PAUSED]}},
-    ]);
-    is_as_told("named", 99, quiet(&[HAIKU]), json!([]), steps);
-}
-
-/// Nothing was ever seen of the session, so every limit counts. A wait for one of them finds out
-/// at a later look what the session runs, and that this limit is no business of its.
-#[test]
-fn a_wait_for_the_limit_of_a_model_that_the_session_does_not_run_is_over() {
-    let line = format!("{PAUSED} (model not known, so every limit counts)");
-    let steps = json!([
-        {"args": ["gate"], "expect": {"exit": 10, "out": [line]}},
-        {"args": ["wait"], "expect": {
-            "exit": 0, "took": 15,
-            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:15Z"},
-            "out": [
-                "pace: waiting by the gate's settings (--model auto).",
-                "pace: paused — waiting for room: a switch to a login with room, or the reset \
-                 (Wed 12:53 PM)…",
-                NOT_ITS_OWN,
-            ],
-        }},
-    ]);
-    let told = at(4, runs(&[OPUS]));
-    is_as_told("found-while-waiting", 99, session(json!({})), told, steps);
-    // It waits on where that is what the session runs.
-    let steps = json!([
-        {"args": ["wait", "--max-wait", "18000"], "expect": {"exit": 0, "took": 14_014}},
-    ]);
-    let told = at(4, runs(&[FABLE]));
-    is_as_told("found-to-be-it", 99, session(json!({})), told, steps);
-}
-
-/// One that was started with the session, before its first request was stored: it looks for that
-/// before it begins such a pause, and waits for the next one.
-#[test]
-fn a_wait_that_is_armed_goes_on_when_the_limit_is_not_of_what_the_session_runs() {
-    let full = json!([
-        reading(ACME, &short_limit(), 99, 600, json!({})),
-        reading(ACME, &long_limit(), 32, 320_000, json!({})),
-        reading(ACME, "weekly_scoped|Fable|", 99, 14_000, json!({})),
-    ]);
-    let changes = json!([
-        {"at": 4, "world": {"session": runs(&[OPUS])}},
-        {"at": 300, "world": {"readings": full}},
-    ]);
-    let steps = json!([
-        {"args": ["wait", "--through-next-pause"], "expect": {"exit": 0, "took": 904, "out": [
-            "pace: room is back — the limit reset. Resume. Re-arm `pacer wait --through-next-pause` \
-             in the background.",
-        ]}},
-    ]);
-    is_as_told("armed", 99, session(json!({})), changes, steps);
-}
-
-// Every wait goes by what the session runs at each look, and one that saw a pause, or that finds
-// one on file, ends once that is over for this work, whatever ended it.
-
-const GLOBEX: &str = "glob0002-side";
-const REARM: &str = " Re-arm `pacer wait --through-next-pause` in the background.";
-const THROUGH: [&str; 2] = ["wait", "--through-next-pause"];
-
-/// The limits of `account`: how full its short one and Fable's own are.
-fn full(account: &str, short: i64, fable: i64) -> Value {
-    json!([
-        reading(account, &short_limit(), short, 9000, json!({})),
-        reading(account, &long_limit(), 32, 320_000, json!({})),
-        reading(account, "weekly_scoped|Fable|", fable, 14_000, json!({})),
-    ])
-}
-
 fn change(at: i64, world: Value) -> Value {
     json!({"at": at, "world": world})
 }
 
-/// #906, 1: it was armed before the first request was stored, and an hour after that somebody
-/// chose another model, whose own limit is full another hour later.
-#[test]
-fn a_wait_that_is_armed_goes_by_a_model_that_was_chosen_later() {
-    let changes = json!([
-        change(4, json!({"session": runs(&[OPUS])})),
-        change(3600, json!({"session": runs(&[FABLE])})),
-        change(7200, json!({"readings": full(ACME, 40, 99)})),
-    ]);
-    let none = || session(json!({}));
-    let line = format!("{PAUSED} (model claude-fable-5-1, found from the session)");
-    let line = line.replace("12:53 PM", "2:53 PM");
-    let steps = json!([{"args": ["wait", "--until-pause"], "expect": {
-        "exit": 10, "took": 7200, "out": [line],
-    }}]);
-    is_as_told("chosen-until-pause", 50, none(), changes.clone(), steps);
-    let steps = json!([{"args": THROUGH, "expect": {"exit": 0, "took": 21_210, "out": [
-        format!("pace: room is back — the limit reset. Resume.{REARM}")
-    ]}}]);
-    is_as_told("chosen-through", 50, none(), changes, steps);
+/// The request that asks is stored, so many seconds from the start.
+fn stored(at: i64, model: &str) -> Value {
+    change(at, json!({"session": runs(&[model])}))
 }
 
-/// #906, 2: the pause that it held is none of this work's by now. It ends and says so, where it
-/// was armed too: whoever stopped for that pause has nothing else to wake it.
-#[test]
-fn a_wait_ends_when_its_pause_is_over_for_this_work_whatever_ended_it() {
-    let none = || session(json!({}));
-    // The request told late.
-    let steps = json!([{"args": THROUGH, "expect": {
-        "exit": 0, "took": 21, "out": [format!("{NOT_ITS_OWN}{REARM}")],
-        "verdict": {"status": "go", "go_until": "2026-01-14T09:15:21Z"},
-    }}]);
-    is_as_told("over-by-model", 99, none(), at(20, runs(&[OPUS])), steps);
-    // The login moved at that very look.
-    let mut on_globex = runs(&[OPUS]);
-    on_globex["account"] = json!(GLOBEX);
-    let moved = json!({
-        "session": on_globex, "readings": full(GLOBEX, 40, 99),
-        "default_login": {"account": GLOBEX, "changed_ago": 0},
-    });
-    let steps = json!([{"args": THROUGH, "expect": {"exit": 0, "took": 111, "out": [
-        format!("pace: room is back — switched to a login with room. Resume.{REARM}")
-    ]}}]);
-    is_as_told(
-        "over-by-both",
-        99,
-        none(),
-        json!([change(100, moved)]),
-        steps,
-    );
-}
-
-/// A session in a folder that waits for spare capacity, and whether there is some at first.
-fn in_a_named_folder(name: &str, spare: bool, of: Value, changes: Value, step: Value) {
-    let case = json!({
+/// Fable's own limit is full, and the others have room, unless `world` says otherwise.
+fn case(name: &str, world: Value, changes: Value, steps: Value) -> Value {
+    let mut all = json!({"readings": limits(ACME, 40, 99)});
+    let more = world.as_object().unwrap().clone();
+    all.as_object_mut().unwrap().extend(more);
+    json!({
         "name": name,
         "env": {"CLAUDE_CODE_SESSION_ID": "s-acme", "PACE_FOLDER": "/w/acme/app"},
-        "world": {
-            "readings": limits(99), "session": of, "switcher": beat(spare),
-            "default_login": {"account": ACME, "changed_ago": 90_000},
-            "spare": {"folders": ["/w/acme"]},
-        },
-        "changes": changes,
-        "steps": [step],
-    });
-    let wrong = exact_differences(&case);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-fn beat(spare: bool) -> Value {
-    json!({
-        "active": &ACME[..8], "holding": true, "running": true, "targets": [], "spare": spare
+        "world": all, "changes": changes, "steps": steps,
     })
 }
 
-/// The same with work that waits for spare capacity meanwhile (H4).
-#[test]
-fn a_wait_for_spare_capacity_ends_with_it_when_the_model_was_told_meanwhile() {
-    let changes = json!([
-        change(4, json!({"session": runs(&[OPUS])})),
-        change(3000, json!({"switcher": beat(true)})),
-    ]);
-    let over = "pace: there is spare capacity on another login again. Resume.";
-    let step = json!({"args": THROUGH, "expect": {
-        "exit": 0, "took": 3000, "out": [format!("{over}{REARM}")],
-    }});
-    in_a_named_folder("over-by-spare", false, session(json!({})), changes, step);
+fn is_as_told(name: &str, world: Value, changes: Value, steps: Value) {
+    let wrong = exact_differences(&case(name, world, changes, steps));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// #906, 3: what is spare is asked again after the look for the request, which it can end in.
-#[test]
-fn a_gate_that_looked_for_the_request_goes_by_the_spare_capacity_of_after() {
-    let gone = json!([change(3, json!({"switcher": beat(false)}))]);
-    let step = json!({"args": ["gate"], "expect": {
-        "exit": 10, "took": 6, "out": [
-            "pace: PAUSE — work in this folder waits until there is spare capacity on another \
-             login. Checkpoint, then run `pacer wait` in the background: it resumes then."
-        ],
-    }});
-    in_a_named_folder("spare-gone", true, quiet(&[OPUS]), gone, step);
+/// One gate of a session that is as `of` says.
+fn gate(name: &str, of: Value, changes: Value, expect: Value) {
+    let steps = json!([{"args": ["gate"], "expect": expect}]);
+    is_as_told(name, json!({"session": of}), changes, steps);
 }
 
-/// A pause that the wait never saw, as a gate found it and wrote it down: whoever obeyed that gate
-/// stopped, and a wait that is silent now is silent for good.
+fn go(model: &str) -> String {
+    format!("pace: GO. ({model})")
+}
+
+const PAUSED: &str = "pace: PAUSE — this login is at its limit until Wed 12:53 PM. Checkpoint, then \
+                      run `pacer wait` in the background: it resumes then.";
+const LAST_OPUS: &str = "model claude-opus-5-5, the last one this session was seen on";
+const LAST_FABLE: &str = "model claude-fable-5-1, the last one this session was seen on";
+const NOW_OPUS: &str = "model claude-opus-5-5, found from the session";
+const NOW_FABLE: &str = "model claude-fable-5-1, found from the session";
+const UNKNOWN: &str = "model not known, so every limit counts";
+
+fn paused(model: &str) -> String {
+    format!("{PAUSED} ({model})")
+}
+
+/// Its own limit has room, and Fable's is no business of its. The request that asks can be of
+/// another model by now, so it is looked for, and the go stands for a minute.
 #[test]
-fn a_wait_that_is_armed_ends_with_the_pause_on_file() {
+fn a_quiet_session_goes_by_the_model_that_it_was_last_seen_on() {
     let steps = json!([
-        {"args": ["gate"], "expect": {"exit": 10}},
-        {"at": 5, "args": THROUGH, "expect": {
-            "exit": 0, "out": [format!("{NOT_ITS_OWN}{REARM}")],
+        {"args": ["gate"], "expect": {
+            "exit": 0, "out": [go(LAST_OPUS)], "took": 6,
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:01:06Z"}
         }},
+        {"args": ["status"], "expect": {"exit": 0, "out": ["go (until 09:01Z)"]}},
     ]);
-    let told = at(4, runs(&[OPUS]));
-    is_as_told("file-before", 99, session(json!({})), told, steps);
-    // Between two of its looks.
-    let changes = json!([
-        change(31, json!({"session": runs(&[FABLE])})),
-        {"at": 32, "world": {}, "run": ["gate"]},
-        change(33, json!({"session": runs(&[OPUS])})),
-    ]);
-    let steps = json!([{"args": THROUGH, "expect": {
-        "exit": 0, "took": 45, "out": [format!("{NOT_ITS_OWN}{REARM}")],
+    let world = json!({"session": quiet(&[OPUS])});
+    is_as_told("last-seen-on-another", world, json!([]), steps);
+    let expect = json!({"exit": 10, "out": [paused(LAST_FABLE)], "took": 6});
+    gate("last-seen-on-it", quiet(&[FABLE]), json!([]), expect);
+}
+
+/// Where the answer is the same for every model, nobody waits to hear which one asks.
+#[test]
+fn a_request_is_looked_for_only_where_the_answer_hangs_on_it() {
+    let of = |short: i64, fable: i64| json!({"session": quiet(&[OPUS]), "readings": limits(ACME, short, fable)});
+    let steps = json!([{"args": ["gate"], "expect": {
+        "exit": 0, "out": [go(LAST_OPUS)],
+        "verdict": {"status": "go", "go_until": "2026-01-14T09:01:00Z"},
     }}]);
-    is_as_told("file-between", 99, runs(&[OPUS]), changes, steps);
+    is_as_told("all-with-room", of(40, 50), json!([]), steps);
+    let line = paused(LAST_OPUS).replace("12:53 PM", "10:40 AM");
+    let steps = json!([{"args": ["gate"], "expect": {"exit": 10, "out": [line]}}]);
+    is_as_told("full-for-all", of(99, 99), json!([]), steps);
 }
 
-/// #906, 3: the login moved, and what is read is still of the one before. The look for the request
-/// loses nothing of that, and the two together take no longer than one.
+/// Somebody chose another model while it was quiet, and the request that asks tells it.
 #[test]
-fn a_gate_that_looks_for_the_request_knows_still_that_the_login_moved() {
-    let moved = "(the login moved to glob0002 moments ago and Pacer's data still says acme0001; \
-                 judged on that, re-gating within a minute)";
-    let whose = |model: &str| format!("pace: GO. ({model}) {moved}");
-    let last = "model claude-opus-5-5, the last one this session was seen on";
-    let told = "model claude-opus-5-5, found from the session";
-    for (name, stored, model) in [("moved", 7, last), ("moved-and-told", 6, told)] {
-        let case = json!({
-            "name": name,
-            "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
-            "world": {
-                "readings": limits(99), "session": quiet(&[OPUS]),
-                "default_login": {"account": GLOBEX, "changed_ago": 2},
-            },
-            "changes": at(stored, runs(&[OPUS])),
-            "steps": [{"args": ["gate"], "expect": {
-                "exit": 0, "out": [whose(model)], "took": 6,
-                "verdict": {"status": "go", "go_until": "2026-01-14T09:01:06Z"},
-            }}],
-        });
-        let wrong = exact_differences(&case);
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
+fn a_model_that_was_chosen_since_is_found_before_the_answer() {
+    let expect = json!({"exit": 10, "out": [paused(NOW_FABLE)], "took": 3});
+    gate(
+        "changed-to-it",
+        quiet(&[OPUS]),
+        json!([stored(3, FABLE)]),
+        expect,
+    );
+    // That one is known then, and its go stands as long as any.
+    let expect = json!({
+        "exit": 0, "out": [go(NOW_OPUS)], "took": 3,
+        "verdict": {"status": "go", "go_until": "2026-01-14T09:15:03Z"},
+    });
+    gate(
+        "changed-from-it",
+        quiet(&[FABLE]),
+        json!([stored(3, OPUS)]),
+        expect,
+    );
 }
 
-/// #906, 4: it is still Fable's too, and stays paused by that until the reset. So it does where the
-/// wait begins after the other one was seen.
+/// Nobody knows which one asks. Where one of them is at its own limit it can be that one, so every
+/// limit counts, whether they ran before or the look found them.
 #[test]
-fn a_pause_that_is_held_stands_while_one_of_several_models_is_stopped_by_it() {
-    let both = || runs(&[HAIKU, FABLE]);
-    let until_reset = |at: i64, took: i64| {
-        json!([
-            {"args": ["gate"], "expect": {"exit": 10, "took": 6}},
-            {"at": at, "args": ["wait"], "expect": {"exit": 0, "took": took}},
-        ])
+fn of_several_models_nobody_is_let_go_where_one_is_at_its_limit() {
+    let before = |models: &str| {
+        format!("several models were running when this session was last seen ({models})")
     };
-    let before = || quiet(&[FABLE]);
-    is_as_told(
-        "beside",
-        99,
-        before(),
-        at(60, both()),
-        until_reset(6, 13_995),
+    let name = "pass --model to name yours";
+    let line = format!(
+        "{}, so only limits that cover every model count; {name}",
+        before("claude-opus-5-5, claude-haiku-5-5")
     );
-    is_as_told(
-        "beside-before",
-        99,
-        before(),
-        at(60, both()),
-        until_reset(70, 13_935),
+    let expect = json!({"exit": 0, "out": [go(&line)], "took": 6});
+    gate("none-is-full", quiet(&[OPUS, HAIKU]), json!([]), expect);
+    let one = format!("and one of them is at its limit, so every limit counts; {name}");
+    let line = format!("{}, {one}", before("claude-haiku-5-5, claude-fable-5-1"));
+    let expect = json!({"exit": 10, "out": [paused(&line)], "took": 6});
+    gate("one-is-full", quiet(&[HAIKU, FABLE]), json!([]), expect);
+
+    let told = |models: &[&str]| json!([change(3, json!({"session": runs(models)}))]);
+    let line = "several models are running (claude-opus-5-5, claude-haiku-5-5), so only limits \
+                that cover every model count; pass --model to name yours";
+    let expect = json!({"exit": 0, "out": [go(line)], "took": 3});
+    gate(
+        "told-none-is-full",
+        quiet(&[HAIKU]),
+        told(&[OPUS, HAIKU]),
+        expect,
+    );
+    let line = format!("several models are running (claude-fable-5-1, claude-haiku-5-5), {one}");
+    let expect = json!({"exit": 10, "out": [paused(&line)], "took": 3});
+    gate(
+        "told-one-is-full",
+        quiet(&[HAIKU]),
+        told(&[FABLE, HAIKU]),
+        expect,
     );
 }
 
-/// #906, 5: whoever reads the same verdict waits three seconds for the one who judges anew.
+/// As it was before anybody knew of a last one, and at once: nothing says that a request is on its
+/// way.
 #[test]
-fn a_status_that_judges_anew_looks_for_no_request() {
+fn every_limit_counts_for_a_session_that_was_never_seen() {
+    let expect = json!({"exit": 10, "out": [paused(UNKNOWN)]});
+    gate(
+        "never-seen",
+        session(json!({})),
+        json!([stored(3, OPUS)]),
+        expect,
+    );
+}
+
+/// The login moved, and what is read is still of the one before (A3). Both looks share their time,
+/// and the note of the one stays when the other ends.
+#[test]
+fn a_look_for_the_request_and_one_for_the_login_are_one() {
+    let moved = " (the login moved to glob0002 moments ago and Pacer's data still says acme0001; \
+                 judged on that, re-gating within a minute)";
+    let world = || {
+        json!({
+            "session": quiet(&[OPUS]),
+            "default_login": {"account": GLOBEX, "changed_ago": 2},
+        })
+    };
+    let step = |line: String, took: f64, until: &str| {
+        let took = match took.fract() == 0.0 {
+            true => json!(took as i64),
+            false => json!(took),
+        };
+        json!([{"args": ["gate"], "expect": {
+            "exit": 0, "out": [line], "took": took, "verdict": {"status": "go", "go_until": until},
+        }}])
+    };
+    let line = |model: &str| format!("{}{moved}", go(model));
+    // Neither is told.
+    let steps = step(line(LAST_OPUS), 6.0, "2026-01-14T09:01:06Z");
+    is_as_told("neither", world(), json!([]), steps);
+    // The request, and the login has its own five seconds.
+    let steps = step(line(NOW_OPUS), 5.0, "2026-01-14T09:01:05Z");
+    is_as_told("the-request", world(), json!([stored(2, OPUS)]), steps);
+    // The login, and the request has its six.
+    let there = |models: Value| {
+        let mut it = session(models);
+        it["account"] = json!(GLOBEX);
+        it
+    };
+    let read = change(
+        2,
+        json!({
+            "session": there(json!({"last_models": [OPUS]})), "readings": limits(GLOBEX, 40, 99),
+        }),
+    );
+    let steps = step(go(LAST_OPUS), 6.0, "2026-01-14T09:01:06Z");
+    is_as_told("the-login", world(), json!([read.clone()]), steps);
+    let both = change(4, json!({"session": there(json!({"models": [OPUS]}))}));
+    let steps = step(go(NOW_OPUS), 4.0, "2026-01-14T09:15:04Z");
+    is_as_told("both", world(), json!([read, both]), steps);
+    // It moved during the look, and the go is as short as after any other move.
+    let now = json!({"default_login": {"account": GLOBEX, "changed_ago": 0}});
+    let steps = step(line(LAST_OPUS), 6.0, "2026-01-14T09:01:06Z");
+    let still = json!({"session": quiet(&[OPUS])});
+    is_as_told("meanwhile", still, json!([change(4, now)]), steps);
+}
+
+/// The spare capacity that work in this folder may use can be gone after the look (H5).
+#[test]
+fn spare_capacity_is_asked_for_again_after_the_look() {
+    let beat = |spare: bool| {
+        json!({
+            "active": &ACME[..8], "holding": true, "running": true, "targets": [], "spare": spare
+        })
+    };
+    let world = json!({
+        "session": quiet(&[OPUS]), "switcher": beat(true),
+        "default_login": {"account": ACME, "changed_ago": 90_000},
+        "spare": {"folders": ["/w/acme"]},
+    });
+    let steps = json!([{"args": ["gate"], "expect": {"exit": 10, "took": 6, "out": [
+        "pace: PAUSE — work in this folder waits until there is spare capacity on another login. \
+         Checkpoint, then run `pacer wait` in the background: it resumes then."
+    ]}}]);
+    let gone = json!([change(3, json!({"switcher": beat(false)}))]);
+    is_as_told("spare-gone", world.clone(), gone, steps);
+    let steps = json!([{"args": ["gate"], "expect": {
+        "exit": 0, "took": 6, "out": [format!(
+            "{} (work in this folder runs only while there is spare capacity on another login)",
+            go(LAST_OPUS),
+        )],
+    }}]);
+    is_as_told("spare-still", world, json!([]), steps);
+}
+
+#[test]
+fn the_look_ends_with_what_is_known_when_pacer_answers_no_more() {
+    let off = || json!([change(2, json!({"pacer": "off"}))]);
+    let expect = json!({
+        "exit": 0, "out": [go(LAST_OPUS)], "took": 2,
+        "verdict": {"status": "go", "go_until": "2026-01-14T09:01:02Z"},
+    });
+    gate("off-and-go", quiet(&[OPUS]), off(), expect);
+    let expect = json!({"exit": 10, "out": [paused(LAST_FABLE)], "took": 2});
+    gate("off-and-paused", quiet(&[FABLE]), off(), expect);
+    // The daemon ended, and the store is read without it: nobody can say there what it ran last.
+    let gone = json!([change(2, json!({"session": session(json!({}))}))]);
+    let expect = json!({"exit": 0, "out": [go(LAST_OPUS)], "took": 2});
+    gate("only-the-store", quiet(&[OPUS]), gone, expect);
+}
+
+/// Whoever reads the same verdict waits three seconds for the one who judges anew (S5).
+#[test]
+fn a_status_that_judges_anew_goes_by_the_last_model_and_looks_for_no_request() {
     let steps = json!([
         {"args": ["gate"], "expect": {"exit": 0, "took": 6}},
         {"at": 100, "args": ["status"], "expect": {
             "exit": 0, "out": ["go (until 09:02Z)"], "reads": 1,
             "err": ["pace: the go verdict ran out at 09:01Z — re-gated."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:02:40Z"},
         }},
     ]);
-    is_as_told("status-anew", 99, quiet(&[OPUS]), json!([]), steps);
+    let world = json!({"session": quiet(&[OPUS])});
+    is_as_told("status-anew", world, json!([]), steps);
 }
 
-/// #906, 7: stopped by Fable's own limit, and back on another model after a quiet spell. Neither
-/// the gate nor a wait that would give up goes by the old one before the request can have told.
-#[test]
-fn a_pause_by_the_model_seen_last_waits_for_the_request_that_can_tell_otherwise() {
-    let changed = || at(3, runs(&[OPUS]));
-    let go = "pace: GO. (model claude-opus-5-5, found from the session)";
-    let steps = json!([{"args": ["gate"], "expect": {"exit": 0, "took": 3, "out": [go]}}]);
-    is_as_told("back-on-another", 99, quiet(&[FABLE]), changed(), steps);
-    let wait = ["wait", "--max-wait", "3600"];
-    let steps = json!([{"args": wait, "expect": {"exit": 0, "took": 3}}]);
-    is_as_told("back-and-waits", 99, quiet(&[FABLE]), changed(), steps);
-    let steps = json!([{"args": wait, "expect": {"exit": 20, "took": 6}}]);
-    is_as_told("back-on-the-same", 99, quiet(&[FABLE]), json!([]), steps);
+// What goes by the last model nowhere, and so is what it was before there was one: each case comes
+// out the same where nobody says what the session was last seen on.
+
+fn is_as_without_it(name: &str, world: &Value, changes: &Value, steps: &Value) {
+    let without = |of: &Value| {
+        let mut of = of.clone();
+        if let Some(session) = of["session"].as_object_mut() {
+            session.remove("last_models");
+        }
+        of
+    };
+    let mut before = changes.clone();
+    for change in before.as_array_mut().unwrap() {
+        change["world"] = without(&change["world"]);
+    }
+    let play = |world: Value, changes: Value| {
+        let mut case = case(name, world, changes, steps.clone());
+        case["parent_ends_at"] = json!(3000);
+        came_of(&case)
+    };
+    let came = play(world.clone(), changes.clone());
+    assert_eq!(came, play(without(world), before), "{name}");
 }
 
-/// Where no daemon stores its requests nobody can say what a session was last seen on. A wait goes
-/// by what it saw itself then: its pause is over at the reset, whatever else is full.
-#[test]
-fn a_wait_goes_by_what_it_saw_itself_where_nobody_can_say_more() {
-    let case = json!({
-        "name": "saw-itself",
-        "env": {"CLAUDE_CODE_SESSION_ID": "0f3c9a12-0000-4000-8000-000000000001"},
-        "world": {"readings": full(ACME, 99, 99), "session": runs(&[OPUS])},
-        "changes": [
-            change(1800, json!({"session": session(json!({}))})),
-            change(9000, json!({"readings": full(ACME, 5, 99)})),
-        ],
-        "steps": [
-            {"args": ["gate"], "expect": {"exit": 10}},
-            {"args": ["wait"], "expect": {"exit": 0, "took": 9006}},
-        ],
+/// What can happen to a session that was last seen on `last`, within an hour.
+fn courses(last: &str) -> Vec<(&'static str, Value, Value)> {
+    let limits = |account: &str, short: i64, fable: i64| {
+        let mut limits = limits(account, short, fable);
+        limits[0]["resets_in"] = json!(900);
+        limits[2]["resets_in"] = json!(1800);
+        limits
+    };
+    let still = json!({"session": quiet(&[last]), "readings": limits(ACME, 40, 99)});
+    let moved = json!({
+        "session": quiet(&[last]), "readings": limits(ACME, 40, 99),
+        "default_login": {"account": GLOBEX, "changed_ago": 2},
     });
-    let wrong = exact_differences(&case);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut there = quiet(&[last]);
+    there["account"] = json!(GLOBEX);
+    let there = |fable| json!({"session": there, "readings": limits(GLOBEX, 40, fable)});
+    let filled = json!({"readings": limits(ACME, 99, 99)});
+    let with_room = json!({
+        "session": quiet(&[last]), "readings": limits(ACME, 40, 50),
+    });
+    vec![
+        ("nothing", still.clone(), json!([])),
+        ("told-soon", still.clone(), json!([stored(2, OPUS)])),
+        ("told-late", still.clone(), json!([stored(400, OPUS)])),
+        ("told-to-be-it", still.clone(), json!([stored(9, FABLE)])),
+        ("filled", still.clone(), json!([change(500, filled)])),
+        (
+            "filled-later",
+            with_room,
+            json!([change(500, json!({"readings": limits(ACME, 40, 99)}))]),
+        ),
+        (
+            "moves-later",
+            still.clone(),
+            json!([
+                change(
+                    30,
+                    json!({"default_login": {"account": GLOBEX, "changed_ago": 0}})
+                ),
+                change(50, there(20)),
+            ]),
+        ),
+        ("moved", moved.clone(), json!([])),
+        (
+            "moved-to-room",
+            moved.clone(),
+            json!([change(3, there(20))]),
+        ),
+        ("moved-to-none", moved, json!([change(3, there(99))])),
+    ]
+}
+
+fn each_course_is_as_without_it(what: &str, steps: &Value) {
+    for last in [OPUS, FABLE] {
+        for (name, world, changes) in courses(last) {
+            is_as_without_it(&format!("{what} {name} {last}"), &world, &changes, steps);
+        }
+    }
+}
+
+/// Every wait judges as before, whichever way it is asked, and with a pause on file or without.
+#[test]
+fn no_wait_goes_by_the_last_model() {
+    for how in [
+        &[][..],
+        &["--max-wait", "600"],
+        &["--until-pause"],
+        &["--through-next-pause"],
+    ] {
+        let wait = [&["wait", "--interval", "60", "--end-with-parent"], how].concat();
+        let steps = json!([{"args": wait}, {"args": ["wait", "--end-with-parent"]}]);
+        each_course_is_as_without_it(&wait.join(" "), &steps);
+        // By the pause that a gate of the same settings wrote.
+        let steps = json!([{"args": ["gate", "--hold"]}, {"at": 5, "args": wait}]);
+        each_course_is_as_without_it(&format!("held, {}", wait.join(" ")), &steps);
+    }
+}
+
+/// `gate --hold` is one look of such a wait, and the two agree (T2).
+#[test]
+fn a_gate_that_holds_goes_by_the_last_model_no_more_than_the_wait() {
+    let hold = ["gate", "--hold"];
+    let steps = json!([
+        {"args": hold}, {"at": 60, "args": hold}, {"at": 900, "args": hold}, {"args": ["status"]},
+    ]);
+    each_course_is_as_without_it("hold", &steps);
+    // As a status does that finds the login moved since the pause (S3).
+    let steps = json!([{"args": hold}, {"at": 40, "args": ["status"]}]);
+    each_course_is_as_without_it("status after a switch", &steps);
+    let named = ["gate", "--hold", "--model", "opus"];
+    let steps = json!([{"args": named}, {"at": 60, "args": named}]);
+    each_course_is_as_without_it("hold by name", &steps);
+    let steps = json!([{"args": hold, "expect": {"exit": 10, "out": [paused(UNKNOWN)]}}]);
+    let world = json!({"session": quiet(&[OPUS])});
+    is_as_told("hold-auto", world, json!([]), steps);
+}
+
+#[test]
+fn a_model_or_a_window_that_is_named_is_judged_as_it_is() {
+    for more in [
+        ["--model", "opus"],
+        ["--model", "fable"],
+        ["--model", "all"],
+        ["--window", "Fable"],
+        ["--window", "5h"],
+    ] {
+        let args = [&["gate"], &more[..]].concat();
+        // The second one judges anew, by the same settings.
+        let status = |at: i64| json!({"at": at, "args": ["status"]});
+        let steps = json!([{"args": args}, status(100), status(1000)]);
+        each_course_is_as_without_it(&args.join(" "), &steps);
+    }
+    for reads in ["safecap", "report", "json", "accounts"] {
+        each_course_is_as_without_it(reads, &json!([{"args": [reads]}]));
+    }
+    // Which has nothing left to judge by the model that it was last seen on.
+    let steps = json!([{"args": ["gate", "--window", "Fable"], "expect": {
+        "exit": 10, "out": [paused(UNKNOWN)],
+    }}]);
+    let world = json!({"session": quiet(&[OPUS])});
+    is_as_told("a-window", world, json!([]), steps);
+    let steps = json!([
+        {"args": ["gate", "--model", "opus"], "expect": {"exit": 0, "out": ["pace: GO."],
+            "verdict": {"status": "go", "go_until": "2026-01-14T09:15:00Z"}}},
+        {"args": ["gate", "--model", "fable"], "expect": {"exit": 10, "out": [PAUSED]}},
+    ]);
+    let world = json!({"session": quiet(&[HAIKU])});
+    is_as_told("a-name", world, json!([]), steps);
 }
