@@ -593,14 +593,18 @@ suite fails on any difference.
   | Out of a pause | Whether the pause of `--through-next-pause` has come (T7). The pause: its window, login and level, the limit it began at (T2) and its reset, or since when it stands with none (T5). A full window that resets sooner, and since when it holds for that (T5). What else was full at the last look (T4, A2), when that was, and since when nobody answers (T6). The last burn of each window of each login (A2). The model it judged by (W4). Of the switcher the last fresh heartbeat, and since when it waits for a switch, for its next room or for its answer (R1 to R4). Whether it waits for spare capacity, or did (H4). |
   | What it has said | The pause, a limit that rose, a login that moved, a next room, a switcher with no answer: none of it is said again. |
 
-  Everything else each look finds out anew. **What one version wrote, every later one reads**: a
-  field keeps its name and what it means, one that is added has a usual value, and one that is not
-  known is passed over (`what_the_first_version_left_is_read_for_good`). A program that cannot read
-  it, as a build from before there was any of this, begins as a new wait does, by the verdict on
-  file: it may say the pause once more, and counts `--max-wait` from then. Every recorded case with a
-  wait in it is run once more with an update before each look, and comes out the same to the letter;
-  the random ones of `pacer-domain` lose nothing on the way; and the real programs do it in
-  `tests/goes_on.rs`.
+  Everything else each look finds out anew. What the last look read stays behind: where Pacer is
+  silent from the update until the pause is over, the verdict written then names no login, as that
+  of a wait that began in the silence. The words that a wait was started with are read first, so
+  **no word of `wait` is ever taken away or made stricter**: that would end every wait that runs
+  with it (`what_a_wait_was_ever_started_with_is_still_read`). **What one version wrote, every later
+  one reads**: a field keeps its name and what it means, one that is added has a usual value, and
+  one that is not known is passed over (`what_the_first_version_left_is_read_for_good`). A program
+  that cannot read it, as a build from before there was any of this, begins as a new wait does, by
+  the verdict on file: it may say the pause once more, and counts `--max-wait` from then. Every
+  recorded case with a wait in it is run once more with an update before each look, and comes out
+  the same to the letter; the random ones of `pacer-domain` lose nothing on the way; and the real
+  programs do it in `tests/goes_on.rs`.
 - **Many waits at once** (no vector): each rests a little less than its `--interval`, down to
   three quarters of it, and looks up to 2 s after the reset it waits for, by a number of its own.
   So the waits of thirty sessions do not all look, and all go on, in the same instant. News of a

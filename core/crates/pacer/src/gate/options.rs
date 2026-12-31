@@ -390,6 +390,25 @@ mod tests {
         }
     }
 
+    /// After an update a wait goes on with the words it was started with, and they are read before
+    /// anything else: a word that is no longer taken would end every wait that runs with it. So
+    /// this list only grows (`core/docs/gate.md`, "A wait and an update").
+    #[test]
+    fn what_a_wait_was_ever_started_with_is_still_read() {
+        for line in [
+            "",
+            "--until-pause",
+            "--through-next-pause --max-wait 100000",
+            "--end-with-parent --no-refresh --hold",
+            "--cap safe --margin 5 --eta 10m --window 5h --model opus --account acme0001-main",
+            "--cap=85% --resume-headroom 5 --interval 60 --max-wait 21600 --max-age 900 --retries 3",
+            "--switch-grace 600 --state state.json --pacing informed",
+        ] {
+            let mut words = lexopt::Parser::from_args(line.split_whitespace());
+            assert!(Options::read(&mut words, &Env::default()).is_ok(), "{line}");
+        }
+    }
+
     #[test]
     fn durations_are_read() {
         for (text, seconds) in [

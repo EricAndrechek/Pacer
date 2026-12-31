@@ -175,6 +175,20 @@ fn looks(daemon: &Daemon) -> u64 {
     asked.as_u64().unwrap_or(0)
 }
 
+/// By the names that an older wait asks for them with, which is no part of this build: what is
+/// asked and these two fields are kept for good (`core/docs/api.md`, `/v1/look`).
+#[test]
+fn a_daemon_says_which_files_it_runs_and_keeps_as_the_first_version_reads_it() {
+    let (home, program, daemon) = at_the_limit();
+    let files = |path: &Path| {
+        let file = fs::metadata(path).unwrap();
+        json!([file.dev(), file.ino()])
+    };
+    let said = daemon.json("/v1/look?only=mark");
+    assert_eq!(said["program"], files(&program));
+    assert_eq!(said["file"], files(&home.data().join("store.sqlite")));
+}
+
 #[test]
 fn a_wait_goes_on_as_the_build_that_took_the_place_of_its_own() {
     let (home, program, daemon) = at_the_limit();
