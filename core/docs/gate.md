@@ -199,7 +199,7 @@ A command that is handed on renews nothing of setup: an update's refresh of the 
 | W1 | The login is the first of these: `--account` (a unique prefix will do, or `all`), the one the session bills (`CLAUDE_CODE_SESSION_ID`), the one signed into `CLAUDE_CONFIG_DIR`, the active one, the only one. `--account all` (or `PACE_ACCOUNT=all`) judges every login, whatever else is known. When all are judged, a pause names the login that is full, and says `this login` only for the session's own. With none of these and several logins, none active: all are judged. A profile (`CLAUDE_CONFIG_DIR`) whose login Pacer does not know also judges every login. A GO that had to guess says so, and says whose numbers they were: the active login's only when they are. | now |
 | W2 | A session already running when the login was changed by hand may still bill the old one. It is judged on both, and the fuller decides. So is one whose last answer was of the old login and came at most 15 minutes after the computer left that: its request can have been on its way, and one that is paused makes no other that could tell. After a switch by an account switcher, which takes its sessions along, it is judged on the new login alone, unless that answer was a refusal: then on both until twice as long after the switch as the refusal was, and at least a minute after it. A later answer of the old login says that the session stayed there. At each switch after that it is judged on the new login again until its next answer. Of several switches the last login counts, if the one of the answer was left in those 15 minutes before it. A switcher says where it went and not from where, so before the first switch that Pacer hears of, or after more than 15 minutes in which nobody knew who was signed in, the login was any that a session was heard on. A shorter time without a name is the switch itself, seen in the login file before anybody could say whose it is. A login of its own (`CLAUDE_CONFIG_DIR`, a token that the plugin tells of, a program that signs in by itself) goes with no switch. | now |
 | W3 | Account-wide windows bind every model. A model's own window binds when either name contains the other, ignoring case and punctuation. With no model, or `all`, everything binds. | now |
-| W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. None seen yet: everything binds. | now |
+| W4 | In a session the default is `auto`: the model it runs. Several in flight: only account-wide windows bind, and the line says so. While no request of now tells (the session was quiet, or the daemon has just begun), the one it was last seen on, by the same rule, and the line says that. It can be another one by now, so where that alone makes it a go while a model's own window is full, `gate` looks again every 0.5 s for 6 s until a request tells, and a go by the last one seen is for one minute. A wait looks again at each look, and is over when the window it holds is none that binds. None ever seen: everything binds. | now |
 | W5 | `--window` keeps the windows whose label or id contains the text. None is exit 1: a typo is no free pass. So is a window that the `--model` leaves unbound, so nothing is judged. | now |
 | W6 | Windows are data, not a fixed set: no short window, an unknown kind and no reset time are all judged alike. A window with no reading is not judged. | now |
 | W7 | A window whose reset is due is skipped. | now |
@@ -415,6 +415,18 @@ suite fails on any difference.
   as soon as it hears it. What only a transcript tells (the model a session is on now, for
   `--model auto`; a session's first request) may reach a verdict up to five seconds late, the
   daemon's own pace: an agent that names its model is not affected.
+- **What a session was last seen on** (no vector) The Mac counts every limit until a request tells
+  what the session runs, and a wait of its keeps to what it knew when it began: after an hour of
+  quiet the full week of another model paused the first turn, and its wait held that to the end
+  (#902). Here W4 goes by the last model seen, however long ago that was: the store has it when the
+  daemon begins, before any transcript is read. Of the two mistakes, a pause for another model's
+  limit costs hours, and a go by a model that was changed since costs a refused request, so that
+  one is looked for first. The request that asks is stored within five seconds. Where it is not, as
+  while the daemon reads a long history, that go is judged again after a minute. The title of a
+  session and a request of an unknown place say nothing of what it runs. Without a daemon nobody
+  stores what a session asks: the last model seen can be of any time and nothing would tell in a
+  moment, so every limit counts there, as on the Mac. An agent that names its model waits for none
+  of this.
 - **Whose a reading is** (no vector) The Mac asks with a login's own token. Here a statusline
   names no account, and the plugin none where the answers are kept from it. Such a reading is of
   the account its session was last heard on, until something speaks against it: its windows reset

@@ -270,6 +270,7 @@ impl Gate<'_> {
                 true => sight,
                 false => self.catch_up_with_login(sight),
             };
+            let sight = self.catch_up_with_model(sight);
             return self.hold(held, &sight);
         }
         self.check_window(&sight, true)?;
@@ -277,7 +278,10 @@ impl Gate<'_> {
         let mut waits = self.waits_for_spare(Some(&sight), false);
         let sight = match waits {
             Some(_) => sight,
-            None => self.catch_up_with_login(sight),
+            None => {
+                let sight = self.catch_up_with_login(sight);
+                self.catch_up_with_model(sight)
+            }
         };
         // For longer than others, who are judged by the login before after a minute.
         if waits.is_none()
@@ -340,7 +344,7 @@ impl Gate<'_> {
     fn find_model(&mut self) {
         if self.settings.model == "auto" {
             let session = self.find_session();
-            self.settings.find_model(&session.models);
+            self.settings.find_model(&session);
         }
     }
 
@@ -371,8 +375,9 @@ impl Gate<'_> {
     fn record_go(&mut self, sight: &Sight, note: Option<String>) -> Option<UtcMs> {
         let end = go_end(&sight.binding, self.settings.bar());
         let mut life = go_life(end.as_ref(), self.asked.max_age);
-        if sight.ahead.is_some() || self.listed == Some(true) {
-            // Until the limits follow the login; and spare capacity can be gone in a moment (H5).
+        // Until the limits follow the login; until a request tells what the session runs (W4); and
+        // spare capacity can be gone in a moment (H5).
+        if sight.ahead.is_some() || self.settings.goes_by_the_last() || self.listed == Some(true) {
             life = life.min(60.0);
         }
         let until = UtcMs(self.io.now().0 + (life * 1000.0) as i64);

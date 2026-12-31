@@ -1,5 +1,6 @@
 //! Every recorded case of the Mac app's `pacer`, run through the commands.
 
+mod model;
 mod plain;
 #[path = "../../tests/recorded/said_otherwise.rs"]
 mod said_otherwise;

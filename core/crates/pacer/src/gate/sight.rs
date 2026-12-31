@@ -93,6 +93,9 @@ pub fn burns<'a>(windows: impl Iterator<Item = &'a Window>) -> BTreeMap<String, 
 /// at before they are judged as they are.
 const CATCH_UP: i64 = 60;
 const CATCH_UP_LOOKS: usize = 10;
+/// The same for the request that asks, which tells what its session runs once it is stored: a daemon
+/// reads the transcripts at most five seconds late.
+const MODEL_LOOKS: usize = 12;
 
 impl Gate<'_> {
     /// Who asks, as far as that is known.
@@ -154,6 +157,7 @@ impl Gate<'_> {
             self.err(&format!("pace: {complaint}"));
         }
         let session = self.find_session();
+        self.settings.find_model_again(&session);
         let whose = self.whose(&session);
         let windows = self.narrow(&limits, &whose)?;
         if windows.is_empty() {
@@ -290,6 +294,30 @@ impl Gate<'_> {
             }
         }
         sight.ahead = Some(login);
+        sight
+    }
+
+    /// The model that a session was last seen on can be another one by now (W4). Before that alone
+    /// lets work go on while another model's limit is full, this looks again until the request
+    /// that asks is stored and says what the session runs.
+    pub fn catch_up_with_model(&mut self, mut sight: Sight) -> Sight {
+        for _ in 0..MODEL_LOOKS {
+            if !self.settings.goes_by_the_last() {
+                break;
+            }
+            let settings = &self.settings;
+            let has_room = |windows: &[Window]| gate::pause(windows, settings.bar()).is_none();
+            let every = sight.windows.iter();
+            let every = every.filter(|it| watches(&settings.window, &it.label, &it.id));
+            let every: Vec<Window> = every.cloned().collect();
+            if !has_room(&sight.binding) || has_room(&every) {
+                break;
+            }
+            self.io.sleep(0.5);
+            if let Ok(new) = self.read() {
+                sight = new;
+            }
+        }
         sight
     }
 

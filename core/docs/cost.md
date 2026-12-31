@@ -126,6 +126,14 @@ windows are open is found from one window to the next in the index (40 more stat
 on a store with 22,353 readings of 26 open windows 313,302 steps fewer for each look):
 `the_open_limits_are_found_however_many_readings_tell_of_them` in the store's tests holds that.
 
+What a session runs (W4 of [`gate.md`](gate.md#the-rules)) is a part of each look for one: 17
+statements and 365 steps while it is at work (61 and 1,203 until 2026-12-30, in three questions).
+Of one that is quiet the last request is looked for, first a day back and then through all of that
+session's history, by the index of what each session used and no other's. For one of this store
+that is 27 statements and 319 steps after two months. For the longest that anyone could have
+(23,040 requests, in every quarter of an hour of two months) it is 25 and 6,283 after an hour, and
+33 and 369,065 after ten days (`what_finding_the_models_of_a_session_costs`).
+
 A wait asks for its look and then once more, and that is answered when there is news of the
 limits or the logins, or when its rest is over. Until then it does nothing. One thread of the
 daemon keeps all of them: it looks for the newest reading and the newest link to an account,

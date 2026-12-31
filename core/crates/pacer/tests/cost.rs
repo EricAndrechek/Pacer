@@ -37,8 +37,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use common::wait_for;
 use common::{Daemon, Home, small_program};
 use pacer_domain::{
-    AccountId, Fact, LimitReading, Request, RequestId, SessionId, UtcMs, WindowKind, WriterId,
+    AccountId, Fact, LimitReading, ModelId, Request, RequestId, SessionId, UtcMs, WindowKind,
+    WriterId,
 };
+use pacer_engine::limits::{Asked, Owners};
 use pacer_engine::{Rules, price_list};
 use pacer_platform_native::SystemClock;
 use pacer_platform_native::memory::counted::{self, Counted};
@@ -1424,6 +1426,115 @@ fn what_a_gate_costs() {
             why,
         );
     }
+}
+
+/// A session of two months that never rested, 23,040 requests: one of each model in every quarter
+/// of an hour. A heavy user's has some hundreds.
+const LONG: &str = "0b0e0000-0000-4000-8000-000000000002";
+/// The other one of [`FOUND`] that is quiet is of the store's own.
+const ORDINARY: &str = "";
+
+/// To find what a session runs, as each look of a gate or a wait in it does: by which session,
+/// how long after its last request. Where that is too long ago for its models of now to be known,
+/// its last ones are looked for, a day back and then through all of its history and no other's.
+///
+/// On 2026-12-30, when that came, a session at work took 17 statements and 365 steps (61 and 1,203
+/// before, in three questions), and the others 25 and 6,283, 33 and 369,065, 27 and 319, 21 and
+/// 129 (8 and 94 at most before, for no answer).
+const FOUND: [(&str, &str, i64, Budget); 5] = [
+    ("at work", LONG, 0, budget(34, 730)),
+    ("quiet for an hour", LONG, HOUR, budget(50, 12_600)),
+    ("quiet for ten days", LONG, 10 * DAY, budget(66, 740_000)),
+    (
+        "quiet for two months",
+        ORDINARY,
+        60 * DAY,
+        budget(54, 1_300),
+    ),
+    (
+        "never seen",
+        "0b0e0000-0000-4000-8000-000000000003",
+        0,
+        budget(42, 260),
+    ),
+];
+
+const fn budget(statements: u64, steps: u64) -> Budget {
+    Budget { statements, steps }
+}
+
+#[test]
+fn what_finding_the_models_of_a_session_costs() {
+    let home = Home::new();
+    let made = fresh(HEAVY, &home);
+    let meter = Meter::on(&home.data());
+    let store = SqliteStore::open(&home.data()).unwrap();
+    let facts = long_session(made, store.id());
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    for facts in facts.chunks(BATCH) {
+        let batch = Batch {
+            facts: facts.to_vec(),
+            ..Batch::default()
+        };
+        ledger.apply(batch, &rules()).unwrap();
+    }
+    drop(ledger);
+
+    let agent = pacer_source_claude::provider();
+    let links = store.account_links().unwrap().value;
+    for (what, id, later, most) in FOUND {
+        let id = match id {
+            ORDINARY => made.sessions[3].id.as_str(),
+            id => id,
+        };
+        let now = UtcMs(made.end + later);
+        let owners = Owners::of_logins(&links, &[], &agent, now);
+        let asked = Asked {
+            views: &store,
+            agent: &agent,
+            here: store.id(),
+            now,
+            switched_to: None,
+            owners: &owners,
+            began: None,
+            has_own: false,
+        };
+        meter.take();
+        let found = asked.session(id).unwrap().unwrap_or_default();
+        let counts = meter.take();
+        let told = [!found.models.is_empty(), !found.last_models.is_empty()];
+        let expected = [what == "at work", what.starts_with("quiet")];
+        assert_eq!(told, expected, "{what}: {found:?}");
+        let why = || counts.dearest(4);
+        let what = format!("the models of a session {what}");
+        let (statements, steps) = (counts.statements, counts.all.steps);
+        within(
+            &format!("{what}: statements"),
+            statements,
+            most.statements,
+            why,
+        );
+        within(&format!("{what}: steps"), steps, most.steps, why);
+    }
+}
+
+/// The requests of [`LONG`], up to the end of the history.
+fn long_session(made: &Made, writer: &WriterId) -> Vec<Fact> {
+    let Some(Fact::Request(one)) = next_request(made, writer).pop() else {
+        return vec![];
+    };
+    let mut facts = vec![];
+    for n in 0..60 * DAY / (15 * MINUTE) {
+        for (nth, (model, _)) in (0..).zip(MODELS) {
+            let mut request = one.clone();
+            request.at = UtcMs(made.end - n * 15 * MINUTE - nth);
+            request.session = Some(SessionId::new(LONG));
+            request.model = Some(ModelId::new(model));
+            request.id = RequestId::new(format!("req_long{n}-{nth}"), None);
+            facts.push(Fact::Request(request));
+        }
+    }
+    facts
 }
 
 /// Workstream 4: a gate reads only the links it needs, so that its cost does not grow with

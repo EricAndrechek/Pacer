@@ -623,7 +623,13 @@ impl Known for FromStore {
             };
             its.session(id)
         };
-        self.ask(now, session).ok()?
+        let mut session = self.ask(now, session).ok()??;
+        // With no daemon nobody stores what a session asks, so what it was last seen on can be of
+        // any time, and no request would tell otherwise in a moment (W4).
+        if !self.daemon_takes {
+            session.last_models.clear();
+        }
+        Some(session)
     }
 
     fn default_login(&mut self, now: UtcMs) -> Option<DefaultLogin> {

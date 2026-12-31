@@ -4,6 +4,7 @@ use pacer_domain::gate::{Bar, Model};
 
 use super::Env;
 use super::file::Entry;
+use super::known::Session;
 use super::options::{CapText, Options, Points};
 use super::words::human;
 
@@ -21,6 +22,9 @@ pub struct Settings {
     pub model: String,
     /// The model was looked up.
     pub auto: bool,
+    /// No request told it yet: it is the one that the session was last seen on, or not known. It is
+    /// looked up again at each look until one does.
+    pub is_untold: bool,
     /// How that went, for the user.
     pub model_note: String,
 }
@@ -40,6 +44,7 @@ impl Settings {
             account: asked.account.clone(),
             model: asked.model.clone().unwrap_or_default(),
             auto: false,
+            is_untold: false,
             model_note: String::new(),
         }
     }
@@ -67,22 +72,46 @@ impl Settings {
     }
 
     /// Puts what the session runs in place of `auto`.
-    pub fn find_model(&mut self, runs: &[String]) {
-        if self.model != "auto" {
-            return;
+    pub fn find_model(&mut self, session: &Session) {
+        if self.model == "auto" {
+            self.go_by(&session.models, &session.last_models);
         }
+    }
+
+    /// At a later look, while no request told what the session runs: one may have by now.
+    pub fn find_model_again(&mut self, session: &Session) {
+        let (runs, last) = (&session.models, &session.last_models);
+        if self.is_untold && !(runs.is_empty() && last.is_empty()) {
+            self.go_by(runs, last);
+        }
+    }
+
+    fn go_by(&mut self, runs: &[String], last: &[String]) {
         self.auto = true;
-        (self.model, self.model_note) = match runs {
-            [] => (
+        self.is_untold = runs.is_empty();
+        (self.model, self.model_note) = match (runs, last) {
+            ([], []) => (
                 String::new(),
                 "model not known, so every limit counts".to_owned(),
             ),
-            [model] => (
+            ([], [model]) => (
+                model.clone(),
+                format!("model {model}, the last one this session was seen on"),
+            ),
+            ([model], _) => (
                 model.clone(),
                 format!("model {model}, found from the session"),
             ),
             // A parent and its subagents at once, and nothing here says which one asks.
-            several => (
+            ([], several) => (
+                UNCLEAR.to_owned(),
+                format!(
+                    "several models were running when this session was last seen ({}), so only \
+                     limits that cover every model count; pass --model to name yours",
+                    several.join(", ")
+                ),
+            ),
+            (several, _) => (
                 UNCLEAR.to_owned(),
                 format!(
                     "several models are running ({}), so only limits that cover every model \
@@ -91,6 +120,12 @@ impl Settings {
                 ),
             ),
         };
+    }
+
+    /// Whether the model is the one that the session was last seen on, and no request of now told
+    /// it. That can be wrong for a moment: somebody chose another since.
+    pub fn goes_by_the_last(&self) -> bool {
+        self.is_untold && !self.model.is_empty()
     }
 
     /// Takes over what the gate before was asked, but for what `asked` says itself.
@@ -162,7 +197,7 @@ impl Settings {
 
     fn ask_for_model(&mut self, model: &str) {
         self.model = model.to_owned();
-        self.auto = false;
+        (self.auto, self.is_untold) = (false, false);
         self.model_note.clear();
     }
 }

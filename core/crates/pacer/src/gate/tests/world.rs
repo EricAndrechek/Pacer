@@ -611,6 +611,7 @@ impl Known for Mac {
                 Value::Null => text("model").into_iter().collect(),
                 models => texts(models),
             },
+            last_models: texts(&session["last_models"]),
             may_still_bill: texts(&session["may_still_bill"]),
             may_still_bill_since: since("may_still_bill_since_ago"),
             refused: since("refused_ago"),
