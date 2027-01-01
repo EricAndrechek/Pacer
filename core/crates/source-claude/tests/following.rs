@@ -317,6 +317,7 @@ fn a_read_that_is_stopped_goes_on_where_it_was() {
     assert_eq!(machine.ids().len(), 3000);
 
     // And with several readers at once.
+    let machine = Machine::with_readers();
     for file in 0..10 {
         let from = 3000 + file * 500;
         machine.write(&format!("acme/more-{file}.jsonl"), lines(from, from + 500));
@@ -324,7 +325,7 @@ fn a_read_that_is_stopped_goes_on_where_it_was() {
     let (pass, _) = machine.catch_up_until(None, 1);
     assert!(matches!(pass, Err(SourceError::Stopped)));
     machine.catch_up(None);
-    assert_eq!(machine.ids().len(), 8000);
+    assert_eq!(machine.ids().len(), 5000);
 }
 
 /// For whoever waits for a long history: each file counts once, when its end was reached.
@@ -343,6 +344,7 @@ fn batches_say_how_many_files_are_read() {
     assert_eq!(portions(&batches), [(0, 1), (1, 1)]);
 
     // And with several readers at once.
+    let machine = Machine::with_readers();
     for file in 0..20 {
         machine.write(&format!("acme/s{file}.jsonl"), line(5000 + file));
     }
@@ -350,6 +352,25 @@ fn batches_say_how_many_files_are_read() {
     let portions = portions(&batches);
     assert_eq!(portions.iter().map(|(files, _)| files).sum::<usize>(), 20);
     assert!(portions.iter().all(|(_, of)| *of == 20), "{portions:?}");
+}
+
+/// Each batch is stored on its own, and that writes the same dozen pages whatever is in it. So
+/// what agents write between two looks is one batch, in however many transcripts.
+#[test]
+fn a_few_lines_in_many_transcripts_are_one_batch() {
+    let machine = Machine::new();
+    for round in 0..2 {
+        for file in 0..30 {
+            let id = format!("r{:03}", round * 100 + file);
+            let name = format!("acme/s1/subagents/agent-{file}.jsonl");
+            machine.append(&name, answer(&id, "10:00:00.000", 1, true));
+        }
+        let (_, batches) = machine.catch_up(None);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].facts.len(), 30);
+        assert_eq!(batches[0].checkpoints.len(), 30);
+    }
+    assert_eq!(machine.ids().len(), 60);
 }
 
 /// The same files read all at once by several readers, one at a time in another
@@ -384,7 +405,7 @@ fn the_facts_are_the_same_however_they_are_read() {
         })
         .collect();
 
-    let at_once = Machine::new();
+    let at_once = Machine::with_readers();
     for (name, text) in &files {
         at_once.write(name, text);
     }

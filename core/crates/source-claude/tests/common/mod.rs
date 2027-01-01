@@ -24,6 +24,16 @@ pub struct Machine {
 
 impl Machine {
     pub fn new() -> Self {
+        Self::reading(|source| source)
+    }
+
+    /// One whose transcripts are read by several at once, however little is in them.
+    #[allow(dead_code)]
+    pub fn with_readers() -> Self {
+        Self::reading(|source| source.readers(4))
+    }
+
+    fn reading(how: impl FnOnce(Transcripts) -> Transcripts) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let name = format!(
             "pacer-source-claude-tests-{}-{}",
@@ -40,7 +50,7 @@ impl Machine {
         };
         Self {
             home,
-            source: Transcripts::new(places, WriterId::new("w1")),
+            source: how(Transcripts::new(places, WriterId::new("w1"))),
             store: MemoryStore::default(),
         }
     }
