@@ -75,7 +75,8 @@ of commits. Several transcripts with news were read by several threads, each of 
 batch: on a Mac with thirty sessions a look every five seconds was five or six commits, together some
 100 kB a second while agents work. Now one thread reads unless there are 4 MB or more to read
 (`Readers::A_LONG_HISTORY`), and what agents send by themselves is stored with the first few things
-read of the same look.
+read of the same look. Not a reading of a limit or whose login is where, for which a gate may wait
+(`cannot_wait`): that is stored before anything is read, as is all that was sent when Pacer ends.
 
 **Waits for workstream 3** (`core/take-in-reads`): a take-in reads no history it does not need,
 and as much of a long history as of a tenth of it. Today a request reads every reading

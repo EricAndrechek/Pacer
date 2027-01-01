@@ -422,6 +422,34 @@ mod tests {
         assert_eq!(read_all(one, &saved, 1).0, 1);
     }
 
+    /// On a machine with many cores too.
+    #[test]
+    fn a_line_in_each_of_many_files_is_one_batch() {
+        let folder = Folder::new();
+        for id in 0..30 {
+            let line = r#"{"type":"user","timestamp":"2026-03-01T12:00:00.000Z"}"#;
+            folder.file(&format!("acme/s{id}.jsonl"), format!("{line}\n"));
+        }
+        let roots = [Root::of_projects(folder.path().to_owned())];
+        let files = find(&roots, None).transcripts;
+        let writer = WriterId::new("w1");
+        let with = With {
+            writer: &writer,
+            records: &Records::default(),
+        };
+        let readers = Readers {
+            most: 8,
+            from: Readers::A_LONG_HISTORY,
+        };
+        let mut batches = Vec::new();
+        read(&files, &[], with, readers, &mut |batch| {
+            batches.push(batch.checkpoints.len());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches, [30]);
+    }
+
     /// However long they are, only what is new in them counts.
     #[test]
     fn several_read_at_once_where_there_is_much_to_read() {

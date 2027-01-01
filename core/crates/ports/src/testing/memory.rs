@@ -6,8 +6,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use pacer_domain::{
     AccountId, AccountLink, AccountLinks, Fact, FactKey, FolderObservation, FolderState, FromLater,
@@ -34,7 +34,7 @@ pub struct MemoryStore {
     /// Takes nothing, as with a full disk.
     pub is_full: AtomicBool,
     /// How many requests each batch had that it took, of those that had any.
-    pub taken: Mutex<Vec<usize>>,
+    pub taken: Arc<Mutex<Vec<usize>>>,
 }
 
 impl Default for MemoryStore {
@@ -54,7 +54,7 @@ impl MemoryStore {
             state: Mutex::default(),
             holder: Mutex::default(),
             is_full: AtomicBool::new(false),
-            taken: Mutex::default(),
+            taken: Arc::default(),
         }
     }
 

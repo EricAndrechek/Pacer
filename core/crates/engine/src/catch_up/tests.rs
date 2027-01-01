@@ -435,7 +435,7 @@ fn what_was_sent_is_stored_with_the_first_few_things_that_changed() {
         });
         // Whatever it came in with, the first day that changed is its own.
         assert_eq!(fresh.news.oldest, Some(UtcMs(NOON - 10)));
-        machine.store.taken.into_inner().unwrap()
+        std::mem::take(&mut *machine.store.taken.lock().unwrap())
     };
     let log = [PathBuf::from("/w/acme/log")];
     let changed = Some(&log[..]);
@@ -464,6 +464,87 @@ fn what_was_sent_is_stored_with_the_first_few_things_that_changed() {
         all
     };
     assert_eq!(commits(refused, changed, false), [1]);
+}
+
+/// A source with nothing new, that looks how many batches with requests were stored before it
+/// was asked.
+struct Looks {
+    taken: Arc<Mutex<Vec<usize>>>,
+    found: Mutex<Vec<usize>>,
+}
+
+impl UsageSource for Looks {
+    fn id(&self) -> SourceId {
+        SourceId::new("looks")
+    }
+    fn wake(&self) -> Wake {
+        Wake::Changes(vec![PathBuf::from("/w/acme/log")])
+    }
+    fn catch_up(
+        &self,
+        _: Option<&[PathBuf]>,
+        _: &[Checkpoint],
+        _: &mut dyn FnMut(Batch) -> Result<(), Stop>,
+    ) -> Result<Pass, SourceError> {
+        let stored = self.taken.lock().unwrap().len();
+        self.found.lock().unwrap().push(stored);
+        Ok(Pass::default())
+    }
+}
+
+/// The gate reads limits and logins from the store, and who ends may have no time left to read
+/// anything: a slow disk, or one that does not answer, is in the way of neither.
+#[test]
+fn what_cannot_wait_is_stored_before_anything_is_read() {
+    let is_first = |more: Option<Fact>, stops: bool| {
+        let mut machine = Machine::new();
+        let source = Arc::new(Looks {
+            taken: machine.store.taken.clone(),
+            found: Mutex::default(),
+        });
+        machine.agents[0].sources = vec![source.clone()];
+        let mut sent = request("sent", NOON, "model-a", "/w/acme");
+        sent.writer = machine.store.id().clone();
+        let pushed = [Batch {
+            facts: [Fact::from(sent)].into_iter().chain(more).collect(),
+            only_copy: true,
+            ..Batch::default()
+        }];
+        let changed = [PathBuf::from("/w/acme/log")];
+        let stopping = AtomicBool::new(stops);
+        let work = Work {
+            pushed: &pushed,
+            stopping: &stopping,
+            changed: Some(&changed),
+            ..machine.work()
+        };
+        machine.engine().catch_up(&work, &mut |_| {});
+        // Early or late, it is stored.
+        assert_eq!(*machine.store.taken.lock().unwrap(), [1]);
+        let found = source.found.lock().unwrap().clone();
+        assert_eq!(found.len(), 1);
+        found == [1]
+    };
+    let fact = |json: serde_json::Value| -> Fact {
+        match json.get("window") {
+            Some(_) => Fact::Limit(serde_json::from_value(json).unwrap()),
+            None => Fact::Account(serde_json::from_value(json).unwrap()),
+        }
+    };
+    let reading = fact(
+        serde_json::json!({ "provider": "agent-a", "writer": "w1", "at": NOON,
+        "source": "server", "account": "maker/acme", "window": "week", "window_kind": "fixed",
+        "length_ms": 7 * 24 * HOUR, "scope": "account", "fraction": 0.0,
+        "resets": NOON + 24 * HOUR }),
+    );
+    let link = fact(
+        serde_json::json!({ "provider": "agent-a", "writer": "w1", "at": NOON,
+        "account": "maker/acme", "session": "s1", "evidence": "response" }),
+    );
+    assert!(is_first(Some(reading), false));
+    assert!(is_first(Some(link), false));
+    assert!(is_first(None, true));
+    assert!(!is_first(None, false));
 }
 
 /// A stop, as when somebody waits for something else, stores what was read until then. What

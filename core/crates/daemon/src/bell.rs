@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use pacer_domain::{Fact, SourceId, UtcMs};
-use pacer_engine::Engine;
+use pacer_engine::{Engine, cannot_wait};
 use pacer_ports::{Clock, Missed, PlatformError};
 
 use crate::hub::Hub;
@@ -147,12 +147,7 @@ impl Bell {
 
     /// Something to store as it is. `false` when too much of that waits already.
     pub fn push(&self, facts: Vec<Fact>) -> bool {
-        // A reading of a limit, and whose login is where, is stored at once, as if somebody
-        // waited for it: the gate reads the store and what waits in the inbox, and does not
-        // hurry the daemon. They come once a minute or so for each login.
-        let is_urgent = facts
-            .iter()
-            .any(|fact| matches!(fact, Fact::Limit(_) | Fact::Account(_)));
+        let is_urgent = cannot_wait(&facts);
         let has_room = self.hear(|heard| {
             let has_room = heard.pushed.len() + facts.len() <= MOST_PUSHED;
             if has_room {

@@ -88,9 +88,9 @@ pub struct Work<'a> {
     /// What a watcher reported. Each source is given what is in the folders it
     /// watches, and left out when nothing is. `None` is everything.
     pub changed: Option<&'a [PathBuf]>,
-    /// What agents sent by themselves. It is stored first, or with the first few things that
-    /// changed, and until that is said to have worked whoever gives it keeps it. To store it
-    /// twice changes nothing.
+    /// What agents sent by themselves. It is stored first, or, where nobody can be waiting for
+    /// it ([`cannot_wait`]), with the first few things that changed. Until that is said to have
+    /// worked whoever gives it keeps it. To store it twice changes nothing.
     pub pushed: &'a [Batch],
     /// How long to wait for another process that is catching up. It does the same
     /// work, so waiting is the shorter way, up to a point.
@@ -106,6 +106,14 @@ impl Work<'_> {
     fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Relaxed)
     }
+}
+
+/// Whether somebody may wait for one of these: a reading of a limit, and whose login is where.
+/// The gate reads them from the store, and does not hurry whoever takes things in. They come
+/// once a minute or so for each login.
+pub fn cannot_wait(facts: &[Fact]) -> bool {
+    let waited_for = |fact: &Fact| matches!(fact, Fact::Limit(_) | Fact::Account(_));
+    facts.iter().any(waited_for)
 }
 
 /// For whoever waits.
@@ -384,10 +392,11 @@ impl Engine<'_> {
             let noted = note(&batch.facts, &mut named);
             pushed.add(batch.clone(), noted.reach);
         }
-        // A look at everything takes longer, and somebody may wait for what was sent.
-        if work.changed.is_none()
-            && let Some((batch, reach)) = pushed.take()
-        {
+        // Not where it would wait for too long: a look at everything takes longer, what the
+        // gate reads from the store has to be there, and who ends is not sent it again.
+        let sent = &pushed.batch.facts;
+        let is_first = work.changed.is_none() || work.is_stopping() || cannot_wait(sent);
+        if is_first && let Some((batch, reach)) = pushed.take() {
             self.put(ledger, batch, reach, &mut fresh.news)?;
         }
         let mut requests = 0;
@@ -516,7 +525,9 @@ impl Together {
     /// Whether what agents sent goes in with `batch`: not with a part of a long history, and not
     /// with what the store refuses, which would have it refused too.
     fn may_join(batch: &Batch) -> bool {
-        Self::size(batch) < PART_OF_MUCH && batch.facts.iter().all(|fact| fact.check().is_ok())
+        Self::size(batch) < PART_OF_MUCH
+            && batch.facts.iter().all(|fact| fact.check().is_ok())
+            && batch.settings.iter().all(|it| it.check().is_ok())
     }
 
     fn size(batch: &Batch) -> usize {
