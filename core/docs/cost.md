@@ -342,6 +342,22 @@ sorted through a second list. On the largest history measured (1.9 million reque
 numbers that their provider added) the daemon's first minute asked the allocator 286 million
 times for 36 GB, and since then 51 million times for 14 GB, in half the processor's time.
 
+### Whose the limits are
+
+Worked out from every reading of the tenth of each window before now, again after each one that is
+stored.
+
+| What | Counted | Today | Budget |
+| --- | --- | --- | --- |
+| Whose each of 12,378 readings is | the largest block in bytes | 507,904 | 1,000,000 |
+
+Size alone matters here: macOS gives a block of 2 MB or more pages of its own, and after it was
+freed keeps them for a while and uses them for no other. The readings were one list, made and
+sorted anew each time: a block of 7.9 MB for these, and of 4.3 MB for the 6,900 of a Mac with six
+accounts, whose daemon swung between 57 and 266 MB. Now each limit has its own list. On a copy of
+that Mac's store, asked 80 times, the process ended at 11 MB and never took more than 23; before,
+it ended at 96 and took up to 144.
+
 ### At rest
 
 | What | Today | Budget |

@@ -28,10 +28,18 @@ pub struct Owners {
     /// Oldest first.
     links: Vec<AccountLink>,
     /// What was told of the limits, as far back as anything asks for, and however old it is
-    /// the newest of each source and each teller, and their last of each open window. Oldest
-    /// first, with whose it is. `None` is what there is nothing to learn from.
-    told: Vec<(LimitReading, Option<Whose>)>,
+    /// the newest of each source and each teller, and their last of each open window. As it was
+    /// read, a list for each limit: as one they are megabytes, that are made anew after every
+    /// reading that is stored, and macOS keeps blocks of that size for a while after they were
+    /// freed.
+    heard: Vec<Vec<LimitReading>>,
+    /// Where each of them is in `heard`, oldest first, with whose it is. `None` is what there is
+    /// nothing to learn from.
+    order: Vec<(Place, Option<Whose>)>,
 }
+
+/// Which list, and where in it.
+type Place = (usize, usize);
 
 impl Owners {
     /// `waiting` was told, and is not in the store yet as far as anyone knows.
@@ -72,7 +80,8 @@ impl Owners {
     ) -> Self {
         Self {
             links: links_of(links, waiting, agent, now),
-            told: vec![],
+            heard: vec![],
+            order: vec![],
         }
     }
 
@@ -105,38 +114,54 @@ impl Owners {
         for reading in newest.iter().chain(&readings) {
             limits.entry(reading.limit()).or_default().push(reading);
         }
-        let mut told = vec![];
+        let mut heard = vec![];
         for (limit, newest) in limits {
             let since = since(&newest, now);
-            told.extend(views.limit_history(&limit, since)?.value);
+            heard.push(views.limit_history(&limit, since)?.value);
         }
-        told.extend(newest);
+        heard.push(newest);
         // A session that went to another login may have been the only one to tell of the one
         // before, and its newest reading says nothing of that.
-        let open = views.open_limits(now)?.value;
-        told.extend(open.into_iter().filter(|it| it.provider == *agent));
-        told.extend(readings);
-        told.retain(|reading| reading.at <= now);
+        let mut open = views.open_limits(now)?.value;
+        open.retain(|it| it.provider == *agent);
+        heard.push(open);
+        heard.push(readings);
+
+        let places = heard.iter().enumerate();
+        let places = places.flat_map(|(list, its)| (0..its.len()).map(move |nth| (list, nth)));
+        let told = |(list, nth): Place| &heard[list][nth];
+        let mut order: Vec<Place> = places.filter(|place| told(*place).at <= now).collect();
         // Statuslines tell whole seconds. Of two at once the higher one is the later.
         let level = |reading: &LimitReading| reading.amount.used_fraction().unwrap_or(0.0);
-        told.sort_by(|a, b| {
+        order.sort_by(|a, b| {
+            let (a, b) = (told(*a), told(*b));
             let order = (a.at, a.resets).cmp(&(b.at, b.resets));
             let order = order.then_with(|| level(a).total_cmp(&level(b)));
             let teller = order.then_with(|| teller(a).cmp(&teller(b)));
             teller.then_with(|| (limit(a), &a.source).cmp(&(limit(b), &b.source)))
         });
-        told.dedup(); // what was waiting may have been stored meanwhile
-        let whose = whose(&told, now);
+        order.dedup_by(|a, b| told(*a) == told(*b)); // what was waiting may be stored by now
+        let whose = whose(
+            &order.iter().map(|place| told(*place)).collect::<Vec<_>>(),
+            now,
+        );
         Ok(Self {
             links,
-            told: told.into_iter().zip(whose).collect(),
+            order: order.into_iter().zip(whose).collect(),
+            heard,
         })
+    }
+
+    /// All that was told, oldest first, with whose it is.
+    fn all(&self) -> impl DoubleEndedIterator<Item = (&LimitReading, Option<&Whose>)> {
+        let order = self.order.iter();
+        order.map(|((list, nth), whose)| (&self.heard[*list][*nth], whose.as_ref()))
     }
 
     /// What there is to learn from, oldest first.
     pub(super) fn readings(&self) -> impl DoubleEndedIterator<Item = (&LimitReading, &Whose)> {
-        let told = self.told.iter();
-        told.filter_map(|(reading, whose)| Some((reading, whose.as_ref()?)))
+        self.all()
+            .filter_map(|(reading, whose)| Some((reading, whose?)))
     }
 
     /// What was read of each limit of each login, oldest first: gone through once for all of
@@ -160,7 +185,7 @@ impl Owners {
     /// The login of a session's last answer, and when that was known.
     pub(super) fn told_by(&self, session: &SessionId) -> Option<(String, UtcMs)> {
         let link = self.link_of(session);
-        let all = self.told.iter().map(|(reading, _)| reading);
+        let all = self.all().map(|(reading, _)| reading);
         let mut unheard = all.filter(|it| it.unheard && it.session.as_ref() == Some(session));
         let link = link.filter(|link| unheard.all(|it| it.at < link.at));
         // What has no date can be from before the link.
@@ -224,14 +249,13 @@ impl Owners {
         undated: bool,
     ) -> Option<(&LimitReading, Option<&Whose>)> {
         let its = |it: &LimitReading| it.session.as_ref() == Some(session);
-        let mut told = self.told.iter().rev();
-        let last = told.find(|(it, _)| its(it) && it.undated == undated)?;
-        Some((&last.0, last.1.as_ref()))
+        let mut told = self.all().rev();
+        told.find(|(it, _)| its(it) && it.undated == undated)
     }
 
     /// When its last answer was, as far as the limits tell.
     pub(super) fn last_heard_of(&self, session: &SessionId) -> Option<UtcMs> {
-        let readings = self.told.iter().rev();
+        let readings = self.all().rev();
         let mut its = readings.filter(|(it, _)| it.session.as_ref() == Some(session));
         its.next().map(|(reading, _)| reading.at)
     }
@@ -337,12 +361,8 @@ impl Owners {
     /// moment said. It is stored where it is news of the login, and not for each session again.
     pub(super) fn refused_at(&self, account: &str, at: UtcMs) -> bool {
         let mut windows = BTreeMap::new();
-        for (reading, whose) in &self.told {
-            let is_its = || {
-                whose
-                    .as_ref()
-                    .is_some_and(|whose| name_of(whose) == account)
-            };
+        for (reading, whose) in self.all() {
+            let is_its = || whose.is_some_and(|whose| name_of(whose) == account);
             if let Some(refusing) = reading.refusing
                 && reading.at <= at
                 && !reading.undated

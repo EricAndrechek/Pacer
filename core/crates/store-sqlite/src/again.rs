@@ -21,9 +21,14 @@ use rusqlite::Connection;
 use crate::error::Result;
 use crate::limits::{self, Readings};
 
-/// So many readings are kept, of all limits together: some megabytes. The hours that a limit is
-/// judged by are some hundred of each. A stretch that has more is read each time.
-const MOST: usize = 10_000;
+/// So many readings are kept, of all limits together: at the most 9 MB, and where a stretch would
+/// make them more it is read each time. The hours that a limit is judged by are some hundred of
+/// each, or a thousand where thirty sessions use its account: 7,900 of six accounts on 2026-12-31.
+const MOST: usize = 20_000;
+
+/// And so many of one limit: a whole week of readings is asked for once, and is one block of more
+/// than macOS uses again soon (docs/cost.md, "Whose the limits are").
+const MOST_OF_ONE: usize = 4_000;
 
 /// Where the tables end that the limits are read from. While that stays, so does all that is
 /// read of them. A reading that is stored, or a better copy of one, is a new row, and one
@@ -208,7 +213,7 @@ impl Seen<'_> {
         };
         let before = kept.histories.get(limit).map_or(0, |(_, its)| its.len());
         let many = kept.many - before + found.len();
-        if many <= MOST {
+        if many <= MOST && found.len() <= MOST_OF_ONE {
             let found = Arc::new(found.to_vec());
             kept.histories.insert(limit.clone(), (since, found));
             kept.many = many;
