@@ -114,7 +114,7 @@ fn in_the_background_it_has_a_log_and_is_still_the_process_that_was_started() {
         fs::read_to_string(&log).unwrap()
     };
     let word = format!(
-        "pacer: A daemon runs already for {}.\n",
+        "pacer: A daemon runs already for {}.",
         home.data().display()
     );
     // launchd tries again for ever. What the first one said is not lost for that.
@@ -122,7 +122,11 @@ fn in_the_background_it_has_a_log_and_is_still_the_process_that_was_started() {
     let mut file = File::options().append(true).open(&log).unwrap();
     file.write_all(long.as_bytes()).unwrap();
     // The first one may say something of its own meanwhile, after which it is news again.
-    let is_said_once = |log: &str| log.contains(&word) && !log.contains(&word.repeat(2));
+    let is_said_once = |log: &str| {
+        let lines: Vec<&str> = log.lines().map(common::untimed).collect();
+        let again = lines.windows(2).any(|two| two == [&word, &word]);
+        lines.contains(&&*word) && !again
+    };
     let tries = [already(), already(), already()];
     assert!(tries.iter().all(|log| is_said_once(log)), "{}", tries[2]);
     assert!(says("Answering at ") && says(&long));

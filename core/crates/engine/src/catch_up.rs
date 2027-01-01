@@ -88,7 +88,8 @@ pub struct Work<'a> {
     /// What a watcher reported. Each source is given what is in the folders it
     /// watches, and left out when nothing is. `None` is everything.
     pub changed: Option<&'a [PathBuf]>,
-    /// What agents sent by themselves. It is stored first, and until that is said to have
+    /// What agents sent by themselves. It is stored first, or, where nobody can be waiting for
+    /// it ([`cannot_wait`]), with the first few things that changed. Until that is said to have
     /// worked whoever gives it keeps it. To store it twice changes nothing.
     pub pushed: &'a [Batch],
     /// How long to wait for another process that is catching up. It does the same
@@ -105,6 +106,14 @@ impl Work<'_> {
     fn is_stopping(&self) -> bool {
         self.stopping.load(Ordering::Relaxed)
     }
+}
+
+/// Whether somebody may wait for one of these: a reading of a limit, and whose login is where.
+/// The gate reads them from the store, and does not hurry whoever takes things in. They come
+/// once a minute or so for each login.
+pub fn cannot_wait(facts: &[Fact]) -> bool {
+    let waited_for = |fact: &Fact| matches!(fact, Fact::Limit(_) | Fact::Account(_));
+    facts.iter().any(waited_for)
 }
 
 /// For whoever waits.
@@ -376,10 +385,19 @@ impl Engine<'_> {
         );
         self.note_machine(ledger, &mut fresh.news)?;
         let mut named = Named::default();
+        // Nearly all that agents send is in their transcripts as well, and is read there a few
+        // milliseconds later: the same rows of the same pages, which are written once like this.
+        let mut pushed = Together::default();
         for batch in work.pushed {
             let noted = note(&batch.facts, &mut named);
-            let changes = ledger.apply(batch.clone(), self.rules)?;
-            fresh.news.add(&changes, noted.reach.if_stored(&changes));
+            pushed.add(batch.clone(), noted.reach);
+        }
+        // Not where it would wait for too long: a look at everything takes longer, what the
+        // gate reads from the store has to be there, and who ends is not sent it again.
+        let sent = &pushed.batch.facts;
+        let is_first = work.changed.is_none() || work.is_stopping() || cannot_wait(sent);
+        if is_first && let Some((batch, reach)) = pushed.take() {
+            self.put(ledger, batch, reach, &mut fresh.news)?;
         }
         let mut requests = 0;
         let mut stored = Ok(());
@@ -418,6 +436,11 @@ impl Engine<'_> {
                             Stop
                         })
                     };
+                    if pushed.batches > 0 && Together::may_join(&batch) {
+                        pushed.add(batch, noted.reach);
+                        return pushed.take().map_or(Ok(()), put);
+                    }
+                    pushed.take().map_or(Ok(()), &mut put)?;
                     if !Together::can_wait(&batch) {
                         // What waits was read first.
                         together.take().map_or(Ok(()), &mut put)?;
@@ -446,6 +469,10 @@ impl Engine<'_> {
             }
         }
         stored?;
+        // Also when it was stopped: nobody else has it.
+        if let Some((batch, reach)) = pushed.take() {
+            self.put(ledger, batch, reach, &mut fresh.news)?;
+        }
         if work.is_stopping() {
             fresh.state = State::Stopped;
             return Ok(());
@@ -477,7 +504,8 @@ impl Engine<'_> {
     }
 }
 
-/// Batches of a long history that wait to be stored together ([`TOGETHER`]).
+/// Batches that are stored together: those of a long history ([`TOGETHER`]), and what agents
+/// sent with what was read.
 #[derive(Default)]
 struct Together {
     batch: Batch,
@@ -491,26 +519,41 @@ impl Together {
     /// whoever gave it may delete it then; so are settings, and what agents do while Pacer
     /// watches: somebody may wait for that.
     fn can_wait(batch: &Batch) -> bool {
-        let size = batch.facts.len() + batch.checkpoints.len();
-        !batch.only_copy && batch.settings.is_empty() && size >= PART_OF_MUCH
+        !batch.only_copy && batch.settings.is_empty() && Self::size(batch) >= PART_OF_MUCH
+    }
+
+    /// Whether what agents sent goes in with `batch`: not with a part of a long history, and not
+    /// with what the store refuses, which would have it refused too.
+    fn may_join(batch: &Batch) -> bool {
+        Self::size(batch) < PART_OF_MUCH
+            && batch.facts.iter().all(|fact| fact.check().is_ok())
+            && batch.settings.iter().all(|it| it.check().is_ok())
+    }
+
+    fn size(batch: &Batch) -> usize {
+        batch.facts.len() + batch.checkpoints.len()
     }
 
     /// In the order they came: of two checkpoints or gaps of one thing the later one holds,
     /// as it would one commit later. Facts are in any order ([`Ledger::apply`]).
     fn add(&mut self, batch: Batch, reach: Reach) {
-        // Settings never wait, and the rest is not stored.
         let Batch {
             facts,
-            settings: _,
+            settings,
             checkpoints,
             gaps,
-            only_copy: _,
+            only_copy,
+            // Not stored.
             portion: _,
         } = batch;
         self.batch.facts.extend(facts);
+        self.batch.settings.extend(settings);
         self.batch.checkpoints.extend(checkpoints);
         self.batch.gaps.extend(gaps);
+        // With one that nothing else has, all of it waits for the disk.
+        self.batch.only_copy |= only_copy;
         self.reach.add(reach.used, reach.ends, reach.read);
+        self.reach.totals = self.reach.totals.into_iter().chain(reach.totals).min();
         self.batches += 1;
     }
 

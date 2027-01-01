@@ -443,9 +443,10 @@ switch_to() {
   local slot=$1 why=$2 out
   if never "$slot"; then say "ERROR refusing to switch onto slot $slot (NEVER): $why"; return; fi
   if [ "$DRY" = 1 ]; then say "WOULD SWITCH → $slot (${ID[$slot]}) [$why]"; return; fi
-  # Low-priority sessions hear "no spare" before the reserve becomes the active
-  # account: any gap after the switch is a window in which they start on it.
-  if [ "${SPARE:-}" = true ]; then
+  # Low-priority sessions hear "no spare" before the last reserve becomes the
+  # active account: any gap after the switch is a window in which they start on
+  # it. With another reserve behind it they just go on.
+  if [ "${SPARE:-}" = true ] && ! spare_behind "$slot"; then
     SPARE=false; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""
     write_heartbeat "${ID[$act]:-}"
   fi
@@ -563,12 +564,23 @@ next_room() {  # active slot
 # down ends there and not on the reserve, and stays false on that account (a
 # falling burn raises the limit again) until the switch. After it the reserve is
 # the active account, and SPARE waits for another week to reset.
+# With two reserves or more none of that is needed: the switch still leaves one,
+# so SPARE stays true up to the limit and through the switch. (2027-01-01: a
+# quiet night's live work needed hours for the last two points, and would have
+# kept everything else waiting beside two untouched weeks.)
 #   NEXT_SPARE   when it is next expected to be true, or empty
-#   SPARE_LEFT   points of the active account's week low-priority work may use
+#   SPARE_LEFT   points low-priority work may use: of the active account's week,
+#                and of every reserve but the one with the most room
 #   SPARE_END    when they run out at the present burn, or empty
+#   SPARE_RSV    the slots that are a reserve now
+spare_behind() {  # slot: is there a reserve besides it?
+  local s
+  for s in ${SPARE_RSV:-}; do [ "$s" = "$1" ] || return 0; done
+  return 1
+}
 spare_state() {  # active slot
-  local s sid v w l t le a10 end10 times=""
-  SPARE=""; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""
+  local s sid v w l t le a10 end10 left10 times="" n=0 more=0 max=0
+  SPARE=""; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""; SPARE_RSV=""
   [ "$SPARE_ROOM" -gt 0 ] || return 0
   for s in "${SLOTS[@]}"; do
     [ "$s" = "$1" ] && continue
@@ -587,7 +599,12 @@ spare_state() {  # active slot
     le=${LEXP[$s]:-}
     if [ -n "$le" ] && [ "$le" != - ] && [ $(( now + le - t )) -le "$LOGIN_LEAD" ]; then continue; fi
     times+="$t"$'\n'
+    if [ "$t" -le "$now" ]; then
+      SPARE_RSV+=" $s"; n=$(( n + 1 ))
+      l=$(( $(wkmax "$s") - w )); more=$(( more + l )); [ "$l" -gt "$max" ] && max=$l
+    fi
   done
+  more=$(( more - max ))
   times=$(printf '%s' "$times" | sort -n)
   SPARE=false
   [ "$spare_full" = "$1" ] || spare_full=""
@@ -597,15 +614,16 @@ spare_state() {  # active slot
     end10=$(( ($(wkmax "$1") - SPARE_STOP) * 10 ))
     if [ "$a10" -ge "$end10" ] || [ "$v" -ge "$(switch_at "$sid")" ]; then spare_full=$1
     elif [ "$a10" -lt $(( end10 - 50 )) ]; then spare_full=""; fi
-    if [ -n "$spare_full" ]; then
+    if [ -n "$spare_full" ] && [ "$n" -lt 2 ]; then
       # The first reserve becomes the active account, so spare capacity needs
       # the one after it; unless the active one's own week resets before that.
       l=$(left7 "$sid"); t=$(head -1 <<<"$times")
       if [ "$l" = - ] || [ -z "$t" ] || [ $(( now + l )) -gt "$t" ]; then times=$(sed 1d <<<"$times"); fi
-    elif [ -n "$times" ] && [ "$(head -1 <<<"$times")" -le "$now" ]; then
-      SPARE=true; SPARE_LEFT=$(( (end10 - a10) / 10 ))
+    elif [ "$n" -gt 0 ]; then
+      left10=$(( end10 - a10 + more * 10 ))
+      SPARE=true; SPARE_LEFT=$(( left10 / 10 ))
       if [ -n "${burn7:-}" ]; then
-        SPARE_END=$(awk -v n="$now" -v p="$(( end10 - a10 ))" -v b="$burn7" 'BEGIN { if (b >= 0.5) printf "%d", n + p / 10 / b * 3600 }')
+        SPARE_END=$(awk -v n="$now" -v p="$left10" -v b="$burn7" 'BEGIN { if (b >= 0.5) printf "%d", n + p / 10 / b * 3600 }')
       fi
     fi
   fi

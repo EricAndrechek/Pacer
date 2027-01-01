@@ -55,11 +55,13 @@ pub fn say(sentence: &str) {
     begin();
     let log = LOG.get();
     let line = match log {
-        Some(log) if log.timed => format!("{} {sentence}", utc(log.clock.now())),
-        _ => sentence.to_owned(),
+        Some(log) if log.timed => format!("{} {sentence}\n", utc(log.clock.now())),
+        _ => format!("{sentence}\n"),
     };
-    // Nobody may be reading it any more. One write, so lines of threads do not mix.
-    let _ = writeln!(io::stderr(), "{line}");
+    // One write, so that what another process says at the same moment is not put into the
+    // middle of it: `writeln!` writes the end of the line by itself. Nobody may be reading it
+    // any more.
+    let _ = io::stderr().write_all(line.as_bytes());
 }
 
 /// How long the time that starts a line is, with the space after it.
@@ -89,9 +91,44 @@ fn utc(at: UtcMs) -> String {
     format!("{day}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z")
 }
 
+/// Whether `line` is the last one of a log that ends in `tail`, with or without the time that
+/// starts it. `whole` says that the log is no longer than `tail`.
+pub fn is_last(line: &str, tail: &str, whole: bool) -> bool {
+    let before = tail.strip_suffix('\n').and_then(|it| it.strip_suffix(line));
+    before.is_some_and(|before| {
+        let (is_there, start) = match before.rsplit_once('\n') {
+            Some((_, start)) => (true, start),
+            None => (whole, before),
+        };
+        is_there && untimed(start).is_empty()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_line_is_known_with_its_time_and_without() {
+        let time = "2026-12-23T18:31:00.002Z ";
+        for start in ["", time] {
+            let last = format!("{start}It runs.\n");
+            assert!(is_last("It runs.", &last, true));
+            assert!(is_last("It runs.", &format!("\n{last}"), false));
+            assert!(is_last("It runs.", &format!("so.\n{last}"), false));
+            // More of that line is before what was read of the log.
+            assert!(!is_last("It runs.", &last, false));
+            assert!(!is_last("It runs.", &format!("{last}Something.\n"), true));
+            assert!(!is_last("It runs.", last.trim_end(), true));
+        }
+        assert!(!is_last("It runs.", "\nHere It runs.\n", true));
+        assert!(!is_last(
+            "It runs.",
+            &format!("\n{time}Here It runs.\n"),
+            true
+        ));
+        assert!(!is_last("It runs.", "", true));
+    }
 
     #[test]
     fn a_time_is_written_to_the_millisecond() {

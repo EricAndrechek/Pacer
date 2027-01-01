@@ -24,7 +24,7 @@ use pacer_platform_native::{
 use pacer_ports::{Clock, Store, Views};
 use pacer_store_sqlite::SqliteStore;
 
-use self::log::{TIME_LEN, say};
+use self::log::{TIME_LEN, is_last, say};
 use crate::args::{DaemonArgs, IN_BACKGROUND};
 use crate::foresight::{self, Foresight};
 use crate::live::Live;
@@ -328,15 +328,11 @@ fn log_ends_with(log: &Path, line: &str) -> bool {
         let mut tail = vec![0; take as usize];
         log.seek(SeekFrom::End(-(take as i64)))?;
         log.read_exact(&mut tail)?;
-        let tail = String::from_utf8_lossy(&tail);
-        let Some(last) = tail
-            .strip_suffix('\n')
-            .and_then(|tail| tail.strip_suffix(line))
-        else {
-            return Ok(false);
-        };
-        let begins_the_line = last.is_empty() && take == there.len() || last.ends_with('\n');
-        Ok(begins_the_line || last.len() == TIME_LEN && !last.contains('\n'))
+        Ok(is_last(
+            line,
+            &String::from_utf8_lossy(&tail),
+            take == there.len(),
+        ))
     };
     ends().unwrap_or(false)
 }

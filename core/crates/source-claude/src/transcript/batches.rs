@@ -25,8 +25,29 @@ const FACTS: usize = 2000;
 /// storing each on its own would take longer than reading them.
 const FILES: usize = 500;
 
-/// Below this many files with news, starting threads takes longer than reading.
-const WORTH_SHARING: usize = 8;
+/// How many threads may read at once, and from when on they do.
+#[derive(Debug, Clone, Copy)]
+pub struct Readers {
+    pub most: usize,
+    /// With less than this to read, in bytes, one reads alone.
+    pub from: u64,
+}
+
+impl Readers {
+    /// Below this many files with news, starting threads takes longer than reading.
+    const FILES: usize = 8;
+
+    /// A long history is worth the threads. What agents write between two looks is not, in
+    /// however many files: one thread reads this much in a few hundredths of a second. And
+    /// each thread hands over a batch of its own, which is stored on its own: thirty agents
+    /// with a line each had the store write the same dozen pages four times at every look.
+    pub const A_LONG_HISTORY: u64 = 4 * 1024 * 1024;
+
+    fn are_many(self, news: &[News]) -> bool {
+        let to_read = || news.iter().map(News::to_read).fold(0, u64::saturating_add);
+        self.most > 1 && news.len() >= Self::FILES && to_read() >= self.from
+    }
+}
 
 /// What every reader needs.
 #[derive(Clone, Copy)]
@@ -44,7 +65,7 @@ pub fn read(
     files: &[Transcript],
     from: &[Checkpoint],
     with: With,
-    readers: usize,
+    readers: Readers,
     out: Out,
 ) -> Result<Pass, SourceError> {
     let known: HashMap<&str, &[u8]> = from
@@ -55,15 +76,14 @@ pub fn read(
         .iter()
         .filter_map(|file| News::of(file, &known, with.records));
     let news: Vec<_> = news.collect();
-    if readers == 1 || news.len() < WORTH_SHARING {
-        let mut gathered = Gathered::new(with, news.len());
-        for news in &news {
-            gathered.read(news, out)?;
-        }
-        gathered.finish(out)
-    } else {
-        share(&news, readers, with, out)
+    if readers.are_many(&news) {
+        return share(&news, readers.most, with, out);
     }
+    let mut gathered = Gathered::new(with, news.len());
+    for news in &news {
+        gathered.read(news, out)?;
+    }
+    gathered.finish(out)
 }
 
 /// A file with something to read, and where reading it stopped.
@@ -87,6 +107,13 @@ impl<'a> News<'a> {
             Some(saved) if saved.stamp == file.stamp && !is_named(&saved.so_far, records) => None,
             saved => Some(Self { file, item, saved }),
         }
+    }
+
+    /// How many bytes, if it is still the file that was read.
+    fn to_read(&self) -> u64 {
+        let size = self.file.stamp.size;
+        let read = self.saved.as_ref().map_or(0, |saved| saved.offset);
+        size.checked_sub(read).unwrap_or(size)
     }
 }
 
@@ -338,6 +365,10 @@ mod tests {
             writer: &writer,
             records: &Records::default(),
         };
+        let readers = Readers {
+            most: readers,
+            from: 0,
+        };
         let pass = read(files, from, with, readers, &mut |batch| {
             facts += batch.facts.len();
             items.extend(batch.checkpoints.into_iter().map(|done| done.item));
@@ -384,9 +415,77 @@ mod tests {
             writer: &writer,
             records: &Records::default(),
         };
-        read(one, &[], with, 1, &mut keep).unwrap();
+        let alone = Readers { most: 1, from: 0 };
+        read(one, &[], with, alone, &mut keep).unwrap();
         fs::remove_dir(&unread.path).unwrap();
         fs::write(&unread.path, line(99)).unwrap();
         assert_eq!(read_all(one, &saved, 1).0, 1);
+    }
+
+    /// On a machine with many cores too.
+    #[test]
+    fn a_line_in_each_of_many_files_is_one_batch() {
+        let folder = Folder::new();
+        for id in 0..30 {
+            let line = r#"{"type":"user","timestamp":"2026-03-01T12:00:00.000Z"}"#;
+            folder.file(&format!("acme/s{id}.jsonl"), format!("{line}\n"));
+        }
+        let roots = [Root::of_projects(folder.path().to_owned())];
+        let files = find(&roots, None).transcripts;
+        let writer = WriterId::new("w1");
+        let with = With {
+            writer: &writer,
+            records: &Records::default(),
+        };
+        let readers = Readers {
+            most: 8,
+            from: Readers::A_LONG_HISTORY,
+        };
+        let mut batches = Vec::new();
+        read(&files, &[], with, readers, &mut |batch| {
+            batches.push(batch.checkpoints.len());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(batches, [30]);
+    }
+
+    /// However long they are, only what is new in them counts.
+    #[test]
+    fn several_read_at_once_where_there_is_much_to_read() {
+        let folder = Folder::new();
+        let each = Readers::A_LONG_HISTORY / 8;
+        for id in 0..8 {
+            folder.file(&format!("acme/s{id}.jsonl"), String::new());
+        }
+        let path = |id: usize| folder.path().join(format!("acme/s{id}.jsonl"));
+        let long = |id| {
+            let file = fs::OpenOptions::new().write(true).open(path(id)).unwrap();
+            file.set_len(each).unwrap();
+        };
+        (0..8).for_each(long);
+        let roots = [Root::of_projects(folder.path().to_owned())];
+        let files = find(&roots, None).transcripts;
+        let are_many = |files: &[Transcript], read: u64, most: usize| {
+            let news = files.iter().map(|file| News {
+                file,
+                item: String::new(),
+                saved: Some(Saved::new(
+                    read,
+                    String::new(),
+                    Stamp::default(),
+                    SoFar::default(),
+                )),
+            });
+            let from = Readers::A_LONG_HISTORY;
+            Readers { most, from }.are_many(&news.collect::<Vec<_>>())
+        };
+        assert!(are_many(&files, 0, 4));
+        assert!(!are_many(&files, 0, 1));
+        assert!(!are_many(&files[1..], 0, 4));
+        assert!(!are_many(&files, 1, 4));
+        assert!(!are_many(&files, each, 4));
+        // Shorter than what was read of it, it is another file, and read from its start.
+        assert!(are_many(&files, each + 1, 4));
     }
 }

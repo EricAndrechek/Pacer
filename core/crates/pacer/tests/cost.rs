@@ -2212,8 +2212,9 @@ const AGENTS: usize = 30;
 const ROUNDS: u64 = 4;
 
 /// What the daemon's thread that takes things in does while [`AGENTS`] agents each get an answer,
-/// [`ROUNDS`] times, six seconds apart: for one such round.
-fn agents_at_work() -> Counts {
+/// [`ROUNDS`] times, six seconds apart: for all of them. And how many pages it wrote to the
+/// store's log.
+fn agents_at_work() -> (Counts, u64) {
     let mut engine = Engine::start(HEAVY);
     let made = made(HEAVY);
     let mut dice = Dice(11);
@@ -2221,14 +2222,26 @@ fn agents_at_work() -> Counts {
     answers_written(made, &engine.home, &mut dice, AGENTS, now_ms());
     thread::sleep(apart);
     engine.since(|_| true);
+    let data = engine.home.data();
+    // The daemon may be reading just then.
+    let emptied = (0..50).any(|_| {
+        let emptied = empty_log(&data).unwrap();
+        if !emptied {
+            thread::sleep(Duration::from_millis(50));
+        }
+        emptied
+    });
+    assert!(emptied, "somebody reads the store all the time");
     for _ in 0..ROUNDS {
         answers_written(made, &engine.home, &mut dice, AGENTS, now_ms());
         thread::sleep(apart);
     }
     // What came in two parts is taken in five seconds apart.
     thread::sleep(apart);
+    let written = log_frames(&data).unwrap();
     // In an app on a Mac it has a thread of its own, and elsewhere it is the first one.
-    engine.since(|thread| thread == "follow" || thread == "main")
+    let counts = engine.since(|thread| thread == "follow" || thread == "main");
+    (counts, written)
 }
 
 /// What a round of answers may cost the thread that takes them in.
@@ -2237,9 +2250,14 @@ const AT_WORK: Budget = Budget {
     steps: 45_000,
 };
 
+/// And how many pages it may write to the store's log. Each batch is stored on its own, and
+/// writes the same dozen pages again: 119 a round on 2027-01-01, when several readers each
+/// handed over one, and 52 in one batch. A slow machine may take a round in in two parts.
+const AT_WORK_PAGES: u64 = 100;
+
 #[test]
 fn what_agents_at_work_cost() {
-    let counts = agents_at_work();
+    let (counts, pages) = agents_at_work();
     let why = || counts.dearest(12);
     let what = format!("{AGENTS} agents' answers taken in");
     within(
@@ -2252,6 +2270,12 @@ fn what_agents_at_work_cost() {
         &format!("{what}: steps"),
         counts.all.steps / ROUNDS,
         AT_WORK.steps,
+        why,
+    );
+    within(
+        &format!("{what}: pages written"),
+        pages / ROUNDS,
+        AT_WORK_PAGES,
         why,
     );
 }

@@ -725,7 +725,7 @@ sp "no other account has a reserve" "false 2000" 1 "$SPA 2:null:-:97:ok:2000 4:n
 sp "another week has reset" "true 0" 1 "$SPA 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
 sp "a sliver elsewhere is no reserve" "false 4000" 1 "$SPA 2:null:-:60:ok:9000 4:null:-:99:ok:4000"
 sp "the active is about full, one reserve" "false 4000" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
-sp "the active is about full, two reserves" "false 0" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:0:ok:10000"
+sp "the active is about full, two reserves" "true 0" 1 "1:null:-:96:ok:8000 2:null:-:0:ok:10000 4:null:-:0:ok:10000"
 sp "close under the limit, one reserve" "true 0" 1 "1:null:-:95:ok:8000 2:null:-:0:ok:10000 4:null:-:99:ok:4000"
 sp "about full, but its own week resets first" "false 4000" 1 "1:null:-:98:ok:2000 2:null:-:99:ok:4000 4:null:-:99:ok:6000"
 sp "a NEVER slot is no reserve" "false 4000" 1 "$SPA 5:0:-:0:ok:9000 4:null:-:99:ok:4000" $'SPARE_ROOM=50\nNEVER="5"'
@@ -740,9 +740,26 @@ lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) L
   for c in "95 98" "96 98" "96 99" "95 99" "2 99"; do read -r W L <<<"$c"; spare_state 1; printf "%s/%s " "$SPARE" "$SPARE_LEFT"; done; W=96 L=98 spare_state 1; W=95 L=99 act=2; spare_state 2; printf "%s %s" "$SPARE" "$SPARE_END"')
 if [ "$lb" = "true/1 false/0 false/0 false/0 true/95 false " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: latched until the switch or a reset" "$lb"
 else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: latched until the switch or a reset" "$lb"; fi
-# Low-priority sessions are told before the switch, never after.
+# Two reserves or more: on to the limit, and the points of all but the roomiest
+# reserve count (50%: 46 + 58 points at 30%/h are 208 min). One: as above.
+lb=$("$BASH" -c 'SLOTS=(1 2 3 4); declare -A ID=([1]=a [2]=b [3]=c [4]=d) STAT=([a]=ok [b]=ok [c]=ok [d]=ok) LEXP=() WK=([c]=40 [d]=99); SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""
+  eff5() { echo 0; }; eff7() { echo "${WK[$1]:-0}"; }; left7() { echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo 98; }; never() { return 1; }; excluded() { return 1; }
+  '"$lt"'
+  '"$(sed -n '/^spare_behind()/,/^}/p' "$ROT")"'
+  for c in "50 40" "97 40" "97 60"; do read -r WK[a] WK[c] <<<"$c"; spare_state 1; b=; for s in 2 3; do spare_behind $s && b+=$s; done; printf "%s/%s/%s/%s " "$SPARE" "$SPARE_LEFT" "${SPARE_END:+$(( (SPARE_END - now) / 60 ))}" "$b"; done')
+if [ "$lb" = "true/104/208/23 true/57/114/23 false/0//3 " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: through the switch with two reserves" "$lb"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: through the switch with two reserves" "$lb"; fi
+# Low-priority sessions are told before the switch to the last reserve, never after.
 if awk '/^switch_to\(\)/{f=1} f&&/write_heartbeat/{w=NR} f&&/out=\$\(cswap switch/{c=NR} f&&/^}/{exit} END{exit !(w && c && w<c)}' "$ROT"; then pass=$(( pass + 1 )); printf 'PASS  %-42s\n' "spare: false is written before the switch"
 else fail=$(( fail + 1 )); printf 'FAIL  %-42s\n' "spare: false is written before the switch"; fi
+# The switch to the last reserve writes that "no"; one with a reserve behind it does not.
+lb=$("$BASH" -c 'declare -A ID=([1]=a [2]=b [3]=c) STALE_SAID=(); DRY=0; act=1
+  say() { :; }; never() { return 1; }; note_left() { :; }; sleep() { :; }; active_slot() { echo 2; }
+  cswap() { echo "switch " >&2; }; write_heartbeat() { printf "%s " "$SPARE"; }
+  '"$(sed -n '/^switch_to()/,/^}/p;/^spare_behind()/,/^}/p' "$ROT")"'
+  for r in "2" "2 3"; do SPARE=true; SPARE_RSV=$r; switch_to 2 why 2>/dev/null; printf "%s; " "$SPARE"; done')
+if [ "$lb" = "false false; true; " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: only the last reserve stops it" "$lb"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: only the last reserve stops it" "$lb"; fi
 # spare.sh: what those sessions run.
 sg() { printf '%s' "$2" >"$T/sg.json"; local o; o=$(PACE_ROTATION=$T/sg.json "$HERE/spare.sh"); echo "$1:$? "; }
 iso() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
