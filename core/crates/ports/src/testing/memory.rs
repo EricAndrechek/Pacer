@@ -33,6 +33,8 @@ pub struct MemoryStore {
     holder: Mutex<Option<WriterRole>>,
     /// Takes nothing, as with a full disk.
     pub is_full: AtomicBool,
+    /// How many requests each batch had that it took, of those that had any.
+    pub taken: Mutex<Vec<usize>>,
 }
 
 impl Default for MemoryStore {
@@ -52,6 +54,7 @@ impl MemoryStore {
             state: Mutex::default(),
             holder: Mutex::default(),
             is_full: AtomicBool::new(false),
+            taken: Mutex::default(),
         }
     }
 
@@ -137,6 +140,12 @@ impl Ledger for MemoryLedger<'_> {
             return Err(StoreError::RulesChanged);
         }
 
+        let facts = batch.facts.iter();
+        let requests = facts.filter(|fact| matches!(fact, Fact::Request(_)));
+        let requests = requests.count();
+        if requests > 0 {
+            lock(&self.0.taken).push(requests);
+        }
         let mut done = ChangeSet::default();
         let mut topics = BTreeSet::new();
         let before = state.changes;

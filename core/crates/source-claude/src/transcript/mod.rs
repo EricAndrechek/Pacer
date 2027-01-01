@@ -36,6 +36,7 @@ use pacer_ports::{Batch, Checkpoint, Pass, SourceError, Stop, UsageSource, Wake}
 
 pub(crate) use answers::NO_MODEL;
 pub use answers::helper_marks;
+use batches::Readers;
 pub use desktop::has_sessions as is_of_desktop;
 use desktop::{Desktop, Records};
 use places::Root;
@@ -58,7 +59,7 @@ pub struct Transcripts {
     places: Places,
     named: Named,
     writer: WriterId,
-    readers: usize,
+    readers: Readers,
 }
 
 /// What somebody says at the moment of where other Claude Desktops are.
@@ -72,7 +73,10 @@ impl Transcripts {
             places,
             named: Box::new(Vec::new),
             writer,
-            readers: (cores / 2).clamp(1, MOST_READERS),
+            readers: Readers {
+                most: (cores / 2).clamp(1, MOST_READERS),
+                from: Readers::A_LONG_HISTORY,
+            },
         }
     }
 
@@ -105,10 +109,14 @@ impl Transcripts {
         (found.len() as u64, bytes)
     }
 
-    /// How many transcripts to read at once, at most, when there are many.
+    /// How many transcripts to read at once, at most, when there are many: also when there is
+    /// little to read in them.
     #[must_use]
     pub fn readers(mut self, most: usize) -> Self {
-        self.readers = most.max(1);
+        self.readers = Readers {
+            most: most.max(1),
+            from: 0,
+        };
         self
     }
 }
