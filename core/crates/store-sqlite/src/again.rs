@@ -22,8 +22,9 @@ use crate::error::Result;
 use crate::limits::{self, Readings};
 
 /// So many readings are kept, of all limits together: some megabytes. The hours that a limit is
-/// judged by are some hundred of each. A stretch that has more is read each time.
-const MOST: usize = 10_000;
+/// judged by are some hundred of each, or a thousand where thirty sessions use its account: 7,900
+/// of six accounts on 2026-12-31. A stretch that has more is read each time.
+const MOST: usize = 20_000;
 
 /// Where the tables end that the limits are read from. While that stays, so does all that is
 /// read of them. A reading that is stored, or a better copy of one, is a new row, and one

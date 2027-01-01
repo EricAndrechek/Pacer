@@ -303,7 +303,7 @@ fn is_nameless(reading: &LimitReading) -> bool {
 /// one was, the clock was behind, and it was said no earlier than that, with all that the
 /// same teller said then. By its own date one login would look like two whose windows end at
 /// different times.
-fn said_at(readings: &[LimitReading], now: UtcMs) -> Vec<UtcMs> {
+fn said_at(readings: &[&LimitReading], now: UtcMs) -> Vec<UtcMs> {
     let mut begun: BTreeMap<(Teller, UtcMs), UtcMs> = BTreeMap::new();
     for reading in readings {
         let is_early = |begun: &UtcMs| begun.0 > reading.at.0 + CLOCKS_APART_MS && *begun <= now;
@@ -323,7 +323,7 @@ fn said_at(readings: &[LimitReading], now: UtcMs) -> Vec<UtcMs> {
 
 /// Whose each of `readings` is, which are in the order of their time. `None` for those
 /// there is nothing to learn from.
-pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
+pub fn whose(readings: &[&LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
     let mut logins = Logins::default();
     for reading in readings {
         if let Some(account) = reading.account.as_ref().filter(|_| !reading.linked) {
@@ -346,7 +346,7 @@ pub fn whose(readings: &[LimitReading], now: UtcMs) -> Vec<Option<Whose>> {
     order.sort_by_key(|place| dates[*place]);
     for places in order.chunk_by(|a, b| dates[*a] == dates[*b]) {
         let at = dates[places[0]];
-        let told = || places.iter().map(|place| &readings[*place]);
+        let told = || places.iter().map(|place| readings[*place]);
         for reading in told().filter(|it| is_nameless(it)) {
             let teller = teller(reading);
             let (word, _) = words.entry((teller.clone(), reading.undated)).or_default();

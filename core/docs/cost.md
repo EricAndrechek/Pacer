@@ -334,6 +334,14 @@ time, as the daemon reads them.
 | --- | --- | --- | --- |
 | Every reading of every limit, pages of 2,000 | allocations for a hundred readings; bytes held at once | 238; 2,196,488 | 500; 4,400,000 |
 | Every counted request, pages of 5,000 | allocations for a hundred requests; bytes held at once | 445; 3,948,078 | 900; 8,000,000 |
+| Whose each of 12,378 recent readings is | the largest block in bytes | 507,904 | 1,000,000 |
+
+The last is about size alone. macOS gives a block over 2 MB pages of its own, and after it was
+freed keeps them for a while and uses them for no other. The readings that say whose a limit is
+were one list, made and sorted anew after each that was stored: 7.9 MB in one block for these. On
+a Mac with 7,900 of them the daemon swung between 80 and 245 MB, where 55 is what it needs. In a
+list for each limit, on a copy of that store, 80 rounds ended at 11 MB and never took more than
+23; before they ended at 96 and took up to 144.
 
 Before an id shared its text with its copies and a request what its provider added, a hundred
 readings took 1,037 allocations and a hundred requests 5,245: a copy of every text of each, twice

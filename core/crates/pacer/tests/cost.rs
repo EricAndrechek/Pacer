@@ -892,6 +892,54 @@ fn what_reading_the_limits_allocates() {
     within_reading("the readings of every limit", read, allocated, READINGS);
 }
 
+/// The most that one list may be of all that is known of a moment's limits: under the 2 MB from
+/// which on macOS gives a block pages of its own, keeps them for a while after it was freed and
+/// uses them for no other.
+const LARGEST_LIST: u64 = 1_000_000;
+
+/// Six accounts that are read every minute, as one is while thirty sessions use it: each limit has
+/// a thousand readings in the tenth of a week that it is judged by, and all are gone through after
+/// every one that is stored. In one list, and sorted in it, they took 7.9 MB in one block where
+/// half a megabyte is the most now, and with some 7,000 of them the pages that macOS kept had a
+/// daemon swing between 80 and 245 MB that needs 55 (2026-12-31).
+#[test]
+fn what_whose_limits_they_are_allocates() {
+    let (_home, store, end) = opened();
+    let latest = store.latest_limits(None, UtcMs(end + DAY)).unwrap().value;
+    let mut limits = BTreeSet::new();
+    let each = latest.iter().filter(|it| limits.insert(it.limit()));
+    let dense = each.flat_map(|like| {
+        (0..1_000).map(move |minute| {
+            let mut reading = LimitReading {
+                linked: false,
+                ..like.clone()
+            };
+            reading.at = UtcMs(end - minute * MINUTE);
+            reading.amount.fraction = Some((1_000 - minute) as f64 / 1_000.0);
+            Fact::Limit(reading)
+        })
+    });
+    let dense: Vec<_> = dense.collect();
+    let mut ledger = store.writer(WriterRole::Command).unwrap();
+    for facts in dense.chunks(BATCH) {
+        let batch = Batch {
+            facts: facts.to_vec(),
+            ..Batch::default()
+        };
+        ledger.apply(batch, &rules()).unwrap();
+    }
+    drop(ledger);
+
+    let agent = pacer_source_claude::provider();
+    let read = || Owners::read_with(&store, &[], &[], &agent, UtcMs(end)).unwrap();
+    let (owners, allocated) = counted::during(read);
+    let told = owners.told().count();
+    assert!(told >= 12_000, "{told} readings");
+    let why = || format!("{told} readings, {allocated:?}");
+    let what = "whose the limits are: the largest list";
+    within(what, allocated.largest, LARGEST_LIST, why);
+}
+
 /// A request is some twenty texts and whatever its provider added, and two copies of all of
 /// it used to be allocated for every request read: 5,245 allocations for a hundred on
 /// 2026-12-24 (twice that in a history whose requests say more), and 445 since a copy shares
