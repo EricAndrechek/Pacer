@@ -897,11 +897,11 @@ fn what_reading_the_limits_allocates() {
 /// uses them for no other.
 const LARGEST_LIST: u64 = 1_000_000;
 
-/// Six accounts that are read every minute, as one is while thirty sessions use it: each limit has
-/// a thousand readings in the tenth of a week that it is judged by, and all are gone through after
-/// every one that is stored. In one list, and sorted in it, they took 7.9 MB in one block where
-/// half a megabyte is the most now, and with some 7,000 of them the pages that macOS kept had a
-/// daemon swing between 80 and 245 MB that needs 55 (2026-12-31).
+/// Six accounts that are read every minute, as one is while thirty sessions use it: each weekly
+/// limit has a thousand readings in the tenth of a week that it is judged by, and all are gone
+/// through after every one that is stored. In one list, and sorted in it, they took a block of
+/// 7.9 MB, where the largest is half a megabyte now. The 6,900 of a Mac took 4.3 MB, and the pages
+/// that macOS kept had its daemon swing between 57 and 266 MB (2026-12-31).
 #[test]
 fn what_whose_limits_they_are_allocates() {
     let (_home, store, end) = opened();
