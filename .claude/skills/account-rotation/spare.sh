@@ -20,7 +20,7 @@ check() {
     (now - (.updatedAt | fromdateiso8601)) as $age
     | (if .spareEndsAt then ((.spareEndsAt | fromdateiso8601) - now) / 60 | floor else 99999 end) as $min
     | if $age > $fresh then "10 0 the account controller has not reported for \($age / 60 | floor) min"
-      elif .spare == true then "0 \($min) \(.spareLeft // "?") points of account \(.active) are free for low-priority work"
+      elif .spare == true then "0 \($min) \(.spareLeft // "?") points of weekly room are free for low-priority work"
         + (if .spareEndsAt then ", until about \(.spareEndsAt) at the present pace" else "" end)
       elif .nextSpareAt then "10 0 no spare capacity until about \(.nextSpareAt)"
       else "10 0 no spare capacity, and none expected yet" end' "$HB" 2>/dev/null)

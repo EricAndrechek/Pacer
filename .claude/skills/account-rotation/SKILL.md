@@ -177,9 +177,9 @@ the live work leaves over. With `SPARE_ROOM=<points>` the heartbeat also carries
 
 | field | meaning |
 |---|---|
-| `spare` | true while another account holds a reserve of `SPARE_ROOM` points of its week: low-priority sessions may then fill the active account. False from `SPARE_STOP` (2) points before its limit, before every switch, and after it until another week resets |
+| `spare` | true while another account holds a reserve of `SPARE_ROOM` points of its week: low-priority sessions may then fill the active account. With one reserve it is false from `SPARE_STOP` (2) points before the active's limit, before the switch, and after it until another week resets; with two or more it stays true through the switch |
 | `nextSpareAt` | when that is next expected, or null |
-| `spareLeft`, `spareEndsAt` | the points of the active account left for them, and when those run out at the present burn |
+| `spareLeft`, `spareEndsAt` | the points left for them (of the active account, and of every reserve but the one with the most room), and when those run out at the present burn |
 
 So each account is still filled, and the live work always has one behind it. A
 stale heartbeat means no spare capacity. Low-priority sessions run `spare.sh`
