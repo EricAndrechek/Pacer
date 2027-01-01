@@ -165,8 +165,14 @@ fn the_window_draws_in_light_and_in_dark() {
         main.set_follow_system(false);
         main.set_dark_wanted(dark);
         main.set_page(0);
-        ui::fill(&main, &known, Engine::Answering, "", &time);
-        ui::fill_switches(&main, &known);
+        ui::fill(
+            &main,
+            &mut ui::Drawn::default(),
+            &known,
+            Engine::Answering,
+            "",
+            &time,
+        );
         window.request_redraw();
         brightness.push(draw(
             &window,
@@ -185,7 +191,14 @@ fn the_window_draws_in_light_and_in_dark() {
         );
 
         main.set_page(0);
-        ui::fill(&main, &known, Engine::NotAnswering, "", &time);
+        ui::fill(
+            &main,
+            &mut ui::Drawn::default(),
+            &known,
+            Engine::NotAnswering,
+            "",
+            &time,
+        );
         window.request_redraw();
         draw(
             &window,
@@ -194,7 +207,14 @@ fn the_window_draws_in_light_and_in_dark() {
             &format!("not-answering-{theme}"),
         );
 
-        ui::fill(&main, &Known::default(), Engine::NotRunning, "", &time);
+        ui::fill(
+            &main,
+            &mut ui::Drawn::default(),
+            &Known::default(),
+            Engine::NotRunning,
+            "",
+            &time,
+        );
         window.request_redraw();
         draw(
             &window,
@@ -207,7 +227,14 @@ fn the_window_draws_in_light_and_in_dark() {
             accounts: known.accounts[..1].to_vec(),
             ..known.clone()
         };
-        ui::fill(&main, &one, Engine::Answering, "", &time);
+        ui::fill(
+            &main,
+            &mut ui::Drawn::default(),
+            &one,
+            Engine::Answering,
+            "",
+            &time,
+        );
         window.request_redraw();
         draw(
             &window,

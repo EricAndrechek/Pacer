@@ -342,6 +342,22 @@ sorted through a second list. On the largest history measured (1.9 million reque
 numbers that their provider added) the daemon's first minute asked the allocator 286 million
 times for 36 GB, and since then 51 million times for 14 GB, in half the processor's time.
 
+### Whose the limits are
+
+Worked out from every reading of the tenth of each window before now, again after each one that is
+stored.
+
+| What | Counted | Today | Budget |
+| --- | --- | --- | --- |
+| Whose each of 12,378 readings is | the largest block in bytes | 507,904 | 1,000,000 |
+
+Size alone matters here: macOS gives a block of 2 MB or more pages of its own, and after it was
+freed keeps them for a while and uses them for no other. The readings were one list, made and
+sorted anew each time: a block of 7.9 MB for these, and of 4.3 MB for the 6,900 of a Mac with six
+accounts, whose daemon swung between 57 and 266 MB. Now each limit has its own list. On a copy of
+that Mac's store, asked 80 times, the process ended at 11 MB and never took more than 23; before,
+it ended at 96 and took up to 144.
+
 ### At rest
 
 | What | Today | Budget |
@@ -446,6 +462,34 @@ env -i HOME=/tmp/tree PACER_DATA_DIR=/tmp/data XDG_CONFIG_HOME=/tmp/tree/.config
 ```
 
 The instructions over the bytes that the test printed.
+
+## The Linux release, by hand
+
+The Linux release is built with musl, so that one file runs on every Linux, and has a `memcpy` and
+`memmove` of its own on x86-64 (`crates/platform-native/src/copies.rs`). What that saves is no
+count, so it is measured by hand: on 2026-12-31 on a box of 8 x86-64 cores, over a made history
+(18,000 transcripts, 97 days of readings of 6 accounts), four builds side by side under the same
+load, each in another's place in the next run. Percent of one processor that the daemon took in each
+run, and its resident memory, on average over the runs:
+
+| Load | musl alone | the release | and mimalloc | glibc |
+| --- | --- | --- | --- | --- |
+| Three waits, nothing else (5 min) | 0.72, 0.71; 62 MB | 0.65, 0.60; 62 MB | 0.59, 0.55; 68 MB | 0.54, 0.73; 73 MB |
+| Light use: 3 sessions with an answer every 20 s or so, 10 waits, a gate a minute (10 min) | 2.17, 2.17; 68 MB | 1.84, 2.00; 69 MB | 1.69, 1.64; 68 MB | 1.86, 1.94; 90 MB |
+| The same with 30 waits (5 min) | 3.84, 6.04; 66 MB | 2.78, 5.28; 66 MB | 2.95, 4.71; 91 MB | 2.58, 4.59; 94 MB |
+| A soak: a reading every 5 s, transcripts, telemetry, the app's questions, 8 waits, a gate every 12 s (4 min) | 14.1, 9.7, 11.3; 73 MB | 12.6, 8.4, 9.9; 75 MB | 10.8, 7.4, 8.9; 88 MB | 11.6, 7.6, 9.4; 112 MB |
+
+Only what ran side by side compares: the same load took up to half as much again in another run,
+and two daemons of one build side by side were 2 to 7% apart. The routine saves 8 to 28%, in each
+of the nine runs, and holds nothing. CI holds that the linker takes it (`Core (Linux)`), and
+`install/build.sh` makes no release without it.
+
+mimalloc was tried and is not in it. In light use it saves 0.2 to 0.4% of a processor and holds no
+more, but at rest it saves 0.05% and holds 4 to 8 MB more, with thirty waits it held 6 and 44 MB
+more, and in the soak, where it saves 1 to 2%, 13 MB. Each wait holds 0.3 to 1.1 MB more with it. It
+saved a third and more while the daemon worked all of its live estimate out again at each reading
+(until #862): that much time in an allocator says that something is done again and again, which is
+the thing to look for first.
 
 ## Changing a budget on purpose
 

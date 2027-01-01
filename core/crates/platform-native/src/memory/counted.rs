@@ -22,6 +22,7 @@ thread_local! {
     static BYTES: Cell<u64> = const { Cell::new(0) };
     static HELD: Cell<i64> = const { Cell::new(0) };
     static MOST: Cell<i64> = const { Cell::new(0) };
+    static LARGEST: Cell<u64> = const { Cell::new(0) };
 }
 
 /// What a piece of work asked of the allocator, on the thread it ran on.
@@ -33,9 +34,13 @@ pub struct Allocated {
     pub bytes: u64,
     /// The most it held at one moment, over what the thread held when the work began.
     pub most: u64,
+    /// The largest block it asked for. Of one over 2 MB macOS keeps the pages for a while after
+    /// it was freed, and does not use them for the next.
+    pub largest: u64,
 }
 
 fn took(size: usize, instead_of: usize) {
+    let _ = LARGEST.try_with(|largest| largest.set(largest.get().max(size as u64)));
     let (size, instead_of) = (size as i64, instead_of as i64);
     let _ = CALLS.try_with(|calls| calls.set(calls.get() + 1));
     let _ = BYTES.try_with(|bytes| bytes.set(bytes.get() + size.cast_unsigned()));
@@ -85,11 +90,13 @@ unsafe impl GlobalAlloc for Counted {
 pub fn during<T>(work: impl FnOnce() -> T) -> (T, Allocated) {
     let (calls, bytes, held) = (CALLS.get(), BYTES.get(), HELD.get());
     MOST.set(held);
+    LARGEST.set(0);
     let done = work();
     let allocated = Allocated {
         calls: CALLS.get() - calls,
         bytes: BYTES.get() - bytes,
         most: (MOST.get() - held).max(0).cast_unsigned(),
+        largest: LARGEST.get(),
     };
     (done, allocated)
 }

@@ -4,11 +4,11 @@
 
 use std::rc::Rc;
 
-use slint::{Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
+use slint::{Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
 use crate::band::{Band, PaceBand};
 use crate::icon;
-use crate::screen::{self, Chip, Engine, Known, LimitView, Tint};
+use crate::screen::{self, Chip, Engine, Known, LimitKnown, LimitView, SettingKnown, Tint};
 use crate::words::Time;
 
 /// What Slint makes of `ui/window.slint`, which follows its own rules, not this crate's.
@@ -128,31 +128,125 @@ fn limit(view: &LimitView) -> LimitData {
     }
 }
 
-/// What the dashboard and Settings draw, as of `time`.
-pub fn fill(window: &MainWindow, known: &Known, engine: Engine, note: &str, time: &Time) {
-    let accounts: Vec<AccountData> = known
-        .accounts
-        .iter()
-        .map(|account| AccountData {
-            name: account.name.as_str().into(),
-            signed_in: account.signed_in,
-            summary: account
-                .id
-                .as_deref()
-                .and_then(|id| known.totals.iter().find(|(of, _)| of == id))
-                .map(|(_, totals)| screen::totals_line(totals, time))
-                .unwrap_or_default()
-                .into(),
-            limits: model(
-                account
-                    .limits
-                    .iter()
-                    .map(|known| limit(&screen::limit_view(known, time)))
-                    .collect(),
-            ),
-        })
-        .collect();
-    window.set_accounts(model(accounts));
+/// What one window was last given of the accounts and the switches, and the models it draws
+/// them from. An answer then changes the rows that it changes and no other: a model given
+/// anew has Slint build every card of it again and draw the whole card, and most answers
+/// change one limit, or nothing that is drawn here at all. A new window needs a new one.
+#[derive(Default)]
+pub struct Drawn {
+    accounts: Option<Rc<VecModel<AccountData>>>,
+    rows: Vec<AccountDrawn>,
+    switches: Option<Vec<SettingKnown>>,
+}
+
+struct AccountDrawn {
+    head: Head,
+    /// Each limit as it was when its view was made, and the view.
+    knowns: Vec<LimitKnown>,
+    views: Vec<LimitView>,
+    limits: Rc<VecModel<LimitData>>,
+}
+
+/// An account's line above its limits.
+#[derive(PartialEq)]
+struct Head {
+    name: String,
+    signed_in: bool,
+    summary: String,
+}
+
+impl AccountDrawn {
+    fn data(&self) -> AccountData {
+        AccountData {
+            name: self.head.name.as_str().into(),
+            signed_in: self.head.signed_in,
+            summary: self.head.summary.as_str().into(),
+            // The same model each time, so that a new head leaves the limits as they are.
+            limits: ModelRc::from(self.limits.clone()),
+        }
+    }
+}
+
+impl Drawn {
+    /// The switches are given again whatever they were: after a change that the daemon did
+    /// not take, a Switch that was pressed shows the daemon's again.
+    pub fn switches_again(&mut self) {
+        self.switches = None;
+    }
+
+    fn accounts(&mut self, window: &MainWindow, known: &Known, time: &Time) {
+        let now: Vec<(Head, Vec<LimitView>)> = known
+            .accounts
+            .iter()
+            .enumerate()
+            .map(|(index, account)| {
+                let totals = account
+                    .id
+                    .as_deref()
+                    .and_then(|id| known.totals.iter().find(|(of, _)| of == id));
+                let head = Head {
+                    name: account.name.clone(),
+                    signed_in: account.signed_in,
+                    summary: totals
+                        .map(|(_, totals)| screen::totals_line(totals, time))
+                        .unwrap_or_default(),
+                };
+                // By its place: a limit that is as the one drawn there was has the same line.
+                let row = self.rows.get(index);
+                let before =
+                    |nth: usize| row.and_then(|row| row.knowns.get(nth).zip(row.views.get(nth)));
+                let limits = account.limits.iter().enumerate();
+                let views = limits.map(|(nth, it)| screen::limit_view_after(it, time, before(nth)));
+                (head, views.collect())
+            })
+            .collect();
+        let same_rows = self.rows.len() == now.len()
+            && (self.rows.iter().zip(&now)).all(|(row, (_, views))| row.views.len() == views.len());
+        let Some(accounts) = self.accounts.as_ref().filter(|_| same_rows) else {
+            let of = known.accounts.iter().zip(now);
+            self.rows = of
+                .map(|(account, (head, views))| AccountDrawn {
+                    limits: Rc::new(VecModel::from(views.iter().map(limit).collect::<Vec<_>>())),
+                    head,
+                    knowns: account.limits.clone(),
+                    views,
+                })
+                .collect();
+            let rows: Vec<AccountData> = self.rows.iter().map(AccountDrawn::data).collect();
+            let accounts = Rc::new(VecModel::from(rows));
+            window.set_accounts(ModelRc::from(accounts.clone()));
+            self.accounts = Some(accounts);
+            return;
+        };
+        let rows = self.rows.iter_mut().zip(&known.accounts).zip(now);
+        for (index, ((row, account), (head, views))) in rows.enumerate() {
+            for (nth, (drawn, view)) in row.views.iter_mut().zip(views).enumerate() {
+                if *drawn != view {
+                    row.limits.set_row_data(nth, limit(&view));
+                    *drawn = view;
+                }
+            }
+            if row.knowns != account.limits {
+                row.knowns.clone_from(&account.limits);
+            }
+            if row.head != head {
+                row.head = head;
+                accounts.set_row_data(index, row.data());
+            }
+        }
+    }
+}
+
+/// What the dashboard and Settings draw, as of `time`. `drawn` is this window's.
+pub fn fill(
+    window: &MainWindow,
+    drawn: &mut Drawn,
+    known: &Known,
+    engine: Engine,
+    note: &str,
+    time: &Time,
+) {
+    drawn.accounts(window, known, time);
     let nothing = known.accounts.is_empty() && known.today.is_none();
     let (banner, missing_title, missing_detail) = match engine {
         Engine::NotRunning if nothing => (
@@ -207,13 +301,16 @@ pub fn fill(window: &MainWindow, known: &Known, engine: Engine, note: &str, time
         }
         None => window.set_has_now(false),
     }
-    fill_switches(window, known);
+    // The switches are only set again when they change: a Switch that was pressed holds its own
+    // state, and a new model is what puts the daemon's back.
+    if drawn.switches.as_ref() != Some(&known.settings) {
+        drawn.switches = Some(known.settings.clone());
+        fill_switches(window, known);
+    }
     window.set_settings_note(note.into());
 }
 
-/// The switches are only set again when they change: a Switch that was pressed holds its own
-/// state, and a new model is what puts the daemon's back.
-pub fn fill_switches(window: &MainWindow, known: &Known) {
+fn fill_switches(window: &MainWindow, known: &Known) {
     let switches: Vec<SwitchData> = screen::switches(&known.settings)
         .into_iter()
         .map(|switch| SwitchData {
