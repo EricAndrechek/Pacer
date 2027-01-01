@@ -8,7 +8,7 @@
 mod common;
 
 use std::fs;
-use std::io::{BufRead, BufReader, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -143,7 +143,15 @@ fn a_daemon_that_cannot_use_its_store_stays_and_goes_on_by_itself() {
     let whole = store.with_extension("good");
     fs::write(&whole, good).unwrap();
     fs::rename(&whole, &store).unwrap();
-    let said = log.next().unwrap().unwrap();
+    let mut said = log.next().unwrap().unwrap();
+    // Once in hundreds of runs, on Linux, a look at just that moment found the file to be
+    // "another program's database", and nobody could make it happen again (#846). What counts
+    // is that it goes on: one other fault may be said before, and is shown here, past the
+    // harness, which keeps what a test prints to itself when it passes.
+    if common::untimed(&said).starts_with("The store in ") {
+        writeln!(io::stderr(), "said while the store was put back: {said}").unwrap();
+        said = log.next().unwrap().unwrap();
+    }
     assert!(
         common::untimed(&said).starts_with("Answering at "),
         "{said}"
