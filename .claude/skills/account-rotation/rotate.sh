@@ -99,7 +99,7 @@ load_conf() {
     [BRIDGE_MIN_MINUTES]=20 [BURN_UNKNOWN]=40 [EXPIRE_WINDOW]=2700 [EXPIRE_MIN_PTS]=8
     [WEEK_ROOM_MIN]=1 [RESERVE_WEEK_MAX]=97 [STALE_AFTER]=2100 [STALE_BURN]=8 [NO5_TRUST]=900
     [NO5_STALE]=600 [LIVE_ERR]=10 [LIVE_LAG]=90 [LIVE_FRESH]=60 [LIVE_TOP]=990 [RESERVE_5H_MAX]=99
-    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [BURN7_KEEP]=7200 [SPARE_ROOM]=0 [SPARE_STOP]=2 [LOGIN_LEAD]=3600)
+    [PREFER_UNTIL]=0 [WEEK_EDF]=0 [EDF_MARGIN]=3600 [EDF_MIN_ROOM]=10 [BURN7_KEEP]=7200 [SPARE_ROOM]=0 [SPARE_STOP]=2 [SPARE_GAP]=900 [LOGIN_LEAD]=3600)
   local k bad=""
   for k in "${!def[@]}"; do printf -v "$k" %s "${def[$k]}"; done
   WEEK_MAX=auto; EXCLUDE=""; NEVER=""; RESERVE_SLOT=""; PREFER_SLOT=""
@@ -480,7 +480,7 @@ gap_warn_due() {
   [ $(( $1 - missing_since )) -ge "$GAP_WARN_SECS" ] && [ $(( $1 - gap_said )) -ge 600 ] || return 1
   gap_said=$1
 }
-last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; last_burn7=""; last_burn7_at=0; SPARE=""; spare_full=""; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
+last_status=0; hold_since=0; hold_said=0; hold_burn=0; hold_burn7=""; last_burn7=""; last_burn7_at=0; SPARE=""; spare_full=""; spare_said=""; rsv_err=0; repair_at=0; foreign_said=0; repair_check=""
 declare -A REPAIR_STOPPED=()
 # cswap's own word for a live credential that is not the marked account's.
 foreign_credential() { cswap status 2>/dev/null | grep -q 'live credential belongs to another account'; }
@@ -490,7 +490,7 @@ RISKY_SWITCH='previously identified as another account|does not match a managed 
 risky_switch() { printf '%s\n' "$1" | grep -qE "$RISKY_SWITCH"; }
 # Accounts with no 5h limit at all (see below), from the last fresh cswap read.
 cswap_fresh=0
-declare -A NO5=() NO5_SINCE=() NO5_SEEN=() PREV_STAT=() LEXP_SAID=() BAD_SINCE=() BAD_SAID=() STALE_SAID=()
+declare -A NO5=() NO5_SINCE=() NO5_SEEN=() PREV_STAT=() LEXP_SAID=() BAD_SINCE=() BAD_SAID=() STALE_SAID=() SPARE_SEEN=()
 # no5.since: "<account> <first seen> <last seen>" per line. A run of no-5h reads
 # counts only while it is unbroken: an entry whose last sighting is more than
 # NO5_STALE old (the controller stopped, cswap silent, a read with neither
@@ -568,6 +568,10 @@ next_room() {  # active slot
 # so SPARE stays true up to the limit and through the switch. (2027-01-01: a
 # quiet night's live work needed hours for the last two points, and would have
 # kept everything else waiting beside two untouched weeks.)
+# An account that cswap cannot read for a moment counts by its last figures for
+# SPARE_GAP seconds, the active one and a reserve alike. (2027-01-02 03:07Z: one
+# pass without the only reserve's reading stopped six sessions.) A login that is
+# gone counts for nothing at once.
 #   NEXT_SPARE   when it is next expected to be true, or empty
 #   SPARE_LEFT   points low-priority work may use: of the active account's week,
 #                and of every reserve but the one with the most room
@@ -578,23 +582,40 @@ spare_behind() {  # slot: is there a reserve besides it?
   for s in ${SPARE_RSV:-}; do [ "$s" = "$1" ] || return 0; done
   return 1
 }
+spare_read() {  # slot: sets the caller's v, w, r7 and r5 (its resets, as epochs)
+  local id=${ID[$1]:-} at=""
+  [ -n "$id" ] || return 1
+  v=$(eff5 "$id"); w=$(eff7 "$id")
+  if [ "${STAT[$id]:-?}" = ok ] && [ "$v" != - ] && [ "$w" != - ]; then
+    r7=$(left7 "$id"); [ "$r7" = - ] || r7=$(( now + r7 ))
+    r5=$(left5 "$id"); [ "$r5" = - ] || r5=$(( now + r5 ))
+    SPARE_SEEN[$id]="$now $v $w $r7 $r5"
+    return 0
+  fi
+  SPARE_UNREAD+=" $1:${STAT[$id]:-?}"
+  case ${STAT[$id]:-?} in ok|unavailable|token_expired) ;; *) return 1;; esac
+  read -r at v w r7 r5 <<<"${SPARE_SEEN[$id]:-}"
+  [ -n "$at" ] && [ $(( now - at )) -le "$SPARE_GAP" ] || return 1
+  if [ "$r7" != - ] && [ "$r7" -le "$now" ]; then w=0; r7=-; fi
+  if [ "$r5" != - ] && [ "$r5" -le "$now" ]; then v=0; r5=-; fi
+}
 spare_state() {  # active slot
-  local s sid v w l t le a10 end10 left10 times="" n=0 more=0 max=0
-  SPARE=""; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""; SPARE_RSV=""
+  local s sid v w l t le a10 end10 left10 r7 r5 times="" n=0 more=0 max=0
+  SPARE=""; NEXT_SPARE=""; SPARE_LEFT=0; SPARE_END=""; SPARE_RSV=""; SPARE_UNREAD=""
   [ "$SPARE_ROOM" -gt 0 ] || return 0
   for s in "${SLOTS[@]}"; do
     [ "$s" = "$1" ] && continue
-    sid=${ID[$s]}; v=$(eff5 "$sid"); w=$(eff7 "$sid")
     never "$s" || excluded "$s" || [ "$s" = "${RSV:-}" ] && continue
-    [ "${STAT[$sid]:-?}" = ok ] && [ "$v" != - ] && [ "$w" != - ] || continue
+    spare_read "$s" || continue
+    sid=${ID[$s]}
     t=$now
     # Against 100 and not the limit, which moves with the burn.
     if [ $(( 100 - w )) -lt "$SPARE_ROOM" ]; then
-      l=$(left7 "$sid"); [ "$l" = - ] && continue
-      t=$(( now + l ))
+      [ "$r7" = - ] && continue
+      t=$r7
     elif [ $(( $(switch_at "$sid") - v )) -lt "$need" ]; then
-      l=$(left5 "$sid"); [ "$l" = - ] && continue
-      t=$(( now + l ))
+      [ "$r5" = - ] && continue
+      t=$r5
     fi
     le=${LEXP[$s]:-}
     if [ -n "$le" ] && [ "$le" != - ] && [ $(( now + le - t )) -le "$LOGIN_LEAD" ]; then continue; fi
@@ -608,17 +629,18 @@ spare_state() {  # active slot
   times=$(printf '%s' "$times" | sort -n)
   SPARE=false
   [ "$spare_full" = "$1" ] || spare_full=""
-  sid=${ID[$1]:-}; w=$(eff7 "$sid"); v=$(eff5 "$sid")
-  if [ "$w" != - ] && [ "$v" != - ]; then
-    a10=$(( w * 10 )); [ "$1" = "$act" ] && [ -n "${wk10:-}" ] && a10=$wk10
+  sid=${ID[$1]:-}
+  if spare_read "$1"; then
+    a10=$(( w * 10 ))
+    [ "$1" = "$act" ] && [ -n "${wk10:-}" ] && [ "${STAT[$sid]:-?}" = ok ] && a10=$wk10
     end10=$(( ($(wkmax "$1") - SPARE_STOP) * 10 ))
     if [ "$a10" -ge "$end10" ] || [ "$v" -ge "$(switch_at "$sid")" ]; then spare_full=$1
     elif [ "$a10" -lt $(( end10 - 50 )) ]; then spare_full=""; fi
     if [ -n "$spare_full" ] && [ "$n" -lt 2 ]; then
       # The first reserve becomes the active account, so spare capacity needs
       # the one after it; unless the active one's own week resets before that.
-      l=$(left7 "$sid"); t=$(head -1 <<<"$times")
-      if [ "$l" = - ] || [ -z "$t" ] || [ $(( now + l )) -gt "$t" ]; then times=$(sed 1d <<<"$times"); fi
+      t=$(head -1 <<<"$times")
+      if [ "$r7" = - ] || [ -z "$t" ] || [ "$r7" -gt "$t" ]; then times=$(sed 1d <<<"$times"); fi
     elif [ "$n" -gt 0 ]; then
       left10=$(( end10 - a10 + more * 10 ))
       SPARE=true; SPARE_LEFT=$(( left10 / 10 ))
@@ -628,6 +650,11 @@ spare_state() {  # active slot
     fi
   fi
   NEXT_SPARE=$(head -1 <<<"$times")
+}
+spare_say() {  # active slot: a line in the log whenever SPARE changes, and why
+  [ "$DRY" = 0 ] && [ "$SPARE" != "$spare_said" ] || return 0
+  spare_said=$SPARE
+  say "spare: ${SPARE:-off} on $1, $SPARE_LEFT points; reserves:${SPARE_RSV:- none}${SPARE_UNREAD:+; unread:$SPARE_UNREAD}"
 }
 # The last hold's start and end (epochs), for nudge.py.
 note_hold() {  # start|end
@@ -950,7 +977,7 @@ while :; do
       gap_warn_due "$now" && say "WARN no 5h window reported for the active account $act yet; holding until that has lasted $(( NO5_TRUST / 60 )) min"
       # The controller is running and its weekly figures are good: keep the
       # heartbeat fresh, with no targets, or Pacer counts it as stopped.
-      hb_pass=0; next_room "$act"; spare_state "$act"; write_heartbeat "$actid"
+      hb_pass=0; next_room "$act"; spare_state "$act"; spare_say "$act"; write_heartbeat "$actid"
     else
       gap_warn_due "$now" && say "WARN no reading for the active account $act; holding"
     fi
@@ -1192,7 +1219,7 @@ while :; do
   # The marker can be wrong (see REPAIR above): then the account this loop
   # decided on is the active one.
   if [ "$foreign_now" = 1 ]; then hb_act=${last_set:-$act}; else hb_act=$(active_slot); fi
-  next_room "${hb_act:-$act}"; spare_state "${hb_act:-$act}"
+  next_room "${hb_act:-$act}"; spare_state "${hb_act:-$act}"; spare_say "${hb_act:-$act}"
   write_heartbeat "${ID[${hb_act:-$act}]:-$actid}"
   [ "$DRY" = 1 ] && exit 0
   sleep 60
