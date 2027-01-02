@@ -177,7 +177,7 @@ the live work leaves over. With `SPARE_ROOM=<points>` the heartbeat also carries
 
 | field | meaning |
 |---|---|
-| `spare` | true while another account holds a reserve of `SPARE_ROOM` points of its week: low-priority sessions may then fill the active account. With one reserve it is false from `SPARE_STOP` (2) points before the active's limit, before the switch, and after it until another week resets; with two or more it stays true through the switch |
+| `spare` | true while another account holds a reserve of `SPARE_ROOM` points of its week: low-priority sessions may then fill the active account. With one reserve it is false from `SPARE_STOP` (2) points before the active's limit, before the switch, and after it until another week resets; with two or more it stays true through the switch. An account that cswap can't read counts by its last figures for `SPARE_GAP` (900) seconds |
 | `nextSpareAt` | when that is next expected, or null |
 | `spareLeft`, `spareEndsAt` | the points left for them (of the active account, and of every reserve but the one with the most room), and when those run out at the present burn |
 

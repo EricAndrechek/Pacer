@@ -733,8 +733,8 @@ sp "a login that ends first is no reserve" "false 6000" 1 "$SPA 4:null:-:99:ok:4
 sp "no reset is known" "false null" 1 "$SPA 2:null:-:97:ok:-"
 # Once about full it stays false on that account, though the limit moves back up;
 # another account, or a week that reset, starts afresh.
-lt=$(sed -n '/^spare_state()/,/^}/p' "$ROT")
-lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) LEXP=(); SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""; W=0; L=98
+lt=$(sed -n '/^spare_read()/,/^}/p; /^spare_state()/,/^}/p' "$ROT")
+lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) LEXP=() SPARE_SEEN=(); SPARE_GAP=900; SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""; W=0; L=98
   eff5() { echo 0; }; eff7() { [ "$1" = a ] && echo "$W" || echo 0; }; left7() { echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo "$L"; }; never() { return 1; }; excluded() { return 1; }
   '"$lt"'
   for c in "95 98" "96 98" "96 99" "95 99" "2 99"; do read -r W L <<<"$c"; spare_state 1; printf "%s/%s " "$SPARE" "$SPARE_LEFT"; done; W=96 L=98 spare_state 1; W=95 L=99 act=2; spare_state 2; printf "%s %s" "$SPARE" "$SPARE_END"')
@@ -742,13 +742,30 @@ if [ "$lb" = "true/1 false/0 false/0 false/0 true/95 false " ]; then pass=$(( pa
 else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: latched until the switch or a reset" "$lb"; fi
 # Two reserves or more: on to the limit, and the points of all but the roomiest
 # reserve count (50%: 46 + 58 points at 30%/h are 208 min). One: as above.
-lb=$("$BASH" -c 'SLOTS=(1 2 3 4); declare -A ID=([1]=a [2]=b [3]=c [4]=d) STAT=([a]=ok [b]=ok [c]=ok [d]=ok) LEXP=() WK=([c]=40 [d]=99); SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""
+lb=$("$BASH" -c 'SLOTS=(1 2 3 4); declare -A ID=([1]=a [2]=b [3]=c [4]=d) STAT=([a]=ok [b]=ok [c]=ok [d]=ok) LEXP=() SPARE_SEEN=() WK=([c]=40 [d]=99); SPARE_ROOM=50; SPARE_STOP=2; need=14; LOGIN_LEAD=0; act=1; burn7=30; now=1000; spare_full=""; wk10=""
   eff5() { echo 0; }; eff7() { echo "${WK[$1]:-0}"; }; left7() { echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo 98; }; never() { return 1; }; excluded() { return 1; }
   '"$lt"'
   '"$(sed -n '/^spare_behind()/,/^}/p' "$ROT")"'
   for c in "50 40" "97 40" "97 60"; do read -r WK[a] WK[c] <<<"$c"; spare_state 1; b=; for s in 2 3; do spare_behind $s && b+=$s; done; printf "%s/%s/%s/%s " "$SPARE" "$SPARE_LEFT" "${SPARE_END:+$(( (SPARE_END - now) / 60 ))}" "$b"; done')
 if [ "$lb" = "true/104/208/23 true/57/114/23 false/0//3 " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: through the switch with two reserves" "$lb"
 else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: through the switch with two reserves" "$lb"; fi
+# The only reserve cannot be read: still one for SPARE_GAP, by its last figures; then
+# none. None at once when its login is gone, and a full account is none by a gap.
+lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) LEXP=() SPARE_SEEN=() WK=([a]=50 [b]=10) RS=([a]=- [b]=5000); SPARE_ROOM=50; SPARE_STOP=2; SPARE_GAP=900; need=14; LOGIN_LEAD=0; act=1; burn7=8; spare_full=""; wk10=""
+  eff5() { [ "${STAT[$1]}" = ok ] && echo 0 || echo -; }; eff7() { [ "${STAT[$1]}" = ok ] && echo "${WK[$1]}" || echo -; }; left7() { [ "${STAT[$1]}" = ok ] && echo "${RS[$1]}" || echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo 98; }; never() { return 1; }; excluded() { return 1; }
+  '"$lt"'
+  p() { now=$1; STAT[b]=$2; spare_state 1; printf "%s/%s " "$SPARE" "$NEXT_SPARE"; }
+  p 1000 unavailable; p 2000 ok; p 2060 unavailable; p 2900 token_expired; p 2901 unavailable; p 3000 ok; p 3060 relogin_required; WK[b]=99; p 4000 ok; p 4060 unavailable')
+if [ "$lb" = "false/ true/2000 true/2060 true/2900 false/ true/3000 false/ false/9000 false/9000 " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: a reserve unread for a moment" "$lb"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: a reserve unread for a moment" "$lb"; fi
+# The same for the active account, which is unreadable more often than the others.
+lb=$("$BASH" -c 'SLOTS=(1 2); declare -A ID=([1]=a [2]=b) STAT=([a]=ok [b]=ok) LEXP=() SPARE_SEEN=() WK=([a]=50 [b]=10); SPARE_ROOM=50; SPARE_STOP=2; SPARE_GAP=900; need=14; LOGIN_LEAD=0; act=1; burn7=8; spare_full=""; wk10=""
+  eff5() { [ "${STAT[$1]}" = ok ] && echo 0 || echo -; }; eff7() { [ "${STAT[$1]}" = ok ] && echo "${WK[$1]}" || echo -; }; left7() { [ "${STAT[$1]}" = ok ] && echo 90000 || echo -; }; left5() { echo -; }; switch_at() { echo 95; }; wkmax() { echo 98; }; never() { return 1; }; excluded() { return 1; }
+  '"$lt"'
+  p() { now=$1; STAT[a]=$2; spare_state 1; printf "%s/%s " "$SPARE" "$SPARE_LEFT"; }
+  p 1000 unavailable; p 2000 ok; wk10=970; p 2060 token_expired; wk10=""; p 2901 unavailable; p 3000 ok; p 3060 relogin_required; WK[a]=96; p 4000 ok; p 4060 unavailable')
+if [ "$lb" = "false/0 true/46 true/46 false/0 true/46 false/0 false/0 false/0 " ]; then pass=$(( pass + 1 )); printf 'PASS  %-42s %s\n' "spare: the active account unread" "$lb"
+else fail=$(( fail + 1 )); printf 'FAIL  %-42s got: %s\n' "spare: the active account unread" "$lb"; fi
 # Low-priority sessions are told before the switch to the last reserve, never after.
 if awk '/^switch_to\(\)/{f=1} f&&/write_heartbeat/{w=NR} f&&/out=\$\(cswap switch/{c=NR} f&&/^}/{exit} END{exit !(w && c && w<c)}' "$ROT"; then pass=$(( pass + 1 )); printf 'PASS  %-42s\n' "spare: false is written before the switch"
 else fail=$(( fail + 1 )); printf 'FAIL  %-42s\n' "spare: false is written before the switch"; fi
